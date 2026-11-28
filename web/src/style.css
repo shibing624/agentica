@@ -277,7 +277,7 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
    on any shorter window. .chat-wrap already scrolls internally
    (overflow:hidden + .chat{overflow-y:auto}), so it's the only region that
    should ever give up space. */
-.topbar{padding:0 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:var(--hair) solid var(--border);min-height:52px;gap:8px;flex-shrink:0}
+.topbar{position:relative;z-index:60;padding:0 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:var(--hair) solid var(--border);min-height:52px;gap:8px;flex-shrink:0}
 /* dsh 76px conversation header (38px title row + 38px view-tab strip), so its
    bottom rule meets the right panel's 38px tab strip + 38px toolbar rule. */
 .topbar.chat-topbar{flex-direction:column;justify-content:flex-start;align-items:stretch;height:76px;min-height:76px;padding:10px 20px 0;gap:0;box-sizing:border-box}
@@ -910,7 +910,7 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 /* Fast hover hint. The native `title` tip waits on the browser (often a
    second, and a re-render during a running turn resets that wait), so the
    composer buttons never showed "插话" while it mattered. */
-.has-hint{position:relative}
+:where(.has-hint){position:relative}
 .has-hint[data-hint]:not([data-hint=""]):is(:hover,:focus-visible)::after{
   content:attr(data-hint);
   position:absolute;z-index:40;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);
@@ -922,6 +922,7 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 }
 .has-hint.hint-start[data-hint]:not([data-hint=""]):is(:hover,:focus-visible)::after{left:0;transform:none}
 .has-hint.hint-end[data-hint]:not([data-hint=""]):is(:hover,:focus-visible)::after{left:auto;right:0;transform:none}
+.has-hint.hint-below[data-hint]:not([data-hint=""]):is(:hover,:focus-visible)::after{bottom:auto;top:calc(100% + 6px);z-index:120}
 @keyframes hint-in{from{opacity:0}to{opacity:1}}
 /* attach button */
 .attach-btn{width:30px;padding:0}

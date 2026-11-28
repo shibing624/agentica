@@ -522,7 +522,7 @@ export function ChatPage() {
               {/* dsh: the way in only shows while the panel is closed; the open
                   panel carries its own collapse button in its head. */}
               {!files.open && (
-                <button type="button" className="ib has-hint hint-end" onClick={() => {
+                <button type="button" className="ib has-hint hint-end hint-below" onClick={() => {
                   if (!s.curSess && workspace) createSession(workspace);
                   files.setOpen(true);
                 }}
