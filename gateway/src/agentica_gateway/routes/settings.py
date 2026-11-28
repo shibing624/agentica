@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 from .. import deps
 from ..config import settings
+from ..services import live_turn
 from agentica.version import __version__
 from agentica.model.providers import list_providers, get_provider_factory
 from agentica.config.profiles import (
@@ -110,11 +111,15 @@ async def root():
 async def health():
     from agentica.cron.jobs import list_jobs
     active_jobs = len(list_jobs(include_disabled=False))
+    active_turns = live_turn.active_count()
+    active_bg = deps.agent_service.active_background_job_count() if deps.agent_service else 0
+    scheduler_enabled = bool(deps.scheduler and deps.scheduler.enabled)
     return {
         "status": "ok",
         "version": __version__,
         "channels": deps.channel_manager.get_status() if deps.channel_manager else {},
-        "scheduler": {"active_jobs": active_jobs},
+        "active_tasks": active_turns + active_bg,
+        "scheduler": {"enabled": scheduler_enabled, "active_jobs": active_jobs},
     }
 
 

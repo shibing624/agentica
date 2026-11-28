@@ -2100,9 +2100,13 @@ class SessionLog:
         user_count = 0
         recent: deque = deque(maxlen=max(1, recent_limit))
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    s = line.strip()
+            with open(path, "rb") as fh:
+                for raw in fh:
+                    # Fast structural prefilter: a JSON line with `"type": "user"`
+                    # contains `"user"` (or `\u` escape) so non-user rows skip decode.
+                    if b'"user"' not in raw and b"\\u" not in raw:
+                        continue
+                    s = raw.decode("utf-8", errors="replace").strip()
                     if not s:
                         continue
                     try:

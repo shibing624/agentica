@@ -24,7 +24,7 @@ import { primeSettings } from "../panels/SettingsModal";
 import { applyPendingModel, cachedSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
 import { chatApprovalMode, createSession, forkAt, hydrateSession, loadOlderMessages, markSessionRead, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, syncSessionRoundStats } from "../sessions";
 import { titleForFirstMessage } from "../lib/sessionTitle";
-import { loadCronJobs, loadPlugins } from "../data";
+import { loadCronJobs } from "../data";
 import {
   Logo, IconPlus, IconClose, IconChat, IconBook, IconAsk, IconAuto, IconSidebarRight,
   IconAllowAll, IconSend, IconStop, IconCopy, IconArrowDown, IconPencil,
@@ -191,7 +191,6 @@ export function ChatPage() {
     requestAnimationFrame(() => taRef.current?.focus());
   };
 
-  useEffect(() => { void loadPlugins(); }, []);
   useEffect(() => {
     if (slashOpen) setPlusOpen(false);
     if (pendingReq) {
@@ -278,7 +277,7 @@ export function ChatPage() {
   }, [s.curSess, cur?.running, streaming]);
   useEffect(() => {
     if (!s.curSess) return;
-    void syncSessionRoundStats(s.curSess);
+    if (!sessionHydrating(cur)) void syncSessionRoundStats(s.curSess);
     void syncSessionUsage(s.curSess);
     if (streaming || cur?.running) return;
     const sess = s.sessions[s.curSess];

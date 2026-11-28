@@ -13,7 +13,7 @@ const vite = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)), configFile: false, appType: "custom",
   logLevel: "silent", server: { middlewareMode: true },
 });
-const { hydrateSession, loadSessions, pollSessionsPulse, switchTo } = await vite.ssrLoadModule("/src/sessions.ts");
+const { hydrateSession, loadSessions, pollSessionsPulse, prefetchSessionTranscript, switchTo } = await vite.ssrLoadModule("/src/sessions.ts");
 const { getState, setState } = await vite.ssrLoadModule("/src/store.ts");
 const { sessionSideStatus } = await vite.ssrLoadModule("/src/lib/format.ts");
 after(() => vite.close());
@@ -78,4 +78,34 @@ test("a cold transcript is ready before file metadata, then reuses verified ment
   switchTo("other");
   switchTo("long");
   assert.deepEqual(sess.msgs[0].mentionedFiles, ["README.md"]);
+});
+
+test("prefetchSessionTranscript and concurrent hydrateSession deduplicate trace/events fetches", async (t) => {
+  globalThis.window = { setTimeout };
+  const sess = { msgs: [], dir: "/repo", ts: 1, sizeBytes: 500 };
+  setState({ curSess: "prefetched", sessions: { prefetched: sess } });
+  let traceCalls = 0;
+  let releaseTrace;
+  const traceGate = new Promise((resolve) => { releaseTrace = resolve; });
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("/trace/events?")) {
+      traceCalls += 1;
+      await traceGate;
+      return Response.json({
+        events: [
+          { type: "user", content: "hi", row: { text: "hi", images: [], turn: 1 } },
+          { type: "assistant", content: "hello" },
+        ],
+      });
+    }
+    return Response.json({});
+  });
+
+  prefetchSessionTranscript("prefetched");
+  const p1 = hydrateSession("prefetched", true, false);
+  const p2 = hydrateSession("prefetched", true, true);
+  releaseTrace();
+  await Promise.all([p1, p2]);
+  assert.equal(traceCalls, 1, "prefetch + concurrent hydrate must issue a single /trace/events request");
+  assert.equal(sess.msgs.at(-1)?.content, "hello");
 });

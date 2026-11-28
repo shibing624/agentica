@@ -138,17 +138,25 @@ export async function loadProviders() {
   if (ok && data?.providers) setState({ providers: data.providers });
 }
 
+let pluginsFlight: Promise<void> | null = null;
+
 export async function loadPlugins() {
-  const [tools, skills, mcp] = await Promise.all([
-    api.fetchTools(), api.fetchSkills(), api.fetchMcpServers(),
-  ]);
-  setState({
-    pluginsData: {
-      tools: tools.data?.tools || [],
-      skills: skills.data?.skills || [],
-      mcpServers: mcp.data?.servers || [],
-    },
+  if (pluginsFlight) return pluginsFlight;
+  pluginsFlight = (async () => {
+    const [tools, skills, mcp] = await Promise.all([
+      api.fetchTools(), api.fetchSkills(), api.fetchMcpServers(),
+    ]);
+    setState({
+      pluginsData: {
+        tools: tools.data?.tools || [],
+        skills: skills.data?.skills || [],
+        mcpServers: mcp.data?.servers || [],
+      },
+    });
+  })().finally(() => {
+    pluginsFlight = null;
   });
+  return pluginsFlight;
 }
 
 export async function loadCronJobs() {

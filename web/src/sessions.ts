@@ -26,6 +26,9 @@ let catalogGeneration = 0;
 let catalogFlight: { scope: "recent" | "all"; promise: Promise<boolean> } | null = null;
 let catalogAbort: AbortController | null = null;
 const hydrateGenerations: Record<string, number> = {};
+const hydrateFlights = new Map<string, { turns: number; allowResuming: boolean; promise: Promise<void> }>();
+const prefetchedTurnPages = new Map<string, { turns: number; promise: ReturnType<typeof api.fetchTraceTurnPage> }>();
+const roundStatsFlights = new Map<string, Promise<void>>();
 /** Names the user typed that the server has not confirmed yet: a catalog
  *  response already in flight would otherwise put the old title back. */
 const pendingNames: Record<string, string> = {};
@@ -47,7 +50,11 @@ function noteLocalEdit(id: string, edit: { deleted?: boolean; archived?: boolean
   localEdits.set(id, { at: Date.now(), ...edit });
 }
 
-export function loadSessions(scope: "recent" | "all" = getState().sessionScope): Promise<boolean> {
+export function loadSessions(
+  scope: "recent" | "all" = getState().sessionScope,
+  opts: { restoreLast?: boolean } = {},
+): Promise<boolean> {
+  const restoreLast = opts.restoreLast !== false;
   if (catalogFlight?.scope === scope) return catalogFlight.promise;
   catalogAbort?.abort();
   const controller = new AbortController();
@@ -137,7 +144,7 @@ export function loadSessions(scope: "recent" | "all" = getState().sessionScope):
     const last = readLastSessionId();
     // Restore the last open chat on start-up only: on a later refresh this
     // key may hold what another tab opened since.
-    if (last && merged[last] && !getState().curSess) switchTo(last);
+    if (restoreLast && last && merged[last] && !getState().curSess) switchTo(last);
     return true;
   })().finally(() => {
     if (catalogFlight?.promise === promise) catalogFlight = null;
@@ -369,6 +376,24 @@ function prepareFileMentions(msgs: ChatMsg[], sess: Session, sessionId: string) 
   window.setTimeout(() => { void warm(); }, 0);
 }
 
+export function prefetchSessionTranscript(id: string) {
+  if (!id || prefetchedTurnPages.has(id)) return;
+  prefetchedTurnPages.set(id, {
+    turns: CHAT_PAGE_TURNS,
+    promise: api.fetchTraceTurnPage(id, CHAT_PAGE_TURNS),
+  });
+}
+
+export function clearPrefetchedSessionTranscript(id?: string) {
+  if (id) prefetchedTurnPages.delete(id);
+  else prefetchedTurnPages.clear();
+}
+
+export function awaitSessionHydration(id: string | null | undefined): Promise<void> {
+  if (!id) return Promise.resolve();
+  return hydrateFlights.get(id)?.promise ?? Promise.resolve();
+}
+
 /** Replay a session's transcript from the server log so a reload (or another
  *  machine) still shows history localStorage never had — including tool
  *  calls, matching the live web turn. */
@@ -376,37 +401,62 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
   if (sessionIsLive(id, allowResuming)) return;
   const existing = getState().sessions[id];
   if (!force && existing?.msgs.length && existing.hydratedSize === existing.sizeBytes) return;
+  const turns = existing && existing.hasOlder === false
+    ? 200
+    : Math.max(CHAT_PAGE_TURNS, countUserTurns(existing?.msgs || []));
+  const inflight = hydrateFlights.get(id);
+  if (inflight && inflight.turns >= turns) {
+    if (allowResuming) inflight.allowResuming = true;
+    return inflight.promise;
+  }
   if (existing?.msgs.length) {
     rememberSteersFromMsgs(id, existing.msgs, existing.olderTurns || 0);
   }
   const generation = (hydrateGenerations[id] || 0) + 1;
   hydrateGenerations[id] = generation;
-  const turns = existing && existing.hasOlder === false
-    ? 200
-    : Math.max(CHAT_PAGE_TURNS, countUserTurns(existing?.msgs || []));
-  const { ok, data } = await api.fetchTraceTurnPage(id, turns);
-  if (!ok || !data?.events || hydrateGenerations[id] !== generation) return;
-  const sess = getState().sessions[id];
-  if (!sess || sessionIsLive(id, allowResuming)) return;
-  if (sess.msgs.length) {
-    rememberSteersFromMsgs(id, sess.msgs, sess.olderTurns || 0);
-  }
-  const olderTurns = data.older_turns ?? 0;
-  const msgs = mergeClientSteers(id, eventsToChatMsgs(data.events), olderTurns);
-  prepareFileMentions(msgs, sess, id);
-  sess.msgs = msgs;
-  sess.hasOlder = !!data.has_more;
-  sess.olderCursor = data.next_before ?? 0;
-  sess.olderTurns = olderTurns;
-  sess.loadingOlder = false;
-  sess.hydratedSize = sess.sizeBytes;
-  sess.lastTs = lastQueryTs(sess);
-  saveSessions();
-  bump();
-  if (sess.msgs.length) {
-    void syncSessionRoundStats(id);
-    void syncFeedback(id);
-  }
+  const flight = {
+    turns,
+    allowResuming,
+    promise: Promise.resolve(),
+  };
+  flight.promise = (async () => {
+      const prefetched = prefetchedTurnPages.get(id);
+      let pageReq: ReturnType<typeof api.fetchTraceTurnPage>;
+      if (prefetched && prefetched.turns === turns) {
+        prefetchedTurnPages.delete(id);
+        pageReq = prefetched.promise;
+      } else {
+        if (prefetched) prefetchedTurnPages.delete(id);
+        pageReq = api.fetchTraceTurnPage(id, turns);
+      }
+      const { ok, data } = await pageReq;
+      if (!ok || !data?.events || hydrateGenerations[id] !== generation) return;
+      const sess = getState().sessions[id];
+      if (!sess || sessionIsLive(id, flight.allowResuming)) return;
+      if (sess.msgs.length) {
+        rememberSteersFromMsgs(id, sess.msgs, sess.olderTurns || 0);
+      }
+      const olderTurns = data.older_turns ?? 0;
+      const msgs = mergeClientSteers(id, eventsToChatMsgs(data.events), olderTurns);
+      prepareFileMentions(msgs, sess, id);
+      sess.msgs = msgs;
+      sess.hasOlder = !!data.has_more;
+      sess.olderCursor = data.next_before ?? 0;
+      sess.olderTurns = olderTurns;
+      sess.loadingOlder = false;
+      sess.hydratedSize = sess.sizeBytes;
+      sess.lastTs = lastQueryTs(sess);
+      saveSessions();
+      bump();
+      if (sess.msgs.length) {
+        void syncSessionRoundStats(id);
+        void syncFeedback(id);
+      }
+    })().finally(() => {
+      if (hydrateFlights.get(id)?.promise === flight.promise) hydrateFlights.delete(id);
+    });
+  hydrateFlights.set(id, flight);
+  return flight.promise;
 }
 
 /** Prepend one older page of turns above the currently loaded window.
@@ -517,11 +567,14 @@ export async function rateMessage(
  *  names the reply it belongs to (``replyUuid``, the uuid of the bubble's last
  *  log row), so footers are matched by identity, never by position. */
 export async function syncSessionRoundStats(id: string) {
+  const inflight = roundStatsFlights.get(id);
+  if (inflight) return inflight;
   // New Chat has a client id and no jsonl yet; the analysis route 404s.
   const existing = getState().sessions[id];
   if (!existing || (!existing.sizeBytes && !existing.msgs.some((m) => m.role === "assistant"))) return;
-  const { ok, data } = await api.fetchTraceRounds(id);
-  if (!ok || !data?.rounds) return;
+  const promise = (async () => {
+    const { ok, data } = await api.fetchTraceRounds(id);
+    if (!ok || !data?.rounds) return;
   const sess = getState().sessions[id];
   if (!sess) return;
   const rounds = data.rounds;
@@ -563,6 +616,11 @@ export async function syncSessionRoundStats(id: string) {
   if (!changed) return;
   saveSessions();
   bump();
+  })().finally(() => {
+    if (roundStatsFlights.get(id) === promise) roundStatsFlights.delete(id);
+  });
+  roundStatsFlights.set(id, promise);
+  return promise;
 }
 
 /**

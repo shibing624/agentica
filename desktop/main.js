@@ -32,7 +32,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
-const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, Notification, screen, session, shell } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell } = require("electron");
 const { GatewayProcess, health } = require("./gateway");
 const { bootstrapBlockedPage, resolveExistingCommand, supportRoot } = require("./runtime");
 const { inspectCommand, installCommand, uninstallCommand } = require("./cli-shim");
@@ -43,6 +43,7 @@ const {
   formatDiagnosticsReport,
   formatResourceUsageReport,
 } = require("./menu");
+const { QuitConfirmation, inspectHealthForQuit } = require("./quit-confirmation");
 const { canSelfUpdate, checkForUpdatesInteractive, startUpdates } = require("./updater");
 const { keepVisiblePosition, readWindowState, writeWindowState } = require("./window-state");
 const { desktopStatePaths, waitForChat } = require("./smoke");
@@ -85,6 +86,7 @@ let win = null;
 /** The origin the window is on; null until boot resolves. */
 let origin = null;
 let quitting = false;
+let sessionEnding = false;
 let stopping = null;
 let restarts = 0;
 
@@ -254,6 +256,7 @@ async function installSession(record) {
 
 /** Start (or restart) the gateway and point the window at it. */
 async function startGatewayAndWindow() {
+  if (win === null && resolveExistingCommand()) createWindow();
   const record = await gateway.ensure();
   origin = record.url;
   await installSession(record);
@@ -354,6 +357,7 @@ async function boot() {
       return;
     }
     if (splash && !splash.isDestroyed()) splash.close();
+    if (win && !win.isDestroyed()) win.destroy();
     fatal("Agentica could not start.", err);
     return;
   }
@@ -853,12 +857,43 @@ if (!app.requestSingleInstanceLock()) {
   // `will-quit` with a fire-and-forget stop let the app exit first, which took
   // the SIGKILL fallback down with it and left the orphan to the gateway's own
   // parent watchdog two seconds later.
-  app.on("before-quit", (event) => {
+  if (process.platform !== "win32") {
+    powerMonitor.on("shutdown", () => { sessionEnding = true; });
+  }
+  const quitConfirmation = new QuitConfirmation({
+    isZh: isZhLang,
+    inspect: () => {
+      if (!gateway || !gateway.running || !gateway.spawned || !origin) return undefined;
+      return inspectHealthForQuit(origin);
+    },
+    show: (options) => dialog.showMessageBox(options),
+    focus: () => {
+      if (process.platform === "darwin") app.focus({ steal: true });
+    },
+  });
+  const finishQuit = () => {
     quitting = true;
+    quitConfirmation.dispose();
     if (gateway && gateway.running && stopping === null) {
-      event.preventDefault();
       stopping = gateway.stop().finally(() => app.quit());
+    } else {
+      app.quit();
     }
+  };
+  app.on("before-quit", (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    if (smoke || sessionEnding) {
+      finishQuit();
+      return;
+    }
+    void quitConfirmation.confirm().then((approved) => {
+      if (quitting) return;
+      if (approved) finishQuit();
+    }).catch((err) => {
+      log(`quit confirmation failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (!quitting) finishQuit();
+    });
   });
 }
 

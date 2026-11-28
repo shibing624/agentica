@@ -859,6 +859,16 @@ class TestSessionPreview:
         assert pv["first_user"] == "actual question"
         assert pv["recent_users"] == ["actual question"]
 
+    def test_prefilter_handles_escaped_user_and_binary_junk(self, tmp_dir):
+        log = SessionLog("p7", base_dir=tmp_dir)
+        log.append("assistant", "big assistant output without user key")
+        with open(log.path, "ab") as fh:
+            fh.write(b'{"type": "\\u0075ser", "content": "escaped user"}\n')
+            fh.write(b'\xff\xfe{"type": "assistant", "content": "bad bytes"}\n')
+        pv = SessionLog.session_preview(log.path)
+        assert pv["user_count"] == 1
+        assert pv["first_user"] == "escaped user"
+
 
 class TestToolResultLogging:
     """Test that tool results are properly logged and restored."""

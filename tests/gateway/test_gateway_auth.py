@@ -31,6 +31,7 @@ def _agent_service_stub():
     """The lifespan shuts browser daemons down through this async hook."""
     svc = MagicMock()
     svc.close_browser_sessions = AsyncMock()
+    svc.active_background_job_count.return_value = 0
     return svc
 
 
@@ -151,6 +152,25 @@ class TestGate:
     def test_probes_stay_open(self, client, path):
         """A desktop shell polls one of these before it knows the token."""
         assert client.get(path).status_code == 200
+
+    def test_health_reports_active_tasks_and_scheduler_state(self, client):
+        from agentica_gateway.services import live_turn
+        live_turn.reset()
+        resp = client.get("/api/health")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["active_tasks"] == 0
+        assert isinstance(data["scheduler"]["enabled"], bool)
+        assert isinstance(data["scheduler"]["active_jobs"], int)
+
+        turn = live_turn.start("sess-health", "default")
+        try:
+            resp2 = client.get("/api/health")
+            assert resp2.status_code == 200
+            assert resp2.json()["active_tasks"] >= 1
+        finally:
+            turn.done = True
+            live_turn.reset()
 
     @pytest.mark.parametrize("path", ["/favicon.ico", "/favicon.png"])
     def test_favicon_stays_open(self, client, path):

@@ -9,13 +9,16 @@ import {
 import { useStrings } from "../i18n";
 import { fmtN, fmtTime } from "../lib/format";
 import { primeSettings, SettingsModal } from "../panels/SettingsModal";
-import { loadSessions, newChat, pollSessionsPulse, sessionPath, switchTo, syncFromServer } from "../sessions";
+import {
+  awaitSessionHydration, clearPrefetchedSessionTranscript, loadSessions, newChat,
+  pollSessionsPulse, prefetchSessionTranscript, sessionPath, switchTo, syncFromServer,
+} from "../sessions";
 import {
   Logo, IconPlus, IconSearch, IconClose, IconClock, IconPlug,
   IconSidebar, IconArchive, IconGear, IconProfiles, IconUser, IconLogout,
   IconChat, IconDatabase, IconFolderPlus, IconDownload, IconSpinner, DefaultAvatar,
 } from "../icons";
-import { clampSidebarWidth, getState, sessionViews, setState, useAppState, type Session } from "../store";
+import { clampSidebarWidth, getState, readLastSessionId, sessionViews, setState, useAppState, type Session } from "../store";
 import { pickWorkspace } from "../workspaces";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog";
 import { ChangePasswordDialog } from "./ChangePasswordDialog";
@@ -70,26 +73,42 @@ export function AppShell({
   // one loaded (a deep link to /traces is a cold start too).
   useEffect(() => {
     void (async () => {
+      const params = new URLSearchParams(
+        window.location.pathname.startsWith("/automations") ? "" : window.location.search,
+      );
+      const targetSess = params.get("session");
+      const isNew = params.get("new") === "1";
+      const candidateLast = !isNew && !targetSess ? readLastSessionId() : null;
+      if (candidateLast) prefetchSessionTranscript(candidateLast);
+      let restoredSessId: string | null = null;
       try {
-        await Promise.all([loadStatus(), loadAuthStatus(), loadUpdateCheck()]);
-        await loadPrefs();
-        await loadSessions();
-        // `?new=1` / `?session=` are the chat's deep links. The automations
-        // page uses the same names for its own create view and must keep them.
-        const params = new URLSearchParams(
-          window.location.pathname.startsWith("/automations") ? "" : window.location.search,
-        );
-        const targetSess = params.get("session");
-        if (params.get("new") === "1") {
+        await Promise.all([
+          loadStatus(),
+          loadAuthStatus(),
+          loadPrefs(),
+          loadSessions(undefined, { restoreLast: false }),
+        ]);
+        if (isNew) {
+          clearPrefetchedSessionTranscript();
           newChat();
           nav("/chat", { replace: true });
         } else if (targetSess && getState().sessions[targetSess]) {
+          if (targetSess !== candidateLast) clearPrefetchedSessionTranscript();
           switchTo(targetSess);
+          restoredSessId = targetSess;
           nav(sessionPath(targetSess), { replace: true });
         } else {
+          const last = readLastSessionId();
+          if (last && getState().sessions[last] && !getState().curSess) {
+            if (last !== candidateLast) clearPrefetchedSessionTranscript();
+            switchTo(last);
+          } else {
+            clearPrefetchedSessionTranscript();
+          }
           // The last open chat was restored by loadSessions; if it was left on
           // its trace, reopen the trace (the desktop app always loads /chat).
           const restored = getState().curSess;
+          restoredSessId = restored;
           if (restored && window.location.pathname === "/chat" && sessionPath(restored) !== "/chat") {
             nav(sessionPath(restored), { replace: true });
           }
@@ -99,7 +118,8 @@ export function AppShell({
         // booting is over, so it cannot overwrite the trace it is leaving for.
         setState({ booting: false });
       }
-      await Promise.all([loadProfiles(), loadPlugins(), loadCronJobs()]);
+      await awaitSessionHydration(restoredSessId);
+      await Promise.all([loadProfiles(), loadPlugins(), loadCronJobs(), loadUpdateCheck()]);
     })();
   }, []);
 

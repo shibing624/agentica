@@ -197,6 +197,83 @@ test("uv install does not treat a failed download as success", () => {
   }
 });
 
+test("quit-confirmation resolves active/scheduled task prompts and stays single-flight", async () => {
+  const {
+    QuitConfirmation,
+    parseHealthInspection,
+    quitDialogOptions,
+    resolveQuitPrompt,
+  } = require("./quit-confirmation");
+
+  assert.equal(resolveQuitPrompt({ activeTasks: false, scheduledTasks: false }), null);
+  assert.equal(resolveQuitPrompt({ activeTasks: true, scheduledTasks: false }), "quitActiveTasks");
+  assert.equal(resolveQuitPrompt({ activeTasks: false, scheduledTasks: true }), "quitScheduledTasks");
+  assert.equal(resolveQuitPrompt({ activeTasks: true, scheduledTasks: true }), "quitActiveAndScheduledTasks");
+  assert.equal(resolveQuitPrompt("unknown"), "quitActiveTasks");
+
+  assert.deepEqual(
+    parseHealthInspection({ active_tasks: 0, scheduler: { enabled: true, active_jobs: 2 } }),
+    { activeTasks: false, scheduledTasks: true },
+  );
+  assert.deepEqual(
+    parseHealthInspection({ active_tasks: 1, scheduler: { enabled: false, active_jobs: 2 } }),
+    { activeTasks: true, scheduledTasks: false },
+  );
+
+  const zhOpts = quitDialogOptions({ prompt: "quitScheduledTasks", zh: true, platform: "darwin" });
+  assert.equal(zhOpts.title, "Agentica");
+  assert.equal(zhOpts.message, "退出 Agentica？");
+  assert.equal(zhOpts.detail, "应用关闭期间，定时任务不会运行");
+  assert.deepEqual(zhOpts.buttons, ["退出", "取消"]);
+  assert.equal(zhOpts.defaultId, 0);
+  assert.equal(zhOpts.cancelId, 1);
+  assert.equal(zhOpts.type, "warning");
+
+  // Single-flight: second confirm while dialog is open focuses instead of opening a second box
+  let resolveDialog;
+  let showCalls = 0;
+  let focusCalls = 0;
+  const qc = new QuitConfirmation({
+    isZh: () => true,
+    platform: "darwin",
+    inspect: () => Promise.resolve({ activeTasks: false, scheduledTasks: true }),
+    show: () => {
+      showCalls += 1;
+      return new Promise((r) => { resolveDialog = r; });
+    },
+    focus: () => { focusCalls += 1; },
+  });
+  const p1 = qc.confirm();
+  const p2 = qc.confirm();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(showCalls, 1);
+  assert.equal(focusCalls, 1);
+  resolveDialog({ response: 1 });
+  assert.deepEqual(await Promise.all([p1, p2]), [false, false]);
+
+  // Confirming quits (response 0 -> true); unavailable inspection warns instead of silently quitting
+  const qcUnknown = new QuitConfirmation({
+    isZh: () => false,
+    platform: "darwin",
+    inspect: () => Promise.reject(new Error("timeout")),
+    show: async (opts) => {
+      assert.equal(opts.detail, "Running tasks will be interrupted.");
+      return { response: 0 };
+    },
+  });
+  assert.equal(await qcUnknown.confirm(), true);
+
+  // No running gateway to inspect -> quits silently without dialog
+  let silentShow = 0;
+  const qcSilent = new QuitConfirmation({
+    isZh: () => true,
+    inspect: () => undefined,
+    show: async () => { silentShow += 1; return { response: 0 }; },
+  });
+  assert.equal(await qcSilent.confirm(), true);
+  assert.equal(silentShow, 0);
+});
+
 // AppImageHub's check-screenshot.sh. A hit on HARD fails the catalog run;
 // SOFT is only a warning, and the setup page should not trip that either.
 const SCREENSHOT_HARD = /traceback|exception|segmentation fault|fatal|error while loading|glibc|not installed|cannot open display|permission denied|no such file|could not (load|find|open|start|initiali)|failed to (load|start|open|initiali|create)|cannot (load|find|open|execute|configure)|unable to (load|find|open|start)|command not found|core dumped/i;

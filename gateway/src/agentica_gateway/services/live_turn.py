@@ -545,6 +545,11 @@ def owned(turn: LiveTurn, owner: str) -> bool:
     return turn.owner == owner
 
 
+def active_count() -> int:
+    """Count live (non-done) turns across all owners."""
+    return sum(1 for turn in _by_run.values() if not turn.done)
+
+
 async def cancel_and_wait(
     svc: "AgentService",
     *,

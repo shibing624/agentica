@@ -499,6 +499,9 @@ class AgentSessionsMixin:
         for registry in list(self._session_background.values()):
             registry.stop()
 
+    def active_background_job_count(self) -> int:
+        return sum(registry.running_count() for registry in list(self._session_background.values()))
+
     def fork_session(self, session_id: str, at_uuid: Optional[str] = None, owner: Optional[str] = None) -> str:
         """Copy a session up to ``at_uuid`` (inclusive) into a new one; return its id."""
         log = self.session_log_for(session_id, owner=owner)

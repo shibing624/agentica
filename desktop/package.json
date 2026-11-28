@@ -42,6 +42,7 @@
       "cli-shim.js",
       "dock-menu.js",
       "menu.js",
+      "quit-confirmation.js",
       "updater.js",
       "smoke.js",
       "package.json",

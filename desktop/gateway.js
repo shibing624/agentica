@@ -26,7 +26,7 @@ const { resolveCommand } = require("./runtime");
 /** How long to wait for a freshly spawned gateway to answer. The first start
  *  loads the model config and builds an Agent, which is not instant. */
 const START_TIMEOUT_MS = 45_000;
-const POLL_MS = 250;
+const POLL_MS = 50;
 /** How long the gateway gets to wind itself down after being asked. */
 const SHUTDOWN_GRACE_MS = 6_000;
 /** Grace between SIGTERM and SIGKILL on the way out. */
