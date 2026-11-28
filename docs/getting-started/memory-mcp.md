@@ -2,7 +2,7 @@
 
 Agentica 自己的跨会话记忆写在 `MEMORY.md` 和 `memory/*.md` 里，常驻规则写在 `AGENTS.md` 里。这一套不需要另接服务，用法见 [记忆与常驻规则](../concepts/memory.md)。
 
-记忆 MCP 是另一条路：把一个外部记忆服务接到 Agent 的工具列表里。桌面版、本机网页和 CLI 读的是同一份 `~/.agentica/mcp_config.json`。`DeepAgent` 启动时会加载这份文件里启用的服务，下一轮对话就能调用它提供的工具。本机的 `save_memory` / `search_memory` 仍然在，外部服务不会替换它们。
+记忆 MCP 是另一条路：把一个外部记忆服务接到 Agent 的工具列表里。桌面版、本机网页和 CLI 读的是同一份 `~/.agentica/mcp.json`（兼容旧的 `mcp_config.json`）。`DeepAgent` 启动时会加载这份文件里启用的服务，下一轮对话就能调用它提供的工具。本机的 `save_memory` / `search_memory` 仍然在，外部服务不会替换它们。
 
 ## 在桌面版或网页里添加
 
@@ -15,7 +15,7 @@ Agentica 自己的跨会话记忆写在 `MEMORY.md` 和 `memory/*.md` 里，常�
 
 ## 直接写配置
 
-`~/.agentica/mcp_config.json`：
+`~/.agentica/mcp.json`：
 
 ```json
 {
@@ -31,7 +31,7 @@ Agentica 自己的跨会话记忆写在 `MEMORY.md` 和 `memory/*.md` 里，常�
 
 已经有地址的服务写成 `"url": "http://127.0.0.1:8081/sse"`，不必再写 `command`。`"enable": false` 会跳过这一项，文件留着但不会加载。工具很多、不想每次都把完整 schema 放进上下文时，给这一项加 `"defer_schema": true`：模型先通过 `use_capability` 查看和调用，真正执行时仍走原来的审批。
 
-项目目录里如果有 `mcp_config.json`（或 `.yaml` / `.yml`），优先用项目这份，而不是家目录那份。
+项目目录里如果有 `mcp.json`（或旧的 `mcp_config.json` / `.yaml` / `.yml`），优先用项目这份，而不是家目录那份。
 
 ## 和本机记忆怎么选
 

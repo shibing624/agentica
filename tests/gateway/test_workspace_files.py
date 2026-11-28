@@ -280,3 +280,22 @@ def test_a_file_over_the_old_50mb_cap_still_opens_and_a_huge_text_file_previews_
     assert prev.status_code == 200
     assert prev.json()["truncated"] is True and prev.json()["content"].startswith("head")
     assert len(prev.json()["content"]) == prev.json()["limit"]
+
+
+def test_extensionless_raster_images_serve_sniffed_mime_while_scriptable_stays_octet_stream(client):
+    c, tmp_path = client
+    root = tmp_path / "objs"
+    root.mkdir()
+    webp = b"RIFF\x10\x00\x00\x00WEBPVP8 "
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>"
+    (root / "hash_webp").write_bytes(webp)
+    (root / "hash_png").write_bytes(png)
+    (root / "hash_svg").write_bytes(svg)
+
+    r_webp = c.get("/api/workspace/content", params={"root": str(root), "path": "hash_webp"})
+    assert r_webp.status_code == 200 and r_webp.headers["content-type"].startswith("image/webp")
+    r_png = c.get("/api/workspace/content", params={"root": str(root), "path": "hash_png"})
+    assert r_png.status_code == 200 and r_png.headers["content-type"].startswith("image/png")
+    r_svg = c.get("/api/workspace/content", params={"root": str(root), "path": "hash_svg"})
+    assert r_svg.status_code == 200 and r_svg.headers["content-type"] == "application/octet-stream"

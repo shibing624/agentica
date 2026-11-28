@@ -68,7 +68,7 @@ def test_config_opt_in_keeps_optional_mcp_catalog_out_of_wire_schema(tmp_path, m
     from agentica.model.openai import OpenAIChat
     from agentica.tools import mcp_tool
 
-    config = tmp_path / "mcp_config.json"
+    config = tmp_path / "mcp.json"
     config.write_text(json.dumps({"mcpServers": {
         "always": {"command": "test-always"},
         "optional": {"command": "test-optional", "defer_schema": True},
@@ -102,6 +102,19 @@ def test_config_opt_in_keeps_optional_mcp_catalog_out_of_wire_schema(tmp_path, m
     two = build()
     assert "three" in two.model.functions and "one" not in two.model.functions
     assert two.model.get_tools_for_api() == wire
+
+
+def test_mcp_json_takes_precedence_over_legacy_mcp_config_json(tmp_path, monkeypatch):
+    from agentica.mcp.config import MCPConfig
+
+    (tmp_path / "mcp_config.json").write_text(json.dumps({"mcpServers": {"old": {"command": "old"}}}))
+    monkeypatch.chdir(tmp_path)
+    legacy = MCPConfig()
+    assert list(legacy.servers) == ["old"]
+
+    (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"new": {"command": "new"}}}))
+    preferred = MCPConfig()
+    assert list(preferred.servers) == ["new"]
 
 
 def test_mcp_image_result_preserves_text_and_images_without_text_base64():

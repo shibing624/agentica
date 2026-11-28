@@ -179,7 +179,7 @@ async def workspace_content(
         raise HTTPException(status_code=413, detail="file too large to preview")
     return FileResponse(
         target,
-        media_type=content_type_for(name, inline=not download),
+        media_type=content_type_for(name, inline=not download, path=target),
         filename=name if download else None,
     )
 

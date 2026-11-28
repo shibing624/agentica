@@ -8,7 +8,7 @@ over markdown SKILL.md files).
 
 Built-in tools are Python-code tools wired up in agentica.tools.builtin —
 they cannot be created or edited from the web UI, only listed for visibility.
-MCP servers are stored in ~/.agentica/mcp_config.json (the same file/schema
+MCP servers are stored in ~/.agentica/mcp.json (or legacy mcp_config.json, the same file/schema
 DeepAgent auto-loads on construction — see agentica.mcp.config.MCPConfig), so
 adding/removing one here just rewrites that file and invalidates the agent
 cache; the next request rebuilds the agent and it picks up the new tools.
@@ -56,11 +56,17 @@ async def list_builtin_tools():
 # ============== MCP servers (user-editable CRUD) ==============
 
 def _mcp_config_path() -> Path:
+    return Path(AGENTICA_HOME).expanduser() / "mcp.json"
+
+
+def _legacy_mcp_config_path() -> Path:
     return Path(AGENTICA_HOME).expanduser() / "mcp_config.json"
 
 
 def _load_mcp_servers() -> dict:
     p = _mcp_config_path()
+    if not p.exists():
+        p = _legacy_mcp_config_path()
     if not p.exists():
         return {}
     try:

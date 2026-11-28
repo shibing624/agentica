@@ -997,7 +997,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         return experiences if experiences else None
 
     def _load_mcp_tools(self):
-        """Auto-load MCP tools from mcp_config.json/yaml if available."""
+        """Auto-load MCP tools from mcp.json (or legacy mcp_config.json/yaml) if available."""
         try:
             from agentica.mcp.config import MCPConfig
             from agentica.tools.mcp_tool import CompositeMultiMcpTool, McpTool, prepare_mcp_servers

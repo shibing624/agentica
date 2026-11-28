@@ -112,7 +112,7 @@ agentica --enable-skills
 # Skills 自动从标准目录加载，对话中可直接使用
 ```
 
-CLI 还会自动加载当前工作目录下的 `mcp_config.json` / `yaml` / `yml`，技能和 MCP 都不用再单独打开。
+CLI 还会自动加载当前工作目录下的 `mcp.json`（或旧的 `mcp_config.json` / `yaml` / `yml`），技能和 MCP 都不用再单独打开。
 
 安装外部 skill 集合：
 

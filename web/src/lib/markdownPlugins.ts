@@ -1,7 +1,8 @@
 import remarkGfm from "remark-gfm";
 import type { PluggableList } from "unified";
 import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
-import { parseLocalFileUrl } from "./filePath";
+import { workspaceContentUrl, type WorkspaceScope } from "../api";
+import { isAbsOrHomePath, parseLocalFileUrl, splitExternalTarget, toWorkspaceRelative } from "./filePath";
 
 const HTML_BR_RE = /^(?:<br\s*\/?>\s*)+$/i;
 const SINGLE_BR_RE = /<br\s*\/?>/gi;
@@ -54,7 +55,7 @@ const localFilePaths = new WeakMap<NonNullable<ExtraProps["node"]>, string>();
 
 export const markdownUrlTransform: UrlTransform = (url, key, node) => {
   const safe = defaultUrlTransform(url);
-  if (!safe && key === "href" && node.tagName === "a") {
+  if (!safe && ((key === "href" && node.tagName === "a") || (key === "src" && node.tagName === "img"))) {
     const path = parseLocalFileUrl(url);
     if (path !== null) localFilePaths.set(node, path);
   }
@@ -63,4 +64,48 @@ export const markdownUrlTransform: UrlTransform = (url, key, node) => {
 
 export function localMarkdownPath(node: ExtraProps["node"]): string | undefined {
   return node && localFilePaths.get(node);
+}
+
+export type MarkdownImageContext = {
+  sessionId: string;
+  workspace: string;
+  canOpenHost: boolean;
+  scope?: WorkspaceScope | null;
+};
+
+const SAFE_IMAGE_URL_RE = /^(?:https?:|blob:)/i;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,/i;
+const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+
+export function resolveMarkdownImageSrc(
+  src: string | undefined,
+  localPath: string | undefined,
+  fileContext?: MarkdownImageContext,
+): string | undefined {
+  let target = localPath;
+  if (target === undefined) {
+    if (!src) return undefined;
+    if (SAFE_IMAGE_URL_RE.test(src) || SAFE_DATA_IMAGE_RE.test(src) || src.startsWith("/api/")) {
+      return src;
+    }
+    if (src.startsWith("#") || src.startsWith("//") || URL_SCHEME_RE.test(src)) {
+      return undefined;
+    }
+    target = src;
+  }
+  if (!fileContext || target.includes("\0")) return undefined;
+  const ws = fileContext.workspace ? fileContext.workspace.replaceAll("\\", "/") : null;
+  const rel = isAbsOrHomePath(target)
+    ? toWorkspaceRelative(target, ws)
+    : toWorkspaceRelative(target, "");
+  if (rel !== null) {
+    if (fileContext.scope) return workspaceContentUrl(fileContext.scope, rel);
+    if (fileContext.canOpenHost && fileContext.workspace) return workspaceContentUrl(fileContext.workspace, rel);
+    return undefined;
+  }
+  if (isAbsOrHomePath(target) && fileContext.canOpenHost) {
+    const { targetRoot, targetRel } = splitExternalTarget(target, "");
+    return workspaceContentUrl(targetRoot, targetRel);
+  }
+  return undefined;
 }

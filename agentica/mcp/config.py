@@ -40,8 +40,8 @@ class MCPConfig:
         Supports JSON (.json) and YAML (.yaml, .yml) formats.
         """
         current_dir = os.getcwd()
-        # List of supported config file names
-        config_files = ['mcp_config.json', 'mcp_config.yaml', 'mcp_config.yml']
+        # Prefer standard mcp.json; keep legacy mcp_config.* names as fallback.
+        config_files = ['mcp.json', 'mcp_config.json', 'mcp_config.yaml', 'mcp_config.yml']
 
         while current_dir != os.path.dirname(current_dir):
             for config_file in config_files:

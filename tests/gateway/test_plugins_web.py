@@ -135,13 +135,22 @@ class TestMcpCrud:
         assert row["type"] == "stdio" and row["args"] == ["-y", "ctx7"]
         # env values are secrets; only the key names are published.
         assert row["env_keys"] == ["TOKEN"]
-        saved = json.loads((home / "mcp_config.json").read_text(encoding="utf-8"))
+        saved = json.loads((home / "mcp.json").read_text(encoding="utf-8"))
         assert saved["mcpServers"]["ctx7"]["env"] == {"TOKEN": "x"}
         svc._invalidate_cache.assert_awaited()
 
         assert c.delete("/api/mcp/servers/ctx7").status_code == 200
         assert c.get("/api/mcp/servers").json()["servers"] == []
         assert c.delete("/api/mcp/servers/ctx7").status_code == 404
+
+    def test_legacy_mcp_config_json_is_still_listed(self, client):
+        c, _, home = client
+        (home / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"legacy": {"command": "echo", "args": ["ok"]}}}),
+            encoding="utf-8",
+        )
+        rows = c.get("/api/mcp/servers").json()["servers"]
+        assert [r["name"] for r in rows] == ["legacy"]
 
     def test_url_server_is_sse(self, client):
         c, _, _ = client

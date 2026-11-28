@@ -121,6 +121,45 @@ test("local image URLs and nonlocal file hosts do not generate workspace request
   }
 });
 
+test("local and extensionless markdown images resolve cleanly for admin and obey workspace scope for members", () => {
+  const dshObj = "/Users/xuming/.dsh/attachments/v1/objects/60/60fa211ddd227da2541f3911949c3fc84880458e6436df268929871080e785d0";
+  const md = [
+    `![CUA 实际操作 TextEdit](<${dshObj}>)`,
+    "![home](~/shots/demo.png)",
+    "![file](file:///tmp/figure.png)",
+    "![rel](assets/pic.png)",
+    "![inside](/repo/assets/in.png)",
+    "![escape](../secret.png)",
+    "![web](https://example.com/a.png)",
+  ].join(" ");
+  const adminCtx = { sessionId: "s1", workspace: "/repo", canOpenHost: true };
+  for (const streaming of [true, false]) {
+    const adminHtml = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+      text: md, streaming, fileContext: adminCtx,
+    })).replaceAll("&amp;", "&");
+    assert.match(adminHtml, new RegExp(`src="/api/workspace/content\\?root=${encodeURIComponent("/Users/xuming/.dsh/attachments/v1/objects/60").replaceAll("%", "%")}&path=60fa`));
+    assert.match(adminHtml, /src="\/api\/workspace\/content\?root=%7E%2Fshots&path=demo\.png"/);
+    assert.match(adminHtml, /src="\/api\/workspace\/content\?root=%2Ftmp&path=figure\.png"/);
+    assert.match(adminHtml, /src="\/api\/workspace\/content\?root=%2Frepo&path=assets%2Fpic\.png"/);
+    assert.match(adminHtml, /src="\/api\/workspace\/content\?root=%2Frepo&path=assets%2Fin\.png"/);
+    assert.match(adminHtml, /src="https:\/\/example\.com\/a\.png"/);
+    assert.doesNotMatch(adminHtml, /secret\.png/);
+  }
+
+  const memberCtx = {
+    sessionId: "s1",
+    workspace: "/repo",
+    canOpenHost: false,
+    scope: { root: "/repo", session_id: "s1", binding: "b1" },
+  };
+  const memberHtml = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+    text: md, streaming: false, fileContext: memberCtx,
+  })).replaceAll("&amp;", "&");
+  assert.match(memberHtml, /src="\/api\/workspace\/content\?session_id=s1&binding=b1&path=assets%2Fpic\.png"/);
+  assert.match(memberHtml, /src="\/api\/workspace\/content\?session_id=s1&binding=b1&path=assets%2Fin\.png"/);
+  assert.doesNotMatch(memberHtml, /60fa211|demo\.png|figure\.png|secret\.png/);
+});
+
 test("double tildes still render strikethrough in chat markdown", () => {
   const text = "~~obsolete~~ and 300~1,500";
   for (const streaming of [true, false]) {

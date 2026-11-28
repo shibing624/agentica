@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Computer Use 内置 Skill 优先支持 `dsh_cua` MCP**：`/computer-use` 在会话中检测到 `cua_get_api_reference` / `cua_run_code` / `cua_reset` 时优先走 `dsh_cua` MCP 工具流，未配置时回落到 Peekaboo。
+- **Web 与桌面端支持渲染 Markdown 本地图片**：聊天正文与思考折叠区支持 `![alt](/path/to/img)`、`![alt](<...>)`、`~/...`、`file://` 与工作区相对路径，按账户权限放行并支持点击灯箱预览；网关 `/api/workspace/content` 对无后缀文件识别常见栅格图片魔数（PNG/JPEG/GIF/WebP/BMP）并返回对应 `Content-Type`。
+- **MCP 默认配置文件名改为 `mcp.json`**：项目目录与 `~/.agentica/` 均优先读取 `mcp.json`（兼容回落到 `mcp_config.json` / `.yaml` / `.yml`），网关插件页新增/删除写入 `~/.agentica/mcp.json`。
+
 - **后台任务在网关宕机期间结束，现在也会报告**：启动任务的网关进程被杀之后任务才跑完，记录里没有退出码。网关的补送逻辑把这类记录算出报告就标成「已送达」然后丢掉，CLI 那条路径是送的。实测（`evaluation/demo_track/e1_crash_recovery.py`）12 次里 12 次用户收不到任何消息，任务列表里显示 stopped、退出码为空。现在网关同样送达，报告写明「任务在没人看着的时候结束了」并附日志尾部；退出码仍然拿不回来，状态照旧显示 stopped。测试 `tests/gateway/test_background_reports.py`。
 
 - **崩溃后直接发消息，中断的回合也会封口**：构建会话 agent 时用「会话锁是否被占」判断有没有别的回合在跑，而发起回合的运行自己就持有这把锁，于是只有先打开会话再发消息才会补上 `[Session ended before the assistant replied]`。实测网关在回合中途被 SIGKILL 后，直接发消息 6 次都不封口，先打开会话 6 次都封口；现在两条路都封口（重跑 6/6）。封口管的是转录可回放和把中断标出来，不管模型会不会接着干：封口前后，一句「只回复 OK」之后模型都会把旧任务剩下的步骤做完（6/6、5/6），这一点没有变。不是由回合触发的构建（如用量查询）照旧不碰正在跑的回合。测试 `tests/gateway/test_session_sealing.py`。

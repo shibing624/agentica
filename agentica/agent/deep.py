@@ -94,7 +94,7 @@ class DeepAgent(Agent):
 
     Enabled by default:
     - Two-layer compression pipeline (prune + new window)
-    - MCP auto-loading from local mcp_config.json/yaml when available
+    - MCP auto-loading from local mcp.json (or legacy mcp_config.json/yaml) when available
     - Workspace memory: MEMORY.md index in the system prompt, topic files on demand
     - Conversation auto-archive (auto_archive=True)
     - Memory auto-extract after each run (auto_extract_memory=True) —

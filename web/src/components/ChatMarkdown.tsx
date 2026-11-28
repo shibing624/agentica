@@ -7,7 +7,9 @@ import { PreviewableImage } from "./ImageLightbox";
 import { ChatFileLink, type ChatFileContext } from "./ChatFileLink";
 import { workspaceContentUrl } from "../api";
 import { classifyPreviewTarget, splitExternalTarget } from "../lib/filePath";
-import { GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
+import {
+  GFM_PLUGINS, localMarkdownPath, markdownUrlTransform, resolveMarkdownImageSrc,
+} from "../lib/markdownPlugins";
 
 /**
  * Frozen plugin / component maps so a per-frame stream bump does not remount
@@ -64,7 +66,6 @@ const SETTLED_COMPONENTS = {
   pre: ({ children }: { children?: ReactNode }) => <>{children}</>,
   code: MarkdownCode,
   table: MdTable,
-  img: ({ src, alt }: { src?: string; alt?: string }) => <PreviewableImage src={src} alt={alt || ""} />,
 };
 
 export const ChatMarkdown = memo(function ChatMarkdown({
@@ -82,9 +83,14 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     const a = ({ node, ...props }: MarkdownAnchorProps & ExtraProps) => (
       <MarkdownLink {...props} localPath={localMarkdownPath(node)} onOpenFile={onOpenFile} fileContext={fileContext} />
     );
+    const img = ({ node, src, alt }: { src?: string; alt?: string } & ExtraProps) => {
+      const resolved = resolveMarkdownImageSrc(src, localMarkdownPath(node), fileContext);
+      if (!resolved) return <img alt={alt || ""} />;
+      return streaming ? <img src={resolved} alt={alt || ""} /> : <PreviewableImage src={resolved} alt={alt || ""} />;
+    };
     return streaming
-      ? { ...STREAMING_COMPONENTS, a }
-      : { ...SETTLED_COMPONENTS, a };
+      ? { ...STREAMING_COMPONENTS, a, img }
+      : { ...SETTLED_COMPONENTS, a, img };
   }, [streaming, onOpenFile, fileContext]);
   return (
     <Markdown

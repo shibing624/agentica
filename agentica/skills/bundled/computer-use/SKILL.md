@@ -12,7 +12,32 @@ session, not for a remote gateway, IM, headless run, or scheduled job. Prefer a
 purpose-built app API, connector, or CLI when it can finish the task without
 touching the desktop. Use the `browser` skill for ordinary browser tasks.
 
-## Check the driver
+## Choose a driver
+
+1. **`dsh_cua` MCP (preferred when present)**: look for `cua_get_api_reference`,
+   `cua_run_code`, and `cua_reset` in your tool list (or check `use_capability`
+   if `dsh_cua` uses `defer_schema`). Use it first when available — it runs in
+   process with typed `cua` calls, structured accessibility inspection, and
+   in-band screenshot return.
+2. **Peekaboo via `execute` (fallback)**: use when `dsh_cua` MCP tools are
+   unavailable.
+
+## `dsh_cua` MCP workflow
+
+1. Call `cua_get_api_reference` before your first `cua_run_code` call in the
+   conversation, and again whenever it is no longer in context or a call fails
+   on an unknown `cua` method. Follow every rule it returns (`inspect(...)`
+   instead of `console`, erasable TypeScript syntax, no top-level `return`, and
+   retain app/window objects across calls).
+2. Observe and act via `cua_run_code`. Keep actions scoped to the window the
+   user asked about; if the task requires taking over foreground focus or shared
+   keyboard/mouse input, explain what will happen and ask once first.
+3. Call `cua_reset` only when the retained REPL environment becomes unusable or
+   its state must be cleared before a new task.
+
+## Peekaboo fallback (`execute`)
+
+Only when `dsh_cua` MCP is not available:
 
 The driver is [Peekaboo](https://github.com/openclaw/Peekaboo), macOS only
 (`uname -s`). Look for it with `command -v peekaboo`, then check
@@ -25,8 +50,6 @@ Install it only when the user asks: with Homebrew,
 `brew install openclaw/tap/peekaboo`, then `peekaboo --version` and the
 permission check. Ask the user to grant missing Accessibility or Screen
 Recording access in System Settings; do not change those permissions for them.
-
-## Peekaboo workflow
 
 Discover the app by name and select a specific window. Ask before reading its
 contents if the user has not already authorized that target; explain that a

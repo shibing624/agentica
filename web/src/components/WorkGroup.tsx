@@ -22,6 +22,7 @@ import { CodeFrame } from "./CodeFrame";
 import { PreviewableImage } from "./ImageLightbox";
 import { HIGHLIGHT_LIMIT } from "../lib/highlight";
 import { parseSkillTurn } from "../lib/skillInvocation";
+import type { ChatFileContext } from "./ChatFileLink";
 import { SkillTurn } from "./MessageExtras";
 import { invocableSkills } from "./SlashMenu";
 import { TaskCard, TodoList } from "./TaskCard";
@@ -95,12 +96,14 @@ export function WorkGroup({
   live = false,
   pendingToolCallId,
   onOpenFile,
+  fileContext,
 }: {
   items: MsgPart[];
   isLast: boolean;
   live?: boolean;
   pendingToolCallId?: string;
   onOpenFile?: (path: string) => void;
+  fileContext?: ChatFileContext;
 }) {
   const S = useStrings();
   const { running: unfinished } = workSummary(items, Date.now(), live);
@@ -132,7 +135,7 @@ export function WorkGroup({
     if (p.kind === "think") {
       const streamingThink = p.ms == null && running;
       if (!streamingThink && !p.text.trim()) return null;
-      return <ThinkRow key={i} part={p} streaming={streamingThink} />;
+      return <ThinkRow key={i} part={p} streaming={streamingThink} fileContext={fileContext} />;
     }
     if (p.kind === "tool") {
       return (
@@ -203,7 +206,9 @@ export function WorkGroup({
   );
 }
 
-function ThinkRow({ part, streaming }: { part: Extract<MsgPart, { kind: "think" }>; streaming: boolean }) {
+function ThinkRow({ part, streaming, fileContext }: {
+  part: Extract<MsgPart, { kind: "think" }>; streaming: boolean; fileContext?: ChatFileContext;
+}) {
   const S = useStrings();
   const [open, setOpen] = useState(false);
   // Streaming advances one completed paragraph at a time (dsh `ReasoningRow`),
@@ -227,7 +232,7 @@ function ThinkRow({ part, streaming }: { part: Extract<MsgPart, { kind: "think" 
       {open && part.text ? (
         <div className="wr-body think-text">
           <Suspense fallback={<span className="markdown-fallback">{part.text}</span>}>
-            <ChatMarkdown text={part.text} streaming={streaming} />
+            <ChatMarkdown text={part.text} streaming={streaming} fileContext={fileContext} />
           </Suspense>
         </div>
       ) : null}

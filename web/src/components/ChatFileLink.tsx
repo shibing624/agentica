@@ -10,6 +10,7 @@ export type ChatFileContext = {
   sessionId: string;
   workspace: string;
   canOpenHost: boolean;
+  scope?: api.WorkspaceScope | null;
 };
 
 async function resolveTarget(path: string, context: ChatFileContext): Promise<FileResource | null> {

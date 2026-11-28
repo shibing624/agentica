@@ -158,11 +158,38 @@ def resolve_write(root: str, rel: str) -> Path:
     return dest
 
 
-def content_type_for(name: str, *, inline: bool) -> str:
+# Raster formats only: never sniff SVG/HTML from extensionless files as active content.
+def _sniff_image_mime(path: Path) -> str | None:
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(16)
+    except OSError:
+        return None
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith(b"BM"):
+        return "image/bmp"
+    return None
+
+
+def content_type_for(name: str, *, inline: bool, path: Path | None = None) -> str:
     ext = Path(name).suffix.lower()
     if inline and ext in SCRIPTABLE:
         return "text/plain; charset=utf-8"
-    return CONTENT_TYPES.get(ext, "application/octet-stream")
+    mime = CONTENT_TYPES.get(ext)
+    if mime is not None:
+        return mime
+    if inline and path is not None:
+        sniffed = _sniff_image_mime(path)
+        if sniffed is not None:
+            return sniffed
+    return "application/octet-stream"
 
 
 def is_text_ext(name: str) -> bool:
