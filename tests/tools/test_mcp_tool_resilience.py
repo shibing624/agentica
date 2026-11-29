@@ -614,23 +614,33 @@ async def test_no_cancel_scope_warnings_on_stdio_and_http_close(tmp_path, caplog
         await asyncio.sleep(0.05)
     assert server.started
 
-    with caplog.at_level(logging.DEBUG, logger="agentica"):
-        for _ in range(3):
-            stdio_tool = McpTool(command=sys.executable, args=[str(srv_path)], server_name="scope-stdio")
-            async with stdio_tool:
-                assert "count=1" in await stdio_tool.functions["bump"].entrypoint(step=1)
+    loop_errors = []
+    orig_handler = asyncio.get_running_loop().get_exception_handler()
+    asyncio.get_running_loop().set_exception_handler(lambda _l, ctx: loop_errors.append(ctx))
+    try:
+        with caplog.at_level(logging.DEBUG):
+            for _ in range(3):
+                stdio_tool = McpTool(command=sys.executable, args=[str(srv_path)], server_name="scope-stdio")
+                async with stdio_tool:
+                    assert "count=1" in await stdio_tool.functions["bump"].entrypoint(step=1)
+                assert stdio_tool._last_cleanup_error is None
 
-        http_tool = McpTool(url=f"http://127.0.0.1:{port}/mcp", server_name="scope-http")
-        try:
-            async with http_tool:
-                assert await http_tool.functions["ping"].entrypoint() == "pong"
-        finally:
-            server.should_exit = True
-            thread.join(timeout=3.0)
+            http_tool = McpTool(url=f"http://127.0.0.1:{port}/mcp", server_name="scope-http")
+            try:
+                async with http_tool:
+                    assert await http_tool.functions["ping"].entrypoint() == "pong"
+                assert http_tool._last_cleanup_error is None
+            finally:
+                server.should_exit = True
+                thread.join(timeout=3.0)
+    finally:
+        asyncio.get_running_loop().set_exception_handler(orig_handler)
 
-    joined = "\n".join(rec.getMessage() for rec in caplog.records)
-    assert "cancel scope" not in joined.lower(), f"Unexpected AnyIO cancel scope error in logs:\n{joined}"
-    assert "MCP connection cleanup error" not in joined
+    joined = "\n".join(rec.getMessage() for rec in caplog.records).lower()
+    assert "attempted to exit cancel scope" not in joined, f"Unexpected AnyIO cancel scope error:\n{joined}"
+    assert "non-innermost cancel scope" not in joined, f"Unexpected AnyIO cancel scope error:\n{joined}"
+    assert "mcp connection cleanup error" not in joined, f"Unexpected cleanup error:\n{joined}"
+    assert not loop_errors
 
 
 @pytest.mark.asyncio
@@ -746,21 +756,258 @@ async def test_gateway_invalidate_session_agent_drains_mcp_immediately(tmp_path)
 @pytest.mark.asyncio
 async def test_cli_close_agent_safely_works_inside_running_loop_and_sync(tmp_path):
     from agentica import Agent
-    from agentica.cli.interactive.app import _close_agent_safely
+    from agentica.cli.interactive.app import _apply_interactive_command_result
+    from agentica.cli.interactive.session_state import SessionState
     from agentica.model.openai import OpenAIChat
     from agentica.tools.mcp_tool import McpTool
 
     srv = _write_server(tmp_path)
     mcp = McpTool(command=sys.executable, args=[str(srv)], server_name="cli-swap")
     mcp._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
-    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[mcp])
-    agent_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
+    old_agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[mcp])
+    new_agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"))
+    agent_mcp = next(t for t in old_agent.tools if isinstance(t, McpTool))
     pid = int(_parse_kv(await agent_mcp.functions["bump"].entrypoint(step=1))["pid"])
     assert _pid_alive(pid)
 
-    _close_agent_safely(agent)
+    state = SessionState()
+    state.current_agent = old_agent
+    cfg = {"model_name": "gpt-4o-mini", "model_provider": "openai", "work_dir": str(tmp_path)}
+    tui = {}
+    _apply_interactive_command_result(state, cfg, tui, {"current_agent": new_agent})
+    assert state.current_agent is new_agent
+
     for _ in range(40):
         if not _pid_alive(pid):
             break
         await asyncio.sleep(0.05)
+    assert not _pid_alive(pid)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_http_404_does_not_replay_inflight_executed_call():
+    """Concurrent call A (already executing on server) must NOT be replayed when
+    concurrent call B triggers HTTP 404 session expiration on the shared connection.
+    """
+    import uvicorn
+    from mcp.server.mcpserver import MCPServer
+    from agentica.tools.mcp_tool import McpTool
+
+    srv = MCPServer("concurrent-404")
+    counter = [0]
+    a_entered = threading.Event()
+    expire_next_b_call = [False]
+
+    @srv.tool()
+    async def bump_slow() -> str:
+        counter[0] += 1
+        a_entered.set()
+        await asyncio.sleep(0.8)
+        return f"count={counter[0]}"
+
+    @srv.tool()
+    def ping() -> str:
+        return "pong"
+
+    app = srv.streamable_http_app()
+
+    async def tracking_app(scope, receive, send):
+        if scope["type"] == "http" and scope.get("method") == "POST":
+            headers = dict(scope.get("headers") or [])
+            sid = headers.get(b"mcp-session-id")
+            if sid and expire_next_b_call[0]:
+                # Read request body to reject ONLY B's POST with HTTP 404 while A's
+                # open 200 SSE stream stays unaffected on the server until B drops conn.
+                body = b""
+                more = True
+                msg = await receive()
+                body += msg.get("body", b"")
+                more = msg.get("more_body", False)
+                while more:
+                    msg = await receive()
+                    body += msg.get("body", b"")
+                    more = msg.get("more_body", False)
+                if b'"ping"' in body:
+                    expire_next_b_call[0] = False
+                    payload = json.dumps({
+                        "jsonrpc": "2.0",
+                        "id": json.loads(body.decode()).get("id"),
+                        "error": {"code": -32600, "message": "Session not found"},
+                    }).encode("utf-8")
+                    await send({
+                        "type": "http.response.start",
+                        "status": 404,
+                        "headers": [(b"content-type", b"application/json")],
+                    })
+                    await send({"type": "http.response.body", "body": payload})
+                    return
+                async def replay_receive():
+                    return {"type": "http.request", "body": body, "more_body": False}
+                await app(scope, replay_receive, send)
+                return
+        await app(scope, receive, send)
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    server = uvicorn.Server(uvicorn.Config(tracking_app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        await asyncio.sleep(0.05)
+    assert server.started
+
+    url = f"http://127.0.0.1:{port}/mcp"
+    tool = McpTool(url=url, timeout=5.0, read_timeout=10.0, server_name="conc-http")
+    try:
+        async with tool:
+            assert await tool.functions["ping"].entrypoint() == "pong"
+
+            # Start A (increments counter to 1 and sleeps on server)
+            task_a = asyncio.create_task(tool.functions["bump_slow"].entrypoint())
+            for _ in range(50):
+                if a_entered.is_set():
+                    break
+                await asyncio.sleep(0.02)
+            assert a_entered.is_set()
+
+            # Next POST for B hits HTTP 404 while A is still awaiting its 200 SSE response
+            expire_next_b_call[0] = True
+            res_b = await tool.functions["ping"].entrypoint()
+            res_a = await task_a
+            assert res_b == "pong"
+            assert counter[0] == 1, f"In-flight A was replayed! counter={counter[0]}, res_a={res_a!r}"
+    finally:
+        await tool.close()
+        server.should_exit = True
+        thread.join(timeout=3.0)
+
+
+def test_python310_exceptiongroup_unwrap_without_builtin(monkeypatch):
+    """Simulate Python 3.10 where builtins.BaseExceptionGroup does not exist."""
+    import builtins
+    from agentica.tools import mcp_tool
+
+    class Py310Group(Exception):
+        def __init__(self, msg, excs):
+            super().__init__(msg)
+            self.exceptions = excs
+
+    leaf = FileNotFoundError("no such binary")
+    monkeypatch.setattr(mcp_tool, "_EXCEPTION_GROUP", Py310Group)
+    monkeypatch.delitem(builtins.__dict__, "BaseExceptionGroup", raising=False)
+    assert mcp_tool._unwrap_exc(Py310Group("outer", [Py310Group("inner", [leaf])])) is leaf
+
+    monkeypatch.setattr(mcp_tool, "_EXCEPTION_GROUP", None)
+    assert mcp_tool._unwrap_exc(leaf) is leaf
+
+
+@pytest.mark.asyncio
+async def test_gateway_model_switch_and_active_run_unlock_drain_mcp(tmp_path):
+    from agentica import Agent
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools.mcp_tool import McpTool
+    from agentica_gateway.services.agent_service.core import AgentService
+
+    srv = _write_server(tmp_path)
+    svc = AgentService(workspace_path=str(tmp_path))
+
+    # 1) Model invalidation while idle drains immediately
+    m1 = McpTool(command=sys.executable, args=[str(srv)], server_name="gw-model")
+    m1._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
+    a1 = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[m1])
+    a1_mcp = next(t for t in a1.tools if isinstance(t, McpTool))
+    pid1 = int(_parse_kv(await a1_mcp.functions["bump"].entrypoint(step=1))["pid"])
+    assert _pid_alive(pid1)
+
+    key1 = svc._sk("sess-model", None)
+    svc._cache.put(key1, a1)
+    svc._invalidate_session_model("sess-model", None)
+    for _ in range(40):
+        if not _pid_alive(pid1):
+            break
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(pid1)
+
+    # 2) Disposed agent deferred due to active session lock is drained when execution unlocks
+    m2 = McpTool(command=sys.executable, args=[str(srv)], server_name="gw-lock")
+    m2._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
+    a2 = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[m2])
+    a2_mcp = next(t for t in a2.tools if isinstance(t, McpTool))
+    pid2 = int(_parse_kv(await a2_mcp.functions["bump"].entrypoint(step=1))["pid"])
+    assert _pid_alive(pid2)
+
+    key2 = svc._sk("sess-lock", None)
+    svc._cache.put(key2, a2)
+    svc._disposed_agents.append((key2, a2))
+    svc._cache.delete(key2)
+
+    # Simulate chat() running under session lock, then releasing
+    async def fake_ensure_initialized():
+        return None
+
+    async def fake_get_agent(*_a, **_kw):
+        class _Resp:
+            content = "done"
+            tools = []
+
+        run_agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"))
+
+        async def _fake_run(*_a, **_kw):
+            return _Resp()
+
+        run_agent.run = _fake_run
+        return run_agent
+
+    svc._ensure_initialized = fake_ensure_initialized
+    svc._get_agent = fake_get_agent
+    svc._session_provider = lambda *_a, **_kw: "openai"
+    chat_res = await svc.chat("hi", "sess-lock")
+    assert chat_res.error == ""
+
+    for _ in range(40):
+        if not _pid_alive(pid2):
+            break
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(pid2)
+
+
+def test_agent_close_sync_does_not_block_on_slow_sync_tool(tmp_path):
+    from agentica import Agent
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools.e2b_tool import E2BExecuteTool
+    from agentica.tools.mcp_tool import McpTool
+
+    srv = _write_server(tmp_path)
+    mcp = McpTool(command=sys.executable, args=[str(srv)], server_name="nonblock")
+    mcp._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
+    e2b = E2BExecuteTool(api_key="fake")
+
+    class _SlowSandbox:
+        def kill(self):
+            time.sleep(0.25)
+
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[e2b, mcp])
+    agent_e2b = next(t for t in agent.tools if isinstance(t, E2BExecuteTool))
+    agent_e2b._sandbox = _SlowSandbox()
+    agent_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
+    pid = int(_parse_kv(asyncio.run(agent_mcp.functions["bump"].entrypoint(step=1)))["pid"])
+    assert _pid_alive(pid)
+
+    t0 = time.monotonic()
+    try:
+        agent.close_sync(timeout=0.05)
+    except asyncio.TimeoutError:
+        pass
+    elapsed = time.monotonic() - t0
+    # Must respect ~50ms budget instead of stalling 250ms+ on sync E2B kill()
+    assert elapsed < 0.18, f"close_sync stalled on sync tool close: {elapsed:.3f}s"
+    for _ in range(30):
+        if not _pid_alive(pid):
+            break
+        time.sleep(0.05)
     assert not _pid_alive(pid)

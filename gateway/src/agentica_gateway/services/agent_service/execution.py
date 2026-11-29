@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import sys
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
@@ -132,14 +133,7 @@ class AgentExecutionMixin:
         """Send a message and return the full response (non-streaming)."""
         await self._ensure_initialized()
 
-        lock = self._get_session_lock(session_id, owner)
-        if lock.locked():
-            raise RuntimeError(
-                f"Session '{session_id}' already has an active run. "
-                "Wait for it to complete or cancel it first."
-            )
-
-        async with lock:
+        async with self._session_lock_guard(session_id, owner):
             agent = await self._get_agent(session_id, owner, for_run=True)
             message = replace_invalid_utf8(message)
             message, run_images, run_audio, media_notes = await self._prepare_run_media(
@@ -211,13 +205,6 @@ class AgentExecutionMixin:
         """Drive a standing-goal loop (Agent.run_goal) for the web UI's ``/goal``."""
         await self._ensure_initialized()
 
-        lock = self._get_session_lock(session_id, owner)
-        if lock.locked():
-            raise RuntimeError(
-                f"Session '{session_id}' already has an active run. "
-                "Wait for it to complete or cancel it first."
-            )
-
         def _cb(event, payload: Dict[str, Any]) -> None:
             if on_event is None:
                 return
@@ -230,7 +217,7 @@ class AgentExecutionMixin:
                 chunk, on_content, on_tool_call, on_tool_result, on_thinking,
             )
 
-        async with lock:
+        async with self._session_lock_guard(session_id, owner):
             agent = await self._get_agent(session_id, owner, for_run=True)
             if self._workspace:
                 await asyncio.to_thread(
@@ -258,14 +245,7 @@ class AgentExecutionMixin:
     ) -> Dict[str, Any]:
         """Start a new context window — the web counterpart of CLI ``/compact``."""
         await self._ensure_initialized()
-        lock = self._get_session_lock(session_id, owner)
-        if lock.locked():
-            raise RuntimeError(
-                f"Session '{session_id}' already has an active run. "
-                "Wait for it to complete or cancel it first."
-            )
-
-        async with lock:
+        async with self._session_lock_guard(session_id, owner):
             agent = await self._get_agent(session_id, owner, for_run=True)
             wm = agent.working_memory
             messages = wm.messages
@@ -319,20 +299,29 @@ class AgentExecutionMixin:
     ) -> ChatResult:
         """Send a message and stream the response via callbacks."""
         await self._ensure_initialized()
-        lock = self._get_session_lock(session_id, owner)
-        if lock.locked():
-            raise RuntimeError(
-                f"Session '{session_id}' already has an active run. "
-                "Wait for it to complete or cancel it first."
-            )
-
-        async with lock:
+        async with self._session_lock_guard(session_id, owner):
             return await self._chat_stream_impl(
                 message, session_id, user_id,
                 source, on_content, on_tool_call, on_tool_result, on_thinking,
                 owner, media, include_usage=include_usage, channel=channel,
                 automated=automated, input_meta=input_meta, on_user_logged=on_user_logged,
             )
+
+    @asynccontextmanager
+    async def _session_lock_guard(self, session_id: str, owner: Optional[str]):
+        """Acquire the per-session lock and drain any deferred disposed agents on release."""
+        lock = self._get_session_lock(session_id, owner)
+        if lock.locked():
+            raise RuntimeError(
+                f"Session '{session_id}' already has an active run. "
+                "Wait for it to complete or cancel it first."
+            )
+        try:
+            async with lock:
+                yield
+        finally:
+            if self._disposed_agents or self._released_agent_keys:
+                await self._drain_released_agents()
 
     async def _chat_stream_impl(
         self,

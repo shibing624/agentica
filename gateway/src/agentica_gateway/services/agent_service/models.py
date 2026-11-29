@@ -245,6 +245,7 @@ class AgentModelMixin:
             self._stale_agents.add(key)
         else:
             self._cache.delete(key)
+            self._schedule_drain_released_agents()
 
     def _session_provider(self, session_id: str, owner: Optional[str] = None) -> str:
         """Provider slug of the session's model, for the ``provider/model`` label."""

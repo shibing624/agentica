@@ -268,6 +268,87 @@ def should_steer_report(agent_running: bool, quiet: bool) -> bool:
     return agent_running or not quiet
 
 
+def _apply_interactive_command_result(
+    state,
+    agent_config: dict,
+    tui_state: dict,
+    result: dict,
+) -> tuple[Optional[object], Optional[List[str]]]:
+    """Apply command handler results onto interactive CLI state and close replaced agents."""
+    previous_agent = state.current_agent
+    if "work_dir" in result:
+        # /resume moved us into the directory the session was started in.
+        # The handler already chdir'd; everything downstream reads work_dir
+        # from agent_config or the status bar, so both must follow.
+        agent_config["work_dir"] = result["work_dir"]
+        tui_state["work_dir"] = result["work_dir"]
+        tui_state["git_branch"] = _read_git_branch(result["work_dir"])
+    if "current_agent" in result:
+        state.current_agent = result["current_agent"]
+        # Counts only compactions observed for the currently selected CLI
+        # agent. A new, cleared, or resumed agent starts a fresh count.
+        tui_state["compaction_count"] = 0
+        tui_state["model_name"] = agent_config.get("model_name", "")
+        tui_state["model_provider"] = agent_config.get("model_provider", "")
+        tui_state["profile_name"] = session_profile(
+            agent_config, agent_config.get("work_dir") or os.getcwd()
+        )[0]
+        tui_state["thinking_mode"] = _status_thinking_mode(
+            state.current_agent, agent_config
+        )
+        tui_state["cost_usd"] = 0.0
+        # A fresh agent (/clear, /model) carries a fresh system prompt and
+        # tool set — re-measure rather than dropping the bar to zero.
+        _seed_context_tokens(state.current_agent, tui_state)
+    if state.peer_session is not None and (
+        "current_agent" in result or "work_dir" in result
+    ):
+        # Keep the live peer record in sync with /resume (new session_id
+        # and possibly a new cwd/project dir) so other terminals can still
+        # address this process and dig into the right transcript.
+        peer_updates = {
+            "session_id": state.current_agent.session_id if state.current_agent else None,
+            "git_branch": tui_state.get("git_branch"),
+        }
+        if "work_dir" in result:
+            peer_updates["cwd"] = result["work_dir"]
+        state.peer_session.publish(**peer_updates)
+        tui_state["peer_name"] = _visible_peer_name_for_status_bar(
+            state.peer_session, state.current_agent, tui_state.get("show_peer_name"),
+        )
+    if "session_started_at" in result:
+        tui_state["session_started_at"] = result["session_started_at"]
+        tui_state["active_seconds"] = 0.0
+        tui_state["total_api_calls"] = 0
+    if result.get("model_switched"):
+        tui_state["model_name"] = agent_config.get("model_name", "")
+        tui_state["model_provider"] = agent_config.get("model_provider", "")
+        tui_state["profile_name"] = session_profile(
+            agent_config, agent_config.get("work_dir") or os.getcwd()
+        )[0]
+        tui_state["thinking_mode"] = _status_thinking_mode(
+            state.current_agent, agent_config
+        )
+        _seed_context_tokens(state.current_agent, tui_state)
+    if "goal_manager" in result:
+        state.goal_manager = result["goal_manager"]
+        gs = state.goal_manager.load() if state.goal_manager is not None else None
+        state.goal_tokens_baseline = gs.tokens_used if gs is not None and gs.status != "cleared" else 0
+        _sync_goal_budget_tui(tui_state, state.goal_manager)
+    transition = result.get("session_transition")
+    if transition is not None:
+        if previous_agent is not None:
+            emit_session_ended(previous_agent, reason=transition["reason"])
+        emit_session_started(
+            state.current_agent,
+            source=transition["source"],
+            profile=tui_state["profile_name"],
+        )
+    if "current_agent" in result and previous_agent is not None and previous_agent is not state.current_agent:
+        _close_agent_safely(previous_agent)
+    return result.get("skills_registry"), result.get("extra_tool_names")
+
+
 def run_interactive(
     agent_config: dict,
     extra_tool_names: Optional[List[str]] = None,
@@ -800,94 +881,13 @@ def run_interactive(
     def _apply_command_result(result: dict):
         """Apply side effects from command handler results."""
         nonlocal skills_registry, extra_tool_names
-        previous_agent = state.current_agent
-        if "work_dir" in result:
-            # /resume moved us into the directory the session was started in.
-            # The handler already chdir'd; everything downstream reads work_dir
-            # from agent_config or the status bar, so both must follow.
-            agent_config["work_dir"] = result["work_dir"]
-            tui_state["work_dir"] = result["work_dir"]
-            tui_state["git_branch"] = _read_git_branch(result["work_dir"])
-        if "current_agent" in result:
-            state.current_agent = result["current_agent"]
-            if previous_agent is not None and previous_agent is not state.current_agent:
-                _close_agent_safely(previous_agent)
-            # Counts only compactions observed for the currently selected CLI
-            # agent. A new, cleared, or resumed agent starts a fresh count.
-            tui_state["compaction_count"] = 0
-            tui_state["model_name"] = agent_config.get("model_name", "")
-            tui_state["model_provider"] = agent_config.get("model_provider", "")
-            tui_state["profile_name"] = session_profile(
-                agent_config, agent_config.get("work_dir") or os.getcwd()
-            )[0]
-            tui_state["thinking_mode"] = _status_thinking_mode(
-                state.current_agent, agent_config
-            )
-            tui_state["cost_usd"] = 0.0
-            # A fresh agent (/clear, /model) carries a fresh system prompt and
-            # tool set — re-measure rather than dropping the bar to zero.
-            _seed_context_tokens(state.current_agent, tui_state)
-        if state.peer_session is not None and (
-            "current_agent" in result or "work_dir" in result
-        ):
-            # Keep the live peer record in sync with /resume (new session_id
-            # and possibly a new cwd/project dir) so other terminals can still
-            # address this process and dig into the right transcript.
-            peer_updates = {
-                "session_id": state.current_agent.session_id if state.current_agent else None,
-                "git_branch": tui_state.get("git_branch"),
-            }
-            if "work_dir" in result:
-                peer_updates["cwd"] = result["work_dir"]
-            state.peer_session.publish(**peer_updates)
-            tui_state["peer_name"] = _visible_peer_name_for_status_bar(
-                state.peer_session, state.current_agent, tui_state.get("show_peer_name"),
-            )
-        if "session_started_at" in result:
-            tui_state["session_started_at"] = result["session_started_at"]
-            tui_state["active_seconds"] = 0.0
-            tui_state["total_api_calls"] = 0
-        if result.get("model_switched"):
-            # `/model profile <name>` (or `/model provider/name`) changed the
-            # active profile and model — sync every status-bar field that
-            # derives from them, not just model_name. Without this the bar's
-            # ``profile:`` prefix and ``provider/model`` label kept showing the
-            # pre-switch values for the rest of the session.
-            tui_state["model_name"] = agent_config.get("model_name", "")
-            tui_state["model_provider"] = agent_config.get("model_provider", "")
-            tui_state["profile_name"] = session_profile(
-                agent_config, agent_config.get("work_dir") or os.getcwd()
-            )[0]
-            tui_state["thinking_mode"] = _status_thinking_mode(
-                state.current_agent, agent_config
-            )
-            # A switched profile may carry compact_token_limit. Re-measure so
-            # the bar divides by the same working window the Runner uses.
-            _seed_context_tokens(state.current_agent, tui_state)
-        if "skills_registry" in result:
-            skills_registry = result["skills_registry"]
-        if "extra_tool_names" in result:
-            extra_tool_names = result["extra_tool_names"]
-        if "goal_manager" in result:
-            state.goal_manager = result["goal_manager"]
-            # Reset per-turn token baseline whenever the manager changes
-            # (new session, cleared goal, resumed session). Avoids carrying
-            # the previous session's cumulative counts into a fresh goal.
-            # Prefer GoalState.tokens_used when a goal is already loaded
-            # (e.g. /goal set just wrote a fresh zeroed state, or /resume
-            # restored a paused goal with prior spend).
-            gs = state.goal_manager.load() if state.goal_manager is not None else None
-            state.goal_tokens_baseline = gs.tokens_used if gs is not None and gs.status != "cleared" else 0
-            _sync_goal_budget_tui(tui_state, state.goal_manager)
-        transition = result.get("session_transition")
-        if transition is not None:
-            if previous_agent is not None:
-                emit_session_ended(previous_agent, reason=transition["reason"])
-            emit_session_started(
-                state.current_agent,
-                source=transition["source"],
-                profile=tui_state["profile_name"],
-            )
+        new_skills, new_extra_tools = _apply_interactive_command_result(
+            state, agent_config, tui_state, result
+        )
+        if new_skills is not None:
+            skills_registry = new_skills
+        if new_extra_tools is not None:
+            extra_tool_names = new_extra_tools
 
     app = _setup_tui(
         state,

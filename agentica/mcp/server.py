@@ -6,6 +6,7 @@
 
 import abc
 import asyncio
+import json
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -50,7 +51,20 @@ def streamable_http_transport(
                 and response.request.method == "POST"
                 and any(k.lower() == "mcp-session-id" for k in response.request.headers.keys())
             ):
-                on_session_expired()
+                call_id: Optional[str] = None
+                try:
+                    payload = json.loads(response.request.content.decode("utf-8"))
+                    if isinstance(payload, dict):
+                        req_params = payload.get("params")
+                        if isinstance(req_params, dict):
+                            meta_obj = req_params.get("_meta")
+                            if isinstance(meta_obj, dict):
+                                raw_cid = meta_obj.get("agentica_call_id")
+                                if isinstance(raw_cid, str):
+                                    call_id = raw_cid
+                except (UnicodeDecodeError, ValueError):
+                    pass
+                on_session_expired(call_id)
 
         event_hooks = {"response": [_on_response]}
 

@@ -207,6 +207,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
             self.extra_tools.append(tool)
             self._initialized = False
             self._cache.clear()
+            self._schedule_drain_released_agents()
 
     def add_instruction(self, instruction: str) -> None:
         """Append an instruction to all existing agents."""
