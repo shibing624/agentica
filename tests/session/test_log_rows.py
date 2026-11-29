@@ -191,6 +191,10 @@ class TestImagesAndTools:
         payload = row_payload({"type": "tool_audit", "content": "a\n\nb"})
         assert payload == {"error": False, "text": "a\n\nb", "steers": []}
 
+    def test_tool_payload_keeps_process_status_separate_from_output(self):
+        payload = row_payload({"type": "tool", "content": "Error: lint", "is_error": False, "exit_code": 1})
+        assert payload == {"error": False, "text": "Error: lint", "steers": [], "exit_code": 1}
+
     def test_chat_page_serves_row_on_every_user_event(self):
         entries = [
             _row("old", uuid="a"),

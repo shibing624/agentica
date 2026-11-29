@@ -2059,7 +2059,7 @@ function applyLiveSseEvent(aiMsg: ChatMsg, evt: any, sessId?: string): boolean {
     // `task`: keep the subagent's JSON payload (the card reads it, as it
     // does from the session log after a refresh) rather than the text recap.
     const result = evt.data.task && typeof evt.data.task === "object" ? JSON.stringify(evt.data.task) : evt.data.result;
-    finishTool(aiMsg, result, evt.data.diff, evt.data.tool_call_id);
+    finishTool(aiMsg, result, evt.data.diff, evt.data.tool_call_id, evt.data);
     if (sessId) {
       if (callId) dequeueApproval(sessId, callId);
       const pending = getState().streams[sessId]?.pendingSteers;

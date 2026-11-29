@@ -1536,11 +1536,11 @@ class TestResponseFormatter:
         from agentica.run.response import ToolCallInfo
         body = ("sorted ok\n" * 80)  # well past the old 500-char clip
         name, result_str, extra = format_tool_result(
-            ToolCallInfo(tool_name="execute", content=body)
+            ToolCallInfo(tool_name="execute", content=body, exit_code=1)
         )
         assert name == "execute"
         assert result_str == body
-        assert extra == {}
+        assert extra == {"isError": False, "exitCode": 1}
 
     def test_format_tool_result_empty(self):
         from agentica_gateway.services.response_formatter import format_tool_result
@@ -1549,7 +1549,7 @@ class TestResponseFormatter:
             ToolCallInfo(tool_name="execute", content="")
         )
         assert result_str == "(no output)"
-        assert extra == {}
+        assert extra == {"isError": False, "exitCode": None}
 
     def test_format_tool_result_error(self):
         from agentica_gateway.services.response_formatter import format_tool_result
@@ -1558,7 +1558,7 @@ class TestResponseFormatter:
             ToolCallInfo(tool_name="execute", content="permission denied", is_error=True)
         )
         assert result_str.startswith("Error: ")
-        assert extra == {}
+        assert extra == {"isError": True, "exitCode": None}
 
     def test_format_tool_result_read_file_error_still_shown(self):
         from agentica_gateway.services.response_formatter import format_tool_result

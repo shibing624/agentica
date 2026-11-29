@@ -35,6 +35,15 @@ function msg(parts) {
   return { role: "assistant", content: "", parts, steps: [] };
 }
 
+test("live tool result keeps the process exit code and error flag separate", () => {
+  const m = msg([]);
+  appendTool(m, "execute", "{}", "x");
+  finishTool(m, "Error: diagnostics", undefined, "x", { isError: false, exitCode: 1 });
+  for (const row of [m.parts[0], m.steps[0]]) {
+    assert.deepEqual([row.result, row.isError, row.exitCode], ["Error: diagnostics", false, 1]);
+  }
+});
+
 test("finishThink freezes every open think, not only the last", () => {
   const m = msg([
     { kind: "think", text: "a", t0: 1000 },

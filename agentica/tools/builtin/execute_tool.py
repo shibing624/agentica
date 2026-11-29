@@ -38,59 +38,13 @@ from agentica.tools.safety import (
 from agentica.security.redact import redact_tool_outputs_enabled
 from agentica.utils.async_utils import close_subprocess_transport, terminate_subprocess
 from agentica.utils.log import logger
+from agentica.tools.helpers import CommandExecutionError, ToolDisplayOutput
 from agentica.compression.tool_result_storage import (
     _build_persisted_message,
     _build_truncated_message,
     can_recover_spill,
     get_tool_result_path,
 )
-
-# Unix conventions where a non-zero exit is the answer, not a crashed
-# command. Used only to decide whether to raise; the exit code is still
-# printed. No notes are appended to the result.
-_EXPECTED_NONZERO = {
-    "grep": {1}, "egrep": {1}, "fgrep": {1}, "rg": {1}, "ag": {1}, "ack": {1},
-    "diff": {1}, "colordiff": {1},
-    "find": {1},
-    "test": {1}, "[": {1},
-    "curl": {6, 7, 22, 28},
-    "git": {1},
-    "pytest": {1, 5},
-    "ruff": {1}, "mypy": {1}, "pyright": {1}, "basedpyright": {1},
-    "flake8": {1}, "pylint": {1}, "eslint": {1}, "tsc": {1},
-    "python": {1},
-}
-
-
-def _first_command_name(segment: str) -> str:
-    """Bare executable of one ``;`` / ``&&`` / ``|`` piece (env assignments skipped)."""
-    words = segment.split()
-    base_cmd = ""
-    cmd_index = -1
-    for i, w in enumerate(words):
-        if "=" in w and not w.startswith("-"):
-            continue
-        if w == "env":
-            continue
-        base_cmd = w.split("/")[-1]
-        cmd_index = i
-        break
-    if base_cmd in {"python", "python3"} and cmd_index >= 0:
-        if len(words) > cmd_index + 2 and words[cmd_index + 1] == "-m":
-            base_cmd = words[cmd_index + 2].split(".")[0].split("/")[-1]
-    return base_cmd
-
-
-def _expected_nonzero_exit(command: str, exit_code: int) -> bool:
-    """True when this command's non-zero exit is a normal result."""
-    if exit_code == 0:
-        return False
-    # A newline separates commands like `;` does: a heredoc script followed by
-    # `rg ...` exits with rg's code.
-    segments = [s for s in re.split(r"\s*(?:\|\||&&|[|;\n])\s*", command) if s.strip()]
-    last_segment = (segments[-1] if segments else command).strip()
-    return exit_code in _EXPECTED_NONZERO.get(_first_command_name(last_segment), ())
-
 
 # ─── File safety guards ──────────────────────────────────────────────────────
 # Ported from hermes-agent tools/file_tools.py
@@ -935,17 +889,13 @@ class BuiltinExecuteTool(Tool):
                     "it is untracked.]"
                 )
 
-            if (
-                proc.returncode
-                and proc.returncode != 0
-                and not killed_by_cap
-                and not _expected_nonzero_exit(command, proc.returncode)
-            ):
-                raise RuntimeError(
-                    f"Command exited with code {proc.returncode}.\n{output}"
-                )
+            exit_code = None if killed_by_cap else proc.returncode
+            # POSIX sh reserves 126/127 for cannot execute / command not found;
+            # asyncio reports a terminating signal as a negative return code.
+            if exit_code is not None and (exit_code in (126, 127) or exit_code < 0):
+                raise CommandExecutionError(f"Command exited with code {exit_code}.\n{output}", exit_code)
 
-            return output
+            return ToolDisplayOutput(output, {"exit_code": exit_code})
         finally:
             stdout_spool.close()
             stderr_spool.close()

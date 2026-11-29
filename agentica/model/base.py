@@ -1504,6 +1504,7 @@ class Model(ABC):
             # the LLM still sees the error message verbatim.
             soft_error = (
                 function_call_success
+                and (tool_display_meta is None or "exit_code" not in tool_display_meta)
                 and isinstance(function_call_output, str)
                 and function_call_output.lstrip().startswith("Error:")
             )
@@ -1589,6 +1590,8 @@ class Model(ABC):
             )
             if tool_display_meta is not None:
                 completed_tool_call["tool_display_meta"] = tool_display_meta
+                if "exit_code" in tool_display_meta:
+                    completed_tool_call["exit_code"] = tool_display_meta["exit_code"]
             yield ModelResponse(
                 content=f"{function_call.get_call_str()} completed in {timers[i].elapsed:.4f}s.",
                 tool_call=completed_tool_call,

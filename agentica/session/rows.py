@@ -480,7 +480,10 @@ def row_payload(entry: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         content = entry.get("content")
         content = content if isinstance(content, str) else ("" if content is None else str(content))
         text, steers = split_folded_steers(content)
-        return {"error": tool_error_of(entry), "text": text, "steers": steers}
+        payload = {"error": tool_error_of(entry), "text": text, "steers": steers}
+        if "exit_code" in entry:
+            payload["exit_code"] = entry["exit_code"]
+        return payload
     if kind != "user":
         return None
     view = classify_user(entry)

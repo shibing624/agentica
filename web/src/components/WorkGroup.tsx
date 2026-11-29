@@ -10,7 +10,7 @@ import { formatToolDisplay, layoutToolDisplay, parseToolArgs, toolImageSource } 
 import {
   analyzingDetail, diffStats, doneTitle, firstLine, groupCategories, latestCompletedParagraphFirstLine, parseShellOutput,
   parseTaskResult, parseTodos, runningTool,
-  todoProgress, toolCategory, toolResultPreview, type Category,
+  todoProgress, toolCategory, toolResultPreview, toolResultTone, type Category,
 } from "../lib/workActivity";
 import {
   IconBook, IconBrain, IconChevronDown, IconCopy, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
@@ -260,7 +260,7 @@ function ToolRow({
   const nav = useNavigate();
   const running = live && part.result == null;
   const resultText = part.result != null ? String(part.result) : "";
-  const isError = isErrorResult(resultText);
+  const isError = part.isError ?? isErrorResult(resultText);
   const cat = toolCategory(part.name);
   const args = parseToolArgs(part.argsStr);
   const diff = part.diff || "";
@@ -281,7 +281,8 @@ function ToolRow({
     ? getState().bgJobsBySession[sessionId]?.find((j) => j.id === bgStart.id)
     : undefined;
   const bgRunning = bgJob?.status === "running";
-  const shellParsed = isShell && !running && part.result != null ? parseShellOutput(resultText, isError) : null;
+  const shellParsed = isShell && !running && part.result != null ? parseShellOutput(resultText, isError, part.exitCode) : null;
+  const tone = toolResultTone(isError, shellParsed?.exitCode ?? null);
   const shellExitFailed = Boolean(
     (shellParsed && shellParsed.exitCode !== null && shellParsed.exitCode !== 0)
     || bgJob?.status === "failed",
@@ -302,7 +303,7 @@ function ToolRow({
   const resultPreview = !open && !running && !rowFailed
     ? (bgStart
       ? (bgRunning ? (bgJob?.progress || "") : "")
-      : toolResultPreview(part.name, resultText, Boolean(stats)))
+      : toolResultPreview(part.name, resultText, Boolean(stats), part.exitCode))
     : "";
   const bgBadge = bgJob
     ? (bgJob.status === "running"
@@ -369,7 +370,7 @@ function ToolRow({
           {bgBadge && bgJob && (
             <span className={"wr-bg-pill " + bgJob.status}>{bgBadge}</span>
           )}
-          {failBadge && <span className="wr-exit"><span className="wr-exit-dot" aria-hidden />{failBadge}</span>}
+          {failBadge && <span className="wr-exit" data-tone={tone}><span className="wr-exit-dot" aria-hidden />{failBadge}</span>}
           {awaitingApproval && <span className="work-awaiting">{S.chat.approvalWaiting}</span>}
           {stats && (
             <span className="wr-diff"><span className="add">+{stats.added}</span> <span className="del">-{stats.removed}</span></span>
@@ -440,6 +441,7 @@ function ToolDetail({
           resultText={resultText}
           running={running}
           isError={isError}
+          recordedExitCode={part.exitCode}
           bgLogPath={bgLogPath}
           onOpenFile={onOpenFile}
         />
@@ -487,21 +489,22 @@ function promptCwdLabel(cwd: string): string {
 
 /** deepseek-harness `TerminalBlock` style card for `execute` / `bash` tool calls. */
 function TerminalCard({
-  command, workDir, resultText, running, isError, bgLogPath, onOpenFile,
+  command, workDir, resultText, running, isError, recordedExitCode, bgLogPath, onOpenFile,
 }: {
   command: string;
   workDir: string;
   resultText: string;
   running: boolean;
   isError: boolean;
+  recordedExitCode?: number | null;
   bgLogPath?: string;
   onOpenFile?: (path: string) => void;
 }) {
   const S = useStrings();
   const [copied, setCopied] = useState(false);
-  const { output, exitCode } = parseShellOutput(resultText, isError);
-  const failed = !running && (isError || (exitCode !== null && exitCode !== 0));
-  const stateLabel = S.chat.taskStatus(running ? "running" : failed ? "error" : "completed");
+  const { output, exitCode } = parseShellOutput(resultText, isError, recordedExitCode);
+  const tone = toolResultTone(isError, exitCode);
+  const stateLabel = S.chat.taskStatus(running ? "running" : isError ? "error" : "completed");
   const cwdLabel = promptCwdLabel(workDir);
   const cmdBody = command.endsWith("\n") ? command.slice(0, -1) : command;
   const cmdLines = (cmdBody || "").split("\n");
@@ -519,14 +522,14 @@ function TerminalCard({
     });
   };
   return (
-    <div className={"term-card" + (running ? " running" : "") + (failed ? " error" : "") + (showBody ? " has-body" : "")}>
+    <div className={"term-card" + (running ? " running" : "") + (tone !== "neutral" ? ` ${tone}` : "") + (showBody ? " has-body" : "")}>
       <div className="term-card-head">
         <div className="term-prompt">
           <span className="term-sr-state">{stateLabel}</span>
           {cmdLines.map((line, i) => (
             <div key={i} className="term-prompt-line">
               {i === 0 && (
-                <span className={"term-state-dot " + (running ? "running" : failed ? "error" : "done")} aria-hidden />
+                <span className={"term-state-dot " + (running ? "running" : tone === "neutral" ? "done" : tone)} aria-hidden />
               )}
               <span className="term-cwd">{i === 0 ? cwdLabel : "$"}</span>
               <span className="term-cmd">{line}</span>
@@ -534,7 +537,7 @@ function TerminalCard({
           ))}
         </div>
         {!running && exitCode !== null && exitCode !== 0 && (
-          <span className="term-exit"><span className="wr-exit-dot" aria-hidden />{S.chat.bgExitCode(exitCode)}</span>
+          <span className="term-exit" data-tone={tone}><span className="wr-exit-dot" aria-hidden />{S.chat.bgExitCode(exitCode)}</span>
         )}
         {openableBgLog && onOpenFile && (
           <button type="button" className="term-copy" title={S.chat.bgOpenLogTip} onClick={() => onOpenFile(openableBgLog)}>
@@ -551,7 +554,7 @@ function TerminalCard({
         empty ? (
           <div className="term-empty">(no output)</div>
         ) : (
-          <pre className={"term-output" + (failed ? " err" : "")}>{output}</pre>
+          <pre className={"term-output" + (isError ? " err" : "")}>{output}</pre>
         )
       )}
     </div>

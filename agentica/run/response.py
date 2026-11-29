@@ -89,6 +89,7 @@ class ToolCallInfo(BaseModel):
     tool_args: Dict[str, Any] = Field(default_factory=dict)
     content: Optional[Any] = None
     is_error: bool = False
+    exit_code: Optional[int] = None
     elapsed: float = 0.0
     # Display-only before/after snapshots. Carried on the event subject so the
     # CLI can render the change this call actually made. Not persisted: the
@@ -106,6 +107,7 @@ class ToolCallInfo(BaseModel):
             tool_args=d.get("tool_args") or d.get("arguments") or {},
             content=d.get("content"),
             is_error=d.get("tool_call_error", False),
+            exit_code=d.get("exit_code"),
             elapsed=metrics.get("time", 0.0),
             tool_display_meta=d.get("tool_display_meta"),
         )

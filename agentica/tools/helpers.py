@@ -10,6 +10,14 @@ import json
 from typing import Any, Dict, List, Optional
 
 
+class CommandExecutionError(RuntimeError):
+    """The shell could not launch a command, or the process was terminated by a signal."""
+
+    def __init__(self, message: str, exit_code: int):
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
 class ToolDisplayOutput(str):
     """A tool result string that also carries display-only metadata.
 

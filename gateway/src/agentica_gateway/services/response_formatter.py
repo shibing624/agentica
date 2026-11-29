@@ -159,6 +159,10 @@ def format_tool_result(tool_call: ToolCallInfo) -> tuple[str, str, dict]:
     t_content = tool_call.content or ""
     is_error = tool_call.is_error
     extra: Dict[str, Any] = {}
+    if is_error or t_name == "execute" or tool_call.exit_code is not None:
+        extra["isError"] = is_error
+    if t_name == "execute" or tool_call.exit_code is not None:
+        extra["exitCode"] = tool_call.exit_code
     if tool_call.tool_call_id:
         extra["tool_call_id"] = tool_call.tool_call_id
 

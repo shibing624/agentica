@@ -13,7 +13,7 @@ import type { QuestionRequest } from "./lib/questionComposer";
 /** Ordered stream of one assistant turn (text interleaves with tool groups). */
 export type MsgPart =
   | { kind: "think"; text: string; t0?: number; ms?: number }
-  | { kind: "tool"; name: string; argsStr: string; result?: string; diff?: string; t0?: number; ms?: number; toolCallId?: string }
+  | { kind: "tool"; name: string; argsStr: string; result?: string; diff?: string; t0?: number; ms?: number; toolCallId?: string; isError?: boolean; exitCode?: number | null }
   | { kind: "text"; text: string }
   /** The context window rolled over between two requests of this turn. */
   | { kind: "compact"; card: NonNullable<ChatMsg["compact"]> }

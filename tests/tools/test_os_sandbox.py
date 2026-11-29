@@ -330,10 +330,9 @@ def test_seatbelt_allows_work_dir_and_denies_outside(tmp_path):
     # Every temp dir is a writable root, so "outside" has to be under $HOME.
     outside = Path.home() / f".agentica-sandbox-test-{uuid.uuid4().hex}"
     try:
-        with pytest.raises(RuntimeError) as err:
-            asyncio.run(tool.execute(f"echo x > {outside}"))
+        message = asyncio.run(tool.execute(f"echo x > {outside}"))
         assert not outside.exists()
-        message = str(err.value)
+        assert message.display_meta["exit_code"] == 1
         assert "Operation not permitted" in message
         # The model is told what the boundary was and how to cross it.
         assert "escalate=true" in message
@@ -349,9 +348,9 @@ def test_seatbelt_commits_work_but_hooks_and_git_config_stay_read_only(tmp_path)
     tool = _sandboxed_tool(tmp_path)
     git = "git -c user.email=t@t -c user.name=t"
     asyncio.run(tool.execute(f"{git} commit -q --allow-empty -m one && git log --oneline | wc -l"))
-    for command in ("echo 'curl evil' > .git/hooks/pre-commit", "git config core.hooksPath /tmp/x"):
-        with pytest.raises(RuntimeError):
-            asyncio.run(tool.execute(command))
+    for command, exit_code in (("echo 'curl evil' > .git/hooks/pre-commit", 1), ("git config core.hooksPath /tmp/x", 4)):
+        result = asyncio.run(tool.execute(command))
+        assert result.display_meta["exit_code"] == exit_code
     assert not (tmp_path / ".git" / "hooks" / "pre-commit").exists()
     assert "hooksPath" not in (tmp_path / ".git" / "config").read_text()
 
@@ -360,8 +359,10 @@ def test_seatbelt_commits_work_but_hooks_and_git_config_stay_read_only(tmp_path)
 def test_seatbelt_blocks_credential_reads_and_escalation_lifts_it(tmp_path):
     (tmp_path / ".env").write_text("SECRET=1\n")
     tool = _sandboxed_tool(tmp_path)
-    with pytest.raises(RuntimeError, match="Operation not permitted"):
-        asyncio.run(tool.execute("cat .env"))
+    result = asyncio.run(tool.execute("cat .env"))
+    assert result.display_meta["exit_code"] == 1
+    assert "Operation not permitted" in result
+    assert "SECRET=1" not in result
 
     token = approved_by_user.set(True)
     try:
@@ -379,8 +380,9 @@ def test_seatbelt_network_off_but_loopback_reachable(tmp_path):
         "python3 -c \"import socket; s=socket.socket(); s.settimeout(3); "
         "s.connect(('192.0.2.1', 80))\""
     )
-    with pytest.raises(RuntimeError, match=r"Errno 1\]|Operation not permitted"):
-        asyncio.run(tool.execute(remote))
+    result = asyncio.run(tool.execute(remote))
+    assert result.display_meta["exit_code"] == 1
+    assert "Operation not permitted" in result
 
     loopback = (
         "python3 -c \"import socket; srv=socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(1); "
@@ -463,8 +465,9 @@ def test_sdk_sandboxed_agent_confines_real_commands(tmp_path):
     assert asyncio.run(tool.execute("echo ok > inside.txt && cat inside.txt")) == "ok"
     outside = Path.home() / f".agentica-sdk-sandbox-test-{uuid.uuid4().hex}"
     try:
-        with pytest.raises(RuntimeError, match="Operation not permitted"):
-            asyncio.run(tool.execute(f"echo x > {outside}"))
+        result = asyncio.run(tool.execute(f"echo x > {outside}"))
+        assert result.display_meta["exit_code"] == 1
+        assert "Operation not permitted" in result
         assert not outside.exists()
     finally:
         outside.unlink(missing_ok=True)

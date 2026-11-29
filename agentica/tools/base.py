@@ -635,6 +635,10 @@ class FunctionCall(BaseModel):
             # not duplicate the CLI's own tool-error line (``🔎 ... - error:
             # ...``); the traceback is preserved at DEBUG for developers.
             friendly = _format_tool_error(self.function, e)
+            from agentica.tools.helpers import CommandExecutionError, ToolDisplayOutput
+
+            if isinstance(e, CommandExecutionError):
+                self.result = ToolDisplayOutput(friendly, {"exit_code": e.exit_code})
             # Mirror the success-path INFO line: every tool call gets one
             # visible outcome line at INFO, success or failure.
             logger.info(f"[tool] {self.function.name} -> error: {friendly}")

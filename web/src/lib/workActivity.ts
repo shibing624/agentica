@@ -139,14 +139,23 @@ const QUIET_RESULT_TOOLS = new Set([
 
 const SHELL_TOOLS = new Set(["execute", "bash", "shell"]);
 
-/** Parse trailing `[Exit code: N]` marker from shell tool output. */
-export function parseShellOutput(raw: string, isError = false): { output: string; exitCode: number | null } {
+/** Old transcripts only have the text trailer; live results carry the actual status separately. */
+export function parseShellOutput(raw: string, isError = false, recordedExitCode?: number | null): { output: string; exitCode: number | null } {
   const text = isError && raw.startsWith("Error: ") ? raw.slice("Error: ".length) : raw;
+  if (recordedExitCode !== undefined) {
+    const trailer = `\n\n[Exit code: ${recordedExitCode}]`;
+    const output = recordedExitCode && text.endsWith(trailer) ? text.slice(0, -trailer.length) : text;
+    return { output, exitCode: recordedExitCode };
+  }
   const m = /\n*\[Exit code:\s*(-?\d+)\]\s*$/i.exec(text);
   if (m) {
     return { output: text.slice(0, m.index).replace(/\n$/, ""), exitCode: Number(m[1]) };
   }
-  return { output: text.replace(/\n$/, ""), exitCode: isError ? 1 : 0 };
+  return { output: text.replace(/\n$/, ""), exitCode: isError ? null : 0 };
+}
+
+export function toolResultTone(isError: boolean, exitCode: number | null): "error" | "warning" | "neutral" {
+  return isError ? "error" : exitCode !== null && exitCode !== 0 ? "warning" : "neutral";
 }
 
 /**
@@ -154,9 +163,9 @@ export function parseShellOutput(raw: string, isError = false): { output: string
  * capped at 512 chars so CSS ellipsis does the visual clipping while copy/paste
  * still captures the text after the ellipsis.
  */
-export function toolResultPreview(name: string, resultText: string, hasDiff = false): string {
+export function toolResultPreview(name: string, resultText: string, hasDiff = false, exitCode?: number | null): string {
   if (!resultText || hasDiff || QUIET_RESULT_TOOLS.has(name)) return "";
-  const body = SHELL_TOOLS.has(name) ? parseShellOutput(resultText).output : resultText;
+  const body = SHELL_TOOLS.has(name) ? parseShellOutput(resultText, false, exitCode).output : resultText;
   const flat = body.replace(/\s+/g, " ").trim();
   if (!flat || (SHELL_TOOLS.has(name) && flat === "(no output)")) return "";
   return flat.length > 512 ? flat.slice(0, 512) + "…" : flat;

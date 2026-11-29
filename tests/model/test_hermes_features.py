@@ -147,60 +147,6 @@ class TestOutputTruncation:
         assert "OUTPUT TRUNCATED" in result
 
 
-# ============== TestExitCodeInterpretation ==============
-
-class TestExpectedNonzeroExit:
-    """Non-zero exits that are the answer, not a crash, must not raise."""
-
-    def test_grep_no_matches(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("grep 'pattern' file.txt", 1) is True
-
-    def test_diff_files_differ(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("diff a.txt b.txt", 1) is True
-
-    def test_curl_dns_failure(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("curl https://example.com", 6) is True
-
-    def test_git_normal(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("git diff", 1) is True
-
-    def test_pipeline_extraction(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("cat file.txt | grep pattern", 1) is True
-
-    def test_newline_separates_commands(self):
-        """A heredoc script then `rg`: the exit code is rg's, 1 means no match."""
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        command = "python3 - <<'EOF'\nprint('edit')\nEOF\nrg -n 'TODO' docs/x.md"
-        assert _expected_nonzero_exit(command, 1) is True
-        # The last line decides: a python script ending the command keeps 2 a failure.
-        assert _expected_nonzero_exit("rg -n x a.md\npython3 run.py", 2) is False
-
-    def test_env_var_stripping(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("LANG=C grep 'x' file", 1) is True
-
-    def test_zero_exit_is_not_expected_nonzero(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("grep 'pattern' file", 0) is False
-
-    def test_unknown_command_is_not_expected(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("my_custom_tool", 42) is False
-
-    def test_pytest_failures(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("pytest tests/", 1) is True
-
-    def test_full_path_command(self):
-        from agentica.tools.builtin.execute_tool import _expected_nonzero_exit
-        assert _expected_nonzero_exit("/usr/bin/grep 'x' file", 1) is True
-
-
 # ============== TestFileReadSafety ==============
 
 class TestFileReadSafety:

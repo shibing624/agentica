@@ -201,9 +201,9 @@ class TestBuiltinExecuteTool:
         payload = "M" * 2000
         command = (
             f"{shlex.quote(sys.executable)} -c "
-            f"{shlex.quote('print(' + repr(payload) + '); import sys; sys.exit(1)')}"
+            f"{shlex.quote('print(' + repr(payload) + '); import sys; sys.exit(126)')}"
         )
-        with pytest.raises(RuntimeError, match="exited with code 1") as excinfo:
+        with pytest.raises(RuntimeError, match="exited with code 126") as excinfo:
             asyncio.run(tool.execute(command))
         err = str(excinfo.value)
         assert "<persisted-output>" in err
@@ -247,7 +247,7 @@ class TestBuiltinExecuteTool:
         payload = "M" * 2000
         command = (
             f"{shlex.quote(sys.executable)} -c "
-            f"{shlex.quote('print(' + repr(payload) + '); import sys; sys.exit(1)')}"
+            f"{shlex.quote('print(' + repr(payload) + '); import sys; sys.exit(126)')}"
         )
         fc = FunctionCall(
             function=model.functions["execute"],
@@ -731,8 +731,31 @@ class TestBuiltinExecuteTool:
         assert list(agentica_home.rglob("*.log")) == []
 
     def test_execute_returns_exit_code_on_failure(self, execute_tool):
-        with pytest.raises(RuntimeError, match="exit(ed)? (with )?code 42"):
-            asyncio.run(execute_tool.execute("exit 42"))
+        result = asyncio.run(execute_tool.execute("exit 42"))
+        assert result.display_meta == {"exit_code": 42}
+        assert "[Exit code: 42]" in result
+
+    @pytest.mark.parametrize(("command", "code", "is_error"), [
+        ("printf 'Error: diagnostic\\n'; exit 1", 1, False),
+        ("printf 'Error: stdout\\n[Exit code: 1]\\n'", 0, False),
+        ("__agentica_missing_executable_for_test__", 127, True),
+        ("kill -TERM $$", -15, True),
+    ])
+    @pytest.mark.asyncio
+    async def test_process_exit_code_reaches_model_and_live_api(self, execute_tool, command, code, is_error):
+        from agentica.model.openai import OpenAIChat
+        from agentica.run.response import ToolCallInfo
+        from agentica.tools.base import FunctionCall
+
+        model = OpenAIChat(id="unused")
+        results = []
+        call = FunctionCall(function=execute_tool.functions["execute"], arguments={"command": command}, call_id="shell")
+        events = [event async for event in model.run_function_calls([call], results)]
+        completion = events[-1].tool_call
+        assert completion.get("exit_code") == code
+        assert results[0].tool_call_error is is_error
+        view = ToolCallInfo.from_dict(completion)
+        assert (view.exit_code, view.is_error) == (code, is_error)
 
     def test_execute_treats_python_module_linter_exit_one_as_diagnostics(self, execute_tool, tmp_dir):
         Path(tmp_dir, "ruff.py").write_text(
@@ -751,9 +774,9 @@ class TestBuiltinExecuteTool:
         assert "[Exit code: 1]" in result
         assert "Diagnostics found" not in result
 
-    def test_execute_still_raises_for_plain_python3_exit_one(self, execute_tool):
-        with pytest.raises(RuntimeError, match="Command exited with code 1"):
-            asyncio.run(execute_tool.execute("python3 -c 'import sys; sys.exit(1)'"))
+    def test_execute_preserves_python_exit_one_without_tool_guessing(self, execute_tool):
+        result = asyncio.run(execute_tool.execute("python3 -c 'import sys; sys.exit(1)'"))
+        assert result.display_meta["exit_code"] == 1
 
     def test_execute_captures_stderr(self, execute_tool):
         result = asyncio.run(execute_tool.execute("echo error_msg >&2"))
@@ -803,10 +826,10 @@ class TestBuiltinExecuteTool:
     def test_shell_semantics_survive_the_env_carrier(self, tmp_dir):
         tool = BuiltinExecuteTool(work_dir=tmp_dir)
         command = "x='a b'; printf '%s|' \"$x\" 'c$HOME'; cat <<EOF\nhd\nEOF\nexit 3"
-        with pytest.raises(RuntimeError, match="code 3") as excinfo:
-            asyncio.run(tool.execute(command))
-        assert "a b|c$HOME|" in str(excinfo.value)
-        assert "hd" in str(excinfo.value)
+        result = asyncio.run(tool.execute(command))
+        assert result.display_meta["exit_code"] == 3
+        assert "a b|c$HOME|" in result
+        assert "hd" in result
 
     def test_execute_cancellation_reaps_from_finally(self, tmp_dir):
         """Ctrl+C must reap from `finally`, which also covers the timeout path.

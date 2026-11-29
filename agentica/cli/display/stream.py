@@ -32,7 +32,6 @@ from agentica.config.profiles import get_setting
 from agentica.tools.patch import parse_patch_envelope
 
 from .console import (
-    _is_diagnostic_execute_result,
     _strip_internal_tool_notices,
     remember_truncated,
 )
@@ -1044,7 +1043,8 @@ class StreamDisplayManager:
             if _is_background_execute(tool_args, result_str):
                 self._display_full_result_lines(lines, is_error=is_error, elapsed_str=elapsed_str)
                 return
-            is_diagnostics = _is_diagnostic_execute_result(result_str)
+            exit_code = (tool_display_meta or {}).get("exit_code")
+            is_diagnostics = exit_code is not None and exit_code != 0 and not is_error
             if is_error:
                 tail = self._EXECUTE_ERROR_TAIL_LINES
             elif is_diagnostics:
@@ -1057,7 +1057,7 @@ class StreamDisplayManager:
                 lines, tail,
                 inline=self._EXECUTE_MAX_INLINE_LINES,
                 prefix="    ⎿ ", cont_prefix="      ",
-                style="dim yellow" if (is_diagnostics and not is_error) else "dim",
+                style="dim red" if is_error else "dim yellow" if is_diagnostics else "dim",
                 error_prefix="    ⎿ ⚠ " if (is_error or is_diagnostics) else None,
                 truncated_title="execute",
                 full_content=format_execute_expand(command, result_str),

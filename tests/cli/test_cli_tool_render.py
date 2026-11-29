@@ -1262,13 +1262,15 @@ class TestCLIToolRender(unittest.TestCase):
         fake.width = 80
         dm = StreamDisplayManager(fake)
         output = "\n".join(f"diag {i}" for i in range(18))
-        output += "\n\n[Exit code: 1]\n(Note: Diagnostics found)"
+        output += "\n\n[Exit code: 1]"
 
-        dm.display_tool_result("execute", output, is_error=False, elapsed=0.1)
+        dm.display_tool_result("execute", output, is_error=False, elapsed=0.1, tool_display_meta={"exit_code": 1})
 
         text = "\n".join(str(c) for c in fake.print.call_args_list)
         self.assertIn("⚠", text)
-        self.assertIn("+13 lines", text)
+        self.assertIn("+12 lines", text)
+        self.assertIn("dim yellow", text)
+        self.assertNotIn("dim red", text)
         self.assertIn("diag 17", text)
         self.assertIn("[Exit code: 1]", text)
         self.assertNotIn("diag 0", text)
