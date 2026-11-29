@@ -29,11 +29,33 @@ touching the desktop. Use the `browser` skill for ordinary browser tasks.
    on an unknown `cua` method. Follow every rule it returns (`inspect(...)`
    instead of `console`, erasable TypeScript syntax, no top-level `return`, and
    retain app/window objects across calls).
-2. Observe and act via `cua_run_code`. Keep actions scoped to the window the
+2. **Persistent session & state**: Agentica reuses one persistent MCP session
+   across `cua_run_code` calls, so variables, `app`, and `win` objects stay
+   alive between calls. Check current state (screenshot / tree) before retrying
+   after any failure or timeout — never blindly replay a partially executed
+   mutation.
+3. **Targeting & input rules**:
+   - Prefer `cua.getApp("<bundleId>")` (e.g. `com.google.Chrome`) when the
+     target app is known rather than relying on `cua.listApps()` alone.
+   - Take a fresh `getScreenshot()` in the same `cua_run_code` call before any
+     coordinate click (`STALE_SNAPSHOT` / `WINDOW_CHANGED` invalidates older
+     coordinates; coordinates do not transfer across resized windows).
+   - Prefer accessibility actions (`invoke` / element actions) over keystrokes.
+     When an app ignores non-system hotkeys (e.g. Chrome `Cmd+A`/`Cmd+C`),
+     call `app.activate()` and pass `{ useSystemInput: true }` to `pressKey`.
+   - When reading or restoring clipboard text via `node:child_process`
+     (`pbpaste` / `pbcopy`), always pass `env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" }`
+     because CUA starts with an empty `process.env` and non-UTF-8 locales
+     corrupt non-ASCII text.
+4. Observe and act via `cua_run_code`. Keep actions scoped to the window the
    user asked about; if the task requires taking over foreground focus or shared
    keyboard/mouse input, explain what will happen and ask once first.
-3. Call `cua_reset` only when the retained REPL environment becomes unusable or
+5. Call `cua_reset` only when the retained REPL environment becomes unusable or
    its state must be cleared before a new task.
+
+If configuring `dsh_cua` in `mcp.json`, set `timeout` >= `120` (startup) and
+`read_timeout` >= `600` (program budget), and `DSH_CUA_CONSENT=allow` in `env`
+when no interactive elicitation prompt is available.
 
 ## Peekaboo fallback (`execute`)
 
