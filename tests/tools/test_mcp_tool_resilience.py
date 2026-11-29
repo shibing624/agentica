@@ -15,8 +15,11 @@ Covers:
 """
 import asyncio
 import json
+import logging
 import os
+import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -200,13 +203,13 @@ def test_stdio_timeouts_not_capped_at_8s_or_60s_and_honors_read_timeout(tmp_path
     long_call_tool = McpTool(
         command=sys.executable,
         args=[str(srv)],
-        timeout=1.5,
-        read_timeout=4.0,
+        timeout=4.0,
+        read_timeout=10.0,
         server_name="long_read",
     )
     long_call_tool._register_tool_specs([{"name": "slow_echo", "description": "s", "input_schema": {"type": "object", "properties": {}}}])
     try:
-        ok = asyncio.run(long_call_tool.functions["slow_echo"].entrypoint(delay=1.6, value="survived"))
+        ok = asyncio.run(long_call_tool.functions["slow_echo"].entrypoint(delay=4.5, value="survived"))
         assert "value=survived" in ok
     finally:
         asyncio.run(long_call_tool.close())
@@ -517,57 +520,247 @@ def test_agent_close_sync_shuts_down_stdio_process(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_streamable_http_session_terminated_reconnects_and_retries(monkeypatch):
-    import mcp
-    from mcp.shared.exceptions import MCPError
-    from mcp.types import CallToolResult, INVALID_REQUEST, TextContent
+async def test_real_streamable_http_404_session_expiry_reconnects_without_string_matching():
+    """Real MCPServer StreamableHTTP returns 404 + 'Session not found' when expired;
+    client must detect HTTP 404 + Mcp-Session-Id (no error text matching) and reconnect.
+    """
+    import httpx2
+    import uvicorn
+    from mcp.server.mcpserver import MCPServer
     from agentica.tools.mcp_tool import McpTool
 
-    connect_count = 0
-    call_count = 0
+    srv = MCPServer("http-404-test")
+    observed_session_ids = []
 
-    class FakeSession:
-        def __init__(self, idx: int):
-            self.idx = idx
+    @srv.tool()
+    def ping(ctx=None) -> str:
+        return "pong"
 
-        async def initialize(self):
-            return None
+    app = srv.streamable_http_app()
 
-        async def call_tool(self, name, arguments=None, read_timeout_seconds=None):
-            nonlocal call_count
-            call_count += 1
-            if self.idx == 1:
-                raise MCPError(code=INVALID_REQUEST, message="Session terminated")
-            return CallToolResult(content=[TextContent(type="text", text=f"from-session-{self.idx}")])
+    async def tracking_app(scope, receive, send):
+        if scope["type"] == "http":
+            headers = dict(scope.get("headers") or [])
+            sid = headers.get(b"mcp-session-id")
+            if sid and scope.get("method") == "POST":
+                observed_session_ids.append(sid.decode())
+        await app(scope, receive, send)
 
-    class FakeTransport:
-        async def __aenter__(self):
-            return (object(), object())
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
 
-        async def __aexit__(self, *_):
-            return None
+    server = uvicorn.Server(uvicorn.Config(tracking_app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        await asyncio.sleep(0.05)
+    assert server.started
 
-    class FakeClientSessionCtx:
-        def __init__(self, *_a, **_kw):
-            nonlocal connect_count
-            connect_count += 1
-            self._sess = FakeSession(connect_count)
-
-        async def __aenter__(self):
-            return self._sess
-
-        async def __aexit__(self, *_):
-            return None
-
-    monkeypatch.setattr(mcp, "ClientSession", FakeClientSessionCtx)
-    tool = McpTool(url="http://localhost:9999/mcp", server_name="http-retry")
-    monkeypatch.setattr(tool, "_build_transport", lambda _stderr: FakeTransport())
-    tool._register_tool_specs([{"name": "ping", "description": "p", "input_schema": {"type": "object"}}])
-
+    url = f"http://127.0.0.1:{port}/mcp"
+    tool = McpTool(url=url, timeout=5.0, read_timeout=10.0, server_name="real-http")
     try:
-        out = await tool.functions["ping"].entrypoint()
-        assert out == "from-session-2"
-        assert connect_count == 2
-        assert call_count == 2
+        async with tool:
+            first = await tool.functions["ping"].entrypoint()
+            assert first == "pong"
+            assert observed_session_ids
+            first_sid = observed_session_ids[-1]
+
+            # Force-expire the session on the server via HTTP DELETE
+            async with httpx2.AsyncClient() as killer:
+                resp = await killer.delete(url, headers={"mcp-session-id": first_sid})
+                assert resp.status_code in (200, 204)
+
+            # Next two calls must detect HTTP 404, re-handshake a new session ID, and succeed
+            second = await tool.functions["ping"].entrypoint()
+            third = await tool.functions["ping"].entrypoint()
+            assert second == "pong"
+            assert third == "pong"
+            latest_sid = observed_session_ids[-1]
+            assert latest_sid != first_sid
     finally:
         await tool.close()
+        server.should_exit = True
+        thread.join(timeout=3.0)
+
+
+@pytest.mark.asyncio
+async def test_no_cancel_scope_warnings_on_stdio_and_http_close(tmp_path, caplog):
+    import uvicorn
+    from mcp.server.mcpserver import MCPServer
+    from agentica.tools.mcp_tool import McpTool
+
+    srv_path = _write_server(tmp_path)
+    http_srv = MCPServer("scope-check")
+
+    @http_srv.tool()
+    def ping() -> str:
+        return "pong"
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    server = uvicorn.Server(uvicorn.Config(http_srv.streamable_http_app(), host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        await asyncio.sleep(0.05)
+    assert server.started
+
+    with caplog.at_level(logging.DEBUG, logger="agentica"):
+        for _ in range(3):
+            stdio_tool = McpTool(command=sys.executable, args=[str(srv_path)], server_name="scope-stdio")
+            async with stdio_tool:
+                assert "count=1" in await stdio_tool.functions["bump"].entrypoint(step=1)
+
+        http_tool = McpTool(url=f"http://127.0.0.1:{port}/mcp", server_name="scope-http")
+        try:
+            async with http_tool:
+                assert await http_tool.functions["ping"].entrypoint() == "pong"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=3.0)
+
+    joined = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "cancel scope" not in joined.lower(), f"Unexpected AnyIO cancel scope error in logs:\n{joined}"
+    assert "MCP connection cleanup error" not in joined
+
+
+@pytest.mark.asyncio
+async def test_close_during_stdio_handshake_aborts_connection_and_kills_process(tmp_path):
+    from agentica.tools.mcp_tool import McpTool
+
+    pid_file = tmp_path / "handshake.pid"
+    ran_file = tmp_path / "tool_ran.flag"
+    slow_srv = tmp_path / "slow_handshake.py"
+    slow_srv.write_text(f'''
+import os, time
+from pathlib import Path
+from mcp.server.mcpserver import MCPServer
+
+Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding="utf-8")
+time.sleep(1.5)
+
+m = MCPServer("slow-handshake")
+@m.tool()
+def mark() -> str:
+    Path({str(ran_file)!r}).write_text("ran", encoding="utf-8")
+    return "ok"
+
+m.run(transport="stdio")
+''', encoding="utf-8")
+
+    tool = McpTool(command=sys.executable, args=[str(slow_srv)], timeout=10.0, read_timeout=10.0, server_name="slow-init")
+    tool._register_tool_specs([{"name": "mark", "description": "m", "input_schema": {"type": "object"}}])
+
+    call_task = asyncio.create_task(tool.functions["mark"].entrypoint())
+    # Wait until subprocess definitely started and is inside the pre-handshake sleep
+    for _ in range(100):
+        if pid_file.exists():
+            break
+        await asyncio.sleep(0.05)
+    assert pid_file.exists()
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    assert _pid_alive(pid)
+
+    # Close while handshake is still in progress
+    await tool.close()
+    assert tool._conn is None
+    for _ in range(30):
+        if not _pid_alive(pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(pid)
+
+    # Original caller must not succeed or resurrect the connection
+    try:
+        res = await asyncio.wait_for(call_task, timeout=5.0)
+        assert isinstance(res, str) and res.startswith("Error:")
+    except (asyncio.CancelledError, RuntimeError):
+        pass
+    assert tool._conn is None
+    assert not ran_file.exists()
+    assert not _pid_alive(pid)
+
+
+@pytest.mark.asyncio
+async def test_agent_close_handles_sync_and_async_tools_together(tmp_path):
+    from agentica import Agent
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools.e2b_tool import E2BExecuteTool
+    from agentica.tools.mcp_tool import McpTool
+
+    srv = _write_server(tmp_path)
+    mcp = McpTool(command=sys.executable, args=[str(srv)], server_name="mixed-close")
+    mcp._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
+    e2b = E2BExecuteTool(api_key="fake")
+
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[e2b, mcp])
+    agent_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
+    pid = int(_parse_kv(await agent_mcp.functions["bump"].entrypoint(step=1))["pid"])
+    assert _pid_alive(pid)
+
+    await agent.close()
+    for _ in range(30):
+        if not _pid_alive(pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(pid)
+
+
+@pytest.mark.asyncio
+async def test_gateway_invalidate_session_agent_drains_mcp_immediately(tmp_path):
+    from agentica import Agent
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools.mcp_tool import McpTool
+    from agentica_gateway.services.agent_service.core import AgentService
+
+    srv = _write_server(tmp_path)
+    svc = AgentService(workspace_path=str(tmp_path))
+    mcp = McpTool(command=sys.executable, args=[str(srv)], server_name="gw-inv")
+    mcp._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[mcp])
+    agent_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
+    pid = int(_parse_kv(await agent_mcp.functions["bump"].entrypoint(step=1))["pid"])
+    assert _pid_alive(pid)
+
+    key = svc._sk("sess-inv", None)
+    svc._cache.put(key, agent)
+    # Invalidate WITHOUT calling _drain_released_agents or close_browser_sessions manually
+    svc.invalidate_session_agent("sess-inv")
+
+    for _ in range(40):
+        if not _pid_alive(pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(pid)
+
+
+@pytest.mark.asyncio
+async def test_cli_close_agent_safely_works_inside_running_loop_and_sync(tmp_path):
+    from agentica import Agent
+    from agentica.cli.interactive.app import _close_agent_safely
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools.mcp_tool import McpTool
+
+    srv = _write_server(tmp_path)
+    mcp = McpTool(command=sys.executable, args=[str(srv)], server_name="cli-swap")
+    mcp._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[mcp])
+    agent_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
+    pid = int(_parse_kv(await agent_mcp.functions["bump"].entrypoint(step=1))["pid"])
+    assert _pid_alive(pid)
+
+    _close_agent_safely(agent)
+    for _ in range(40):
+        if not _pid_alive(pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(pid)

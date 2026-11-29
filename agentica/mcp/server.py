@@ -28,7 +28,11 @@ DEFAULT_TIMEOUT = 30.0
 DEFAULT_READ_TIMEOUT = 300.0
 
 
-def streamable_http_transport(params: "MCPServerStreamableHttpParams") -> Transport:
+def streamable_http_transport(
+    params: "MCPServerStreamableHttpParams",
+    *,
+    on_session_expired: Optional[Any] = None,
+) -> Transport:
     """Build the StreamableHTTP transport for `params`.
 
     mcp 2.x hands timeouts and headers to an `httpx2.AsyncClient` instead of
@@ -36,12 +40,27 @@ def streamable_http_transport(params: "MCPServerStreamableHttpParams") -> Transp
     itself — so when we pass one, entering its context is what keeps the
     connection pool from leaking.
     """
+    event_hooks = None
+    if on_session_expired is not None:
+        async def _on_response(response: httpx2.Response) -> None:
+            # MCP spec: HTTP 404 in response to a session-bound request means
+            # the server rejected the Mcp-Session-Id as invalid/expired.
+            if (
+                response.status_code == 404
+                and response.request.method == "POST"
+                and any(k.lower() == "mcp-session-id" for k in response.request.headers.keys())
+            ):
+                on_session_expired()
+
+        event_hooks = {"response": [_on_response]}
+
     http_client = httpx2.AsyncClient(
         headers=params.get("headers", None),
         timeout=httpx2.Timeout(
             params.get("timeout", DEFAULT_TIMEOUT),
             read=params.get("sse_read_timeout", DEFAULT_READ_TIMEOUT),
         ),
+        event_hooks=event_hooks,
     )
 
     @asynccontextmanager

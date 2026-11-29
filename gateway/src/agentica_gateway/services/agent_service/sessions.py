@@ -202,6 +202,7 @@ class AgentSessionsMixin:
                 self._stale_agents.add(key)
             else:
                 self._cache.delete(key)
+        self._schedule_drain_released_agents()
 
     def invalidate_session_agent(
         self, session_id: str, owner: Optional[str] = None,
@@ -213,12 +214,14 @@ class AgentSessionsMixin:
             self._stale_agents.add(key)
             return
         self._cache.delete(key)
+        self._schedule_drain_released_agents()
 
     def delete_session(self, session_id: str, owner: Optional[str] = None) -> bool:
         """Delete a session: cached Agent + persistent SessionLog JSONL + meta."""
         base_dir, _work_dir = self._locate_session(session_id, owner)
         key = self._sk(session_id, owner)
         removed = self._cache.delete(key)
+        self._schedule_drain_released_agents()
         _pkg().live_turn.drop(session_id, owner=self._owner(owner))
         self._session_work_dirs.pop(key, None)
         self._session_log_dirs.pop(key, None)

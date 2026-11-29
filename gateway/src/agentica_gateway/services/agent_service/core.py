@@ -101,6 +101,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
         self._cache.clear()
         self._session_work_dirs.clear()
         self._session_log_dirs.clear()
+        self._schedule_drain_released_agents()
         logger.info(f"Global work_dir updated to: {new_dir}, all agent instances cleared")
 
     def _auto_extract_for(self, owner: Optional[str]) -> bool:

@@ -65,6 +65,23 @@ from agentica.notify import (
     set_attach_endpoint,
     set_idle_provider,
 )
+
+
+def _close_agent_safely(agent) -> None:
+    """Release a replaced interactive Agent's MCP/browser resources from either sync or async context."""
+    import asyncio
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None and loop.is_running():
+        loop.create_task(agent.close())
+        return
+    try:
+        agent.close_sync(timeout=2.0)
+    except Exception:
+        pass
 from agentica.live import PeerSession, format_for_model
 from agentica.run.response import AgentCancelledError
 from agentica.shell_hooks import (
@@ -793,6 +810,8 @@ def run_interactive(
             tui_state["git_branch"] = _read_git_branch(result["work_dir"])
         if "current_agent" in result:
             state.current_agent = result["current_agent"]
+            if previous_agent is not None and previous_agent is not state.current_agent:
+                _close_agent_safely(previous_agent)
             # Counts only compactions observed for the currently selected CLI
             # agent. A new, cleared, or resumed agent starts a fresh count.
             tui_state["compaction_count"] = 0

@@ -2094,6 +2094,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         if not self.tools:
             return
         import asyncio
+        import inspect
         from agentica.tools.base import Tool
         from agentica.tools.browser_tool import BrowserTool
 
@@ -2106,10 +2107,22 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             targets.append(tool)
         if not targets:
             return
-        results = await asyncio.gather(*(t.close() for t in targets), return_exceptions=True)
-        for t, res in zip(targets, results):
-            if isinstance(res, BaseException):
-                logger.warning(f"Tool cleanup failed for {type(t).__name__}: {res}")
+        awaitables = []
+        awaitable_tools = []
+        for t in targets:
+            try:
+                res = t.close()
+            except Exception as exc:
+                logger.warning(f"Tool cleanup failed for {type(t).__name__}: {exc}")
+                continue
+            if inspect.isawaitable(res):
+                awaitables.append(res)
+                awaitable_tools.append(t)
+        if awaitables:
+            results = await asyncio.gather(*awaitables, return_exceptions=True)
+            for t, res in zip(awaitable_tools, results):
+                if isinstance(res, BaseException):
+                    logger.warning(f"Tool cleanup failed for {type(t).__name__}: {res}")
 
     def close_sync(self, *, timeout: float = 3.0, include_browser: bool = True) -> None:
         """Synchronous wrapper for :meth:`close`, intended for CLI shutdown paths."""

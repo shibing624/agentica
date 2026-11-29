@@ -9,7 +9,6 @@ import asyncio
 import atexit
 from collections import deque
 import concurrent.futures
-from contextlib import AsyncExitStack
 import copy
 import hashlib
 import inspect
@@ -99,6 +98,10 @@ class _McpLoopRuntime:
                 atexit.register(self.shutdown_on_exit)
                 self._atexit_registered = True
             return self._loop
+
+    def has_live_loop(self) -> bool:
+        with self._lock:
+            return self._loop is not None and not self._loop.is_closed()
 
     def register_tool(self, tool: "McpTool") -> None:
         with self._lock:
@@ -347,16 +350,22 @@ class _PersistentConnection:
         owner_task: asyncio.Task,
         stop_event: asyncio.Event,
         closed_event: asyncio.Event,
+        session_expired_event: asyncio.Event,
         stderr: Optional[_StderrCollector] = None,
     ) -> None:
         self.session = session
         self.owner_task = owner_task
         self.stop_event = stop_event
         self.closed_event = closed_event
+        self.session_expired_event = session_expired_event
         self.stderr = stderr
 
     def is_alive(self) -> bool:
-        return not self.owner_task.done() and not self.closed_event.is_set()
+        return (
+            not self.owner_task.done()
+            and not self.closed_event.is_set()
+            and not self.session_expired_event.is_set()
+        )
 
     def stderr_tail(self) -> str:
         if self.stderr is None:
@@ -378,6 +387,29 @@ class _PersistentConnection:
                 pass
         except Exception:
             pass
+
+
+def _unwrap_exc(exc: BaseException) -> BaseException:
+    """Extract the root leaf exception from nested AnyIO TaskGroup ExceptionGroups."""
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return exc
+
+
+async def _await_owner_exit(owner_task: asyncio.Task, stop_event: asyncio.Event, timeout: float = DEFAULT_CLOSE_TIMEOUT_S) -> None:
+    stop_event.set()
+    if owner_task.done():
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(owner_task), timeout=timeout)
+    except asyncio.TimeoutError:
+        owner_task.cancel()
+        try:
+            await asyncio.wait_for(owner_task, timeout=2.0)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            pass
+    except Exception:
+        pass
 
 
 # ============== Tool name sanitization & disambiguation ==============
@@ -552,6 +584,9 @@ class McpTool(Tool):
 
         self._conn: Optional[_PersistentConnection] = None
         self._connect_lock: Optional[asyncio.Lock] = None
+        self._gen_lock = threading.Lock()
+        self._generation: int = 0
+        self._inflight_owners: list[tuple[asyncio.Task, asyncio.Event]] = []
         self._last_stderr: str = ""
         self._initialized = False
 
@@ -601,7 +636,20 @@ class McpTool(Tool):
             )
         return self.server_params
 
-    def _build_transport(self, stderr_collector: Optional[_StderrCollector]):
+    def _current_generation(self) -> int:
+        with self._gen_lock:
+            return self._generation
+
+    def _bump_generation(self) -> int:
+        with self._gen_lock:
+            self._generation += 1
+            return self._generation
+
+    def _build_transport(
+        self,
+        stderr_collector: Optional[_StderrCollector],
+        on_session_expired: Optional[Callable[[], None]] = None,
+    ):
         from mcp.client.sse import sse_client
         from mcp.client.stdio import stdio_client
         from agentica.mcp.server import streamable_http_transport
@@ -625,7 +673,8 @@ class McpTool(Tool):
                     "timeout": self._timeout,
                     "sse_read_timeout": self._read_timeout,
                     "terminate_on_close": self._terminate_on_close,
-                }
+                },
+                on_session_expired=on_session_expired,
             )
         params = self._ensure_server_params()
         if params is None:
@@ -645,67 +694,88 @@ class McpTool(Tool):
         ready_fut: asyncio.Future,
         stop_event: asyncio.Event,
         closed_event: asyncio.Event,
+        session_expired_event: asyncio.Event,
         stderr_collector: Optional[_StderrCollector],
     ) -> None:
-        import anyio
         from mcp import ClientSession
 
-        label = self._server_label()
-        stack = AsyncExitStack()
         try:
-            transport_ctx = self._build_transport(stderr_collector)
-            read, write = await asyncio.wait_for(
-                stack.enter_async_context(transport_ctx),
-                timeout=self._timeout,
-            )
-            observed_read = _ObservedReadStream(read, closed_event.set)
-            session = await stack.enter_async_context(
-                ClientSession(
+            if self._transport_type == "streamable-http":
+                transport_ctx = self._build_transport(stderr_collector, on_session_expired=session_expired_event.set)
+            else:
+                transport_ctx = self._build_transport(stderr_collector)
+
+            # Strictly nested async with blocks in this single owner task so
+            # AnyIO's internal task groups and cancel scopes exit in exact LIFO
+            # order in the task that entered them.
+            async with transport_ctx as (read, write):
+                observed_read = _ObservedReadStream(read, closed_event.set)
+                async with ClientSession(
                     observed_read,
                     write,
                     # Session-level default governs initialize() and list_tools();
                     # call_tool() passes read_timeout_seconds=self._read_timeout per call.
                     read_timeout_seconds=self._timeout,
-                )
-            )
-            if self._transport_type == "stdio":
-                setattr(session, "_server_params", self.server_params)
-            elif self._transport_type in ("sse", "streamable-http"):
-                setattr(session, "_url", self._url)
+                ) as session:
+                    if self._transport_type == "stdio":
+                        setattr(session, "_server_params", self.server_params)
+                    elif self._transport_type in ("sse", "streamable-http"):
+                        setattr(session, "_url", self._url)
 
-            await asyncio.wait_for(session.initialize(), timeout=self._timeout)
-            if not ready_fut.done():
-                ready_fut.set_result(session)
+                    init_task = asyncio.create_task(session.initialize())
+                    stop_wait = asyncio.create_task(stop_event.wait())
+                    eof_wait = asyncio.create_task(closed_event.wait())
+                    try:
+                        done, pending = await asyncio.wait(
+                            {init_task, stop_wait, eof_wait},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for p in pending:
+                            p.cancel()
+                            try:
+                                await p
+                            except asyncio.CancelledError:
+                                pass
+                        if init_task not in done:
+                            raise asyncio.CancelledError("MCP connection closed during handshake")
+                        await init_task
+                    except BaseException:
+                        if not init_task.done():
+                            init_task.cancel()
+                            try:
+                                await init_task
+                            except (asyncio.CancelledError, Exception):
+                                pass
+                        raise
 
-            stop_wait = asyncio.create_task(stop_event.wait())
-            eof_wait = asyncio.create_task(closed_event.wait())
-            try:
-                _, pending = await asyncio.wait(
-                    {stop_wait, eof_wait},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-            finally:
-                for p in (stop_wait, eof_wait):
-                    if not p.done():
-                        p.cancel()
-                        try:
-                            await p
-                        except asyncio.CancelledError:
-                            pass
+                    if not ready_fut.done():
+                        ready_fut.set_result(session)
+
+                    stop_wait2 = asyncio.create_task(stop_event.wait())
+                    eof_wait2 = asyncio.create_task(closed_event.wait())
+                    try:
+                        await asyncio.wait(
+                            {stop_wait2, eof_wait2},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    finally:
+                        for p in (stop_wait2, eof_wait2):
+                            if not p.done():
+                                p.cancel()
+                                try:
+                                    await p
+                                except asyncio.CancelledError:
+                                    pass
         except BaseException as exc:
+            root_exc = _unwrap_exc(exc)
             if stderr_collector is not None:
                 tail = stderr_collector.tail()
                 if tail:
                     self._last_stderr = tail
             if not ready_fut.done():
-                ready_fut.set_exception(exc)
+                ready_fut.set_exception(root_exc)
         finally:
             closed_event.set()
-            try:
-                with anyio.CancelScope(shield=True):
-                    await stack.aclose()
-            except Exception as e:
-                logger.debug(f"MCP connection cleanup error for '{label}': {e}")
             if stderr_collector is not None:
                 tail = stderr_collector.tail()
                 if tail:
@@ -713,8 +783,11 @@ class McpTool(Tool):
                 stderr_collector.close()
 
     async def _ensure_connected_on_loop(self) -> _PersistentConnection:
+        entry_gen = self._current_generation()
         lock = self._get_connect_lock()
         async with lock:
+            if self._current_generation() != entry_gen:
+                raise RuntimeError("MCP tool closed while waiting to connect")
             if self._conn is not None and self._conn.is_alive():
                 return self._conn
 
@@ -735,32 +808,40 @@ class McpTool(Tool):
             ready_fut = loop.create_future()
             stop_event = asyncio.Event()
             closed_event = asyncio.Event()
+            session_expired_event = asyncio.Event()
             owner_task = loop.create_task(
-                self._run_connection_owner(ready_fut, stop_event, closed_event, stderr_collector)
+                self._run_connection_owner(
+                    ready_fut,
+                    stop_event,
+                    closed_event,
+                    session_expired_event,
+                    stderr_collector,
+                )
             )
+            inflight_entry = (owner_task, stop_event)
+            self._inflight_owners.append(inflight_entry)
             try:
                 session = await asyncio.wait_for(
                     asyncio.shield(ready_fut),
                     timeout=self._timeout + 5.0,
                 )
             except BaseException:
-                stop_event.set()
-                if not owner_task.done():
-                    try:
-                        await asyncio.wait_for(owner_task, timeout=DEFAULT_CLOSE_TIMEOUT_S)
-                    except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
-                        owner_task.cancel()
-                        try:
-                            await owner_task
-                        except (asyncio.CancelledError, Exception):
-                            pass
+                await _await_owner_exit(owner_task, stop_event)
                 raise
+            finally:
+                if inflight_entry in self._inflight_owners:
+                    self._inflight_owners.remove(inflight_entry)
+
+            if self._current_generation() != entry_gen:
+                await _await_owner_exit(owner_task, stop_event)
+                raise RuntimeError("MCP tool closed during connection handshake")
 
             conn = _PersistentConnection(
                 session=session,
                 owner_task=owner_task,
                 stop_event=stop_event,
                 closed_event=closed_event,
+                session_expired_event=session_expired_event,
                 stderr=stderr_collector,
             )
             self._conn = conn
@@ -782,31 +863,55 @@ class McpTool(Tool):
     async def _close_on_loop(self) -> None:
         if self._external_session:
             return
-        lock = self._get_connect_lock()
-        async with lock:
-            conn = self._conn
-            self._conn = None
-            self.session = None
-            self._initialized = False
+        # Signal active and in-flight handshakes BEFORE taking _connect_lock so
+        # close() aborts an in-progress handshake instead of blocking behind it.
+        self._bump_generation()
+        self._initialized = False
+        conn = self._conn
+        self._conn = None
+        self.session = None
+
+        inflight = self._inflight_owners[:]
+        for _, stop_ev in inflight:
+            stop_ev.set()
+        if conn is not None:
+            conn.stop_event.set()
+
+        for task, stop_ev in inflight:
+            await _await_owner_exit(task, stop_ev)
         if conn is not None:
             tail = conn.stderr_tail()
             if tail:
                 self._last_stderr = tail
             await conn.close()
 
+        # Synchronize with any caller that released ready_fut right at the boundary.
+        lock = self._get_connect_lock()
+        async with lock:
+            leftover = self._conn
+            self._conn = None
+            self.session = None
+        if leftover is not None:
+            await leftover.close()
+
     async def close(self) -> None:
         """Close the persistent MCP connection and terminate any stdio child process."""
         if self._external_session:
             self._initialized = False
             return
-        if self._conn is None:
+        self._bump_generation()
+        if not _MCP_RUNTIME.has_live_loop():
             self._initialized = False
             return
         await _MCP_RUNTIME.run(self._close_on_loop())
 
     def close_sync(self, timeout: float = DEFAULT_CLOSE_TIMEOUT_S) -> None:
         """Synchronous helper to close the persistent MCP connection."""
-        if self._external_session or self._conn is None:
+        if self._external_session:
+            self._initialized = False
+            return
+        self._bump_generation()
+        if not _MCP_RUNTIME.has_live_loop():
             self._initialized = False
             return
         _MCP_RUNTIME.run_sync(self._close_on_loop(), timeout=timeout + 2.0)
@@ -822,13 +927,12 @@ class McpTool(Tool):
     async def _call_tool_on_loop(self, tool_name: str, arguments: Dict[str, Any]):
         import anyio
         from mcp.shared.exceptions import MCPError
-        from mcp.types import CONNECTION_CLOSED, INVALID_REQUEST, REQUEST_TIMEOUT
+        from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT
         from agentica.mcp.client import to_agent_tool_result
 
         label = self._server_label()
         for attempt in range(2):
             conn = await self._ensure_connected_on_loop()
-            was_closed_before = conn.closed_event.is_set()
             try:
                 result = await conn.session.call_tool(
                     tool_name,
@@ -839,6 +943,17 @@ class McpTool(Tool):
             except asyncio.CancelledError:
                 raise
             except MCPError as exc:
+                if self._transport_type == "streamable-http" and conn.session_expired_event.is_set():
+                    await self._drop_connection_on_loop(conn)
+                    if attempt == 0:
+                        logger.info(
+                            f"MCP HTTP session expired (HTTP 404) for '{label}', reconnecting and retrying '{tool_name}'"
+                        )
+                        continue
+                    return (
+                        f"Error: MCP tool '{tool_name}' on server '{label}' failed after "
+                        f"reconnecting from expired HTTP session: {exc}"
+                    )
                 if exc.code == REQUEST_TIMEOUT:
                     stderr_note = self._format_stderr_suffix(conn)
                     return (
@@ -846,20 +961,8 @@ class McpTool(Tool):
                         f"after {self._read_timeout:g}s (configure 'read_timeout' in mcp.json to increase)."
                         f"{stderr_note}"
                     )
-                if (
-                    attempt == 0
-                    and self._transport_type == "streamable-http"
-                    and exc.code == INVALID_REQUEST
-                    and "session terminated" in exc.message.lower()
-                ):
-                    logger.info(f"MCP HTTP session expired for '{label}', reconnecting and retrying '{tool_name}'")
-                    await self._drop_connection_on_loop(conn)
-                    continue
                 if exc.code == CONNECTION_CLOSED:
                     await self._drop_connection_on_loop(conn)
-                    if attempt == 0 and was_closed_before:
-                        logger.info(f"MCP connection for '{label}' was closed before send; reconnecting")
-                        continue
                     stderr_note = self._format_stderr_suffix(conn)
                     return (
                         f"Error: MCP tool '{tool_name}' on server '{label}' failed: "
@@ -873,6 +976,11 @@ class McpTool(Tool):
                 OSError,
             ) as exc:
                 await self._drop_connection_on_loop(conn)
+                if self._transport_type == "streamable-http" and conn.session_expired_event.is_set() and attempt == 0:
+                    logger.info(
+                        f"MCP HTTP session expired (HTTP 404) for '{label}', reconnecting and retrying '{tool_name}'"
+                    )
+                    continue
                 stderr_note = self._format_stderr_suffix(conn)
                 return f"Error: MCP tool '{tool_name}' on server '{label}' transport error: {exc}.{stderr_note}"
             except TimeoutError:

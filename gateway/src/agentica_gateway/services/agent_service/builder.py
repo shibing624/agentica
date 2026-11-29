@@ -117,6 +117,21 @@ class AgentBuilderMixin:
                     if isinstance(res, BaseException):
                         logger.warning("Disposed agent MCP cleanup failed: %s", res)
 
+    def _schedule_drain_released_agents(self) -> None:
+        """Schedule async cleanup of evicted/invalidated agents on the active loop."""
+        if not self._released_agent_keys and not self._disposed_agents:
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is not None and running_loop.is_running():
+            running_loop.create_task(self._drain_released_agents())
+            return
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(lambda: loop.create_task(self._drain_released_agents()))
+
     async def close_browser_sessions(self) -> None:
         """Close all per-session browser daemons before the gateway exits."""
         await self._drain_released_agents()
