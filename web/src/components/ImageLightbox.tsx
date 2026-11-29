@@ -40,17 +40,32 @@ export function ImageLightbox({ src, alt, onClose, container }: { src: string; a
 }
 
 /** An `<img>` thumbnail that opens the full image in the lightbox on click. */
-export function PreviewableImage({ src, alt = "", className, ...rest }: ImgHTMLAttributes<HTMLImageElement> & { src?: string }) {
+export function PreviewableImage({
+  src, alt = "", className, onError, ...rest
+}: ImgHTMLAttributes<HTMLImageElement> & { src?: string }) {
   const S = useStrings();
   const [container, setContainer] = useState<HTMLElement | null>(null);
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setBroken(false);
+  }, [src]);
   const close = useCallback(() => setContainer(null), []);
-  if (!src) return null;
+  if (!src || broken) return null;
   return (
     <>
       <button type="button" className={"img-open" + (className ? " " + className : "")}
               aria-label={alt ? `${S.common.imagePreview}: ${alt}` : S.common.imagePreview}
               onClick={(e) => { e.stopPropagation(); setContainer(e.currentTarget.closest<HTMLDialogElement>("dialog[open]") ?? document.body); }}>
-        <img src={src} alt={alt} {...rest} />
+        <img
+          src={src}
+          alt={alt}
+          {...rest}
+          onError={(e) => {
+            setBroken(true);
+            setContainer(null);
+            onError?.(e);
+          }}
+        />
       </button>
       {container && <ImageLightbox src={src} alt={alt} onClose={close} container={container} />}
     </>
