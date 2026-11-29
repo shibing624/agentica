@@ -657,6 +657,25 @@ class TestWebPrefs:
         mock_svc._invalidate_cache.assert_awaited()
         assert client.get("/api/prefs").json()["auto_extract_memory"] is False
 
+    def test_font_size_prefs_roundtrip_and_bounds(self, mock_app, tmp_path, monkeypatch):
+        client, _ = mock_app
+        import agentica_gateway.routes.settings as settings_routes
+        monkeypatch.setattr(settings_routes, "AGENTICA_HOME", str(tmp_path))
+        saved = client.put("/api/prefs", json={
+            "font_size": 18,
+            "code_font_size": 14,
+            "terminal_font_size": 16,
+        })
+        assert saved.status_code == 200
+        assert saved.json() == {"font_size": 18, "code_font_size": 14, "terminal_font_size": 16}
+        rejected = client.put("/api/prefs", json={
+            "font_size": 99,
+            "code_font_size": True,
+            "terminal_font_size": 5,
+        })
+        assert rejected.status_code == 200
+        assert rejected.json() == {"font_size": 18, "code_font_size": 14, "terminal_font_size": 16}
+
 
 class TestMemoryEndpoints:
     def test_get_user_agents_md(self, mock_app):

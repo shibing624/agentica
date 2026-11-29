@@ -11,7 +11,7 @@ import { PageFind } from "./components/PageFind";
 import { ConfirmDialog, Toast } from "./components/Feedback";
 import { applyLang } from "./i18n";
 import { primeSettings } from "./panels/SettingsModal";
-import { applyTheme, getState } from "./store";
+import { applyFontSizes, applyTheme, getState } from "./store";
 
 /** Legacy standalone routes (`/users`, `/assistant`, `/plugins`) open their
  *  matching tab inside the unified Settings modal over the chat workspace. */
@@ -43,6 +43,7 @@ export function App() {
   useEffect(() => {
     applyTheme(getState().theme);
     applyLang(getState().lang);
+    applyFontSizes();
   }, []);
   return (
     <BrowserRouter>

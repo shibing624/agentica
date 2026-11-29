@@ -242,6 +242,19 @@ async def status(request: Request):
 _PREFS_THEME = {"auto", "light", "dark"}
 _PREFS_LANG = {"en", "zh"}
 _PREFS_APPROVAL = {"read-only", "auto", "allow-all"}
+_FONT_PREF_BOUNDS = {
+    "font_size": (10, 22),
+    "code_font_size": (10, 18),
+    "terminal_font_size": (10, 20),
+}
+
+
+def _valid_font_size(key: str, val: Any) -> bool:
+    bounds = _FONT_PREF_BOUNDS.get(key)
+    if bounds is None:
+        return False
+    lo, hi = bounds
+    return isinstance(val, int) and not isinstance(val, bool) and lo <= val <= hi
 
 
 def _prefs_path(user_id: str) -> Path:
@@ -296,6 +309,10 @@ def _clean_prefs(raw: dict) -> dict:
         out["auto_extract_memory"] = raw["auto_extract_memory"]
     if isinstance(raw.get("show_cli_sessions"), bool):
         out["show_cli_sessions"] = raw["show_cli_sessions"]
+    for key in _FONT_PREF_BOUNDS:
+        val = raw.get(key)
+        if _valid_font_size(key, val):
+            out[key] = val
     if "workspaces" in raw:
         out["workspaces"] = _clean_workspaces(raw["workspaces"])
     return out
@@ -375,7 +392,11 @@ async def put_prefs(request: Request):
                 )
             if not p.is_dir():
                 raise HTTPException(status_code=400, detail=f"Path is not a directory: {p}")
-    merged = _clean_prefs({**previous, **body})
+    sanitized = {
+        k: v for k, v in body.items()
+        if k not in _FONT_PREF_BOUNDS or _valid_font_size(k, v)
+    }
+    merged = _clean_prefs({**previous, **sanitized})
     _write_prefs(uid, merged)
     # ``approval_mode`` here is only the tier a new chat starts on: each chat
     # keeps its own (POST /api/sessions/{id}/approval_mode), so picking one in

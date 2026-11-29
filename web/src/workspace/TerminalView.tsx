@@ -8,6 +8,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { useStrings } from "../i18n";
+import { getState, useAppState } from "../store";
 
 const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 
@@ -34,6 +35,7 @@ export function TerminalView({
   onGone: () => void;
 }) {
   const S = useStrings();
+  const { terminalFontSize } = useAppState();
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -48,7 +50,7 @@ export function TerminalView({
   useEffect(() => {
     const node = host.current!;
     const xterm = new Terminal({
-      cursorBlink: true, fontFamily: FONT, fontSize: 12, scrollback: 5000,
+      cursorBlink: true, fontFamily: FONT, fontSize: getState().terminalFontSize, scrollback: 5000,
       minimumContrastRatio: 4.5, theme: pageTheme(node), allowProposedApi: false,
     });
     const addon = new FitAddon();
@@ -130,6 +132,15 @@ export function TerminalView({
     if (node?.clientWidth && node.clientHeight) fit.current?.fit();
     term.current?.focus();
   }, [visible]);
+
+  useEffect(() => {
+    const xterm = term.current;
+    if (!xterm || xterm.options.fontSize === terminalFontSize) return;
+    xterm.options.fontSize = terminalFontSize;
+    if (visibleRef.current && host.current?.clientWidth && host.current?.clientHeight) {
+      fit.current?.fit();
+    }
+  }, [terminalFontSize]);
 
   return (
     <div className="term-pane">

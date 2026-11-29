@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import * as api from "../api";
 import {
@@ -9,14 +9,15 @@ import { openPasswordDialog } from "../components/ChangePasswordDialog";
 import { DirPicker } from "../components/DirPicker";
 import { getStrings, LANGS, setLang, useStrings, type Strings } from "../i18n";
 import {
-  IconArchive, IconChat, IconChevronRight, IconClose, IconCopy, IconDatabase,
+  IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconCopy, IconDatabase,
   IconExpand, IconGear, IconPlug, IconProfiles, IconUser, DefaultAvatar,
 } from "../icons";
 import { agoStr, lastQueryTs, shortenPath } from "../lib/format";
+import { FONT_SIZE_SPECS, type FontRole } from "../lib/fontSize";
 import { unarchiveSession, deleteSession, loadSessions } from "../sessions";
 import {
   askConfirm, emptyMcpForm, emptyProfileForm, emptySkillForm,
-  getState, saveSessions, setBusyEnter, setFoldedReplies, setState, setTheme, showToast, useAppState, type ProfileForm,
+  getState, saveSessions, setBusyEnter, setFoldedReplies, setFontSize, setState, setTheme, showToast, useAppState, type ProfileForm,
 } from "../store";
 import { PluginsPanel } from "./PluginsPanel";
 import { AssistantPanel } from "../pages/AssistantPage";
@@ -531,9 +532,73 @@ async function toggleCliSessions() {
   await loadSessions();
 }
 
+function FontSizeRow({
+  role, title, hint, value, unit, increaseLabel, decreaseLabel, expander,
+}: {
+  role: FontRole;
+  title: string;
+  hint: string;
+  value: number;
+  unit: string;
+  increaseLabel: string;
+  decreaseLabel: string;
+  expander?: { open: boolean; controls: string; label: string; onToggle: () => void };
+}) {
+  const { min, max } = FONT_SIZE_SPECS[role];
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <div className="settings-row-title">{title}</div>
+        <div className="settings-row-hint">{hint}</div>
+      </div>
+      <div className="fs-control">
+        <div className="fs-stepper">
+          <span className="fs-value">{value}</span>
+          <span className="fs-arrows">
+            <button
+              type="button"
+              className="fs-arrow"
+              aria-label={increaseLabel}
+              disabled={value >= max}
+              onClick={() => setFontSize(role, value + 1)}
+            >
+              <IconChevronUp />
+            </button>
+            <button
+              type="button"
+              className="fs-arrow"
+              aria-label={decreaseLabel}
+              disabled={value <= min}
+              onClick={() => setFontSize(role, value - 1)}
+            >
+              <IconChevronDown />
+            </button>
+          </span>
+        </div>
+        <span className="fs-unit">{unit}</span>
+        {expander && (
+          <button
+            type="button"
+            className="fs-expander"
+            aria-label={expander.label}
+            title={expander.label}
+            aria-expanded={expander.open}
+            aria-controls={expander.controls}
+            onClick={expander.onToggle}
+          >
+            <IconChevronDown />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function GeneralTab() {
   const s = useAppState();
   const S = useStrings();
+  const [fontOpen, setFontOpen] = useState(false);
+  const fontMoreId = useId();
   return (
     <div className="settings-list">
       <div className="settings-group">
@@ -562,6 +627,44 @@ function GeneralTab() {
             ))}
           </div>
         </div>
+
+        <FontSizeRow
+          role="text"
+          title={S.settings.fontSize}
+          hint={S.settings.fontSizeHint}
+          value={s.fontSize}
+          unit={S.settings.fontSizeUnit}
+          increaseLabel={S.settings.fontSizeIncrease}
+          decreaseLabel={S.settings.fontSizeDecrease}
+          expander={{
+            open: fontOpen,
+            controls: fontMoreId,
+            label: S.settings.fontSizeMore,
+            onToggle: () => setFontOpen((v) => !v),
+          }}
+        />
+        {fontOpen && (
+          <div id={fontMoreId} className="fs-more-group">
+            <FontSizeRow
+              role="code"
+              title={S.settings.codeFontSize}
+              hint={S.settings.codeFontSizeHint}
+              value={s.codeFontSize}
+              unit={S.settings.fontSizeUnit}
+              increaseLabel={S.settings.codeFontSizeIncrease}
+              decreaseLabel={S.settings.codeFontSizeDecrease}
+            />
+            <FontSizeRow
+              role="terminal"
+              title={S.settings.terminalFontSize}
+              hint={S.settings.terminalFontSizeHint}
+              value={s.terminalFontSize}
+              unit={S.settings.fontSizeUnit}
+              increaseLabel={S.settings.terminalFontSizeIncrease}
+              decreaseLabel={S.settings.terminalFontSizeDecrease}
+            />
+          </div>
+        )}
 
         <div className="settings-row">
           <div className="settings-row-text">

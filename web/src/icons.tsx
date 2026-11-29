@@ -212,6 +212,11 @@ export const IconChevronDown = () => (
     <path d="M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6" />
   </S>
 );
+export const IconChevronUp = () => (
+  <S strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 10L7.29289 6.70711C7.68342 6.31658 8.31658 6.31658 8.70711 6.70711L12 10" />
+  </S>
+);
 export const IconBook = () => (
   <S strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
     <path d="M8 4.2C6.6 3 4.4 2.8 2.6 3.6v8.6c1.8-.8 4-.6 5.4.6 1.4-1.2 3.6-1.4 5.4-.6V3.6C11.6 2.8 9.4 3 8 4.2z" />

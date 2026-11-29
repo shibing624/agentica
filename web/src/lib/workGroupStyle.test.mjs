@@ -15,8 +15,8 @@ test("reasoning body reads as compact sans Markdown, not a mono italic quote", a
   assert.ok(rule, "the reasoning body rule is missing");
   const body = rule[1];
   assert.match(body, /font-family:var\(--sans\)/);
-  assert.match(body, /font-size:13px/);
-  assert.match(body, /line-height:20px/);
+  assert.match(body, /font-size:var\(--content-font-size-secondary,13px\)/);
+  assert.match(body, /line-height:calc\(20px \+ var\(--content-font-delta,0px\)\)/);
   assert.match(body, /font-style:normal/);
   assert.match(body, /color:var\(--fg3\)/);
   assert.doesNotMatch(body, /font-family:var\(--mono\)/);

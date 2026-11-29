@@ -1,7 +1,8 @@
 import * as api from "./api";
 import { normalizeApprovalMode } from "./lib/approvalMode";
 import { applyLang, getStrings } from "./i18n";
-import { applyTheme, getState, setState, showToast, writeLastSessionId } from "./store";
+import { FONT_SIZE_SPECS, normalizeFontSize } from "./lib/fontSize";
+import { applyFontSizes, applyTheme, getState, setState, showToast, writeLastSessionId } from "./store";
 
 /** Server-owned state loaders, shared by the chat page and every panel so a
  *  mutation can refresh its own list without reaching into a component. */
@@ -118,6 +119,22 @@ export async function loadPrefs() {
     setState({ selectedApprovalMode: mode });
   }
   if (data.last_session_id) writeLastSessionId(data.last_session_id, false);
+  if (typeof data.font_size === "number") {
+    const px = normalizeFontSize("text", data.font_size);
+    localStorage.setItem(FONT_SIZE_SPECS.text.storageKey, String(px));
+    setState({ fontSize: px });
+  }
+  if (typeof data.code_font_size === "number") {
+    const px = normalizeFontSize("code", data.code_font_size);
+    localStorage.setItem(FONT_SIZE_SPECS.code.storageKey, String(px));
+    setState({ codeFontSize: px });
+  }
+  if (typeof data.terminal_font_size === "number") {
+    const px = normalizeFontSize("terminal", data.terminal_font_size);
+    localStorage.setItem(FONT_SIZE_SPECS.terminal.storageKey, String(px));
+    setState({ terminalFontSize: px });
+  }
+  applyFontSizes();
   setState({ showCliSessions: !!data.show_cli_sessions });
   setState({ workspaces: Array.isArray(data.workspaces) ? data.workspaces : [] });
 }

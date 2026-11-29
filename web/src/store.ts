@@ -4,6 +4,9 @@ import type { Automation, WorktreeState } from "./api";
 import { sessionStatsCache, type SessionStats } from "./lib/sessionCache";
 import { createViewStore } from "./lib/sessionView";
 import { readBusyEnter, type BusyEnterBehavior } from "./lib/composerSubmission";
+import {
+  FONT_SIZE_SPECS, applyFontSizesToRoot, normalizeFontSize, readStoredFontSizes, type FontRole,
+} from "./lib/fontSize";
 import { normalizeApprovalMode } from "./lib/approvalMode";
 import type { QuestionRequest } from "./lib/questionComposer";
 
@@ -279,6 +282,9 @@ export type AppState = {
   /** UI language. Lives here rather than in i18n.ts so a component reading
    *  strings re-renders through the same `rev` bump as everything else. */
   lang: "en" | "zh";
+  fontSize: number;
+  codeFontSize: number;
+  terminalFontSize: number;
   /** Which replies survive collapsing a turn's process line (see `FoldedReplies`). */
   foldedReplies: FoldedReplies;
   /** What plain Enter means while a turn is running (see `composerSubmission`). */
@@ -398,6 +404,7 @@ function readApprovalMode(): string {
   return mode;
 }
 
+const initialFontSizes = readStoredFontSizes();
 const state: AppState = {
   rev: 0,
   curSess: null,
@@ -443,6 +450,9 @@ const state: AppState = {
   workspaceAdd: { open: false, value: "" },
   theme: localStorage.getItem("ag_theme") || "auto",
   lang: localStorage.getItem("ag_lang") === "zh" ? "zh" : "en",
+  fontSize: initialFontSizes.text,
+  codeFontSize: initialFontSizes.code,
+  terminalFontSize: initialFontSizes.terminal,
   foldedReplies: localStorage.getItem("ag_folded_replies") === "final" ? "final" : "all",
   busyEnter: readBusyEnter(localStorage.getItem("ag_busy_enter")),
   toast: { show: false, msg: "" },
@@ -610,6 +620,9 @@ export function pushPrefs() {
     lang: state.lang,
     approval_mode: state.selectedApprovalMode,
     last_session_id: state.curSess,
+    font_size: state.fontSize,
+    code_font_size: state.codeFontSize,
+    terminal_font_size: state.terminalFontSize,
   });
 }
 
@@ -627,6 +640,27 @@ export function setTheme(raw: string) {
   localStorage.setItem("ag_theme", raw);
   applyTheme(raw);
   setState({ theme: raw });
+  pushPrefs();
+}
+
+export function applyFontSizes() {
+  applyFontSizesToRoot(document.documentElement, {
+    text: state.fontSize,
+    code: state.codeFontSize,
+    terminal: state.terminalFontSize,
+  });
+}
+
+export function setFontSize(role: FontRole, raw: number) {
+  const spec = FONT_SIZE_SPECS[role];
+  const px = normalizeFontSize(role, raw);
+  localStorage.setItem(spec.storageKey, String(px));
+  const patch =
+    role === "text" ? { fontSize: px }
+      : role === "code" ? { codeFontSize: px }
+        : { terminalFontSize: px };
+  setState(patch);
+  applyFontSizes();
   pushPrefs();
 }
 
