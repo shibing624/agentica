@@ -2088,3 +2088,37 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
                 "use `await agent.flush_pending()` instead."
             )
         asyncio.run(self.flush_pending())
+
+    async def close(self, *, include_browser: bool = True) -> None:
+        """Close long-lived tools (MCP connections/subprocesses, BrowserTool) on this agent."""
+        if not self.tools:
+            return
+        import asyncio
+        from agentica.tools.base import Tool
+        from agentica.tools.browser_tool import BrowserTool
+
+        targets = []
+        for tool in self.tools:
+            if not isinstance(tool, Tool):
+                continue
+            if not include_browser and isinstance(tool, BrowserTool):
+                continue
+            targets.append(tool)
+        if not targets:
+            return
+        results = await asyncio.gather(*(t.close() for t in targets), return_exceptions=True)
+        for t, res in zip(targets, results):
+            if isinstance(res, BaseException):
+                logger.warning(f"Tool cleanup failed for {type(t).__name__}: {res}")
+
+    def close_sync(self, *, timeout: float = 3.0, include_browser: bool = True) -> None:
+        """Synchronous wrapper for :meth:`close`, intended for CLI shutdown paths."""
+        import asyncio
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None and loop.is_running():
+            raise RuntimeError("close_sync() cannot be called from a running event loop; use `await agent.close()`.")
+        asyncio.run(asyncio.wait_for(self.close(include_browser=include_browser), timeout=timeout))

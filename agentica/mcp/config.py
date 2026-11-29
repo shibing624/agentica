@@ -19,12 +19,15 @@ class MCPServerConfig:
     url: Optional[str] = None
     command: Optional[str] = None
     args: Optional[list] = None
+    cwd: Optional[str] = None
     env: Optional[Dict[str, str]] = None
     headers: Optional[Dict[str, str]] = None
     timeout: float = 15.0
     read_timeout: float = 300.0
     enable: bool = True  # Whether to load this MCP server
     defer_schema: bool = False
+    include_tools: Optional[list[str]] = None
+    exclude_tools: Optional[list[str]] = None
 
 
 class MCPConfig:
@@ -96,22 +99,36 @@ class MCPConfig:
                 return
 
             for name, server_config in config.get('mcpServers', {}).items():
+                if not isinstance(server_config, dict):
+                    raise ValueError(f"Server entry '{name}' must be a mapping")
                 # Check enable field, default to True if not specified
                 enable = server_config.get('enable', True)
                 if not enable:
                     continue  # Skip disabled MCP servers
 
+                raw_timeout = server_config.get('timeout')
+                raw_read_timeout = server_config.get('read_timeout')
+                timeout_val = float(raw_timeout) if raw_timeout is not None else 15.0
+                read_timeout_val = float(raw_read_timeout) if raw_read_timeout is not None else 300.0
+                if timeout_val <= 0 or read_timeout_val <= 0:
+                    raise ValueError(
+                        f"Server '{name}' timeouts must be positive (timeout={timeout_val}, read_timeout={read_timeout_val})"
+                    )
+
                 self.servers[name] = MCPServerConfig(
                     name=name,
                     url=server_config.get('url'),
                     command=server_config.get('command'),
-                    args=server_config.get('args', []),
+                    args=list(server_config.get('args') or []),
+                    cwd=server_config.get('cwd'),
                     env=server_config.get('env'),
                     headers=server_config.get('headers'),
-                    timeout=server_config.get('timeout', 15.0),
-                    read_timeout=server_config.get('read_timeout', 300.0),
+                    timeout=timeout_val,
+                    read_timeout=read_timeout_val,
                     enable=enable,
                     defer_schema=server_config.get('defer_schema') is True,
+                    include_tools=server_config.get('include_tools'),
+                    exclude_tools=server_config.get('exclude_tools'),
                 )
         except ImportError as e:
             raise e

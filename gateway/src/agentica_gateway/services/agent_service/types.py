@@ -230,12 +230,20 @@ class ChatResult:
 class LRUAgentCache:
     """Thread-unsafe but asyncio-safe LRU cache for DeepAgent instances."""
 
-    def __init__(self, max_size: int = 50, on_evict: Optional[Callable[[str], None]] = None):
+    def __init__(
+        self,
+        max_size: int = 50,
+        on_evict: Optional[Callable[[str], None]] = None,
+        on_dispose: Optional[Callable[[str, DeepAgent], None]] = None,
+    ):
         self._cache: OrderedDict[str, DeepAgent] = OrderedDict()
         self.max_size = max_size
         self.on_evict = on_evict
+        self.on_dispose = on_dispose
 
-    def _release(self, key: str) -> None:
+    def _release(self, key: str, agent: Optional[DeepAgent] = None) -> None:
+        if agent is not None and self.on_dispose is not None:
+            self.on_dispose(key, agent)
         if self.on_evict is not None:
             self.on_evict(key)
 
@@ -249,8 +257,11 @@ class LRUAgentCache:
         if session_id in self._cache:
             # A rebuild reuses the same daemon session name, so its browser
             # tool must stay registered instead of being closed here.
+            previous = self._cache[session_id]
             self._cache.move_to_end(session_id)
             self._cache[session_id] = agent
+            if previous is not agent and self.on_dispose is not None:
+                self.on_dispose(session_id, previous)
             return
         self._cache[session_id] = agent
         while len(self._cache) > self.max_size:
@@ -258,8 +269,8 @@ class LRUAgentCache:
             for key in list(self._cache.keys()):
                 if _cache_key_is_pinned(key):
                     continue
-                self._cache.pop(key)
-                self._release(key)
+                removed_agent = self._cache.pop(key)
+                self._release(key, removed_agent)
                 logger.debug(f"LRU evicted agent for session: {key}")
                 evicted = True
                 break
@@ -267,16 +278,17 @@ class LRUAgentCache:
                 break
 
     def delete(self, session_id: str) -> bool:
-        if self._cache.pop(session_id, None) is None:
+        removed_agent = self._cache.pop(session_id, None)
+        if removed_agent is None:
             return False
-        self._release(session_id)
+        self._release(session_id, removed_agent)
         return True
 
     def clear(self) -> None:
-        keys = list(self._cache.keys())
+        items = list(self._cache.items())
         self._cache.clear()
-        for key in keys:
-            self._release(key)
+        for key, agent in items:
+            self._release(key, agent)
 
     def contains(self, session_id: str) -> bool:
         """Membership without the LRU touch ``get`` performs.
@@ -286,6 +298,10 @@ class LRUAgentCache:
         alive and evict the session the user is actually talking to.
         """
         return session_id in self._cache
+
+    def peek(self, session_id: str) -> Optional[DeepAgent]:
+        """Return cached Agent without modifying LRU ordering."""
+        return self._cache.get(session_id)
 
     def keys(self) -> List[str]:
         return list(self._cache.keys())

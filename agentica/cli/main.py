@@ -334,6 +334,10 @@ def main():
             # to do next from the return code.
             sys.exit(1)
         finally:
+            try:
+                agent_instance.close_sync(timeout=3.0)
+            except Exception:
+                pass
             # Same Langfuse atexit block as the interactive exit: bound it so
             # a `agentica "query"` subprocess handed to a script/parent agent
             # doesn't dangle for seconds after its last token.

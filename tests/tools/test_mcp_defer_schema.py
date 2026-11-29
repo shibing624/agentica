@@ -133,30 +133,49 @@ def test_mcp_image_result_preserves_text_and_images_without_text_base64():
 @pytest.mark.asyncio
 async def test_async_mcp_call_cancellation_closes_its_transport(monkeypatch):
     import asyncio
+    import threading
 
-    from agentica.mcp import client
     from agentica.tools.base import FunctionCall
     from agentica.tools.mcp_tool import McpTool
 
+    caller_loop = asyncio.get_running_loop()
     waiting = asyncio.Event()
-    exited = asyncio.Event()
+    call_cancelled = asyncio.Event()
+    exited = threading.Event()
 
-    class FakeClient:
-        def __init__(self, server):
-            pass
+    class FakeSession:
+        async def initialize(self):
+            return None
 
+        async def call_tool(self, name, arguments=None, read_timeout_seconds=None):
+            caller_loop.call_soon_threadsafe(waiting.set)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                caller_loop.call_soon_threadsafe(call_cancelled.set)
+                raise
+
+    class FakeTransport:
         async def __aenter__(self):
-            return self
+            return (object(), object())
 
         async def __aexit__(self, *_):
             exited.set()
 
-        async def call_tool(self, *_):
-            waiting.set()
-            await asyncio.Event().wait()
+    class FakeClientSessionCtx:
+        def __init__(self, *_a, **_kw):
+            self._sess = FakeSession()
 
-    monkeypatch.setattr(client, "MCPClient", FakeClient)
+        async def __aenter__(self):
+            return self._sess
+
+        async def __aexit__(self, *_):
+            return None
+
+    import mcp
+    monkeypatch.setattr(mcp, "ClientSession", FakeClientSessionCtx)
     server = McpTool(command="test-stdio")
+    monkeypatch.setattr(server, "_build_transport", lambda _stderr: FakeTransport())
     server._register_tool_specs([{"name": "wait_forever"}])
     assert asyncio.iscoroutinefunction(server.functions["wait_forever"].entrypoint)
     call = FunctionCall(function=server.functions["wait_forever"])
@@ -165,6 +184,10 @@ async def test_async_mcp_call_cancellation_closes_its_transport(monkeypatch):
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(running, timeout=5)
+    await asyncio.wait_for(call_cancelled.wait(), timeout=2)
+    # Persistent transport stays alive across a cancelled call and closes on close().
+    assert not exited.is_set()
+    await server.close()
     assert exited.is_set()
 
 

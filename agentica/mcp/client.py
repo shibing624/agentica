@@ -5,14 +5,61 @@
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from mcp import Tool as MCPTool
-from mcp.types import CallToolResult, EmbeddedResource, ImageContent, TextContent
+from mcp.types import (
+    AudioContent,
+    BlobResourceContents,
+    CallToolResult,
+    EmbeddedResource,
+    ImageContent,
+    PaginatedResult,
+    PaginatedRequestParams,
+    ResourceLink,
+    TextContent,
+    TextResourceContents,
+)
 from agentica.mcp.server import MCPServer
 from agentica.model.media import multimodal_text_summary, multimodal_tool_result
 from agentica.utils.log import logger
 
-__all__ = ["MCPClient"]
+__all__ = ["MCPClient", "list_all_tools", "to_agent_tool_result"]
+
+MAX_TOOL_LIST_PAGES = 100
+
+
+async def list_all_tools(session: Any, *, max_pages: int = MAX_TOOL_LIST_PAGES) -> List[MCPTool]:
+    """Fetch all tools from an initialized ClientSession, following pagination cursors.
+
+    Detects repeated cursors and caps total pages (matching codex pagination guards)
+    so a buggy server cannot trap list_tools in an infinite loop.
+    """
+    tools: List[MCPTool] = []
+    seen_cursors: Set[str] = set()
+    cursor: Optional[str] = None
+
+    for page in range(max_pages):
+        if cursor is None:
+            result = await session.list_tools()
+        else:
+            result = await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+        tools.extend(result.tools)
+        next_cursor = result.next_cursor if isinstance(result, PaginatedResult) else None
+        if not next_cursor:
+            break
+        if next_cursor in seen_cursors:
+            logger.warning(
+                "MCP tools/list returned repeated cursor %r on page %d; stopping pagination",
+                next_cursor,
+                page + 1,
+            )
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+    else:
+        logger.warning("MCP tools/list exceeded %d pages; truncating remaining pages", max_pages)
+
+    return tools
 
 
 def to_agent_tool_result(result: CallToolResult) -> str | dict:
@@ -23,8 +70,21 @@ def to_agent_tool_result(result: CallToolResult) -> str | dict:
             text_parts.append(item.text)
         elif isinstance(item, ImageContent):
             images.append({"url": f"data:{item.mime_type};base64,{item.data}"})
+        elif isinstance(item, AudioContent):
+            text_parts.append(f"[Audio content: {item.mime_type}]")
+        elif isinstance(item, ResourceLink):
+            label = item.name or item.title or str(item.uri)
+            desc = f" - {item.description}" if item.description else ""
+            text_parts.append(f"[Resource link: {label} ({item.uri}){desc}]")
         elif isinstance(item, EmbeddedResource):
-            text_parts.append(f"[Embedded resource: {item.resource.uri}]")
+            res = item.resource
+            if isinstance(res, TextResourceContents):
+                text_parts.append(f"[Embedded resource: {res.uri}]\n{res.text}")
+            elif isinstance(res, BlobResourceContents):
+                mime = res.mime_type or "application/octet-stream"
+                text_parts.append(f"[Binary resource: {res.uri} ({mime}, {len(res.blob)} base64 chars)]")
+            else:
+                text_parts.append(f"[Embedded resource: {res.uri}]")
         else:
             text_parts.append(f"[Unsupported content type: {item.type}]")
     if not text_parts and result.structured_content is not None:

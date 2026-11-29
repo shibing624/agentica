@@ -1671,6 +1671,10 @@ def run_interactive(
             set_attach_endpoint(None, None)
         if state.current_agent is not None:
             emit_session_ended(state.current_agent, reason="exit")
+            try:
+                state.current_agent.close_sync(timeout=3.0)
+            except Exception:
+                pass
         # Kick Langfuse's ~2s atexit shutdown (span flush + consumer-thread
         # joins) onto a daemon thread NOW so it overlaps with our own teardown
         # (_stop_cron, background_processes.stop, summary print) instead of

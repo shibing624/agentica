@@ -11,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from agentica import DeepAgent
+from agentica import Agent, DeepAgent
 from agentica.agent.approvals import (
     SessionGrants,
     apply_path_grant_on_agent,
@@ -69,6 +69,8 @@ class AgentBuilderMixin:
         """
         keys = self._released_agent_keys[:]
         self._released_agent_keys.clear()
+        disposed = self._disposed_agents[:]
+        self._disposed_agents.clear()
         orphaned = []
         for key in dict.fromkeys(keys):
             if self._cache.contains(key):
@@ -90,6 +92,30 @@ class AgentBuilderMixin:
             self._stale_agents.discard(key)
             self._session_background.pop(key, None)
         await self._close_browser_tools(orphaned)
+        if disposed:
+            still_active = []
+            to_close = []
+            for key, agent in disposed:
+                if self._cache.peek(key) is agent:
+                    continue
+                if not isinstance(agent, Agent):
+                    continue
+                lock = self._session_locks.get(key)
+                if lock is not None and lock.locked():
+                    # Wait if this exact agent instance might still be unwinding a run.
+                    still_active.append((key, agent))
+                    continue
+                to_close.append(agent)
+            if still_active:
+                self._disposed_agents.extend(still_active)
+            if to_close:
+                results = await asyncio.gather(
+                    *(agent.close(include_browser=False) for agent in to_close),
+                    return_exceptions=True,
+                )
+                for res in results:
+                    if isinstance(res, BaseException):
+                        logger.warning("Disposed agent MCP cleanup failed: %s", res)
 
     async def close_browser_sessions(self) -> None:
         """Close all per-session browser daemons before the gateway exits."""
@@ -97,6 +123,19 @@ class AgentBuilderMixin:
         tools = list(self._browser_tools.values())
         self._browser_tools.clear()
         await self._close_browser_tools(tools)
+        cached_agents = [
+            self._cache._cache[k]
+            for k in self._cache.keys()
+            if k in self._cache._cache and isinstance(self._cache._cache[k], Agent)
+        ]
+        if cached_agents:
+            results = await asyncio.gather(
+                *(agent.close(include_browser=False) for agent in cached_agents),
+                return_exceptions=True,
+            )
+            for res in results:
+                if isinstance(res, BaseException):
+                    logger.warning("Shutdown agent MCP cleanup failed: %s", res)
 
     async def _ensure_initialized(self) -> None:
         """Ensure the workspace is initialized (idempotent, Lock-protected)."""

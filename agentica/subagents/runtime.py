@@ -1258,6 +1258,10 @@ class SubagentRegistry:
         finally:
             if wrap_up_task is not None:
                 wrap_up_task.cancel()
+            try:
+                await child.close(include_browser=False)
+            except Exception as e:
+                logger.debug(f"Subagent tool cleanup failed: {e}")
 
         elapsed = round(time.time() - start_time, 3)
         raw_content = stream_result["content"]

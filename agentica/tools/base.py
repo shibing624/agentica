@@ -1045,6 +1045,10 @@ class Tool:
         """
         pass
 
+    async def close(self) -> None:
+        """Release any long-lived resources (subprocesses, persistent connections) held by this tool."""
+        return None
+
     def clone(self) -> "Tool":
         """Return an instance safe to bind to a different agent.
 

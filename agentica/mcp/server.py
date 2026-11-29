@@ -6,9 +6,10 @@
 
 import abc
 import asyncio
+import sys
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
+from typing import Any, Dict, List, Literal, Optional, TextIO, TypedDict, Union
 
 import httpx2
 from mcp import ClientSession, StdioServerParameters, Tool as MCPTool, stdio_client
@@ -169,16 +170,27 @@ class _MCPServerWithClientSession(MCPServer, abc.ABC):
         # Reset the cache dirty to False
         self._cache_dirty = False
 
-        # Fetch the tools from the server
-        self._tools_list = (await self.session.list_tools()).tools
+        # Fetch all tools from the server (with cursor pagination)
+        from agentica.mcp.client import list_all_tools
+
+        self._tools_list = await list_all_tools(self.session)
         return self._tools_list
 
-    async def call_tool(self, tool_name: str, arguments: Dict[str, Any] | None) -> CallToolResult:
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any] | None,
+        read_timeout_seconds: Optional[float] = None,
+    ) -> CallToolResult:
         """Invoke a tool on the server."""
         if not self.session:
             raise ValueError("Server not initialized. Make sure you call `connect()` first.")
 
-        return await self.session.call_tool(tool_name, arguments)
+        return await self.session.call_tool(
+            tool_name,
+            arguments,
+            read_timeout_seconds=read_timeout_seconds,
+        )
 
     async def cleanup(self):
         """Cleanup the server."""
@@ -227,7 +239,8 @@ class MCPServerStdio(_MCPServerWithClientSession):
             params: MCPServerStdioParams,
             cache_tools_list: bool = True,
             name: Optional[str] = None,
-            client_session_timeout_seconds: float = 5,
+            client_session_timeout_seconds: Optional[float] = DEFAULT_READ_TIMEOUT,
+            errlog: TextIO = sys.stderr,
     ):
         """Create a new MCP server based on the stdio transport.
 
@@ -255,12 +268,13 @@ class MCPServerStdio(_MCPServerWithClientSession):
             encoding_error_handler=params.get("encoding_error_handler", "strict"),
         )
         self._name = name or f"stdio: {self.params.command}"
+        self._errlog = errlog
 
     def create_streams(
             self,
     ) -> Transport:
         """Create the streams for the server."""
-        return stdio_client(self.params)
+        return stdio_client(self.params, errlog=self._errlog)
 
     @property
     def name(self) -> str:
@@ -294,7 +308,7 @@ class MCPServerSse(_MCPServerWithClientSession):
             params: MCPServerSseParams,
             cache_tools_list: bool = True,
             name: Optional[str] = None,
-            client_session_timeout_seconds: float = 5,
+            client_session_timeout_seconds: Optional[float] = DEFAULT_READ_TIMEOUT,
     ):
         """Create a new MCP server based on the HTTP with SSE transport.
 
@@ -363,7 +377,7 @@ class MCPServerStreamableHttp(_MCPServerWithClientSession):
         params: MCPServerStreamableHttpParams,
         cache_tools_list: bool = False,
         name: str | None = None,
-        client_session_timeout_seconds: float | None = 5,
+        client_session_timeout_seconds: float | None = DEFAULT_READ_TIMEOUT,
     ):
         """Create a new MCP server based on the Streamable HTTP transport.
 
