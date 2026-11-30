@@ -395,6 +395,27 @@ class PromptsMixin:
             "</system-reminder>"
         )
 
+    def _take_refinement_notice_reminder(self) -> Optional[str]:
+        """Drain pending self-evolution notices into a ``<refinement_notice>`` block.
+
+        Appended to the next user turn rather than editing ``messages[0]``, so
+        newly captured rules or spawned/revised/rolled-back skills take effect
+        in the same session while keeping the system prompt prefix cache intact.
+        """
+        if not self._pending_refinement_notices:
+            return None
+        notices = list(self._pending_refinement_notices)
+        self._pending_refinement_notices.clear()
+        if not self.experience_config.inject_experiences:
+            return None
+        lines = "\n".join(f"- {n}" for n in notices)
+        return (
+            "<refinement_notice>\n"
+            "Self-evolution updates recorded since the previous turn (messages[0] stays frozen for cache stability):\n"
+            f"{lines}\n"
+            "</refinement_notice>"
+        )
+
     async def get_system_message(self) -> Optional[Message]:
         """Return the system message for the Agent, keeping ``messages[0]`` pinned mid-window."""
         pc = self.prompt_config
@@ -1110,6 +1131,14 @@ class PromptsMixin:
                 last = user_messages[-1]
                 user_messages[-1] = last.model_copy(
                     update={"content": f"{reminder}\n\n{last.content}"}
+                )
+
+        if user_messages and isinstance(user_messages[-1].content, str):
+            refinement_notice = self._take_refinement_notice_reminder()
+            if refinement_notice:
+                last = user_messages[-1]
+                user_messages[-1] = last.model_copy(
+                    update={"content": f"{refinement_notice}\n\n{last.content}"}
                 )
 
         if pending_preamble and user_messages:

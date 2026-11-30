@@ -55,19 +55,33 @@ happened since:
 {existing}
 </current_notes>"""
 
+_FOCUS = """
 
-def notes_instruction(notes_path: str) -> str:
+Prioritize preserving the following focus areas requested for this handover:
+
+<compaction_focus>
+{focus}
+</compaction_focus>"""
+
+
+def notes_instruction(
+    notes_path: str,
+    custom_instructions: Optional[str] = None,
+) -> str:
     path = Path(notes_path)
     existing = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    base = _INSTRUCTIONS
+    if custom_instructions and custom_instructions.strip():
+        base = base + _FOCUS.format(focus=custom_instructions.strip()[:1000])
     if not existing:
-        return _INSTRUCTIONS
+        return base
     # An append-only file from an older version can be 98KB. Sent whole, at
     # 95% of the window, the request overflows and the file never gets the
     # rewrite that would shrink it. Clipped the same way as its injection.
     existing = clip_head_tail(
         existing, _NOTES_INJECT_LIMIT, marker="\n…[truncated]…\n", head_ratio=_NOTES_HEAD_RATIO,
     )
-    return _INSTRUCTIONS + _REVISE.format(existing=existing)
+    return base + _REVISE.format(existing=existing)
 
 
 def write_notes_atomically(notes_path: str, text: str) -> None:
@@ -92,6 +106,8 @@ async def author_session_notes(
     messages: List[Message],
     model,
     notes_path: Optional[str],
+    *,
+    custom_instructions: Optional[str] = None,
 ) -> Optional[str]:
     """Have ``model`` rewrite the notes file from ``messages``; returns the text.
 
@@ -103,7 +119,13 @@ async def author_session_notes(
     if not notes_path or not any(m.role == "user" for m in messages):
         return None
 
-    request = [*messages, Message(role="user", content=notes_instruction(notes_path))]
+    request = [
+        *messages,
+        Message(
+            role="user",
+            content=notes_instruction(notes_path, custom_instructions=custom_instructions),
+        ),
+    ]
     run_tools = model.run_tools
     model.run_tools = False
     parts: List[str] = []

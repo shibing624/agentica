@@ -129,6 +129,11 @@ class ToolConfig:
     # Wall-clock cap on one review. A timeout counts as a failed review, so the
     # call falls back to asking a human; it never runs unreviewed.
     auto_review_timeout: float = 20.0
+    # Optional Provider Quota Park policy (agentica.runner.quota_park.QuotaParkPolicy).
+    # When enabled, explicit long-window rate-limit/quota resets skip futile
+    # in-process retries and surface ProviderQuotaParkError once all fallbacks
+    # are exhausted so long-horizon runs can pause and schedule a resume.
+    quota_park_policy: Optional[Any] = None
 
     def __post_init__(self) -> None:
         from agentica.agent.permissions import validate_permission_mode
@@ -317,6 +322,10 @@ class ExperienceConfig:
 
     # Injection
     max_experiences_in_prompt: int = 5
+    # Ablation / debugging switch: when False, experience cards and in-session
+    # <refinement_notice> reminders are not injected into prompts, while capture
+    # and on-disk files remain untouched.
+    inject_experiences: bool = True
 
     # Skill upgrade pipeline (None = disabled)
     skill_upgrade: Optional["SkillUpgradeConfig"] = None
@@ -342,6 +351,11 @@ class SkillUpgradeConfig:
     checkpoint_interval: int = 5
     rollback_consecutive_failures: int = 2
     notify_user: bool = True
+    # Require evidence from at least N distinct sessions before an experience
+    # card can spawn a skill. Defaults to 1 for backward compatibility; raise
+    # to >= 2 in long-running workspaces to guard against single-session loops
+    # or reward hacking inflating repeat_count.
+    min_distinct_sessions: int = 1
     # Require at least N ``tool_recovery`` events in the workspace before
     # any candidate is allowed to spawn a skill.
     #

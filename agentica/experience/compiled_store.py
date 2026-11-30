@@ -29,6 +29,7 @@ from agentica.utils.async_file import (
 # experience with different originating tasks; we keep a representative
 # sample (most-recent-wins) so the spawn prompt doesn't blow its budget.
 _MAX_SOURCE_TASKS = 5
+_MAX_SESSIONS = 20
 _RULE_LINE_RE = re.compile(r"^Rule:\s*(.+)$", re.MULTILINE)
 _CONFLICT_LINE_RE = re.compile(r"^conflict_with:.*$", re.MULTILINE)
 # Per-task length cap to keep frontmatter compact.
@@ -99,6 +100,15 @@ class CompiledExperienceStore:
         return merged[:_MAX_SOURCE_TASKS]
 
     @staticmethod
+    def _merge_sessions(existing: List[str], new_session_id: str) -> List[str]:
+        """Merge a session id into the card's distinct sessions list (most-recent first)."""
+        clean = (new_session_id or "").strip()
+        if not clean:
+            return existing[:_MAX_SESSIONS]
+        deduped = [s for s in existing if s != clean]
+        return ([clean] + deduped)[:_MAX_SESSIONS]
+
+    @staticmethod
     def _build_frontmatter(
         card: CompiledCard,
         repeat_count: int,
@@ -106,12 +116,13 @@ class CompiledExperienceStore:
         last_seen: str,
         source_tasks: List[str],
         conflict_with: Sequence[str] = (),
+        sessions: Sequence[str] = (),
     ) -> str:
         """Build the canonical frontmatter block for a compiled card.
 
-        ``source_tasks`` and ``correction_key`` are both omitted when
-        empty (not written as ``[]`` / blank) so legacy cards without
-        the fields stay diff-clean on re-write.
+        ``source_tasks``, ``correction_key``, ``conflict_with``, and
+        ``sessions`` are omitted when empty (not written as ``[]`` / blank) so
+        legacy cards without the fields stay diff-clean on re-write.
         """
         lines = [
             "---",
@@ -129,6 +140,8 @@ class CompiledExperienceStore:
             lines.append(f"source_tasks: {format_frontmatter_list(source_tasks)}")
         if conflict_with:
             lines.append(f"conflict_with: {format_frontmatter_list(list(conflict_with))}")
+        if sessions:
+            lines.append(f"sessions: {format_frontmatter_list(list(sessions))}")
         lines.append("---\n\n")
         return "\n".join(lines)
 
@@ -149,6 +162,7 @@ class CompiledExperienceStore:
         today = date.today().isoformat()
 
         new_task = (card.source_task or "").strip()[:_SOURCE_TASK_LEN]
+        new_session = (card.session_id or "").strip()
 
         if filepath.exists():
             existing = (await async_read_text(filepath)).strip()
@@ -156,6 +170,8 @@ class CompiledExperienceStore:
             first_seen = extract_frontmatter_value(existing, "first_seen") or today
             existing_tasks = extract_frontmatter_list(existing, "source_tasks")
             merged_tasks = self._merge_source_tasks(existing_tasks, new_task)
+            existing_sessions = extract_frontmatter_list(existing, "sessions")
+            merged_sessions = self._merge_sessions(existing_sessions, new_session)
             # Preserve a previously-stamped correction_key if the new card
             # didn't bring one (e.g. a tool_error card landing on the same
             # file as a correction by collision — defensive only).
@@ -171,6 +187,7 @@ class CompiledExperienceStore:
                 last_seen=today,
                 source_tasks=merged_tasks,
                 conflict_with=extract_frontmatter_list(existing, "conflict_with"),
+                sessions=merged_sessions,
             )
             # Rewrite the body from the incoming card rather than carrying the
             # stored one forward. A bump is a fresh occurrence of the same
@@ -179,12 +196,14 @@ class CompiledExperienceStore:
             await async_write_text(filepath, frontmatter + card.content)
         else:
             initial_tasks = [new_task] if new_task else []
+            initial_sessions = [new_session] if new_session else []
             frontmatter = self._build_frontmatter(
                 card=card,
                 repeat_count=1,
                 first_seen=today,
                 last_seen=today,
                 source_tasks=initial_tasks,
+                sessions=initial_sessions,
             )
             await async_write_text(filepath, frontmatter + card.content)
 

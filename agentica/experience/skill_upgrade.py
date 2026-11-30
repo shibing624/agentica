@@ -16,6 +16,7 @@ injected via ``SkillLifecycleHooks`` (see ``skill_lifecycle_hooks.py``).
 """
 import json
 import re
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -278,6 +279,14 @@ class SkillEvolutionManager:
             "last_judged_at": None,
         }
         self.write_meta(skill_dir / "meta.json", meta)
+        self._append_refinement_audit(
+            skill_dir=skill_dir,
+            action="spawn",
+            version_before=0,
+            version_after=1,
+            trigger="experience_upgrade",
+            reason=f"spawned shadow skill from experience '{source}'",
+        )
         self.rebuild_index(generated_skills_dir)
         logger.info(f"Installed shadow skill: {slug} from experience '{source}'")
         return slug
@@ -329,9 +338,22 @@ class SkillEvolutionManager:
                 # through to default rollback.
                 return outcome
             # Default deterministic rollback path.
+            cur_ver = int(meta.get("version", 1))
+            if skill_md_path.exists():
+                self._archive_skill_version(
+                    skill_dir, cur_ver, await async_read_text(skill_md_path)
+                )
             meta["status"] = "rolled_back"
             self.write_meta(meta_path, meta)
             self._disable_skill_md(skill_dir)
+            self._append_refinement_audit(
+                skill_dir=skill_dir,
+                action="rollback",
+                version_before=cur_ver,
+                version_after=cur_ver,
+                trigger="consecutive_failures",
+                reason=f"auto-rolled back after {consecutive_failures} consecutive failures",
+            )
             logger.info(
                 f"Auto-rolled back skill {meta.get('skill_name')} "
                 f"after {consecutive_failures} consecutive failures"
@@ -390,6 +412,7 @@ class SkillEvolutionManager:
             return None
 
         decision = result.get("decision", "keep_shadow")
+        judge_reason = str(result.get("reason", "") or "").strip()
         meta["last_judged_at"] = date.today().isoformat()
 
         if decision == "promote":
@@ -397,16 +420,40 @@ class SkillEvolutionManager:
             meta_for_hook["stage"] = "promote"
             if await hooks.gate_promotion(skill_content, skill_dir, meta_for_hook):
                 meta["status"] = "auto"
+                cur_ver = int(meta.get("version", 1))
+                self._append_refinement_audit(
+                    skill_dir=skill_dir,
+                    action="promote",
+                    version_before=cur_ver,
+                    version_after=cur_ver,
+                    trigger="checkpoint_judge",
+                    reason=judge_reason or "promoted from shadow to auto",
+                )
             else:
                 decision = "keep_shadow"
         elif decision == "rollback":
+            cur_ver = int(meta.get("version", 1))
+            if skill_md_path.exists():
+                self._archive_skill_version(
+                    skill_dir, cur_ver, await async_read_text(skill_md_path)
+                )
             meta["status"] = "rolled_back"
             self._disable_skill_md(skill_dir)
+            self._append_refinement_audit(
+                skill_dir=skill_dir,
+                action="rollback",
+                version_before=cur_ver,
+                version_after=cur_ver,
+                trigger="checkpoint_judge",
+                reason=judge_reason or "rolled back by checkpoint judge",
+            )
         elif decision == "revise":
             revised_md = None
+            current_skill_md = (
+                await async_read_text(skill_md_path) if skill_md_path.exists() else ""
+            )
             section_updates = result.get("section_updates")
-            if isinstance(section_updates, dict) and skill_md_path.exists():
-                current_skill_md = await async_read_text(skill_md_path)
+            if isinstance(section_updates, dict) and current_skill_md:
                 revised_md = self._apply_section_updates(current_skill_md, section_updates)
             if revised_md is None:
                 revised_md = result.get("revised_skill_md")
@@ -426,8 +473,20 @@ class SkillEvolutionManager:
                     )
                     decision = "keep_shadow"
                 else:
+                    prev_ver = int(meta.get("version", 1))
+                    if current_skill_md:
+                        self._archive_skill_version(skill_dir, prev_ver, current_skill_md)
+                    next_ver = prev_ver + 1
                     await async_write_text(skill_md_path, revised_md)
-                    meta["version"] = meta.get("version", 1) + 1
+                    meta["version"] = next_ver
+                    self._append_refinement_audit(
+                        skill_dir=skill_dir,
+                        action="revise",
+                        version_before=prev_ver,
+                        version_after=next_ver,
+                        trigger="checkpoint_judge",
+                        reason=judge_reason or "revised SKILL.md at checkpoint",
+                    )
 
         self.write_meta(meta_path, meta)
         logger.info(f"Skill {meta.get('skill_name')}: judge decision = {decision}")
@@ -517,6 +576,7 @@ class SkillEvolutionManager:
         exp_dir: Path,
         min_repeat_count: int = 3,
         min_tier: str = "hot",
+        min_distinct_sessions: int = 1,
     ) -> List[Dict]:
         """Scan experience .md files and return cards meeting upgrade threshold."""
         if not exp_dir.exists():
@@ -538,8 +598,11 @@ class SkillEvolutionManager:
             tool_name = extract_frontmatter_value(raw, "tool") or ""
             correction_key = extract_frontmatter_value(raw, "correction_key") or ""
             source_tasks = extract_frontmatter_list(raw, "source_tasks")
+            sessions = extract_frontmatter_list(raw, "sessions")
 
             if repeat_count < min_repeat_count or tier not in allowed_tiers:
+                continue
+            if min_distinct_sessions > 1 and len(sessions) < min_distinct_sessions:
                 continue
 
             content = re.sub(r"^---[\s\S]*?---\s*", "", raw, flags=re.MULTILINE).strip()
@@ -553,6 +616,7 @@ class SkillEvolutionManager:
                 "correction_key": correction_key,
                 "filename": filepath.name,
                 "source_tasks": source_tasks,
+                "sessions": sessions,
             })
 
         return candidates
@@ -865,6 +929,154 @@ class SkillEvolutionManager:
             encoding="utf-8",
         )
         return index_path
+
+    # ── Version snapshots, rollback, and audit trail ──────────────────────
+
+    @staticmethod
+    def _archive_skill_version(skill_dir: Path, version: int, content: str) -> Path:
+        """Persist an immutable snapshot of SKILL.md under ``history/v{n}.md``."""
+        history_dir = skill_dir / "history"
+        history_dir.mkdir(parents=True, exist_ok=True)
+        snapshot_path = history_dir / f"v{version}.md"
+        if not snapshot_path.exists():
+            snapshot_path.write_text(content, encoding="utf-8")
+        return snapshot_path
+
+    @staticmethod
+    def _append_refinement_audit(
+        skill_dir: Path,
+        action: str,
+        version_before: int,
+        version_after: int,
+        trigger: str,
+        reason: str = "",
+        rollback_of: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Append one structured audit entry to ``refinement_history.jsonl``."""
+        entry: Dict[str, Any] = {
+            "event_id": uuid.uuid4().hex[:12],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "action": action,
+            "version_before": int(version_before),
+            "version_after": int(version_after),
+            "trigger": trigger,
+            "reason": reason,
+        }
+        if rollback_of is not None:
+            entry["rollback_of"] = int(rollback_of)
+        audit_path = skill_dir / "refinement_history.jsonl"
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        with audit_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return entry
+
+    @staticmethod
+    def read_refinement_audit(skill_dir: Path) -> List[Dict[str, Any]]:
+        """Read all structured refinement audit entries for a skill."""
+        audit_path = skill_dir / "refinement_history.jsonl"
+        if not audit_path.exists():
+            return []
+        out: List[Dict[str, Any]] = []
+        try:
+            for line in audit_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        except (OSError, UnicodeDecodeError):
+            return []
+        return out
+
+    @staticmethod
+    def list_skill_versions(skill_dir: Path) -> List[int]:
+        """Return sorted archived version numbers available under ``history/``."""
+        history_dir = skill_dir / "history"
+        if not history_dir.exists():
+            return []
+        versions: List[int] = []
+        for path in history_dir.glob("v*.md"):
+            stem = path.stem[1:]
+            if stem.isdigit():
+                versions.append(int(stem))
+        return sorted(versions)
+
+    @classmethod
+    def rollback_skill_version(
+        cls,
+        skill_dir: Path,
+        target_version: Optional[int] = None,
+        generated_skills_dir: Optional[Path] = None,
+        reason: str = "manual_rollback",
+    ) -> Optional[int]:
+        """Restore a skill's ``SKILL.md`` from ``history/v{n}.md`` and record audit.
+
+        When ``target_version`` is ``None``, selects the highest archived
+        version strictly lower than the current version (or the latest archived
+        version when restoring a rolled-back/disabled skill).
+
+        Returns:
+            The restored historical version number, or ``None`` if no matching
+            archived snapshot exists.
+        """
+        meta_path = skill_dir / "meta.json"
+        meta = cls.read_meta(meta_path)
+        if not meta:
+            return None
+
+        cur_ver = int(meta.get("version", 1))
+        available = cls.list_skill_versions(skill_dir)
+        if not available:
+            return None
+
+        if target_version is None:
+            older = [v for v in available if v < cur_ver]
+            chosen = older[-1] if older else available[-1]
+        else:
+            if target_version not in available:
+                return None
+            chosen = target_version
+
+        snapshot_path = skill_dir / "history" / f"v{chosen}.md"
+        if not snapshot_path.exists():
+            return None
+        restored_content = snapshot_path.read_text(encoding="utf-8")
+
+        skill_md_path = skill_dir / "SKILL.md"
+        if skill_md_path.exists():
+            cls._archive_skill_version(
+                skill_dir, cur_ver, skill_md_path.read_text(encoding="utf-8")
+            )
+
+        disabled_path = skill_dir / "SKILL.md.disabled"
+        if disabled_path.exists():
+            disabled_path.unlink()
+
+        skill_md_path.write_text(restored_content, encoding="utf-8")
+        next_ver = cur_ver + 1
+        meta["version"] = next_ver
+        meta["restored_from_version"] = chosen
+        meta["consecutive_failures"] = 0
+        if meta.get("status") in ("rolled_back", "disabled"):
+            meta["status"] = "shadow"
+        cls.write_meta(meta_path, meta)
+
+        cls._append_refinement_audit(
+            skill_dir=skill_dir,
+            action="restore",
+            version_before=cur_ver,
+            version_after=next_ver,
+            trigger="rollback_skill_version",
+            reason=reason,
+            rollback_of=cur_ver,
+        )
+        cls.rebuild_index(generated_skills_dir or skill_dir.parent)
+        logger.info(
+            f"Restored skill {meta.get('skill_name')} from v{chosen} -> v{next_ver}"
+        )
+        return chosen
 
     @staticmethod
     def _disable_skill_md(skill_dir: Path) -> None:

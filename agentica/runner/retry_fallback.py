@@ -40,6 +40,10 @@ if TYPE_CHECKING:
 from agentica.runner.types import ModelCallResult
 from agentica.runner.compress import CompressMixin
 from agentica.runner.persist import PersistMixin
+from agentica.runner.quota_park import (
+    ProviderQuotaParkError,
+    decide_quota_park,
+)
 
 
 def _http_status(exc: BaseException) -> Optional[int]:
@@ -474,6 +478,8 @@ class RetryMixin:
                     logger.warning(f"event callback failed for fallback.recovered: {e}")
 
         candidate_offset = 1 if after_content_filter else 0
+        quota_policy = agent.tool_config.quota_park_policy if agent.tool_config else None
+        park_candidate: Optional[ProviderQuotaParkError] = None
         for local_idx, current in enumerate(candidates):
             model_idx = local_idx + candidate_offset
             is_fallback = model_idx > 0
@@ -715,6 +721,20 @@ class RetryMixin:
                     # transient error: there is nothing left to switch to, and
                     # giving up ends the run on a connection blip.
                     is_retryable = is_retryable or is_fallback_only
+                    park_err = decide_quota_park(
+                        last_exc, quota_policy, model_id=current.id,
+                    )
+                    if park_err is not None:
+                        if park_candidate is None or park_err.resume_at_ts < park_candidate.resume_at_ts:
+                            park_candidate = park_err
+                        logger.warning(
+                            f"[quota_park] {current.id} reported long quota reset "
+                            f"({int(park_err.retry_after_seconds)}s via {park_err.header_source}); "
+                            "skipping same-model retries"
+                        )
+                        trigger = "quota_exhausted"
+                        break
+
                     if is_retryable and attempt < state.max_api_retry - 1:
                         wait = _retry_wait_seconds(last_exc, attempt)
                         logger.warning(
@@ -768,6 +788,8 @@ class RetryMixin:
 
         # All models in the chain failed.
         logger.error(f"[fallback] All {len(candidates)} models exhausted. Last error: {last_exc}")
+        if park_candidate is not None:
+            raise park_candidate from park_candidate.original_error
         if isinstance(last_exc, ContentFilterError):
             raise last_exc
         raise RuntimeError(

@@ -177,9 +177,11 @@ class CompressionManager:
     ) -> bool:
         """Layer 2: install a fresh context window. No LLM summary.
 
-        ``working_memory`` and ``custom_instructions`` are accepted and ignored
-        (legacy Layer 2 summariser knobs). ``keep_trailing_turn`` is True for
-        auto-compact / ``/compact`` so the pending question survives.
+        ``working_memory`` is accepted for legacy compatibility.
+        ``custom_instructions``, when provided (e.g. from ``request_compact``
+        milestone focus), is forwarded to ``author_session_notes`` so the
+        handover preserves requested details. ``keep_trailing_turn`` is True
+        for auto-compact / ``/compact`` so the pending question survives.
 
         ``notes_request`` is the window as the model last saw it (system
         prompt included, so the request reads the prompt cache). When given,
@@ -196,7 +198,8 @@ class CompressionManager:
         served by ``model``, but only the answering model has the prefix cached.
 
         ``trigger`` goes onto the ``compact_boundary`` row: ``"manual"`` from
-        ``apply_idle_compact`` (the user's ``/compact``), else ``"auto"``.
+        ``apply_idle_compact`` (the user's ``/compact``), ``"milestone"`` from
+        model-requested turn-end compaction, else ``"auto"``.
         """
         if not force and not self.should_auto_compact(messages, model):
             return False
@@ -208,20 +211,29 @@ class CompressionManager:
         notes_path = notes_path_for(slog)
         self.last_notes_authored = False
         writer = notes_model if notes_model is not None else model
+        async def _write_notes(target_model: Any) -> bool:
+            if custom_instructions:
+                return (
+                    await author_session_notes(
+                        notes_request,
+                        target_model,
+                        notes_path,
+                        custom_instructions=custom_instructions,
+                    )
+                    is not None
+                )
+            return await author_session_notes(notes_request, target_model, notes_path) is not None
+
         if notes_request is not None and writer is not None:
             if writer is model:
-                self.last_notes_authored = (
-                    await author_session_notes(notes_request, writer, notes_path) is not None
-                )
+                self.last_notes_authored = await _write_notes(writer)
             else:
                 # Its HTTP client can belong to an earlier turn's event loop
                 # (a fallback copy is never closed, and the CLI runs each turn
                 # on a fresh loop), so the request goes through a copy with none.
                 side = writer.detached_copy()
                 try:
-                    self.last_notes_authored = (
-                        await author_session_notes(notes_request, side, notes_path) is not None
-                    )
+                    self.last_notes_authored = await _write_notes(side)
                 finally:
                     await side.close_client()
             if not self.last_notes_authored and writer is not model and model is not None:
@@ -231,9 +243,7 @@ class CompressionManager:
                 logger.warning(
                     f"Session notes on {writer.id} failed; retrying on {model.id} without the cached prefix"
                 )
-                self.last_notes_authored = (
-                    await author_session_notes(notes_request, model, notes_path) is not None
-                )
+                self.last_notes_authored = await _write_notes(model)
 
         self.window_id += 1
         self.reminder_claimed = False
@@ -301,7 +311,12 @@ class CompressionManager:
         return dict(self.stats)
 
 
-async def apply_idle_compact(agent: Any) -> bool:
+async def apply_idle_compact(
+    agent: Any,
+    *,
+    custom_instructions: Optional[str] = None,
+    trigger: str = "manual",
+) -> bool:
     """CLI / Web ``/compact``: empty window; preamble waits for the next turn.
 
     Mid-turn auto / reactive compact keeps the pending question
@@ -353,9 +368,10 @@ async def apply_idle_compact(agent: Any) -> bool:
         messages,
         model=agent.model,
         force=True,
+        custom_instructions=custom_instructions,
         keep_trailing_turn=False,
         notes_request=notes_request,
-        trigger="manual",
+        trigger=trigger,
         notes_model=notes_model,
     )
     if compacted:

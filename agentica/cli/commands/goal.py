@@ -38,7 +38,7 @@ def _attach_goal_tool(agent: Any) -> None:
 def _detach_goal_tool(agent: Any) -> None:
     if agent is None or not agent.tools:
         return
-    agent.tools = [t for t in agent.tools if not isinstance(t, GoalTool)]
+    agent.detach_goal_tool()
 
 
 
@@ -138,10 +138,50 @@ def _parse_goal_set_args(raw: str) -> tuple[str, Dict[str, Any], Optional[str]]:
                 return "", {}, "--wall must be a number of seconds"
             i += 1
             continue
+        if token == "--gate":
+            if i + 1 >= len(tokens):
+                return "", {}, "--gate requires a shell command"
+            cmd = tokens[i + 1].strip()
+            if not cmd:
+                return "", {}, "--gate command cannot be empty"
+            budgets.setdefault("gate_commands", []).append(cmd)
+            i += 2
+            continue
+        if token.startswith("--gate="):
+            cmd = token.split("=", 1)[1].strip()
+            if not cmd:
+                return "", {}, "--gate command cannot be empty"
+            budgets.setdefault("gate_commands", []).append(cmd)
+            i += 1
+            continue
+        if token == "--gate-retries":
+            if i + 1 >= len(tokens):
+                return "", {}, "--gate-retries requires a non-negative integer"
+            try:
+                retries = int(tokens[i + 1])
+            except ValueError:
+                return "", {}, "--gate-retries must be an integer"
+            if retries < 0:
+                return "", {}, "--gate-retries must be >= 0"
+            budgets["gate_max_retries"] = retries
+            i += 2
+            continue
+        if token.startswith("--gate-retries="):
+            try:
+                retries = int(token.split("=", 1)[1])
+            except ValueError:
+                return "", {}, "--gate-retries must be an integer"
+            if retries < 0:
+                return "", {}, "--gate-retries must be >= 0"
+            budgets["gate_max_retries"] = retries
+            i += 1
+            continue
         objective.append(token)
         i += 1
 
     for key, value in budgets.items():
+        if key in ("gate_commands", "gate_max_retries"):
+            continue
         # -1 means unlimited (GoalManager stores None). 0 and other non-positives
         # are rejected so a zero cap is not confused with "no cap".
         if value == UNLIMITED_BUDGET_VALUE or value == -1.0:
@@ -181,7 +221,7 @@ def _cmd_goal(ctx: CommandContext, cmd_args: str = ""):
         if mgr.load() is None:
             con.print(
                 "  [dim]Usage: /goal [--turns N] [--tokens N] [--wall SECONDS] "
-                "<objective>  |  pause | resume | clear[/dim]"
+                "[--gate CMD] [--gate-retries N] <objective>  |  pause | resume | clear[/dim]"
             )
             con.print("  [dim]Budgets: omit token → unlimited; --tokens N to cap; -1 → unlimited[/dim]")
         return {"goal_manager": mgr}
@@ -208,6 +248,16 @@ def _cmd_goal(ctx: CommandContext, cmd_args: str = ""):
             return {"goal_manager": mgr}
         # Re-attach the tool (might have been detached by /clear race).
         _attach_goal_tool(ctx.current_agent)
+        # Re-wire persisted external gates if the manager lost its verifier across /resume.
+        if state.gate_commands and mgr.verifier is None:
+            from agentica.agent.goal_gates import ShellGateVerifier
+
+            work_dir = ctx.current_agent.work_dir if ctx.current_agent is not None else None
+            mgr.verifier = ShellGateVerifier(
+                state.gate_commands,
+                work_dir=work_dir,
+                max_retries=state.gate_max_retries,
+            )
         # Re-prime the loop with a continuation prompt.
         if ctx.pending_queue is not None:
             ctx.pending_queue.put(mgr.next_continuation_prompt())
@@ -232,7 +282,8 @@ def _cmd_goal(ctx: CommandContext, cmd_args: str = ""):
     if parse_error:
         con.print(f"  [red]Invalid goal options: {parse_error}[/red]")
         con.print(
-            "  [dim]Usage: /goal [--turns N] [--tokens N] [--wall SECONDS] <objective>[/dim]"
+            "  [dim]Usage: /goal [--turns N] [--tokens N] [--wall SECONDS] "
+            "[--gate CMD] [--gate-retries N] <objective>[/dim]"
         )
         con.print("  [dim]Budgets: -1 = unlimited[/dim]")
         return {"goal_manager": mgr}
@@ -241,6 +292,22 @@ def _cmd_goal(ctx: CommandContext, cmd_args: str = ""):
     except ValueError as exc:
         con.print(f"  [red]Invalid goal: {exc}[/red]")
         return {"goal_manager": mgr}
+
+    # Attach or clear external shell gates to match the new goal's configuration.
+    if state.gate_commands:
+        from agentica.agent.goal_gates import ShellGateVerifier
+
+        work_dir = ctx.current_agent.work_dir if ctx.current_agent is not None else None
+        mgr.verifier = ShellGateVerifier(
+            state.gate_commands,
+            work_dir=work_dir,
+            max_retries=state.gate_max_retries,
+        )
+    else:
+        from agentica.agent.goal_gates import ShellGateVerifier
+
+        if isinstance(mgr.verifier, ShellGateVerifier):
+            mgr.verifier = None
 
     # Overwrite the session's TaskAnchor so prompts.py + workspace retrieval
     # bind to the standing goal, not the latest user message.
@@ -277,6 +344,8 @@ def _cmd_goal(ctx: CommandContext, cmd_args: str = ""):
         budget_bits.append(f"{state.turn_budget} turns")
     if state.wall_clock_budget_sec is not None:
         budget_bits.append(f"{state.wall_clock_budget_sec:.0f}s wall")
+    if state.gate_commands:
+        budget_bits.append(f"{len(state.gate_commands)} gate(s)")
     budget_label = ", ".join(budget_bits) if budget_bits else "no caps"
     con.print(f"  ⊙ Goal set ({budget_label}): {state.objective}")
 

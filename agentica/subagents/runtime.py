@@ -1258,6 +1258,20 @@ class SubagentRegistry:
         finally:
             if wrap_up_task is not None:
                 wrap_up_task.cancel()
+            # Always roll child spend back into the parent — including timeout,
+            # cancel, and error paths — so RunConfig(max_cost_usd=...),
+            # GoalManager(token_budget=...), and session cost summaries never
+            # drop subagent usage. Context-window calibration stays isolated
+            # because only token/USD totals are merged.
+            from agentica.model.base import Model
+
+            if parent_agent.model is not None and child.model is not None:
+                parent_agent.model.usage.merge(child.model.usage)
+            if isinstance(parent_agent.model, Model) and isinstance(child.model, Model):
+                parent_tracker = parent_agent.model._cost_tracker
+                child_tracker = child.model._cost_tracker
+                if parent_tracker is not None and child_tracker is not None:
+                    parent_tracker.merge(child_tracker)
             try:
                 await child.close(include_browser=False)
             except Exception as e:
@@ -1276,9 +1290,6 @@ class SubagentRegistry:
         run_response = getattr(child, "run_response", None)
         if run_response is not None:
             break_reason = getattr(run_response, "break_reason", None)
-
-        if parent_agent.model is not None and child.model is not None:
-            parent_agent.model.usage.merge(child.model.usage)
 
         if break_reason:
             # ``break_reason`` from runner.py is a plain string like

@@ -71,7 +71,7 @@ TOOL_BATCH_BUDGET_RATIO = 0.25
 # Tools that can read an arbitrary local path back into the context. Handing
 # out a spill path is only better than truncating when one of these is
 # registered for the call.
-RECOVERY_TOOL_NAMES = frozenset({"read_file", "execute"})
+RECOVERY_TOOL_NAMES = frozenset({"read_file", "execute", "run_python"})
 
 
 def can_recover_spill(function_names: Iterable[str]) -> bool:
@@ -221,7 +221,9 @@ def _build_persisted_message(
         where = (
             f"{_FULL_COPY_HEAD}"
             f"{file_path}\n\n"
-            f"Use read_file (tail or offset/limit) or grep on that path for the rest.\n\n"
+            f"Use read_file (tail or offset/limit) or grep on that path for the rest. "
+            f"For structured JSON/CSV/logs, run a short Python script via execute "
+            f"(or run_python if available) to filter and aggregate instead of reading the whole file.\n\n"
         )
     return (
         f"<persisted-output>\n"

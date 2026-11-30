@@ -491,6 +491,30 @@ class CostTracker:
 
         return cost
 
+    def merge(self, other: Optional["CostTracker"]) -> None:
+        """Accumulate another tracker's spend into this tracker (e.g. a subagent).
+
+        Merges token totals, USD cost, call counts, and per-model breakdowns
+        without touching any context-window watermark (which lives on the model
+        / calibration layer, not here).
+        """
+        if other is None or other is self:
+            return
+        self.total_cost_usd      += other.total_cost_usd
+        self.total_input_tokens  += other.total_input_tokens
+        self.total_output_tokens += other.total_output_tokens
+        self.turns               += other.turns
+        if other.has_unknown_model:
+            self.has_unknown_model = True
+        for model_id, other_stat in other.model_usage.items():
+            stat = self.model_usage.setdefault(model_id, ModelUsageStat())
+            stat.input_tokens       += other_stat.input_tokens
+            stat.output_tokens      += other_stat.output_tokens
+            stat.cache_read_tokens  += other_stat.cache_read_tokens
+            stat.cache_write_tokens += other_stat.cache_write_tokens
+            stat.cost_usd           += other_stat.cost_usd
+            stat.requests           += other_stat.requests
+
     @property
     def total_cache_read_tokens(self) -> int:
         """Cache-hit prompt tokens across all calls, summed over models."""

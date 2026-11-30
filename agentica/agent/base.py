@@ -704,6 +704,16 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         # window: the copy in the pinned prompt, or the last in-history
         # reminder. A different live digest means the next turn carries one.
         self._agents_md_known_digest: Optional[str] = None
+        # Pending in-session self-evolution notices (new correction rule or
+        # skill spawn/revise/rollback). Delivered via an in-history
+        # <refinement_notice> block on the next user turn so messages[0] stays
+        # byte-frozen for prompt caching.
+        self._pending_refinement_notices: List[str] = []
+        # Model-scheduled turn-end milestone compaction (via GoalTool.request_compact).
+        # Deferred until after the current turn persists so in-flight tool rounds
+        # and prompt-cache prefix reuse stay intact.
+        self._pending_compact_requested: bool = False
+        self._pending_compact_focus: Optional[str] = None
         self._last_clock_at = None
 
         # Mid-run steering: guidance pushed (possibly from another thread) while
@@ -964,6 +974,34 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         memory = await self.workspace.get_memory_index_prompt()
         return memory if memory else None
 
+    def queue_refinement_notice(self, notice: str) -> None:
+        """Queue a concise self-evolution notice for the next user turn.
+
+        Delivered in-history (``<refinement_notice>``) rather than mutating
+        ``messages[0]``, so mid-session skill/experience updates take effect
+        immediately without invalidating the prompt cache prefix.
+        """
+        clean = (notice or "").strip()
+        if not clean:
+            return
+        if clean not in self._pending_refinement_notices:
+            self._pending_refinement_notices.append(clean)
+
+    def schedule_turn_end_compact(self, focus: str = "") -> None:
+        """Schedule a Layer 2 window cut right after the current turn persists."""
+        self._pending_compact_requested = True
+        clean = (focus or "").strip()
+        if clean:
+            self._pending_compact_focus = clean
+
+    def consume_pending_compact_request(self) -> tuple[bool, Optional[str]]:
+        """Return and clear any pending turn-end compaction request."""
+        requested = self._pending_compact_requested
+        focus = self._pending_compact_focus
+        self._pending_compact_requested = False
+        self._pending_compact_focus = None
+        return requested, focus
+
     async def get_experience_prompt(self, query: str = "") -> Optional[str]:
         """Load relevant experiences for system prompt injection.
 
@@ -980,9 +1018,14 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             query: Current user query for relevance scoring.
 
         Returns:
-            Formatted experience string, or None if experience not enabled.
+            Formatted experience string, or None if experience not enabled or
+            prompt injection is disabled via ``ExperienceConfig.inject_experiences``.
         """
-        if not self.enable_experience_capture or not self.workspace:
+        if (
+            not self.enable_experience_capture
+            or not self.experience_config.inject_experiences
+            or not self.workspace
+        ):
             return None
         frozen = self.workspace.get_frozen_experiences()
         if frozen is not None:

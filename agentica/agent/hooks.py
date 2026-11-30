@@ -1047,11 +1047,18 @@ class ExperienceCaptureHooks(RunHooks):
         # needing extra arguments. Captured lazily here because Runner sets
         # agent.run_input only just before on_agent_end.
         original_task = self._extract_original_task(agent)
-        if original_task:
+        session_id = agent.session_id or ""
+        if original_task or session_id:
             for err in errors:
-                err.setdefault("original_task", original_task)
+                if original_task:
+                    err.setdefault("original_task", original_task)
+                if session_id:
+                    err.setdefault("session_id", session_id)
             for s in successes:
-                s.setdefault("original_task", original_task)
+                if original_task:
+                    s.setdefault("original_task", original_task)
+                if session_id:
+                    s.setdefault("session_id", session_id)
 
         # ── 1. Write raw events (pure builder + store) ──
         raw_events = ExperienceCompiler.build_raw_events(
@@ -1136,6 +1143,8 @@ class ExperienceCaptureHooks(RunHooks):
             prefiltered = self._prefilter_feedback_classification(user_msg)
             if prefiltered is not None:
                 prefiltered["user_message"] = user_msg
+                if session_id:
+                    prefiltered["session_id"] = session_id
                 was_correction = await self._persist_feedback_classification(
                     event_store=event_store,
                     compiled_store=compiled_store,
@@ -1148,6 +1157,11 @@ class ExperienceCaptureHooks(RunHooks):
                     correction_this_run = True
                     report.corrections_persisted += 1
                     report.cards_written += 1
+                    rule_text = str(prefiltered.get("rule") or "").strip()
+                    if rule_text:
+                        agent.queue_refinement_notice(
+                            f"Recorded user correction rule: {rule_text}"
+                        )
             else:
                 # Fall-through goes to the LLM judge — batch it. Buffer this
                 # turn for a future flush (boundary policy: every_n_turns or
@@ -1208,6 +1222,7 @@ class ExperienceCaptureHooks(RunHooks):
                         exp_dir=exp_dir,
                         min_repeat_count=skill_cfg.min_repeat_count,
                         min_tier=skill_cfg.min_tier,
+                        min_distinct_sessions=skill_cfg.min_distinct_sessions,
                     )
                     logger.debug(
                         f"[skill-upgrade] scanned {exp_dir.name}/: "
@@ -1256,6 +1271,10 @@ class ExperienceCaptureHooks(RunHooks):
                                 else "spawned_shadow"
                             )
                             report.upgrade_decision = "spawned"
+                            if skill_cfg.mode == "shadow":
+                                agent.queue_refinement_notice(
+                                    f"New generated skill `{spawned}` is now available (shadow); load it with `get_skill_info` when relevant."
+                                )
 
                     # Phase B: record episode only for skills actually used this run
                     if skill_cfg.mode == "shadow" and skills_used and gen_dir.exists():
@@ -1297,6 +1316,10 @@ class ExperienceCaptureHooks(RunHooks):
                                 should_reload_generated_skills = True
                                 report.skill_state_change = decision
                                 report.upgrade_decision = decision
+                                if decision in ("revise", "promote", "rollback"):
+                                    agent.queue_refinement_notice(
+                                        f"Generated skill `{skill_name}` updated (decision={decision})."
+                                    )
 
                     if should_reload_generated_skills and skill_tool is not None:
                         skill_tool.reload_generated_skills()

@@ -169,6 +169,8 @@ class GoalState:
     wall_clock_budget_sec: Optional[float] = None
     wall_clock_used_sec: float = 0.0
     subgoals: List[str] = field(default_factory=list)
+    gate_commands: List[str] = field(default_factory=list)
+    gate_max_retries: int = 3
     consecutive_parse_failures: int = 0
     # Counts consecutive turns where EVERY tool call failed
     # (``ToolCallInfo.is_error == True``). Turns with no tool calls do
@@ -707,6 +709,8 @@ class GoalManager:
         turn_budget: Optional[int] = None,
         token_budget: Optional[int] = None,
         wall_clock_budget_sec: Optional[float] = None,
+        gate_commands: Optional[List[str]] = None,
+        gate_max_retries: int = 3,
     ) -> GoalState:
         """Create/replace the standing goal.
 
@@ -719,6 +723,9 @@ class GoalManager:
         objective = (objective or "").strip()
         if not objective:
             raise ValueError("Goal objective cannot be empty.")
+        cleaned_gates = [c.strip() for c in (gate_commands or []) if c and c.strip()]
+        if gate_max_retries < 0:
+            raise ValueError("gate_max_retries must be >= 0")
         self._ensure_loaded()
         now = time.time()
         self._state = GoalState(
@@ -732,6 +739,8 @@ class GoalManager:
             wall_clock_budget_sec=resolve_budget_float(wall_clock_budget_sec),
             wall_clock_used_sec=0.0,
             subgoals=[],
+            gate_commands=cleaned_gates,
+            gate_max_retries=gate_max_retries,
             consecutive_parse_failures=0,
             consecutive_tool_failures=0,
             budget_wrapup_sent=False,
@@ -827,6 +836,9 @@ class GoalManager:
         # Resuming means the user accepted the spend (usually after raising a
         # cap). If they blow the budget again they get a fresh wrap-up turn.
         self._state.budget_wrapup_sent = False
+        from agentica.agent.goal_gates import ShellGateVerifier
+        if isinstance(self.verifier, ShellGateVerifier):
+            self.verifier.reset()
         self._persist()
         return self._state
 
@@ -922,6 +934,10 @@ class GoalManager:
             extras.append(f"  Subgoals ({len(s.subgoals)}):")
             for i, sg in enumerate(s.subgoals, 1):
                 extras.append(f"    {i}. {sg}")
+        if s.gate_commands:
+            extras.append(f"  Gates (max retries {s.gate_max_retries}):")
+            for i, cmd in enumerate(s.gate_commands, 1):
+                extras.append(f"    {i}. {cmd}")
         if s.paused_reason and s.status in ("paused", "budget_limited"):
             extras.append(f"  Paused reason: {s.paused_reason}")
         if s.last_reason:
@@ -968,7 +984,7 @@ class GoalManager:
             message=message,
         )
 
-    def next_continuation_prompt(self) -> str:
+    def next_continuation_prompt(self, feedback: Optional[str] = None) -> str:
         self._ensure_loaded()
         if self._state is None:
             return ""
@@ -978,10 +994,18 @@ class GoalManager:
             for i, sg in enumerate(self._state.subgoals, 1):
                 lines.append(f"  {i}. {sg}")
             subgoals_block = "\n" + "\n".join(lines) + "\n"
-        return render_goal_continuation_prompt(
+        prompt = render_goal_continuation_prompt(
             objective=self._state.objective,
             subgoals_block=subgoals_block,
         )
+        cleaned_feedback = (feedback or "").strip()
+        if cleaned_feedback:
+            prompt = (
+                f"{prompt.rstrip()}\n\n"
+                f"[Verification feedback from previous turn]\n"
+                f"{cleaned_feedback}\n"
+            )
+        return prompt
 
     @staticmethod
     def extract_turn_signals(
@@ -1130,21 +1154,29 @@ class GoalManager:
         if self._state.status != "active":
             # Tool may have marked complete/paused mid-turn.
             if self._state.status == "complete":
-                self._persist()
-                self._emit(
-                    RunEventType.goal_completed,
-                    verdict="tool_signal",
-                    reason=self._state.last_reason or "agent marked complete",
-                    message=f"✓ Goal complete (agent-marked): {self._state.last_reason or ''}",
-                )
-                return GoalDecision(
-                    status="complete",
-                    should_continue=False,
-                    continuation_prompt=None,
-                    verdict="tool_signal",
-                    reason=self._state.last_reason or "agent marked complete",
-                    message=f"✓ Goal complete (agent-marked): {self._state.last_reason or ''}",
-                )
+                from agentica.agent.goal_gates import ShellGateVerifier
+
+                # When the user attached an external deterministic gate, the
+                # model cannot bypass it via update_goal / verify_completion:
+                # re-open and let the gate verify the actual workspace state.
+                if isinstance(self.verifier, ShellGateVerifier):
+                    self._state.status = "active"
+                else:
+                    self._persist()
+                    self._emit(
+                        RunEventType.goal_completed,
+                        verdict="tool_signal",
+                        reason=self._state.last_reason or "agent marked complete",
+                        message=f"✓ Goal complete (agent-marked): {self._state.last_reason or ''}",
+                    )
+                    return GoalDecision(
+                        status="complete",
+                        should_continue=False,
+                        continuation_prompt=None,
+                        verdict="tool_signal",
+                        reason=self._state.last_reason or "agent marked complete",
+                        message=f"✓ Goal complete (agent-marked): {self._state.last_reason or ''}",
+                    )
             if self._state.status == "paused":
                 self._persist()
                 self._emit(
@@ -1160,6 +1192,7 @@ class GoalManager:
                     reason=self._state.last_reason or "agent paused goal",
                     message=f"⊙ Goal paused (agent-marked): {self._state.last_reason or ''}",
                 )
+        if self._state.status != "active":
             return GoalDecision(
                 status=self._state.status,
                 should_continue=False,
@@ -1289,7 +1322,7 @@ class GoalManager:
                 return GoalDecision(
                     status="active",
                     should_continue=True,
-                    continuation_prompt=self.next_continuation_prompt(),
+                    continuation_prompt=self.next_continuation_prompt(feedback=v_result.reason),
                     verdict="verifier",
                     reason=self._state.last_reason,
                     message=f"↻ Goal continuing ({progress}): {self._state.last_reason}",

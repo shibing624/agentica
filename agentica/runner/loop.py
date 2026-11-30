@@ -1914,6 +1914,23 @@ class LoopMixin:
                     if not loop_state.context_collapsed:
                         self._check_session_log_trajectory(agent, _turn_start_uuid)
 
+                # Turn-end milestone compaction requested by the model
+                # (GoalTool.request_compact). Runs after the turn is persisted
+                # to memory and SessionLog, reusing the warm prompt cache for
+                # notes authoring and opening a fresh window for the next turn.
+                if messages is None:
+                    _compact_req, _compact_focus = agent.consume_pending_compact_request()
+                    if _compact_req:
+                        from agentica.compression.manager import apply_idle_compact
+
+                        _compacted = await apply_idle_compact(
+                            agent,
+                            custom_instructions=_compact_focus,
+                            trigger="milestone",
+                        )
+                        if _compacted:
+                            self._note_compaction(agent)
+
                 # Run reached natural completion -- mark + emit terminal event.
                 _run_ctx.mark_completed()
                 self._emit_event(

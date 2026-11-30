@@ -42,7 +42,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from agentica.agent.goals import GoalState, judge_goal
 from agentica.tools.base import Tool
@@ -81,6 +81,7 @@ class GoalTool(Tool):
         judge_model: Optional["Model"] = None,
         *,
         work_dir: Optional[str] = None,
+        on_request_compact: Optional[Callable[[str], None]] = None,
     ):
         super().__init__(name="goal_tool")
         self._session_log = session_log
@@ -89,6 +90,7 @@ class GoalTool(Tool):
         # ``mode="test"`` with a concrete verify_command instead.
         self._judge_model = judge_model
         self._work_dir = work_dir
+        self._on_request_compact = on_request_compact
         self.register(self.verify_completion)
         self.register(self.update_goal)
         verify_fn = self.functions["verify_completion"]
@@ -99,6 +101,8 @@ class GoalTool(Tool):
         update_fn.process_entrypoint()
         update_fn.parameters["properties"]["status"]["enum"] = ["complete", "paused"]
         update_fn.skip_entrypoint_processing = True
+        if on_request_compact is not None:
+            self.register(self.request_compact)
 
     # ------------------------------------------------------------------ helpers
     def _load_active_payload(self):
@@ -328,3 +332,26 @@ class GoalTool(Tool):
         if status == "complete":
             return f"Goal marked complete: {reason or 'agent confirmed done'}"
         return f"Goal paused: {reason or 'agent reported blocked'}"
+
+    async def request_compact(self, focus: str = "") -> str:
+        """Schedule a clean context-window rollover at the end of this turn.
+
+        Use this after finishing a distinct milestone or sub-phase during a
+        long autonomous goal (when earlier exploration output is no longer
+        needed verbatim), so the next turn starts with a fresh window carrying
+        the harness-authored session notes.
+
+        Args:
+            focus: Optional short guidance on specific IDs, paths, decisions,
+                or next steps that the handover notes must preserve.
+        """
+        if self._on_request_compact is None:
+            return "Turn-end compaction is not wired for this session."
+        clean_focus = (focus or "").strip()
+        self._on_request_compact(clean_focus)
+        if clean_focus:
+            return (
+                "Scheduled context compaction after this turn finishes "
+                f"(handover focus: {clean_focus[:160]})."
+            )
+        return "Scheduled context compaction after this turn finishes."

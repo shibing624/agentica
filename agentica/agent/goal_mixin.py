@@ -132,45 +132,69 @@ class GoalMixin:
 
         return self.goal_manager
 
-    def enable_goal_tool(self) -> None:
-        """Attach ``GoalTool`` so the model can drive goal completion itself.
+    def enable_goal_tool(self, *, include_python_repl: bool = True) -> None:
+        """Attach goal-mode tools so the model can drive long-horizon work.
 
-        Exposes two tools to the model:
+        Exposes:
+        - ``GoalTool``: ``verify_completion`` (evidence-backed completion check),
+          ``update_goal`` (pause/escape hatch), and ``request_compact``
+          (turn-end milestone rollover).
+        - ``PersistentPythonTool`` (when ``include_python_repl=True``, default):
+          stateful Python REPL workbench (``run_python``) built into Goal mode
+          only — never mounted on non-goal conversations unless opted in.
 
-        - ``verify_completion`` — the primary, evidence-backed completion
-          check. The model calls it only when it believes the goal is done;
-          the tool runs tests / checks criteria and marks the goal complete
-          only when green (short-circuiting any judge).
-        - ``update_goal`` — narrow control channel to pause when blocked (or
-          force-complete as an escape hatch).
-
-        The ``verify_completion`` criteria mode needs a judge model, so the
-        tool is bound to the manager's ``judge_model`` and the agent's
-        working directory (for running ``verify_command`` in test mode).
-        Idempotent.
+        Idempotent: calling repeatedly does not duplicate tools, and an
+        already-mounted user ``PersistentPythonTool`` is left untouched.
         """
         from agentica.tools.goal_tool import GoalTool
+        from agentica.tools.persistent_python_tool import PersistentPythonTool
 
         mgr = self.get_goal_manager()
         if self.tools is None:
             self.tools = []
-        for t in self.tools:
-            if isinstance(t, GoalTool):
-                return
+
         work_dir = getattr(self, "work_dir", None) or getattr(self, "base_dir", None)
-        self.tools.append(
-            GoalTool(mgr.session_log, judge_model=mgr.judge_model, work_dir=work_dir)
-        )
+
+        if not any(isinstance(t, GoalTool) for t in self.tools):
+            self.tools.append(
+                GoalTool(
+                    mgr.session_log,
+                    judge_model=mgr.judge_model,
+                    work_dir=work_dir,
+                    on_request_compact=self.schedule_turn_end_compact,
+                )
+            )
+
+        if include_python_repl and not any(
+            isinstance(t, PersistentPythonTool) for t in self.tools
+        ):
+            self.tools.append(
+                PersistentPythonTool(work_dir=work_dir, _goal_managed=True)
+            )
 
     def detach_goal_tool(self) -> None:
-        """Remove ``GoalTool`` after an in-place ``run_goal`` so later chat
-        turns do not keep ``verify_completion`` / ``update_goal``.
+        """Remove ``GoalTool`` and goal-managed ``PersistentPythonTool`` after a
+        goal ends so later chat turns keep a clean tool surface and no REPL
+        worker subprocess is left running.
         """
         from agentica.tools.goal_tool import GoalTool
+        from agentica.tools.persistent_python_tool import PersistentPythonTool
 
         if not self.tools:
             return
-        remaining = [t for t in self.tools if not isinstance(t, GoalTool)]
+        removed_repls = []
+        remaining = []
+        for t in self.tools:
+            if isinstance(t, GoalTool):
+                continue
+            if isinstance(t, PersistentPythonTool) and t._goal_managed:
+                removed_repls.append(t)
+                continue
+            remaining.append(t)
+
+        for repl in removed_repls:
+            repl.close_sync()
+
         if len(remaining) == len(self.tools):
             return
         self.tools = remaining
@@ -183,7 +207,11 @@ class GoalMixin:
         turn_budget: Optional[int] = None,
         token_budget: Optional[int] = None,
         wall_clock_budget_sec: Optional[float] = None,
+        gate_commands: Optional[Sequence[str]] = None,
+        gate_max_retries: int = 3,
+        gate_timeout_sec: float = 300.0,
         attach_goal_tool: bool = True,
+        enable_python_repl: bool = True,
         event_callback: Optional[Callable[..., None]] = None,
         stream_chunks: Optional[Callable[[RunResponse], Any]] = None,
         isolate: bool = True,
@@ -285,14 +313,28 @@ class GoalMixin:
             ]
             agent.working_memory.hydrate_runs_from_history(seed_dicts)
 
+        effective_verifier = verifier
+        cleaned_gates = [c.strip() for c in (gate_commands or []) if c and c.strip()]
+        if effective_verifier is None and cleaned_gates:
+            from agentica.agent.goal_gates import ShellGateVerifier
+
+            effective_verifier = ShellGateVerifier(
+                cleaned_gates,
+                work_dir=agent.work_dir,
+                max_retries=gate_max_retries,
+                timeout_sec=gate_timeout_sec,
+            )
+
         mgr = agent.get_goal_manager(
-            event_callback=event_callback, verifier=verifier, auto_judge=auto_judge
+            event_callback=event_callback, verifier=effective_verifier, auto_judge=auto_judge
         )
         state = mgr.set(
             objective,
             turn_budget=turn_budget,
             token_budget=token_budget,
             wall_clock_budget_sec=wall_clock_budget_sec,
+            gate_commands=cleaned_gates,
+            gate_max_retries=gate_max_retries,
         )
 
         # Pin the anchor up front so the first turn already uses it.
@@ -307,17 +349,53 @@ class GoalMixin:
         agent._anchor_session_id = agent.session_id
 
         if attach_goal_tool:
-            agent.enable_goal_tool()
+            agent.enable_goal_tool(include_python_repl=enable_python_repl)
 
         prompt = state.objective
         last_run_response: Optional[RunResponse] = None
         tokens_baseline = 0
 
+        from agentica.runner.quota_park import (
+            ProviderQuotaParkError,
+            schedule_quota_resume_job,
+        )
+
         try:
             while True:
-                step = await agent.run_goal_step(
-                    prompt, tokens_baseline=tokens_baseline, stream_chunks=stream_chunks,
-                )
+                try:
+                    step = await agent.run_goal_step(
+                        prompt, tokens_baseline=tokens_baseline, stream_chunks=stream_chunks,
+                    )
+                except ProviderQuotaParkError as park_exc:
+                    policy = agent.tool_config.quota_park_policy if agent.tool_config else None
+                    resume_note = (
+                        f"Provider quota exhausted ({park_exc.model_id}); "
+                        f"parked until {park_exc.resume_at_iso}"
+                    )
+                    if (
+                        policy is not None
+                        and policy.schedule_cron_resume
+                        and agent.session_id
+                    ):
+                        job = schedule_quota_resume_job(
+                            session_id=agent.session_id,
+                            objective=state.objective,
+                            resume_at_ts=park_exc.resume_at_ts,
+                            work_dir=agent.work_dir,
+                            user_id=agent.user_id or "default",
+                        )
+                        if job is not None:
+                            resume_note += f" (scheduled cron job {job.id})"
+                    mgr.pause(reason=resume_note)
+                    final_state = mgr.load()
+                    _release_notify_completion(agent)
+                    return GoalRunResult(
+                        status="paused",
+                        reason=resume_note,
+                        run_response=last_run_response,
+                        goal=final_state,
+                        turns_used=final_state.turns_used if final_state else 0,
+                    )
                 last_run_response = step.run_response
                 tokens_baseline = step.tokens_baseline
 
@@ -338,7 +416,9 @@ class GoalMixin:
             # running a goal would leave the desktop app on "working" forever —
             # the goal is over, but nothing said so.
             _release_notify_completion(agent)
-            if not isolate and attach_goal_tool:
+            if attach_goal_tool:
+                # Always close & detach goal-managed tools (including the REPL
+                # subprocess) on both isolate=True clones and in-place agents.
                 agent.detach_goal_tool()
 
     async def run_goal_step(
