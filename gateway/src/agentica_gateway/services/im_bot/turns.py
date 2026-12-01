@@ -590,6 +590,8 @@ class ImTurnsMixin:
 
         elapsed = time.monotonic() - started
         reply = (result.content or "").strip()
+        if not reply and (result.error or result.break_message):
+            reply = f"⚠️ {result.error or result.break_message}"
         if result.media_notes:
             notes = "\n".join(result.media_notes)
             reply = f"{notes}\n\n{reply}" if reply else notes

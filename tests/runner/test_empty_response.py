@@ -7,6 +7,7 @@ fired, the loop treated it as a deliberate stop, and a multi-hour task ended
 mid-way (twice right after a ``wait`` on a finished training job returned).
 """
 import asyncio
+import tempfile
 import unittest
 from unittest import mock
 
@@ -22,6 +23,7 @@ from agentica.model.openai import OpenAIChat
 from agentica.model.response import ContentFilterError
 from agentica.run.response import RunBreakReason
 from agentica.runner import Runner
+from agentica.session.log import SessionLog, assert_trajectory_equivalent
 
 CEILING = "agentica.model.openai.chat.get_model_max_output_tokens"
 CALL = [{"id": "t1", "type": "function", "function": {"name": "search_session", "arguments": '{"query": "x"}'}}]
@@ -56,7 +58,17 @@ async def _stream(text, finish, tool_calls=None):
     )
 
 
-def _run(replies, stream, sent=None, *, fallback=False, used_models=None):
+def _run(
+    replies,
+    stream,
+    sent=None,
+    *,
+    fallback=False,
+    used_models=None,
+    events=None,
+    session_log=None,
+    sleep_calls=None,
+):
     """Run a real Agent against a scripted provider; returns (run_response, sent requests)."""
     with mock.patch(CEILING, return_value=None):
         model = OpenAIChat(id="m", api_key="k", max_tokens=2000)
@@ -67,7 +79,10 @@ def _run(replies, stream, sent=None, *, fallback=False, used_models=None):
         sent.append(kwargs["messages"])
         if used_models is not None:
             used_models.append(kwargs["model"])
-        text, finish, *tool_calls = next(script)
+        entry = next(script)
+        if callable(entry):
+            return entry(kwargs)
+        text, finish, *tool_calls = entry
         tool_calls = tool_calls[0] if tool_calls else None
         if kwargs.get("stream"):
             return _stream(text, finish, tool_calls)
@@ -81,9 +96,20 @@ def _run(replies, stream, sent=None, *, fallback=False, used_models=None):
         else []
     )
     agent = Agent(model=model, fallback_models=fallback_models)
+    if session_log is not None:
+        agent._session_log = session_log
+    if events is not None:
+        agent._event_callback = events.append
+
+    async def fake_sleep(delay):
+        if sleep_calls is not None:
+            sleep_calls.append(delay)
 
     async def go():
-        with mock.patch.object(OpenAIChat, "get_client", return_value=client):
+        with (
+            mock.patch.object(OpenAIChat, "get_client", return_value=client),
+            mock.patch("agentica.runner.loop.asyncio.sleep", side_effect=fake_sleep),
+        ):
             if stream:
                 async for _ in agent.run_stream("q"):
                     pass
@@ -197,6 +223,119 @@ class TestEmptyResponseEndToEnd(unittest.TestCase):
         r, sent = _run([(" \n", "stop"), ("done.", "stop")], stream=False)
         self.assertEqual(len(sent), 2)
         self.assertEqual(r.content, "done.")
+
+    def test_empty_response_retries_use_exponential_backoff(self):
+        limit = LoopState().empty_response_retry_limit
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                sleeps = []
+                r, sent = _run([EMPTY] * (limit + 1), stream, sleep_calls=sleeps)
+                self.assertFalse(r.is_complete)
+                self.assertEqual(len(sent), limit + 1)
+                self.assertEqual(len(sleeps), limit)
+                self.assertGreaterEqual(sleeps[0], 1.5)
+                self.assertGreaterEqual(sleeps[1], 3.0)
+
+    def test_empty_response_switches_to_fallback_and_completes_with_tools(self):
+        limit = LoopState().empty_response_retry_limit
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                used_models = []
+                events = []
+                replies = (
+                    [EMPTY] * (limit + 1)
+                    + [(None, "tool_calls", CALL), ("fallback answer", "stop")]
+                )
+                r, sent = _run(
+                    replies,
+                    stream,
+                    fallback=True,
+                    used_models=used_models,
+                    events=events,
+                )
+                self.assertTrue(r.is_complete)
+                self.assertTrue(r.fallback_used)
+                self.assertEqual(r.model, "fallback")
+                self.assertEqual(r.content, "fallback answer")
+                self.assertEqual(
+                    used_models,
+                    ["m"] * (limit + 1) + ["fallback", "fallback"],
+                )
+                self.assertTrue(
+                    any(
+                        e.get("type") == "fallback.recovered"
+                        and e.get("used_model") == "fallback"
+                        and e.get("trigger") == "empty_response"
+                        for e in events
+                    )
+                )
+
+    def test_all_models_empty_persists_error_row_to_session_log_and_keeps_trajectory(self):
+        limit = LoopState().empty_response_retry_limit
+        for stream in (False, True):
+            with self.subTest(stream=stream), tempfile.TemporaryDirectory() as tmp:
+                slog = SessionLog(session_id="s-empty", work_dir=tmp)
+                used_models = []
+                r, _ = _run(
+                    [EMPTY] * (limit + 1) * 2,
+                    stream,
+                    fallback=True,
+                    used_models=used_models,
+                    session_log=slog,
+                )
+                self.assertEqual(used_models, ["m"] * (limit + 1) + ["fallback"] * (limit + 1))
+                self.assertFalse(r.is_complete)
+                self.assertEqual(r.break_reason, RunBreakReason.EMPTY_RESPONSE.value)
+                self.assertEqual(r.break_message, f"No reply {limit + 1} times. Type continue or 继续.")
+                self.assertFalse(r.content)
+
+                raw_entries = list(slog.iter_raw_entries())
+                asst_entries = [e for e in raw_entries if e.get("type") == "assistant"]
+                self.assertEqual(len(asst_entries), 1)
+                row = asst_entries[0]
+                self.assertEqual(row.get("finish_reason"), "error")
+                self.assertEqual(row.get("partial_content"), "")
+                self.assertEqual(row.get("error"), r.break_message)
+                self.assertEqual(row.get("break_reason"), RunBreakReason.EMPTY_RESPONSE.value)
+                self.assertIn("[Run stopped (empty_response):", row.get("content", ""))
+                self.assertIsNone(assert_trajectory_equivalent(slog.derive_messages(), r.messages))
+
+    def test_openai_stream_error_chunk_and_error_finish_reason_switch_to_fallback(self):
+        async def _stream_with_error_chunk():
+            yield ChatCompletionChunk.model_validate(
+                {
+                    "id": "c",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "m",
+                    "choices": [],
+                    "error": {"message": "upstream overloaded", "code": 502},
+                }
+            )
+
+        used_models = []
+        r, _ = _run(
+            [lambda _kw: _stream_with_error_chunk(), ("recovered", "stop")],
+            stream=True,
+            fallback=True,
+            used_models=used_models,
+        )
+        self.assertTrue(r.is_complete)
+        self.assertEqual(r.content, "recovered")
+        self.assertEqual(used_models, ["m", "fallback"])
+
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                used_models = []
+                r2, _ = _run(
+                    [(None, "error"), ("recovered2", "stop")],
+                    stream=stream,
+                    fallback=True,
+                    used_models=used_models,
+                )
+                self.assertTrue(r2.is_complete)
+                self.assertEqual(r2.content, "recovered2")
+                self.assertEqual(used_models, ["m", "fallback"])
 
 
 class TestEmptyReplyPredicate(unittest.TestCase):

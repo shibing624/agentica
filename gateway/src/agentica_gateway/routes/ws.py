@@ -160,6 +160,12 @@ async def _handle_message(ws: WebSocket, client_id: str, message: dict, account:
                     "sessionId": chat_result.session_id,
                     "userId": chat_result.user_id,
                 }
+                if chat_result.error:
+                    result["error"] = chat_result.error
+                if chat_result.break_reason:
+                    result["breakReason"] = chat_result.break_reason
+                if chat_result.break_message:
+                    result["breakMessage"] = chat_result.break_message
             else:
                 result = {"error": "Agent service not ready"}
 

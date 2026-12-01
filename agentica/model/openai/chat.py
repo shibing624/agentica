@@ -47,7 +47,7 @@ from agentica.model.cache_routing import (
 from agentica.model.cost import get_model_max_output_tokens
 from agentica.model.message import Message, VOLATILE_SYSTEM_MARKER
 from agentica.model.metrics import Metrics, StreamData
-from agentica.model.response import ModelResponse
+from agentica.model.response import ModelResponse, StreamEndedError
 from agentica.model.openai.sse_sanitize import TolerantSSETransport
 from agentica.model.stream_retry import stream_with_retry
 from agentica.utils.log import logger
@@ -1351,6 +1351,14 @@ class OpenAIChat(Model):
         model_response.finish_reason = first_choice.finish_reason
         self.last_finish_reason = model_response.finish_reason
         assistant_message.finish_reason = model_response.finish_reason
+        if (
+            first_choice.finish_reason == "error"
+            and not assistant_message.content
+            and not assistant_message.reasoning_content
+            and not assistant_message.tool_calls
+            and not assistant_message.audio
+        ):
+            raise StreamEndedError(f"OpenAIChat '{self.id}' response ended with finish_reason='error'")
 
         tool_role = "tool"
         if (
@@ -1400,6 +1408,12 @@ class OpenAIChat(Model):
         stream_finish_reason: Optional[str] = None
         metrics.response_timer.start()
         async for response in self.invoke_stream(messages=messages):
+            if isinstance(response, BaseModel) and response.model_extra and "error" in response.model_extra:
+                chunk_error = response.model_extra["error"]
+                if chunk_error:
+                    raise StreamEndedError(
+                        f"OpenAIChat '{self.id}' stream chunk error: {chunk_error}"
+                    )
             if response.choices and len(response.choices) > 0:
                 if metrics.completion_tokens is None:
                     metrics.completion_tokens = 0
@@ -1471,6 +1485,26 @@ class OpenAIChat(Model):
         # Expose finish_reason so Runner's agentic loop can detect truncated output
         self.last_finish_reason = stream_finish_reason
         assistant_message.finish_reason = stream_finish_reason
+        if (
+            stream_finish_reason == "error"
+            and not assistant_message.content
+            and not assistant_message.reasoning_content
+            and not assistant_message.tool_calls
+            and not assistant_message.audio
+        ):
+            raise StreamEndedError(f"OpenAIChat '{self.id}' stream ended with finish_reason='error'")
+        if (
+            stream_finish_reason is None
+            and not assistant_message.content
+            and not assistant_message.reasoning_content
+            and not assistant_message.tool_calls
+            and not assistant_message.audio
+            and metrics.completion_tokens is None
+        ):
+            logger.warning(
+                f"[openai] {self.id} returned empty HTTP 200 stream "
+                f"(0 choices, finish_reason=None, elapsed={metrics.response_timer.elapsed:.2f}s)"
+            )
 
         messages.append(assistant_message)
         assistant_message.log()

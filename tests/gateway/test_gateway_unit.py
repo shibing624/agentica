@@ -2116,3 +2116,129 @@ def test_switching_tier_mid_turn_ends_the_desktop_grant(tmp_path):
         assert not turn.approvals.desktop_grants
     finally:
         live_turn.drop("s-tier", svc._owner(None))
+
+
+class TestGatewayEmptyResponseSurfacing:
+    """Break reasons with empty reply must surface to ChatResult, SSE, and IM."""
+
+    def test_chat_and_chat_stream_surface_break_error_when_content_empty(self, tmp_path):
+        from agentica.run.response import RunBreakReason, RunEvent, RunResponse
+        from agentica_gateway.services.agent_service import AgentService
+
+        svc = AgentService(workspace_path=str(tmp_path))
+        break_msg = "No reply 4 times. Type continue or 继续."
+
+        fake_agent = MagicMock()
+        fake_agent.run_response = RunResponse(
+            content=None,
+            break_reason=RunBreakReason.EMPTY_RESPONSE.value,
+            break_message=break_msg,
+        )
+
+        async def _fake_run(*_args, **_kwargs):
+            return fake_agent.run_response
+
+        async def _fake_run_stream(*_args, **_kwargs):
+            yield RunResponse(event=RunEvent.run_completed, content=None)
+
+        fake_agent.run = _fake_run
+        fake_agent.run_stream = _fake_run_stream
+
+        async def _scenario():
+            with (
+                patch.object(svc, "_get_agent", AsyncMock(return_value=fake_agent)),
+                patch("agentica_gateway.services.agent_service.usage_payload", AsyncMock(return_value=None)),
+                patch("agentica_gateway.services.agent_service.turn_usage_payload", return_value=None),
+                patch("agentica_gateway.services.agent_service.extract_metrics", return_value={}),
+            ):
+                r_nonstream = await svc.chat("hi", session_id="s-break")
+                r_stream = await svc.chat_stream("hi", session_id="s-break")
+            return r_nonstream, r_stream
+
+        r_nonstream, r_stream = asyncio.run(_scenario())
+        for res in (r_nonstream, r_stream):
+            assert res.content == ""
+            assert res.break_reason == RunBreakReason.EMPTY_RESPONSE.value
+            assert res.break_message == break_msg
+            assert res.error == break_msg
+
+    def test_sse_run_chat_turn_publishes_error_before_done_on_empty_break(self, tmp_path):
+        from agentica_gateway.routes.chat import _chat_turn
+        from agentica_gateway.services import live_turn
+        from agentica_gateway.services.agent_service.types import ChatResult
+
+        break_msg = "No reply 4 times. Type continue or 继续."
+        fake_svc = MagicMock()
+        fake_svc.chat_stream = AsyncMock(
+            return_value=ChatResult(
+                content="",
+                session_id="s-sse",
+                user_id="default",
+                error=break_msg,
+                break_reason="empty_response",
+                break_message=break_msg,
+            )
+        )
+        fake_svc.get_context_window.return_value = 128000
+        fake_svc.session_log_for.return_value.path.exists.return_value = False
+
+        published = []
+        turn = live_turn.start("s-sse", "default", user_message="hi")
+        orig_publish = turn.publish
+
+        def capture(evt):
+            published.append(evt)
+            orig_publish(evt)
+
+        turn.publish = capture
+        try:
+            with patch("agentica_gateway.routes.chat.deps.agent_service", fake_svc):
+                runner = _chat_turn(
+                    fake_svc,
+                    session_id="s-sse",
+                    account="default",
+                    message="hi",
+                    media=None,
+                )
+                asyncio.run(runner(turn))
+        finally:
+            live_turn.drop("s-sse", "default")
+
+        events = [(e["event"], e["data"]) for e in published]
+        assert ("error", break_msg) in events
+        done_events = [d for ev, d in events if ev == "done"]
+        assert len(done_events) == 1
+        assert done_events[0]["error"] == break_msg
+        assert done_events[0]["break_reason"] == "empty_response"
+        assert done_events[0]["break_message"] == break_msg
+        assert [ev for ev, _ in events].index("error") < [ev for ev, _ in events].index("done")
+
+    def test_im_bot_sends_warning_instead_of_silence_on_empty_break(self, tmp_path):
+        from agentica_gateway.services.agent_service.types import ChatResult
+        from agentica_gateway.services.im_bot.controller import ImBotController
+        from tests.gateway.test_gateway_im_bot import FakeChannel, FakeChannelManager, _msg
+
+        break_msg = "No reply 4 times. Type continue or 继续."
+        ch = FakeChannel()
+        fake_svc = MagicMock()
+        fake_svc.set_session_work_dir = MagicMock()
+        fake_svc.seed_session_approval_mode = MagicMock()
+        fake_svc.session_log_for.return_value = MagicMock()
+        fake_svc.chat_stream = AsyncMock(
+            return_value=ChatResult(
+                content="",
+                session_id="s-im",
+                user_id="default",
+                error=break_msg,
+                break_reason="empty_response",
+                break_message=break_msg,
+            )
+        )
+        bot = ImBotController(
+            channel_manager=FakeChannelManager(ch),
+            agent_service=fake_svc,
+            state_file=tmp_path / "im_state.json",
+        )
+        state = bot.state_for(_msg("hello"))
+        asyncio.run(bot._run_gateway_turn(state, str(tmp_path), "s-im", "hello", []))
+        assert any(break_msg in text for _, text in ch.sent)

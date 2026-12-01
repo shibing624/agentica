@@ -43,7 +43,10 @@ class LoopState:
     # reasoning and no tool call. Counts consecutive empties; any non-empty
     # reply resets it, so a long run survives isolated hiccups.
     empty_response_retry_count: int = 0
-    empty_response_retry_limit: int = 2
+    empty_response_retry_limit: int = 3
+    # Exponential backoff base delay (seconds) between consecutive empty-reply
+    # retries, so transient upstream hiccups clear before the next attempt.
+    empty_response_retry_base_delay: float = 1.5
     # The loop ended on an empty reply after every retry came back empty too.
     empty_response: bool = False
 

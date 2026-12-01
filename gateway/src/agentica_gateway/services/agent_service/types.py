@@ -251,6 +251,9 @@ class ChatResult:
     turn_usage: Optional[Dict[str, Any]] = None
     # Set when the run failed; ``content`` then carries a readable form of it.
     error: str = ""
+    # Structured loop-break metadata when the run stopped early (e.g. empty_response).
+    break_reason: str = ""
+    break_message: str = ""
 
 
 class LRUAgentCache:

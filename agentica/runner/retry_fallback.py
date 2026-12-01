@@ -328,6 +328,47 @@ class RetryMixin:
         current._cost_tracker = primary._cost_tracker
 
     @staticmethod
+    async def _prepare_fallback_candidate(
+        agent: "Agent",
+        current: "Model",
+        primary: "Model",
+        messages: List[Message],
+        state: "LoopState",
+        *,
+        is_fallback: bool,
+    ) -> None:
+        """Prepare ``current`` (and portable history if switching providers) before inference."""
+        RetryMixin._prepare_model_for_runner_call(current, primary)
+        if (
+            is_fallback
+            and not state.portable_fallback_compacted
+            and any(message.provider_checkpoint is not None for message in messages)
+            and not current.has_compatible_native_checkpoint(messages)
+        ):
+            state.portable_fallback_compacted = True
+            cm = agent.tool_config.compression_manager
+            if cm is not None:
+                compacted = await cm.auto_compact(messages, model=current, force=True)
+                if compacted:
+                    state.context_collapsed = True
+                    logger.info(
+                        f"Compacted portable transcript before cross-provider fallback to {current.id}"
+                    )
+                    cb = agent._event_callback
+                    if cb is not None:
+                        cb(
+                            {
+                                "type": "compact.fallback_portable",
+                                "agent_name": agent.name or "Agent",
+                                "is_main_agent": agent._parent_run_id is None,
+                                "model": current.id,
+                            }
+                        )
+        if not current.supports_images and messages_carry_images(messages):
+            if await downgrade_multimodal_messages(messages, agent, current) > 0:
+                state.context_collapsed = True
+
+    @staticmethod
     def _isolate_fallback_models(models: List["Model"]) -> List["Model"]:
         """Give this run its own fallback model instances.
 
@@ -498,35 +539,9 @@ class RetryMixin:
             # reactive_compact_done), not a retry: it does not spend an attempt.
             attempt = 0
             while attempt < state.max_api_retry:
-                RetryMixin._prepare_model_for_runner_call(current, model)
-                if (
-                    is_fallback
-                    and not state.portable_fallback_compacted
-                    and any(message.provider_checkpoint is not None for message in messages)
-                    and not current.has_compatible_native_checkpoint(messages)
-                ):
-                    state.portable_fallback_compacted = True
-                    cm = agent.tool_config.compression_manager
-                    if cm is not None:
-                        compacted = await cm.auto_compact(messages, model=current, force=True)
-                        if compacted:
-                            state.context_collapsed = True
-                            logger.info(
-                                f"Compacted portable transcript before cross-provider fallback to {current.id}"
-                            )
-                            cb = agent._event_callback
-                            if cb is not None:
-                                cb(
-                                    {
-                                        "type": "compact.fallback_portable",
-                                        "agent_name": agent.name or "Agent",
-                                        "is_main_agent": agent._parent_run_id is None,
-                                        "model": current.id,
-                                    }
-                                )
-                if not current.supports_images and messages_carry_images(messages):
-                    if await downgrade_multimodal_messages(messages, agent, current) > 0:
-                        state.context_collapsed = True
+                await RetryMixin._prepare_fallback_candidate(
+                    agent, current, model, messages, state, is_fallback=is_fallback
+                )
 
                 message_checkpoint = len(messages)
 

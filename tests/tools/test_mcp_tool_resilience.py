@@ -951,14 +951,12 @@ async def test_gateway_model_switch_and_active_run_unlock_drain_mcp(tmp_path):
         return None
 
     async def fake_get_agent(*_a, **_kw):
-        class _Resp:
-            content = "done"
-            tools = []
+        from agentica.run.response import RunResponse
 
         run_agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"))
 
         async def _fake_run(*_a, **_kw):
-            return _Resp()
+            return RunResponse(content="done", tools=[])
 
         run_agent.run = _fake_run
         return run_agent

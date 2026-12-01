@@ -2277,6 +2277,9 @@ async function consumeSse(
           aiMsg.content = (evt.data.media_notes as string[]).join("\n") + (aiMsg.content ? "\n\n" + aiMsg.content : "");
         }
         if (evt.data.content) ensureTrailingFinalAnswer(aiMsg, String(evt.data.content));
+        if (!aiMsg.error && (evt.data.error || (!aiMsg.content && evt.data.break_message))) {
+          markChatError(aiMsg, String(evt.data.error || evt.data.break_message));
+        }
       }
     }
   }

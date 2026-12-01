@@ -154,6 +154,9 @@ class AgentExecutionMixin:
                 )
 
                 content = (response.content or "").strip()
+                break_reason = response.break_reason or ""
+                break_message = response.break_message or ""
+                err_msg = break_message or break_reason if (not content and break_reason) else ""
                 tools_used: List[str] = []
                 tool_calls = 0
 
@@ -176,6 +179,9 @@ class AgentExecutionMixin:
                     media_notes=media_notes,
                     usage=await pkg.usage_payload(agent, model_provider=self._session_provider(session_id, owner)),
                     turn_usage=pkg.turn_usage_payload(agent),
+                    error=err_msg,
+                    break_reason=break_reason,
+                    break_message=break_message,
                 )
 
             except Exception as e:
@@ -402,8 +408,12 @@ class AgentExecutionMixin:
                 if include_usage
                 else None
             )
+            content = full_content.strip()
+            break_reason = agent.run_response.break_reason or ""
+            break_message = agent.run_response.break_message or ""
+            err_msg = break_message or break_reason if (not content and break_reason) else ""
             return ChatResult(
-                content=full_content.strip(),
+                content=content,
                 tool_calls=tool_calls,
                 session_id=session_id,
                 user_id=user_id,
@@ -413,6 +423,9 @@ class AgentExecutionMixin:
                 media_notes=media_notes,
                 usage=usage,
                 turn_usage=pkg.turn_usage_payload(agent),
+                error=err_msg,
+                break_reason=break_reason,
+                break_message=break_message,
             )
 
         except (asyncio.CancelledError, AgentCancelledError, KeyboardInterrupt):

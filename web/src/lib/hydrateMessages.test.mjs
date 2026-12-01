@@ -701,3 +701,22 @@ test("an auto compact after a finished reply still stands between the turns", ()
   ]);
   assert.deepEqual(view(msgs), ["user:q", "assistant:a", "card:auto", "user:next", "assistant:b"]);
 });
+
+test("an empty-response break row hydrates with its user-visible error and blank content", () => {
+  const breakMsg = "No reply 4 times. Type continue or 继续.";
+  const msgs = eventsToChatMsgs([
+    { type: "user", content: "q", timestamp: "2026-12-01T12:20:31.859Z" },
+    {
+      type: "assistant",
+      content: `[Run stopped (empty_response): ${breakMsg}]`,
+      partial_content: "",
+      finish_reason: "error",
+      error: breakMsg,
+      break_reason: "empty_response",
+      timestamp: "2026-12-01T12:21:06.649Z",
+    },
+  ]);
+  assert.equal(msgs.length, 2);
+  assert.equal(msgs[1].content, "");
+  assert.equal(msgs[1].error, breakMsg);
+});

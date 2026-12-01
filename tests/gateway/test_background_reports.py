@@ -256,8 +256,10 @@ class _FakeService:
     async def stop_all_session_background_jobs(self, *a, **k): return []
 
     async def chat_stream(self, **kw):
+        from agentica_gateway.services.agent_service.types import ChatResult
+
         self.calls.append(kw)
-        return SimpleNamespace(content=self.reply, tool_calls=0, tools_used=[], media_notes=[], turn_usage=None)
+        return ChatResult(content=self.reply)
 
 
 class _FakeChannels:

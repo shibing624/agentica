@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 from typing import (
     TYPE_CHECKING,
@@ -69,7 +70,7 @@ from agentica.runner.multimodal_fallback import (
     is_multimodal_unsupported_error,
     messages_carry_images,
 )
-from agentica.runner.retry_fallback import _is_request_rejected, _retry_wait_seconds
+from agentica.runner.retry_fallback import RetryMixin, _is_request_rejected, _retry_wait_seconds
 from agentica.runner.types import LoopBreak, ToolHandlingResult
 
 
@@ -296,6 +297,72 @@ class LoopMixin:
         n = loop_state.empty_response_retry_limit + 1
         agent.run_response.break_message = f"No reply {n} times. Type continue or 继续."
         logger.warning(f"Agent '{agent.identifier}': {agent.run_response.break_message}")
+
+    @staticmethod
+    def _empty_retry_delay_seconds(loop_state: "LoopState") -> float:
+        base = loop_state.empty_response_retry_base_delay
+        if base <= 0:
+            return 0.0
+        attempt = max(loop_state.empty_response_retry_count, 1)
+        return min(base * (2 ** (attempt - 1)), 10.0) + random.uniform(0.0, 0.5)
+
+    @staticmethod
+    async def _try_switch_fallback_on_empty(
+        agent: "Agent",
+        messages: List[Message],
+        loop_state: "LoopState",
+        active_model: "Model",
+        tried_model_ids: set[int],
+    ) -> Optional["Model"]:
+        """Switch to the next untried fallback model after exhausting empty-reply retries."""
+        tried_model_ids.add(id(active_model))
+        for candidate in agent._run_fallback_models or []:
+            if id(candidate) in tried_model_ids:
+                continue
+            tried_model_ids.add(id(candidate))
+            await RetryMixin._prepare_fallback_candidate(
+                agent,
+                candidate,
+                agent.model,
+                messages,
+                loop_state,
+                is_fallback=True,
+            )
+            loop_state.empty_response = False
+            loop_state.empty_response_retry_count = 0
+            logger.warning(
+                f"[fallback] {active_model.id} returned empty reply after "
+                f"{loop_state.empty_response_retry_limit + 1} attempts; "
+                f"switching to fallback {candidate.id}"
+            )
+            return candidate
+        return None
+
+    @staticmethod
+    def _record_empty_fallback_recovery(
+        agent: "Agent",
+        primary_id: str,
+        used_model: "Model",
+    ) -> None:
+        agent.run_response.fallback_used = True
+        agent.run_response.model = used_model.id
+        logger.warning(
+            f"[fallback.recovered] primary={primary_id} -> used={used_model.id} (trigger=empty_response)"
+        )
+        cb = agent._event_callback
+        if cb is not None:
+            try:
+                cb(
+                    {
+                        "type": "fallback.recovered",
+                        "agent_name": agent.name or "Agent",
+                        "primary_model": primary_id,
+                        "used_model": used_model.id,
+                        "trigger": "empty_response",
+                    }
+                )
+            except Exception as e:
+                logger.warning(f"event callback failed for fallback.recovered: {e}")
 
     def _loop_safety_checks(
         self,
@@ -1136,6 +1203,8 @@ class LoopMixin:
                     agent._cancelled = False
                     fallback_transaction_marker: Optional[Message] = None
                     fallback_transaction_model: Optional[Model] = None
+                    tried_empty_models: set[int] = {id(agent.model)}
+                    empty_fallback_primary_id: Optional[str] = None
 
                     while True:
                         loop_state.turn_count += 1
@@ -1564,10 +1633,35 @@ class LoopMixin:
                             loop_state,
                             _had_tool_calls,
                         )
+                        if empty_fallback_primary_id is not None and loop_state.empty_response_retry_count == 0 and not loop_state.empty_response:
+                            self._record_empty_fallback_recovery(agent, empty_fallback_primary_id, active_model)
+                            empty_fallback_primary_id = None
+                        if should_continue and not _had_tool_calls and loop_state.empty_response_retry_count > 0:
+                            _delay = self._empty_retry_delay_seconds(loop_state)
+                            if _delay > 0:
+                                await asyncio.sleep(_delay)
+                                agent._check_cancelled()
                         if should_continue and _had_tool_calls:
                             self._maybe_inject_budget_wrapup(messages_for_model, loop_state)
                         if not should_continue:
-                            if fallback_transaction_model is not None and fallback_transaction_marker is not None:
+                            if loop_state.empty_response:
+                                _next_fb = await self._try_switch_fallback_on_empty(
+                                    agent,
+                                    messages_for_model,
+                                    loop_state,
+                                    active_model,
+                                    tried_empty_models,
+                                )
+                                if _next_fb is not None:
+                                    if empty_fallback_primary_id is None:
+                                        empty_fallback_primary_id = active_model.id
+                                    fallback_transaction_model = _next_fb
+                                    continue
+                            if (
+                                not loop_state.empty_response
+                                and fallback_transaction_model is not None
+                                and fallback_transaction_marker is not None
+                            ):
                                 self._compact_fallback_transaction(
                                     messages_for_model,
                                     fallback_transaction_marker,
@@ -1587,6 +1681,8 @@ class LoopMixin:
                     fallback_transaction_marker: Optional[Message] = None
                     fallback_transaction_model: Optional[Model] = None
                     fallback_compacted_tools: List[Dict[str, Any]] = []
+                    tried_empty_models: set[int] = {id(agent.model)}
+                    empty_fallback_primary_id: Optional[str] = None
 
                     while True:
                         loop_state.turn_count += 1
@@ -1718,10 +1814,35 @@ class LoopMixin:
                             loop_state,
                             _had_tool_calls,
                         )
+                        if empty_fallback_primary_id is not None and loop_state.empty_response_retry_count == 0 and not loop_state.empty_response:
+                            self._record_empty_fallback_recovery(agent, empty_fallback_primary_id, active_model)
+                            empty_fallback_primary_id = None
+                        if should_continue and not _had_tool_calls and loop_state.empty_response_retry_count > 0:
+                            _delay = self._empty_retry_delay_seconds(loop_state)
+                            if _delay > 0:
+                                await asyncio.sleep(_delay)
+                                agent._check_cancelled()
                         if should_continue and _had_tool_calls:
                             self._maybe_inject_budget_wrapup(messages_for_model, loop_state)
                         if not should_continue:
-                            if fallback_transaction_model is not None and fallback_transaction_marker is not None:
+                            if loop_state.empty_response:
+                                _next_fb = await self._try_switch_fallback_on_empty(
+                                    agent,
+                                    messages_for_model,
+                                    loop_state,
+                                    active_model,
+                                    tried_empty_models,
+                                )
+                                if _next_fb is not None:
+                                    if empty_fallback_primary_id is None:
+                                        empty_fallback_primary_id = active_model.id
+                                    fallback_transaction_model = _next_fb
+                                    continue
+                            if (
+                                not loop_state.empty_response
+                                and fallback_transaction_model is not None
+                                and fallback_transaction_marker is not None
+                            ):
                                 fallback_compacted_tools.extend(
                                     self._compact_fallback_transaction(
                                         messages_for_model,
@@ -1983,6 +2104,36 @@ class LoopMixin:
                         if _final_assistant is not None:
                             _model_meta.update(self._provider_replay_meta(_final_assistant))
                         agent._session_log.append("assistant", _assistant_text, **_model_meta)
+                    elif agent.run_response.break_reason:
+                        _break_reason = agent.run_response.break_reason
+                        _break_msg = agent.run_response.break_message or _break_reason
+                        _break_marker = f"[Run stopped ({_break_reason}): {_break_msg}]"
+                        if _final_assistant is not None:
+                            _final_assistant.content = _break_marker
+                        else:
+                            _synthesized_break = Message(role="assistant", content=_break_marker)
+                            if agent.run_response.messages is None:
+                                agent.run_response.messages = []
+                            agent.run_response.messages.append(_synthesized_break)
+                            agent.working_memory.add_message(_synthesized_break)
+                        _model_meta = {}
+                        if agent.run_response.model:
+                            _model_meta["model"] = agent.run_response.model
+                        elif agent.model:
+                            _model_meta["model"] = agent.model.id
+                        if agent.run_response.metrics:
+                            _model_meta["metrics"] = agent.run_response.metrics
+                        if agent.model and agent.model.usage and agent.model.usage.request_usage_entries:
+                            _last_usage = agent.model.usage.request_usage_entries[-1]
+                            _model_meta["usage"] = {
+                                "input_tokens": _last_usage.input_tokens,
+                                "output_tokens": _last_usage.output_tokens,
+                            }
+                        _model_meta["finish_reason"] = "error"
+                        _model_meta["partial_content"] = ""
+                        _model_meta["error"] = _break_msg
+                        _model_meta["break_reason"] = _break_reason
+                        agent._session_log.append("assistant", _break_marker, **_model_meta)
 
                     # 4. Invariant: the entries just written must project back to
                     #    the trajectory this turn actually sent to the provider.

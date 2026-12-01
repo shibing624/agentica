@@ -508,6 +508,14 @@ def _chat_turn(
                 done["tps"] = rd["tps"]
         if result.media_notes:
             done["media_notes"] = result.media_notes
+        if result.break_reason:
+            done["break_reason"] = result.break_reason
+        if result.break_message:
+            done["break_message"] = result.break_message
+        if result.error:
+            done["error"] = result.error
+            if not result.content:
+                turn.publish({"event": "error", "data": result.error})
         turn.publish({"event": "done", "data": done})
 
     return run_chat_turn
