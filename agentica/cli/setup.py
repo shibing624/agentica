@@ -1311,7 +1311,7 @@ _PROFILE_CONFIG_KEYS = (
 )
 
 
-def resolve_named_profile_config(name: str, source: str = "session") -> Dict[str, Any]:
+def resolve_named_profile_config(name: str, source: str = "session", model_role: str = "") -> Dict[str, Any]:
     """Resolve one saved profile into the flat CLI ``agent_config`` shape.
 
     Only the profile name is persisted per session; the profile body remains in
@@ -1329,6 +1329,39 @@ def resolve_named_profile_config(name: str, source: str = "session") -> Dict[str
     review_block = profile.get("auto_review_model") if isinstance(profile.get("auto_review_model"), dict) else {}
     auxiliary = _sibling_resolution(auxiliary_block, "auxiliary", provider, base_url, api_key)
     review = _sibling_resolution(review_block, "auto_review", provider, base_url, api_key)
+    if model_role == "auxiliary":
+        if not auxiliary.get("auxiliary_model_name"):
+            raise ValueError(f"Profile '{name}' has no auxiliary_model configured")
+        return {
+            "profile_name": name,
+            "profile_source": source,
+            "model_provider": auxiliary["auxiliary_model_provider"],
+            "model_name": auxiliary["auxiliary_model_name"],
+            "base_url": auxiliary["auxiliary_base_url"],
+            "api_key": auxiliary["auxiliary_api_key"],
+            "wire_api": auxiliary.get("auxiliary_wire_api"),
+            "max_tokens": auxiliary_block.get("max_tokens") or profile.get("max_tokens"),
+            "temperature": auxiliary_block.get("temperature") if auxiliary_block.get("temperature") is not None else profile.get("temperature"),
+            "reasoning_effort": auxiliary.get("auxiliary_reasoning_effort"),
+            "reasoning": auxiliary.get("auxiliary_reasoning"),
+            "top_p": auxiliary_block.get("top_p") if auxiliary_block.get("top_p") is not None else profile.get("top_p"),
+            "context_window": auxiliary_block.get("context_window") or profile.get("context_window"),
+            "compact_token_limit": profile.get("compact_token_limit"),
+            "extra_body": auxiliary_block.get("extra_body"),
+            "extra_headers": auxiliary_block.get("extra_headers"),
+            "default_headers": profile.get("default_headers"),
+            "enable_cache_control": profile.get("enable_cache_control"),
+            "cache_control_messages": profile.get("cache_control_messages"),
+            "cache_control_session_header": profile.get("cache_control_session_header"),
+            "auxiliary_extra_body": auxiliary_block.get("extra_body"),
+            "auxiliary_extra_headers": auxiliary_block.get("extra_headers"),
+            "auto_review_extra_body": None,
+            "auto_review_extra_headers": None,
+            "fallback_models": [],
+            "max_api_retry": profile.get("max_api_retry"),
+            **auxiliary,
+            **_sibling_resolution({}, "auto_review", provider, base_url, api_key),
+        }
     fallback_blocks = profile.get("fallback_models")
     fallbacks = (
         _fallback_resolution(fallback_blocks, provider, base_url, api_key)
@@ -1374,13 +1407,14 @@ def apply_named_profile_to_agent_config(
     source: str = "session",
     *,
     effort_override: Optional[str] = None,
+    model_role: str = "",
 ) -> None:
     """Replace model/profile fields on ``agent_config`` from a saved profile."""
-    resolved = resolve_named_profile_config(name, source=source)
+    resolved = resolve_named_profile_config(name, source=source, model_role=model_role)
     for key in _PROFILE_CONFIG_KEYS:
         agent_config[key] = resolved.get(key)
     agent_config.pop("reasoning_effort_override", None)
-    if effort_override in reasoning_effort_options(get_profile(name), resolved):
+    if model_role != "auxiliary" and effort_override in reasoning_effort_options(get_profile(name), resolved):
         agent_config["reasoning_effort_override"] = effort_override
 
 

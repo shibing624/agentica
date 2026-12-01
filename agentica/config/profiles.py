@@ -283,6 +283,27 @@ def get_profile(name: Optional[str] = None, config: Optional[Dict[str, Any]] = N
     return profile if isinstance(profile, dict) else {}
 
 
+def resolve_cron_profile_spec(profile_name: str, model_role: str = "") -> tuple[str, str, bool]:
+    """Check whether a job's ``(profile, model_role)`` is currently configured.
+
+    Returns ``(effective_profile, effective_role, is_valid)``. An empty
+    ``profile_name`` means "follow default" and is always valid.
+    """
+    name = (profile_name or "").strip()
+    role = (model_role or "").strip()
+    if not name:
+        return ("", "", True)
+    prof = get_profile(name)
+    if not prof or not prof.get("model_provider"):
+        return ("", "", False)
+    if role == "auxiliary":
+        aux = prof.get("auxiliary_model")
+        if not isinstance(aux, dict) or not aux.get("model_name"):
+            return ("", "", False)
+        return (name, "auxiliary", True)
+    return (name, "main" if role == "main" else "", True)
+
+
 RESPONSES_REASONING_CHOICES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 

@@ -186,6 +186,7 @@ export type Automation = {
   timeout_seconds: number; max_retries: number;
   permission_mode: string; work_dir: string | null; paused_reason: string;
   target: AutomationTarget; session_id: string; running: boolean; created_at_ms: number;
+  profile?: string; model_role?: "" | "main" | "auxiliary"; model_valid?: boolean;
 };
 export type AutomationRun = {
   job_id: string; status: string; started_at_ms: number; ended_at_ms: number;
@@ -197,6 +198,7 @@ export type AutomationRunStart = { status: string; session_id?: string; error?: 
 export type AutomationWrite = {
   name?: string; prompt?: string; schedule?: string; timezone?: string;
   target?: AutomationTarget; session_id?: string; work_dir?: string;
+  profile?: string; model_role?: "" | "main" | "auxiliary";
   timeout_seconds?: number; max_retries?: number;
 };
 

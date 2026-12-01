@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import * as api from "../api";
 import type { Automation, AutomationRun, AutomationTarget } from "../api";
-import { loadCronJobs } from "../data";
+import { loadCronJobs, loadProfiles } from "../data";
 import { getStrings, useStrings, type Strings } from "../i18n";
 import {
   IconClock, IconClose, IconMore, IconPause, IconPlay, IconPlus, IconSearch, IconSparkle,
@@ -34,6 +34,8 @@ type RuleDraft = {
   timing: TimingDraft;
   target: AutomationTarget;
   workDir: string;
+  profile: string;
+  modelRole: "" | "main" | "auxiliary";
 };
 
 function statusOf(j: Automation): Exclude<Filter, "all"> {
@@ -43,10 +45,13 @@ function statusOf(j: Automation): Exclude<Filter, "all"> {
 }
 
 function draftOf(j: Automation): RuleDraft {
+  const profile = j.profile || "";
   return {
     name: j.name, prompt: j.prompt,
     timing: draftFromSpec(j.schedule_spec),
     target: j.target, workDir: j.work_dir || "",
+    profile,
+    modelRole: profile ? (j.model_role || "main") : "",
   };
 }
 
@@ -117,6 +122,7 @@ export function AutomationsPage() {
 
   useEffect(() => {
     void refresh();
+    if (!(getState().profilesData.profiles || []).length) void loadProfiles();
     // Runs start and finish on the gateway's clock; keep "running" and the
     // next-run line current without a manual refresh.
     const poll = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5000);
@@ -368,6 +374,10 @@ function DetailPane({ job, now, onClose, onChanged, onDeleted }: {
     }
     if (draft.target !== saved.target) body.target = draft.target;
     if (draft.workDir !== saved.workDir) body.work_dir = draft.workDir;
+    if (draft.profile !== saved.profile || draft.modelRole !== saved.modelRole) {
+      body.profile = draft.target === "session" ? "" : draft.profile;
+      body.model_role = draft.target === "session" || !draft.profile ? "" : (draft.modelRole || "main");
+    }
     const { ok, data } = await api.updateCronJobApi(job.id, body);
     setBusy("");
     if (!ok) { setError((data as { detail?: string } | null)?.detail || A.actionFailed); return; }
@@ -468,6 +478,9 @@ function DetailPane({ job, now, onClose, onChanged, onDeleted }: {
               )}
             </div>
             {job.paused_reason && <div className="auto-banner warn">{A.pausedReason(job.paused_reason)}</div>}
+            {job.target !== "session" && job.profile && job.model_valid === false && (
+              <div className="auto-banner warn">{A.modelInvalidWarn}</div>
+            )}
             <RuleEditor draft={draft} onChange={(d) => { setDraft(d); setError(""); }} />
           </div>
           {dirty ? (
@@ -548,6 +561,59 @@ function RuleEditor({ draft, onChange, creating }: {
   }, [draft.workDir, s.serverDir, s.workspaces, s.sessions]);
 
   const targetOptions: AutomationTarget[] = draft.target === "session" ? ["session", "new_once", "new"] : ["new_once", "new"];
+  const modelChoices = useMemo(() => {
+    const list: Array<{ value: string; profile: string; modelRole: "" | "main" | "auxiliary"; label: string; help?: string }> = [
+      {
+        value: "",
+        profile: "",
+        modelRole: "",
+        label: A.modelDefault,
+        help: s.serverProfile || s.profilesData.active || undefined,
+      },
+    ];
+    const profiles = (s.profilesData.profiles || []) as Array<{
+      name?: string;
+      model_provider?: string;
+      model_name?: string;
+      auxiliary?: { model_provider?: string; model_name?: string } | null;
+    }>;
+    for (const p of profiles) {
+      if (!p?.name) continue;
+      const mainHelp = [p.model_provider, p.model_name].filter(Boolean).join("/");
+      list.push({
+        value: `main:${p.name}`,
+        profile: p.name,
+        modelRole: "main",
+        label: p.name,
+        help: mainHelp || undefined,
+      });
+      if (p.auxiliary?.model_name) {
+        const auxProv = p.auxiliary.model_provider || p.model_provider;
+        list.push({
+          value: `auxiliary:${p.name}`,
+          profile: p.name,
+          modelRole: "auxiliary",
+          label: `${p.name} · aux`,
+          help: [auxProv, p.auxiliary.model_name].filter(Boolean).join("/"),
+        });
+      }
+    }
+    if (draft.profile) {
+      const key = `${draft.modelRole === "auxiliary" ? "auxiliary" : "main"}:${draft.profile}`;
+      if (!list.some((o) => o.value === key)) {
+        list.push({
+          value: key,
+          profile: draft.profile,
+          modelRole: draft.modelRole === "auxiliary" ? "auxiliary" : "main",
+          label: draft.modelRole === "auxiliary" ? `${draft.profile} · aux` : draft.profile,
+        });
+      }
+    }
+    return list;
+  }, [s.profilesData, s.serverProfile, draft.profile, draft.modelRole, A.modelDefault]);
+  const selectedModelKey = draft.profile
+    ? `${draft.modelRole === "auxiliary" ? "auxiliary" : "main"}:${draft.profile}`
+    : "";
 
   return (
     <div className="auto-editor">
@@ -653,11 +719,35 @@ function RuleEditor({ draft, onChange, creating }: {
                         label: v === "session" ? A.targetSession : v === "new_once" ? A.targetNewOnce : A.targetNew,
                         help: v === "new_once" ? A.targetNewOnceHelp : v === "new" ? A.targetNewHelp : undefined,
                       }))}
-                      onChange={(v) => onChange({ ...draft, target: v as AutomationTarget })} />
+                      onChange={(v) => {
+                        const nextTarget = v as AutomationTarget;
+                        onChange({
+                          ...draft,
+                          target: nextTarget,
+                          ...(nextTarget === "session" ? { profile: "", modelRole: "" } : {}),
+                        });
+                      }} />
           {draft.target !== "session" && (
             <RuleSelect label={A.workspace} value={draft.workDir || s.serverDir}
                         options={dirs.map((d) => ({ value: d, label: workspaceName(d), help: d }))}
                         onChange={(v) => onChange({ ...draft, workDir: v })} />
+          )}
+          {draft.target !== "session" ? (
+            <RuleSelect label={A.model} value={selectedModelKey}
+                        options={modelChoices.map((o) => ({ value: o.value, label: o.label, help: o.help }))}
+                        onChange={(v) => {
+                          const picked = modelChoices.find((o) => o.value === v);
+                          onChange({
+                            ...draft,
+                            profile: picked?.profile || "",
+                            modelRole: picked?.modelRole || "",
+                          });
+                        }} />
+          ) : (
+            <div className="auto-rule-row">
+              <span className="auto-rule-label">{A.model}</span>
+              <span className="auto-rule-hint">{A.modelSessionHint}</span>
+            </div>
           )}
         </div>
       </div>
@@ -820,6 +910,8 @@ function CreatePane({ onClose, onCreated }: {
     name: "", prompt: "", timing: { ...defaultDraft(), frequency: "daily" as Frequency },
     target: fromSession ? "session" : "new_once",
     workDir: fromSess?.dir || getState().serverDir,
+    profile: "",
+    modelRole: "",
   }));
   const [runNow, setRunNow] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -838,6 +930,7 @@ function CreatePane({ onClose, onCreated }: {
       // The page may have opened before the gateway's default directory was
       // known; the default is the same one the picker shows.
       ...(draft.target === "session" ? { session_id: fromSession } : { work_dir: draft.workDir || s.serverDir }),
+      ...(draft.target !== "session" && draft.profile ? { profile: draft.profile, model_role: draft.modelRole || "main" } : {}),
       validate_run: runNow,
     });
     setBusy(false);

@@ -146,6 +146,8 @@ class CliAgentRunner:
             permission_mode=context.get("permission_mode") or None,
             work_dir=context.get("work_dir") or None,
             session_id=session_id,
+            profile=context.get("profile") or "",
+            model_role=context.get("model_role") or "",
         )
         if fresh and job_name and agent._session_log is not None and not agent._session_log.get_name():
             agent._session_log.set_name(job_name[:60])
@@ -189,12 +191,25 @@ def build_cli_agent_factory(agent_config: Dict[str, Any], extra_tools=None,
     """
     workspace_default = workspace
 
-    def _factory(workspace=None, permission_mode=None, work_dir=None, session_id=None):
+    def _factory(workspace=None, permission_mode=None, work_dir=None, session_id=None, profile="", model_role=""):
         from agentica.cli.runtime import create_agent
         job_config = {
             key: value for key, value in agent_config.items()
             if key not in _SESSION_IDENTITY_KEYS
         }
+        if profile:
+            from agentica.config.profiles import resolve_cron_profile_spec
+            from agentica.cli.setup import apply_named_profile_to_agent_config
+
+            eff_profile, eff_role, ok = resolve_cron_profile_spec(profile, model_role)
+            if ok and eff_profile:
+                apply_named_profile_to_agent_config(
+                    job_config, eff_profile, source="cron", model_role=eff_role,
+                )
+            elif not ok:
+                logger.warning(
+                    f"Cron job profile '{profile}' (role={model_role or 'main'}) is not available; falling back to default."
+                )
         if work_dir is not None:
             job_config["work_dir"] = work_dir
         if session_id:

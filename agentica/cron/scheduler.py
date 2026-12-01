@@ -314,6 +314,8 @@ async def _execute_job_once(
             "job_name": job.name,
             "message": scheduled_turn_text(job.id, job.name, job.prompt),
             "target": job.target,
+            "profile": job.profile,
+            "model_role": job.model_role,
             # The conversation to deliver into; "" means start a new one.
             "session_id": session_id,
             # True when the job itself starts a new conversation (even if the

@@ -333,3 +333,83 @@ class TestSchedulerService:
         assert rows["hist-cron-1"]["name"] == "每日 CI 巡检"
         assert rows["live-cron-2"]["name"] == "每小时服务健康检查"
         live_turn.reset()
+
+    def test_job_auxiliary_model_syncs_new_session_and_rejects_session_target(self, cron_store, tmp_path, monkeypatch):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from agentica_gateway import deps
+        from agentica_gateway.routes import scheduler as scheduler_routes
+        from agentica_gateway.services.agent_service import AgentService
+        from agentica_gateway.services.scheduler_service import GatewayCronRunner
+
+        profiles = {
+            "work": {
+                "model_provider": "openai",
+                "model_name": "gpt-5",
+                "base_url": "https://main.example/v1",
+                "api_key": "main-key",
+                "auxiliary_model": {"model_provider": "deepseek", "model_name": "deepseek-chat", "api_key": "aux-key"},
+            },
+            "solo": {"model_provider": "openai", "model_name": "gpt-5"},
+        }
+        monkeypatch.setattr("agentica.config.profiles.load_global_config", lambda: {"profiles": profiles, "active_profile": "work"})
+        monkeypatch.setattr("agentica_gateway.config.settings.base_dir", str(tmp_path))
+        monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+
+        svc = AgentService(workspace_path=str(tmp_path / "ws"))
+        app = FastAPI()
+
+        @app.middleware("http")
+        async def principal(request, call_next):
+            request.state.principal = SimpleNamespace(user_id="default")
+            return await call_next(request)
+
+        app.include_router(scheduler_routes.router)
+        deps.agent_service = svc
+        deps.scheduler = None
+        client = TestClient(app)
+
+        # Create with auxiliary model succeeds
+        res = client.post("/api/scheduler/jobs", json={
+            "name": "Aux check", "prompt": "check", "schedule": "1h",
+            "target": "new_once", "profile": "work", "model_role": "auxiliary",
+        })
+        assert res.status_code == 200, res.text
+        job_data = res.json()["job"]
+        assert job_data["profile"] == "work"
+        assert job_data["model_role"] == "auxiliary"
+        assert job_data["model_valid"] is True
+
+        # Rejects auxiliary on profile without auxiliary_model
+        bad_aux = client.post("/api/scheduler/jobs", json={
+            "name": "Bad aux", "prompt": "check", "schedule": "1h",
+            "target": "new_once", "profile": "solo", "model_role": "auxiliary",
+        })
+        assert bad_aux.status_code == 400
+
+        # Rejects profile on target='session'
+        svc.session_log_for("existing-s", "default").append("user", "hi")
+        bad_target = client.post("/api/scheduler/jobs", json={
+            "name": "Bad target", "prompt": "check", "schedule": "1h",
+            "target": "session", "session_id": "existing-s",
+            "profile": "work", "model_role": "main",
+        })
+        assert bad_target.status_code == 400
+
+        # Runner syncs work/auxiliary onto a newly prepared session
+        from agentica.cron.jobs import get_job
+        job = get_job(job_data["id"])
+        runner = GatewayCronRunner(svc)
+        runner.prepare_session(job, "cron-sess-1")
+        cfg = svc.session_model_config("cron-sess-1", "default")
+        assert cfg["profile"] == "work"
+        assert cfg["model_provider"] == "deepseek"
+        assert cfg["model_name"] == "deepseek-chat"
+        assert cfg["auxiliary_model_name"] == "deepseek-chat"
+
+        # If auxiliary_model is removed later, model_valid flips false and session falls back to main
+        profiles["work"].pop("auxiliary_model")
+        listed = client.get(f"/api/scheduler/jobs/{job.id}").json()["job"]
+        assert listed["model_valid"] is False
+        fallback_cfg = svc.session_model_config("cron-sess-1", "default")
+        assert fallback_cfg["model_name"] == "gpt-5"

@@ -196,6 +196,7 @@ class RunStatus(str, Enum):
 # - "new_once": a conversation created on the first run and reused after.
 # - "new":      a fresh conversation on every run.
 JOB_TARGETS = ("session", "new_once", "new")
+JOB_MODEL_ROLES = ("main", "auxiliary")
 
 
 def validate_target(target: str, session_id: str | None) -> str:
@@ -205,6 +206,19 @@ def validate_target(target: str, session_id: str | None) -> str:
     if target == "session" and not session_id:
         raise ValueError("target='session' needs the conversation to deliver to (session_id)")
     return target
+
+
+def validate_job_model(profile: str | None, model_role: str | None) -> tuple[str, str]:
+    """Validate ``(profile, model_role)`` for a scheduled job."""
+    p = (profile or "").strip()
+    r = (model_role or "").strip()
+    if r and r not in JOB_MODEL_ROLES:
+        raise ValueError(f"model_role={r!r} is not one of {', '.join(JOB_MODEL_ROLES)}")
+    if not p:
+        if r == "auxiliary":
+            raise ValueError("model_role='auxiliary' requires a profile")
+        return "", ""
+    return p, r
 
 
 @dataclass

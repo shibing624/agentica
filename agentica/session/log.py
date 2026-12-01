@@ -1952,6 +1952,7 @@ class SessionLog:
             "pinned": cls._meta_pinned(meta),
             "profile_name": cls._meta_profile_name(meta),
             "profile_source": cls._meta_profile_source(meta),
+            "profile_role": cls._meta_profile_role(meta),
             "reasoning_effort_override": cls._meta_reasoning_effort_override(meta),
             "last_read_at": cls._meta_last_read_at(meta),
             "cli": cls._meta_cli(meta),
@@ -2260,6 +2261,11 @@ class SessionLog:
         return None
 
     @staticmethod
+    def _meta_profile_role(data: Dict[str, Any]) -> Optional[str]:
+        role = data.get("profile_role")
+        return "auxiliary" if role == "auxiliary" else None
+
+    @staticmethod
     def _meta_reasoning_effort_override(data: Dict[str, Any]) -> Optional[str]:
         value = data.get("reasoning_effort_override")
         return value if isinstance(value, str) and value else None
@@ -2508,6 +2514,10 @@ class SessionLog:
         """Return where this session profile came from, if recorded."""
         return self._meta_profile_source(self._read_meta(self.meta_path))
 
+    def get_profile_role(self) -> Optional[str]:
+        """Return ``'auxiliary'`` when pinned to a profile's auxiliary model."""
+        return self._meta_profile_role(self._read_meta(self.meta_path))
+
     def model_selection(self) -> tuple[Optional[str], Optional[str]]:
         meta = self._read_meta(self.meta_path)
         return self._meta_profile_name(meta), self._meta_reasoning_effort_override(meta)
@@ -2515,7 +2525,9 @@ class SessionLog:
     def get_reasoning_effort_override(self) -> Optional[str]:
         return self.model_selection()[1]
 
-    def set_profile(self, name: str, source: str = "", *, clear_effort: bool = False) -> None:
+    def set_profile(
+        self, name: str, source: str = "", *, clear_effort: bool = False, role: Optional[str] = None,
+    ) -> None:
         """Persist the config.yaml profile used by this session.
 
         The profile body itself stays in config.yaml; the sidecar only records
@@ -2525,19 +2537,36 @@ class SessionLog:
         """
         if not isinstance(name, str) or not name.strip():
             raise ValueError("session profile name must be a non-empty string")
-        updates = {"profile_name": name.strip()}
+        updates: Dict[str, Any] = {
+            "profile_name": name.strip(),
+            "profile_role": "auxiliary" if role == "auxiliary" else None,
+        }
         if clear_effort or updates["profile_name"] != self.get_profile_name():
             updates["reasoning_effort_override"] = None
         if isinstance(source, str) and source.strip():
             updates["profile_source"] = source.strip()
         self._write_meta(updates)
 
+    def clear_profile(self) -> None:
+        """Clear the pinned profile so this session follows project/global defaults."""
+        self._write_meta({
+            "profile_name": None,
+            "profile_source": None,
+            "profile_role": None,
+            "reasoning_effort_override": None,
+        })
+
     def set_profile_effort(self, name: str, effort: Optional[str]) -> None:
         """Pin the profile so an endpoint's effort is never applied to another model.
 
         Clearing the effort restores that profile's default, not profile inheritance.
         """
-        self._write_meta({"profile_name": name, "profile_source": "session", "reasoning_effort_override": effort})
+        self._write_meta({
+            "profile_name": name,
+            "profile_source": "session",
+            "profile_role": None,
+            "reasoning_effort_override": effort,
+        })
 
     def get_forked_from(self) -> Optional[str]:
         """Return the session this one was branched from, if it was a fork."""

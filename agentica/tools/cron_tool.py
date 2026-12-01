@@ -15,7 +15,9 @@ from agentica.agent.permissions import PERMISSION_MODES, validate_permission_mod
 from agentica.tools.base import Tool
 from agentica.tools.decorators import tool
 from agentica.tools.helpers import tool_result
+from agentica.config.profiles import resolve_cron_profile_spec
 from agentica.cron.types import JOB_TARGETS, validate_deliver, validate_target
+from agentica.cron.types import JOB_MODEL_ROLES, validate_job_model
 from agentica.cron.jobs import (
     CronJob,
     create_job,
@@ -95,6 +97,8 @@ def _format_job(job: CronJob) -> dict:
         "paused_reason": job.paused_reason,
         "target": job.target,
         "session_id": job.session_id,
+        "profile": job.profile,
+        "model_role": job.model_role,
     }
 
 
@@ -150,6 +154,8 @@ def _do_cronjob(
     permission_mode: Optional[str] = None,
     reason: Optional[str] = None,
     target: Optional[str] = None,
+    profile: Optional[str] = None,
+    model_role: Optional[str] = None,
     mandate: Optional[tuple[str, Optional[str]]] = None,
     caller_session_id: Optional[str] = None,
 ) -> str:
@@ -184,6 +190,8 @@ def _do_cronjob(
                 mandate,
                 target or "new_once",
                 caller_session_id,
+                profile,
+                model_role,
             )
         if normalized == "list":
             return _action_list(user_id)
@@ -220,6 +228,8 @@ def _do_cronjob(
                 caller_session_id,
                 job,
                 timezone,
+                profile,
+                model_role,
             )
 
         return _to_json({"success": False, "error": f"Unknown action '{action}'"})
@@ -244,6 +254,8 @@ def cronjob(
     permission_mode: Optional[str] = None,
     reason: Optional[str] = None,
     target: Optional[str] = None,
+    profile: Optional[str] = None,
+    model_role: Optional[str] = None,
 ) -> str:
     """Unified cron job management tool. See decorator description for actions."""
     return _do_cronjob(
@@ -261,6 +273,8 @@ def cronjob(
         permission_mode=permission_mode,
         reason=reason,
         target=target,
+        profile=profile,
+        model_role=model_role,
     )
 
 
@@ -301,6 +315,8 @@ def _action_create(
     mandate: Optional[tuple[str, Optional[str]]],
     target: str,
     caller_session_id: Optional[str],
+    profile: Optional[str] = None,
+    model_role: Optional[str] = None,
 ) -> str:
     if not prompt:
         return _to_json({"success": False, "error": "prompt is required for create"})
@@ -311,6 +327,14 @@ def _action_create(
     scan_error = _scan_cron_prompt(prompt)
     if scan_error:
         return _to_json({"success": False, "error": scan_error})
+
+    job_profile, job_model_role = validate_job_model(profile, model_role)
+    if job_profile:
+        if target == "session":
+            return _to_json({"success": False, "error": "Cannot set profile when target='session'; switch that conversation's model directly or use target='new_once'/'new'."})
+        if not resolve_cron_profile_spec(job_profile, job_model_role)[2]:
+            detail = f"Profile '{job_profile}' has no auxiliary_model configured." if job_model_role == "auxiliary" else f"Profile '{job_profile}' not found or incomplete."
+            return _to_json({"success": False, "error": detail})
 
     job_mode, job_work_dir = _resolve_job_mandate(permission_mode, mandate)
     job = create_job(
@@ -327,6 +351,8 @@ def _action_create(
         work_dir=job_work_dir,
         target=target,
         session_id=caller_session_id if target == "session" else None,
+        profile=job_profile,
+        model_role=job_model_role,
     )
     return _to_json({
         "success": True,
@@ -416,6 +442,8 @@ def _action_update(
     caller_session_id: Optional[str],
     job: CronJob,
     timezone: Optional[str] = None,
+    profile: Optional[str] = None,
+    model_role: Optional[str] = None,
 ) -> str:
     updates: dict = {}
     if prompt is not None:
@@ -444,6 +472,22 @@ def _action_update(
         session_id = (job.session_id or caller_session_id or "") if target == "session" else ""
         updates["target"] = validate_target(target, session_id)
         updates["session_id"] = session_id
+        if updates["target"] == "session" and profile is None:
+            updates["profile"] = ""
+            updates["model_role"] = ""
+    if profile is not None or model_role is not None:
+        next_profile = profile if profile is not None else job.profile
+        next_role = model_role if model_role is not None else ("" if profile == "" else job.model_role)
+        eff_profile, eff_role = validate_job_model(next_profile, next_role)
+        effective_target = updates.get("target", job.target)
+        if eff_profile:
+            if effective_target == "session":
+                return _to_json({"success": False, "error": "Cannot set profile when target='session'; switch that conversation's model directly or use target='new_once'/'new'."})
+            if not resolve_cron_profile_spec(eff_profile, eff_role)[2]:
+                detail = f"Profile '{eff_profile}' has no auxiliary_model configured." if eff_role == "auxiliary" else f"Profile '{eff_profile}' not found or incomplete."
+                return _to_json({"success": False, "error": detail})
+        updates["profile"] = eff_profile
+        updates["model_role"] = eff_role
     if timezone is not None:
         updates["timezone"] = timezone
     if schedule is not None or timezone is not None:
@@ -497,6 +541,15 @@ _CRONJOB_PARAMETERS = {
             "type": "string",
             "enum": list(JOB_TARGETS),
             "description": "Destination conversation: 'session' (this session), 'new_once' (one dedicated session reused across runs), or 'new' (fresh session every run).",
+        },
+        "profile": {
+            "type": "string",
+            "description": "Optional config.yaml profile name for 'new_once'/'new' jobs (empty uses default).",
+        },
+        "model_role": {
+            "type": "string",
+            "enum": list(JOB_MODEL_ROLES),
+            "description": "Optional role within the profile: 'main' (default) or 'auxiliary' (uses auxiliary_model).",
         },
         "permission_mode": {
             "type": "string",
@@ -591,6 +644,8 @@ class CronTool(Tool):
         permission_mode: Optional[str] = None,
         reason: Optional[str] = None,
         target: Optional[str] = None,
+        profile: Optional[str] = None,
+        model_role: Optional[str] = None,
         agent: Any = None,
     ) -> str:
         normalized = (action or "").strip().lower()
@@ -624,6 +679,8 @@ class CronTool(Tool):
             permission_mode=permission_mode,
             reason=reason,
             target=target,
+            profile=profile,
+            model_role=model_role,
             # ``agent`` is injected by the runtime (FunctionCall._build_args),
             # never part of the schema: the job's mandate is the calling
             # session's tier and directory, and target='session' means the

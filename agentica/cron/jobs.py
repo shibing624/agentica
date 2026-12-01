@@ -31,6 +31,7 @@ from agentica.cron.types import (
     TaskRun,
     schedule_from_dict,
     validate_deliver,
+    validate_job_model,
     validate_target,
 )
 
@@ -95,6 +96,8 @@ class CronJob:
     retry_delay_ms: int = 60000
     target: str = "new_once"
     session_id: str = ""
+    profile: str = ""
+    model_role: str = ""
     # Dispatch identity for this automation (``agentica.ticket``), minted by
     # ``create_job`` and inherited by every run. One job is one objective; the
     # runs are its occurrences, and a session a run creates records the same
@@ -130,6 +133,8 @@ class CronJob:
             "retry_delay_ms": self.retry_delay_ms,
             "target": self.target,
             "session_id": self.session_id,
+            "profile": self.profile,
+            "model_role": self.model_role,
             "ticket_id": self.ticket_id,
         }
 
@@ -164,6 +169,8 @@ class CronJob:
             retry_delay_ms=data.get("retry_delay_ms", 60000),
             target=data.get("target", "new_once"),
             session_id=data.get("session_id", ""),
+            profile=data.get("profile", ""),
+            model_role=data.get("model_role", ""),
             # Jobs written before tickets existed stay empty = unmanaged; they
             # are not back-filled with a made-up id.
             ticket_id=str(data.get("ticket_id") or ""),
@@ -509,6 +516,8 @@ def create_job(
     retry_delay_ms: int = 60000,
     target: str = "new_once",
     session_id: str | None = None,
+    profile: str = "",
+    model_role: str = "",
 ) -> CronJob:
     """Create a new cron job and persist it.
 
@@ -538,6 +547,7 @@ def create_job(
     """
     validate_deliver(deliver)
     validate_target(target, session_id)
+    job_profile, job_model_role = validate_job_model(profile, model_role)
     if permission_mode:
         validate_permission_mode(permission_mode)
     parsed = parse_schedule(schedule)
@@ -571,6 +581,8 @@ def create_job(
         retry_delay_ms=retry_delay_ms,
         target=target,
         session_id=(session_id or "") if target == "session" else "",
+        profile=job_profile,
+        model_role=job_model_role,
         ticket_id=new_ticket_id(),
     )
 

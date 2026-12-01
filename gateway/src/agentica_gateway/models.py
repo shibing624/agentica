@@ -143,6 +143,8 @@ class CronJobCreateRequest(BaseModel):
     # conversation of the caller), "new_once" or "new".
     target: str = "new_once"
     session_id: Optional[str] = None
+    profile: Optional[str] = None
+    model_role: Optional[str] = None
     # Directory a conversation the job creates works in (its workspace).
     work_dir: Optional[str] = None
     # When True, the job is started once right after creation so the user
@@ -204,6 +206,8 @@ class CronJobUpdateRequest(BaseModel):
     timezone: Optional[str] = None
     target: Optional[str] = None
     work_dir: Optional[str] = None
+    profile: Optional[str] = None
+    model_role: Optional[str] = None
     deliver: Optional[str] = None
     timeout_seconds: Optional[float] = None
     max_retries: Optional[int] = None

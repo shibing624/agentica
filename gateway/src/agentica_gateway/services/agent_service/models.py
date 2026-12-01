@@ -199,11 +199,18 @@ class AgentModelMixin:
 
     def session_model_config(self, session_id: str, owner: Optional[str] = None) -> Dict[str, Any]:
         """The flat model config a session's agent is built from."""
-        picked, effort = self.session_log_for(session_id, owner).model_selection()
+        log = self.session_log_for(session_id, owner)
+        picked, effort = log.model_selection()
         name, source = self._session_profile(session_id, owner, picked)
         profile = _pkg().get_profile(name) if name else {}
         if profile.get("model_provider") and profile.get("model_name"):
-            cfg = _profile_model_config(name, profile)
+            role = log.get_profile_role() if source == "session" else None
+            if role == "auxiliary":
+                aux = profile.get("auxiliary_model")
+                if not isinstance(aux, dict) or not aux.get("model_name"):
+                    logger.warning(f"Session {session_id}: auxiliary_model missing on profile '{name}'; using main model.")
+                    role = "main"
+            cfg = _profile_model_config(name, profile, model_role=role or "main")
         else:
             cfg = self._default_model_config()
             profile = _pkg().get_profile(cfg["profile"]) if cfg["profile"] else {}
@@ -214,15 +221,24 @@ class AgentModelMixin:
             cfg[reasoning_effort_field(cfg)] = override
         return cfg
 
-    async def set_session_profile(self, session_id: str, name: str, owner: Optional[str] = None) -> Dict[str, Any]:
+    async def set_session_profile(
+        self, session_id: str, name: str, owner: Optional[str] = None, *, model_role: str = "",
+    ) -> Dict[str, Any]:
         """Pin a session to a profile; other sessions keep theirs.
 
         A run in flight finishes on its current model; the session rebuilds on
         its next request.
         """
-        self.session_log_for(session_id, owner).set_profile(name, "session", clear_effort=True)
+        self.session_log_for(session_id, owner).set_profile(
+            name, "session", clear_effort=True, role=model_role or None,
+        )
         self._invalidate_session_model(session_id, owner)
         return self.session_model_config(session_id, owner)
+
+    def clear_session_profile(self, session_id: str, owner: Optional[str] = None) -> None:
+        """Clear the session's pinned profile so it inherits project/global default."""
+        self.session_log_for(session_id, owner).clear_profile()
+        self._invalidate_session_model(session_id, owner)
 
     async def set_session_reasoning_effort(
         self, session_id: str, profile: str, effort: Optional[str], owner: Optional[str] = None,

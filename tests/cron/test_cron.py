@@ -707,3 +707,71 @@ class TestCronToolClass:
         created = json.loads(tool.cronjob(action="create", prompt="kk task", schedule="1h"))
         assert created["success"] is True
         assert get_job(created["job"]["job_id"]).user_id == "kk"
+
+    def test_cron_tool_supports_profile_and_auxiliary_role(self, tmp_cron_dir, monkeypatch):
+        import json
+        from agentica.cron.jobs import get_job
+        from agentica.tools.cron_tool import CronTool
+
+        profiles = {
+            "work": {
+                "model_provider": "openai",
+                "model_name": "gpt-5",
+                "auxiliary_model": {"model_provider": "deepseek", "model_name": "deepseek-chat"},
+            },
+            "solo": {"model_provider": "openai", "model_name": "gpt-5"},
+        }
+        monkeypatch.setattr("agentica.config.profiles.get_profile", lambda name=None, config=None: profiles.get(name or "", {}))
+
+        tool = CronTool()
+        created = json.loads(tool.cronjob(
+            action="create", prompt="digest", schedule="1h", target="new_once",
+            profile="work", model_role="auxiliary",
+        ))
+        assert created["success"] is True
+        jid = created["job"]["job_id"]
+        job = get_job(jid)
+        assert job.profile == "work"
+        assert job.model_role == "auxiliary"
+
+        bad_aux = json.loads(tool.cronjob(
+            action="create", prompt="digest", schedule="1h", target="new_once",
+            profile="solo", model_role="auxiliary",
+        ))
+        assert bad_aux["success"] is False
+
+        updated = json.loads(tool.cronjob(action="update", job_id=jid, profile=""))
+        assert updated["success"] is True
+        assert get_job(jid).profile == ""
+        assert get_job(jid).model_role == ""
+
+    def test_cli_agent_factory_applies_auxiliary_role(self, monkeypatch, tmp_path):
+        from agentica.cron.cli_runner import build_cli_agent_factory
+
+        profiles = {
+            "work": {
+                "model_provider": "openai",
+                "model_name": "gpt-5",
+                "base_url": "https://main.example/v1",
+                "api_key": "main-key",
+                "auxiliary_model": {
+                    "model_provider": "deepseek",
+                    "model_name": "deepseek-chat",
+                    "base_url": "https://aux.example/v1",
+                    "api_key": "aux-key",
+                },
+            },
+        }
+        monkeypatch.setattr("agentica.config.profiles.load_global_config", lambda: {"profiles": profiles, "active_profile": "work"})
+        captured = {}
+
+        def fake_create_agent(job_config, **_kwargs):
+            captured.update(job_config)
+            return object()
+
+        monkeypatch.setattr("agentica.cli.runtime.create_agent", fake_create_agent)
+        factory = build_cli_agent_factory({"model_provider": "openai", "model_name": "gpt-5", "work_dir": str(tmp_path)})
+        factory(profile="work", model_role="auxiliary")
+        assert captured["model_provider"] == "deepseek"
+        assert captured["model_name"] == "deepseek-chat"
+        assert captured["auxiliary_model_name"] == "deepseek-chat"

@@ -53,7 +53,7 @@ def _sibling_model_fields(
     }
 
 
-def _profile_model_config(name: str, profile: Dict[str, Any]) -> Dict[str, Any]:
+def _profile_model_config(name: str, profile: Dict[str, Any], model_role: str = "main") -> Dict[str, Any]:
     """One config.yaml profile as the flat model config the agent is built from.
 
     Empty base_url / api_key stay empty so the provider's own defaults (and its
@@ -64,6 +64,8 @@ def _profile_model_config(name: str, profile: Dict[str, Any]) -> Dict[str, Any]:
     provider = profile["model_provider"]
     base_url = profile.get("base_url") or ""
     api_key = profile.get("api_key") or ""
+    aux_block = profile.get("auxiliary_model") if isinstance(profile.get("auxiliary_model"), dict) else {}
+    aux_fields = _sibling_model_fields(aux_block, "auxiliary", provider, base_url, api_key)
     raw_fallbacks = profile.get("fallback_models")
     fallbacks: List[Dict[str, Any]] = []
     if isinstance(raw_fallbacks, list):
@@ -71,6 +73,32 @@ def _profile_model_config(name: str, profile: Dict[str, Any]) -> Dict[str, Any]:
             if isinstance(fb, dict) and fb.get("model_provider") and fb.get("model_name"):
                 fallbacks.append(dict(fb))
     max_api_retry = profile.get("max_api_retry")
+    if model_role == "auxiliary" and aux_fields["auxiliary_model_name"]:
+        return {
+            "profile": name,
+            "model_role": "auxiliary",
+            "model_provider": aux_fields["auxiliary_model_provider"],
+            "model_name": aux_fields["auxiliary_model_name"],
+            "base_url": aux_fields["auxiliary_base_url"],
+            "api_key": aux_fields["auxiliary_api_key"],
+            "wire_api": aux_fields["auxiliary_wire_api"],
+            "reasoning": aux_fields["auxiliary_reasoning"],
+            "reasoning_effort": aux_fields["auxiliary_reasoning_effort"],
+            "max_tokens": int(aux_block.get("max_tokens") or profile.get("max_tokens") or 0),
+            "temperature": aux_block.get("temperature") if aux_block.get("temperature") is not None else profile.get("temperature"),
+            "top_p": aux_block.get("top_p") if aux_block.get("top_p") is not None else profile.get("top_p"),
+            "context_window": int(aux_block.get("context_window") or profile.get("context_window") or 0),
+            "enable_cache_control": profile.get("enable_cache_control"),
+            "cache_control_messages": profile.get("cache_control_messages"),
+            "cache_control_session_header": profile.get("cache_control_session_header") or "",
+            "extra_body": aux_fields["auxiliary_extra_body"],
+            "extra_headers": aux_fields["auxiliary_extra_headers"],
+            "default_headers": dict(profile["default_headers"]) if isinstance(profile.get("default_headers"), dict) else None,
+            "fallback_models": [],
+            "max_api_retry": int(max_api_retry) if max_api_retry is not None else 2,
+            **aux_fields,
+            **_sibling_model_fields({}, "auto_review", provider, base_url, api_key),
+        }
     return {
         "profile": name,
         "model_provider": provider,
@@ -92,9 +120,7 @@ def _profile_model_config(name: str, profile: Dict[str, Any]) -> Dict[str, Any]:
         "default_headers": dict(profile["default_headers"]) if isinstance(profile.get("default_headers"), dict) else None,
         "fallback_models": fallbacks,
         "max_api_retry": int(max_api_retry) if max_api_retry is not None else 2,
-        **_sibling_model_fields(
-            profile.get("auxiliary_model"), "auxiliary", provider, base_url, api_key,
-        ),
+        **aux_fields,
         **_sibling_model_fields(
             profile.get("auto_review_model"), "auto_review", provider, base_url, api_key,
         ),

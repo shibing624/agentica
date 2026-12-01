@@ -12,6 +12,7 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request
 
+from agentica.config.profiles import resolve_cron_profile_spec
 from agentica.cron.jobs import (
     AtSchedule,
     CronSchedule,
@@ -96,6 +97,9 @@ def _job_dict(j) -> dict:
         "paused_reason": j.paused_reason,
         "target": j.target,
         "session_id": j.session_id,
+        "profile": j.profile,
+        "model_role": j.model_role,
+        "model_valid": resolve_cron_profile_spec(j.profile, j.model_role)[2],
         "running": deps.scheduler.is_running(j.id) if deps.scheduler else is_job_running(j.id),
     }
 
@@ -209,6 +213,8 @@ async def api_update_job(job_id: str, body: CronJobUpdateRequest, request: Reque
             raise HTTPException(status_code=400, detail=result.get("error", "Update failed"))
     if updates_dir:
         update_job(job_id, updates_dir)
+    if body.profile == "" and job.target == "new_once" and job.session_id:
+        deps.get_agent_service().clear_session_profile(job.session_id, _account(request))
     return {"success": True, "job": _job_dict(get_job(job_id))}
 
 

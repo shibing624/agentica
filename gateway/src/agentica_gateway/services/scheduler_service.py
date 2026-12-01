@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from agentica.config.profiles import get_setting, set_setting
+from agentica.config.profiles import get_setting, resolve_cron_profile_spec, set_setting
 from agentica.cron.cli_runner import job_turn_meta, live_cli_peer
 from agentica.cron.jobs import CronJob
 from agentica.cron.scheduler import claim_due_jobs, execute_job, is_job_running
@@ -45,6 +45,25 @@ class GatewayCronRunner:
         # the turn in the IM chats bound to the conversation, None when none is.
         self._deliver_im = deliver_im
 
+    def _sync_job_profile(
+        self, job_profile: str, job_role: str, target: str, session_id: str, owner: str,
+    ) -> None:
+        """Apply a job's configured profile/role onto a new or dedicated session."""
+        if target == "session" or not job_profile:
+            return
+        eff_profile, eff_role, ok = resolve_cron_profile_spec(job_profile, job_role)
+        if not ok or not eff_profile:
+            logger.warning(
+                f"Cron job profile '{job_profile}' (role={job_role or 'main'}) is not available; falling back to default."
+            )
+            return
+        log = self._svc.session_log_for(session_id, owner)
+        cur_role = log.get_profile_role() or ""
+        want_role = "auxiliary" if eff_role == "auxiliary" else ""
+        if log.get_profile_name() != eff_profile or cur_role != want_role:
+            log.set_profile(eff_profile, "session", clear_effort=True, role=want_role or None)
+            self._svc._invalidate_session_model(session_id, owner)
+
     def prepare_session(self, job: CronJob, session_id: str) -> None:
         """Create and title a fresh scheduled conversation synchronously before
         spawning its run, so a client opening ``session_id`` right away finds
@@ -56,6 +75,7 @@ class GatewayCronRunner:
             self._svc.set_session_work_dir(session_id, job.work_dir, owner)
         if job.permission_mode:
             self._svc.set_session_approval_mode(session_id, job.permission_mode, owner)
+        self._sync_job_profile(job.profile, job.model_role, job.target, session_id, owner)
         _touch_session_log(self._svc, session_id, owner)
         log = self._svc.session_log_for(session_id, owner=owner)
         name = (job.name or "").strip()
@@ -115,6 +135,13 @@ class GatewayCronRunner:
             self._svc.set_session_work_dir(session_id, work_dir, owner)
         if ctx.get("permission_mode"):
             self._svc.set_session_approval_mode(session_id, ctx["permission_mode"], owner)
+        self._sync_job_profile(
+            ctx.get("profile") or "",
+            ctx.get("model_role") or "",
+            ctx.get("target") or "new_once",
+            session_id,
+            owner,
+        )
         log = self._svc.session_log_for(session_id, owner=owner)
         if fresh and name and not log.get_name():
             # A conversation the job starts is named after it. One it was
