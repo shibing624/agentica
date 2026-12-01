@@ -26,6 +26,11 @@ class LoopState:
     # Subagents set max_turns=100 as a safety net.
     turn_count: int = 0
     max_turns: Optional[int] = None
+    # Wall-clock run timeout (seconds) from RunConfig, used to inject a
+    # one-shot graceful wrap-up notice before hard cancellation.
+    run_timeout: Optional[float] = None
+    run_start_monotonic: float = 0.0
+    wrapup_nudged: bool = False
 
     # Max-tokens recovery (finish_reason == "length")
     max_tokens_recovery_count: int = 0

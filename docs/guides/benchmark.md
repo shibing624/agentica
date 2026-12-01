@@ -4,7 +4,7 @@ Agentica 与 Codex CLI 在同一套题目、同一套 pytest 上的对照。底�
 
 判分在 harness 外面跑：对错、墙钟、crash、误报完成、误改文件都不读对方 TUI。原始机器输出仍在本地 `evaluation/code_benchmark/outputs/`（含 workdir，不入库）；GitHub 上只放 `summary.json` 和 `predictions.jsonl`。
 
-![Agentica vs OpenAI Codex](https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png)
+![Agentica vs Claude Code & OpenAI Codex](https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png)
 
 ## Agentica vs Codex（coding）
 
@@ -87,4 +87,39 @@ python evaluation/code_benchmark/run.py \
   --model deepseek-v4-flash-official \
   --extra-body '{"reasoning": {"effort": "high"}}'
 ```
+
+## 真实开放任务（AgentIF-OneDay）
+
+[AgentIF-OneDay](https://arxiv.org/abs/2601.20613) 全量 **104 题**（767 条加权评分项，覆盖办公、研究与日常生活中的文件交付、数据分析、检索与多步工作流）。按 [JIT-Agent](https://arxiv.org/abs/2608.25593) Table 3 的同底模对照口径，固定 `deepseek-v4-flash`（`reasoning_effort=high`），配合 `gemini-3.5-flash` 视觉回退与官方 `xbench-ai/AgentIF-OneDay` 多模态 Rubric 评分公式（`gemini-3.1-pro` 裁判，Eq.(1)–(2)）。
+
+| Harness | 来源 | AgentIF-OneDay (↑) | 平均 Token / 题 (K) | 单题费用 (↓) |
+|---|---|---|---|---|
+| **Agentica (`DeepAgent`, n=104)** | 本机全量实测 | **67.1** | **1124.3**（中位数 498.3） | **$0.033** |
+| Claude Code | JIT-Agent Table 3 | 66.9 | 808 | $0.114 |
+| JIT-Agent | JIT-Agent Table 3 | 63.8 | 476 | $0.097 |
+| Hermes | JIT-Agent Table 3 | 60.3 | 1000 | $0.142 |
+| Codex | JIT-Agent Table 3 | 58.5 | 870 | $0.123 |
+| NanoBot | JIT-Agent Table 3 | 53.1 | 1034 | $0.147 |
+| OpenCode | JIT-Agent Table 3 | 48.1 | 950 | $0.135 |
+
+- **运行统计（n=104）**：平均墙钟 `332.2s` | 平均工具调用 `40.7` 次 | **Prompt Cache 命中率 `93.0%`** | **0 crash / 1 timeout** | 有效文件交付 `86/104`
+- **分维度成绩**：
+  - 附件任务（n=62）：`65.35` ｜ 无附件任务（n=42）：`69.67`
+  - Latent Instruction Inference（26）：`72.56` ｜ Open Workflow Execution（56）：`70.69` ｜ Iterative Refinement（22）：`51.49`
+  - Life（18）：`79.71` ｜ Work（62）：`68.60` ｜ Study（24）：`53.74`
+- **Token 构成与优化说明**：全量均值 `1124.3K` 主要受尾部超长任务拉高（中位数仅 `498.3K`，与 JIT-Agent 的 `476K` 接近）；因 `deepseek-v4-flash` 拥有 1M 窗口且前缀严格只追加，Cache 命中率高达 `93.0%`，实测单题费用仅 `$0.033`。对 1M 窗口模型开启 `compact_token_limit=160000`、`max_turns=65` 及预算耗尽前优雅收尾提示后，全量均值较无上限基线（`1485.7K`）下降 **24.3%**，超时题从 10 道降至 1 道，总分从 `64.1` 提升至 **`67.1`**。
+
+结果归档：[summary_full104.json](https://github.com/shibing624/agentica/blob/main/evaluation/agent_benchmark/results/ds-v4-flash-full104/summary_full104.json) · [summary_full104.md](https://github.com/shibing624/agentica/blob/main/evaluation/agent_benchmark/results/ds-v4-flash-full104/summary_full104.md) · 评测入口见 [`evaluation/agent_benchmark/README.md`](https://github.com/shibing624/agentica/blob/main/evaluation/agent_benchmark/README.md)。
+
+```bash
+python evaluation/agent_benchmark/run.py --download-only
+python evaluation/agent_benchmark/run.py \
+  --max-samples 0 --concurrency 6 --resume \
+  --model deepseek-v4-flash --vision-model gemini-3.5-flash \
+  --judge-model gemini-3.1-pro \
+  --task-timeout 1500 --max-turns 65 --compact-token-limit 160000 \
+  --summary-tag full104 \
+  --output-dir evaluation/agent_benchmark/outputs/ds-v4-flash-full104
+```
+
 

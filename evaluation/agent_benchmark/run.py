@@ -120,6 +120,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--http-timeout", type=float, default=600.0)
     parser.add_argument("--task-timeout", type=float, default=900.0)
     parser.add_argument("--tool-call-limit", type=int, default=0, help="0 = unlimited (matches DeepAgent default)")
+    parser.add_argument("--max-turns", type=int, default=65, help="Max agentic loop turns per task (0 = unlimited)")
+    parser.add_argument("--compact-token-limit", type=int, default=160000, help="Working context token cap for Layer 1/2 compression (0 = model window)")
     parser.add_argument("--no-web-search", action="store_true", help="Disable web_search builtin tool")
     parser.add_argument("--no-fetch-url", action="store_true", help="Disable fetch_url builtin tool")
     parser.add_argument("--agent-name", default="agentica")
@@ -246,6 +248,8 @@ async def _run_async(args: argparse.Namespace) -> int:
         http_timeout=args.http_timeout,
         task_timeout=args.task_timeout,
         tool_call_limit=args.tool_call_limit if args.tool_call_limit > 0 else None,
+        max_turns=args.max_turns if args.max_turns > 0 else None,
+        compact_token_limit=args.compact_token_limit if args.compact_token_limit > 0 else None,
         include_web_search=not args.no_web_search,
         include_fetch_url=not args.no_fetch_url,
         agent_name=args.agent_name,

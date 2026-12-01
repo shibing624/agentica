@@ -108,6 +108,8 @@ class AgentIFRunConfig:
     http_timeout: float = 600.0
     task_timeout: float = 900.0
     tool_call_limit: Optional[int] = None
+    max_turns: Optional[int] = 65
+    compact_token_limit: Optional[int] = 160_000
     include_web_search: bool = True
     include_fetch_url: bool = True
     include_task: bool = True
@@ -505,6 +507,7 @@ def build_agentif_agent(
             auto_load_mcp=False,
             permission_mode="allow-all",
             tool_call_limit=config.tool_call_limit,
+            compact_token_limit=config.compact_token_limit,
         ),
         prompt_config=PromptConfig(
             markdown=True,
@@ -559,9 +562,25 @@ async def run_single_question(
         session_log_dir=session_log_dir,
         session_id=f"agentif-{qid}",
     )
+    from agentica.run.config import RunConfig
+
     try:
-        run_resp = await asyncio.wait_for(agent.run(prompt), timeout=config.task_timeout)
+        run_resp = await asyncio.wait_for(
+            agent.run(
+                prompt,
+                config=RunConfig(
+                    run_timeout=config.task_timeout,
+                    max_turns=config.max_turns,
+                ),
+            ),
+            timeout=config.task_timeout + 30.0,
+        )
         response_text = (run_resp.content or "") if run_resp is not None else ""
+        if response_text.startswith("Agent run timed out after"):
+            error_text = response_text
+            metrics["timed_out"] = True
+            metrics["aborted"] = True
+            metrics["abort_reason"] = "timeout"
     except asyncio.TimeoutError:
         error_text = f"timeout after {config.task_timeout}s"
         metrics["timed_out"] = True
@@ -708,7 +727,7 @@ def format_pk_markdown(
     score_str = f"**{score:.1f}**" if score is not None else "pending"
     agentica_row = (
         f"| **Agentica (ours, n={n})** | local eval | {score_str} | "
-        f"**{tokens_k:.1f}** | **${cost_actual:.3f}** (ref ${cost_ref:.3f}) |"
+        f"**{tokens_k:.1f}** | **${cost_actual:.3f}** |"
     )
     rows.append((score if score is not None else 999.0, agentica_row))
 

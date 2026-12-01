@@ -66,10 +66,10 @@ brew install --cask shibing624/tap/agentica
 对 DeepSeek、智谱、通义千问、Kimi、豆包以及 OpenAI、Claude 等模型深度适配，会话中随时切换。和 OpenAI Codex 用同一个模型跑同一批公开题库：
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png" width="880" alt="Benchmark: Agentica vs Codex" />
+  <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png" width="880" alt="Benchmark: Agentica vs Claude Code & OpenAI Codex" />
 </p>
 
-**编程题全对、数据分析题准确率更高——耗时少一半、输入 token 省三分之二。** 详见 [评测报告](https://shibing624.github.io/agentica/guides/benchmark)。
+**编程题（Polyglot）全对、数据分析（DABench）准确率更高——耗时少一半、输入 token 省三分之二；在真实开放任务 [AgentIF-OneDay](https://arxiv.org/abs/2601.20613)（104 题，固定 `deepseek-v4-flash`）取得 `67.1` 分（0 crash、93.0% cache hit、实测 `$0.033`/题），超过同底模下的 Claude Code（`66.9`）、JIT-Agent（`63.8`）与 Codex（`58.5`）。** 详见 [评测报告](https://shibing624.github.io/agentica/guides/benchmark)。
 
 ### 2. 🤝 多窗口组队，一个人指挥一支队伍
 

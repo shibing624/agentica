@@ -66,10 +66,10 @@ For model API keys, free starter models, and Docker self-hosting, see the **[Ins
 Deeply tuned for open and frontier models alike — DeepSeek, OpenAI, Claude, ZhipuAI, Qwen, Kimi, Volcengine Ark, and local Ollama — swappable mid-session. Head-to-head against OpenAI Codex on the same model and public benchmarks:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png" width="880" alt="Benchmark: Agentica vs Codex" />
+  <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png" width="880" alt="Benchmark: Agentica vs Claude Code & OpenAI Codex" />
 </p>
 
-**A clean sweep on coding and higher accuracy on data analysis — in roughly half the wall-clock time and a third of the input tokens.** See the [Benchmark Report](https://shibing624.github.io/agentica/guides/benchmark).
+**A clean sweep on coding (Polyglot) and higher accuracy on data analysis (DABench) — in roughly half the wall-clock time and a third of the input tokens; on open-ended real-world tasks ([AgentIF-OneDay](https://arxiv.org/abs/2601.20613), 104 tasks, same `deepseek-v4-flash` backbone), Agentica scores `67.1` (0 crashes, 93.0% cache hit, `$0.033`/task), ahead of Claude Code (`66.9`), JIT-Agent (`63.8`), and Codex (`58.5`).** See the [Benchmark Report](https://shibing624.github.io/agentica/guides/benchmark).
 
 ### 2. 🤝 Coordinate multiple agents like a team
 

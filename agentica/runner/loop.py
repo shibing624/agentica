@@ -331,6 +331,52 @@ class LoopMixin:
         return None
 
     @staticmethod
+    def _maybe_inject_budget_wrapup(messages: List[Message], loop_state: "LoopState") -> bool:
+        """Inject a one-shot wrap-up notice before run_timeout or max_turns hits.
+
+        Gives long-horizon runs a runway to stop repetitive retries, finish any
+        in-progress deliverables, and emit a complete final answer instead of
+        being hard-cancelled mid-tool-loop with an empty reply.
+        """
+        if loop_state.wrapup_nudged:
+            return False
+
+        reason: Optional[str] = None
+        if loop_state.run_timeout is not None and loop_state.run_timeout >= 30.0:
+            elapsed = time.monotonic() - loop_state.run_start_monotonic
+            if elapsed >= loop_state.run_timeout * 0.75:
+                remaining = max(1, int(loop_state.run_timeout - elapsed))
+                reason = f"~{remaining}s remaining before the run timeout"
+        if (
+            reason is None
+            and loop_state.max_turns is not None
+            and loop_state.max_turns >= 3
+            and loop_state.turn_count >= loop_state.max_turns - 2
+        ):
+            turns_left = max(1, loop_state.max_turns - loop_state.turn_count)
+            reason = f"only {turns_left} turn(s) remaining before max_turns={loop_state.max_turns}"
+
+        if reason is None:
+            return False
+
+        loop_state.wrapup_nudged = True
+        notice = Message(
+            role="user",
+            content=(
+                f"[Budget notice: {reason}] Stop further exploratory retries, "
+                "scraping loops, or repeated fine-tuning now. Finalize any required "
+                "output files using the data you already have, verify they exist, "
+                "and return your complete final answer summarizing your results "
+                "and listing all created files."
+            ),
+        )
+        notice._injected = True
+        notice._runtime_notice = True
+        messages.append(notice)
+        logger.info(f"[budget_wrapup] Injected wrap-up notice ({reason})")
+        return True
+
+    @staticmethod
     def _loop_post_response(
         messages: List[Message],
         model: "Model",
@@ -858,8 +904,14 @@ class LoopMixin:
                 num_input_messages = 0
                 model_response = ModelResponse(content="")
                 loop_state = LoopState(
-                    max_turns=agent._max_turns,
+                    max_turns=(
+                        agent._run_max_turns
+                        if agent._run_max_turns is not None
+                        else agent._max_turns
+                    ),
                     max_api_retry=agent._run_max_api_retry,
+                    run_timeout=agent._run_timeout,
+                    run_start_monotonic=time.monotonic(),
                 )
                 _run_ctx.mark_running()
                 _started_payload: Dict[str, Any] = {
@@ -1512,6 +1564,8 @@ class LoopMixin:
                             loop_state,
                             _had_tool_calls,
                         )
+                        if should_continue and _had_tool_calls:
+                            self._maybe_inject_budget_wrapup(messages_for_model, loop_state)
                         if not should_continue:
                             if fallback_transaction_model is not None and fallback_transaction_marker is not None:
                                 self._compact_fallback_transaction(
@@ -1664,6 +1718,8 @@ class LoopMixin:
                             loop_state,
                             _had_tool_calls,
                         )
+                        if should_continue and _had_tool_calls:
+                            self._maybe_inject_budget_wrapup(messages_for_model, loop_state)
                         if not should_continue:
                             if fallback_transaction_model is not None and fallback_transaction_marker is not None:
                                 fallback_compacted_tools.extend(

@@ -33,12 +33,29 @@ python evaluation/agent_benchmark/run.py --question-ids taskif_2,taskif_10,taski
 python evaluation/agent_benchmark/run.py --local-only --max-samples 0 --concurrency 3 \
   --resume --output-dir evaluation/agent_benchmark/outputs/ds-v4-flash-local38
 
-# 5. Full 104-task run (with checkpoint resume)
-python evaluation/agent_benchmark/run.py --max-samples 0 --concurrency 3 \
-  --resume --output-dir evaluation/agent_benchmark/outputs/ds-v4-flash-full104
+# 5. Full 104-task run (with checkpoint resume, 160K working window cap & 65-turn budget)
+python evaluation/agent_benchmark/run.py --max-samples 0 --concurrency 6 \
+  --task-timeout 1500 --max-turns 65 --compact-token-limit 160000 \
+  --resume --summary-tag full104 \
+  --output-dir evaluation/agent_benchmark/outputs/ds-v4-flash-full104
 
 # 6. Re-score existing answers with another judge model
 python evaluation/agent_benchmark/run.py --judge-only \
   --output-dir evaluation/agent_benchmark/outputs/ds-v4-flash-full104 \
   --judge-model gemini-3.1-pro
 ```
+
+## Published Full-104 Result (`deepseek-v4-flash`)
+
+Saved under `evaluation/agent_benchmark/results/ds-v4-flash-full104/`:
+
+| Harness | Source | AgentIF Perf (↑) | #Tokens (K) | Cost / Case (↓) |
+| :--- | :--- | ---: | ---: | ---: |
+| **Agentica (`DeepAgent`, n=104)** | local eval | **67.1** | **1124.3** (median 498.3) | **$0.033** |
+| Claude Code | JIT-Agent Table 3 | 66.9 | 808 | $0.114 |
+| JIT-Agent | JIT-Agent Table 3 | 63.8 | 476 | $0.097 |
+| Hermes | JIT-Agent Table 3 | 60.3 | 1000 | $0.142 |
+| Codex | JIT-Agent Table 3 | 58.5 | 870 | $0.123 |
+| NanoBot | JIT-Agent Table 3 | 53.1 | 1034 | $0.147 |
+| OpenCode | JIT-Agent Table 3 | 48.1 | 950 | $0.135 |
+

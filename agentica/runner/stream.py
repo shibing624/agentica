@@ -213,6 +213,8 @@ class StreamMixin:
         source = config.source
 
         self.agent._run_max_cost_usd = config.max_cost_usd
+        self.agent._run_timeout = config.run_timeout
+        self.agent._run_max_turns = config.max_turns
         self.agent._run_automated_input = config.automated_input
         self.agent._run_channel = config.channel
         self.agent._run_input_meta = config.input_meta
@@ -309,6 +311,8 @@ class StreamMixin:
         source = config.source
 
         self.agent._run_max_cost_usd = config.max_cost_usd
+        self.agent._run_timeout = config.run_timeout
+        self.agent._run_max_turns = config.max_turns
         self.agent._run_automated_input = config.automated_input
         self.agent._run_channel = config.channel
         self.agent._run_input_meta = config.input_meta

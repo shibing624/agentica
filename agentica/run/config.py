@@ -60,6 +60,8 @@ class RunConfig:
     # Cost budget: stop the run when total cost exceeds this amount (USD).
     # None = no limit. Works with CostTracker (always active).
     max_cost_usd: Optional[float] = None
+    # Maximum agentic loop turns for this run. None = inherit Agent default.
+    max_turns: Optional[int] = None
     # Runner-level API call attempts per model for this run. None keeps the
     # Agent default. 1 means no same-model retry; fallback can still switch
     # models immediately when configured.

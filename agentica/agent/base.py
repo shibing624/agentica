@@ -266,6 +266,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
     _default_run_hooks: Optional[RunHooks] = field(default=None, init=False, repr=False)
     # Per-run cost budget (USD). Set by Runner before _run_impl, read by Model.
     _run_max_cost_usd: Optional[float] = field(default=None, init=False, repr=False)
+    # Per-run timeout and turn budget overrides from RunConfig.
+    _run_timeout: Optional[float] = field(default=None, init=False, repr=False)
+    _run_max_turns: Optional[int] = field(default=None, init=False, repr=False)
     # Per-run cross-provider fallback model chain. Set by Runner from RunConfig.
     # Triggered per-call by content_filter / fallback-only outage / exhausted retry.
     _run_fallback_models: List[Any] = field(default_factory=list, init=False, repr=False)
@@ -672,6 +675,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         self._enabled_tools = None
         self._enabled_skills = None
         self._run_max_cost_usd = None
+        self._run_timeout = None
+        self._run_max_turns = None
         self._run_fallback_models = []
         self._run_fallback_on_break = False
         self._run_automated_input = False
