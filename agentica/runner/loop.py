@@ -64,7 +64,12 @@ if TYPE_CHECKING:
     from agentica.agent import Agent
 
 from agentica.compression.evict import is_irreducible_prompt_too_long
-from agentica.runner.retry_fallback import _retry_wait_seconds
+from agentica.runner.multimodal_fallback import (
+    downgrade_multimodal_messages,
+    is_multimodal_unsupported_error,
+    messages_carry_images,
+)
+from agentica.runner.retry_fallback import _is_request_rejected, _retry_wait_seconds
 from agentica.runner.types import LoopBreak, ToolHandlingResult
 
 
@@ -1332,6 +1337,24 @@ class LoopMixin:
                                         # Compact already tried (or refused) and the retry
                                         # still does not fit — surface the provider error.
                                         raise
+
+                                    # Mirror reactive multimodal fallback for mid-stream
+                                    # SSE rejections after HTTP 200.
+                                    if (
+                                        _is_request_rejected(exc)
+                                        and messages_carry_images(messages_for_model)
+                                        and is_multimodal_unsupported_error(exc)
+                                    ):
+                                        del messages_for_model[call_start:]
+                                        if (
+                                            await downgrade_multimodal_messages(
+                                                messages_for_model, agent, active_model
+                                            )
+                                            > 0
+                                        ):
+                                            loop_state.context_collapsed = True
+                                            _restart_turn = True
+                                            break
 
                                     # Mid-stream drop after chunks were already
                                     # yielded. Re-issue on this same turn using

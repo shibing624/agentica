@@ -167,6 +167,9 @@ examples/outputs
 .DS_Store
 examples/tmp/
 evaluation/outputs/
+evaluation/data/agentif_oneday/
+evaluation/agent_benchmark/.cache/
+evaluation/agent_benchmark/outputs/
 evaluation/code_benchmark/.cache/
 evaluation/code_benchmark/outputs/
 # published PK copies (summary.json + predictions.jsonl only) live in results/

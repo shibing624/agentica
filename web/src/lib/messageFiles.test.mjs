@@ -21,8 +21,7 @@ const edit = (path, content = "first\nsecond\n") => ({
   type: "tool", name: "write_file", argsStr: JSON.stringify({ file_path: path, content }), result: "ok",
 });
 const card = (steps) => renderToStaticMarkup(createElement(MessageFilesCard, {
-  text: "", steps, workspace: "/repo", sessionId: "s1", mentionedFiles: [],
-  onOpenFile() {}, onOpenDiff() {}, role: "assistant",
+  steps, workspace: "/repo", onOpenFile() {}, onOpenDiff() {},
 }));
 
 test("a recorded edit renders on the first paint without waiting for a workspace stat", () => {
@@ -61,4 +60,34 @@ test("mention candidates exclude recorded edits but keep named, read and uploade
 
 test("a path that climbs out of the workspace is not a candidate", () => {
   assert.deepEqual(M.mentionedFileCandidates({ content: "`../secret.txt`" }, "/repo"), []);
+});
+
+test("only-read or mentioned turns render no bottom card", () => {
+  const readOnly = { type: "tool", name: "read_file", argsStr: JSON.stringify({ file_path: "/repo/README.md" }), result: "ok" };
+  assert.equal(card([readOnly]), "");
+});
+
+test("inline file mention resolver matches exact paths, aliases, and unique basenames while skipping ambiguous or unknown tokens", () => {
+  const edits = [{ path: "src/app.ts", added: 1, removed: 0 }];
+  const steps = [
+    { type: "tool", name: "edit_file", argsStr: JSON.stringify({ file_path: "/repo/src/app.ts" }), result: "ok" },
+    { type: "tool", name: "read_file", argsStr: JSON.stringify({ file_path: "/repo/a/index.ts" }), result: "ok" },
+    { type: "tool", name: "read_file", argsStr: JSON.stringify({ file_path: "/repo/b/index.ts" }), result: "ok" },
+  ];
+  const resolver = M.createInlineFileMentionResolver({
+    edits,
+    steps,
+    mentioned: ["a/index.ts", "b/index.ts", "docs/guide.md"],
+    workspace: "/repo",
+  });
+  assert.ok(resolver);
+  assert.deepEqual(resolver.resolve("src/app.ts"), { path: "src/app.ts", title: "/repo/src/app.ts" });
+  assert.deepEqual(resolver.resolve("./src/app.ts"), { path: "src/app.ts", title: "/repo/src/app.ts" });
+  assert.deepEqual(resolver.resolve("/repo/src/app.ts"), { path: "src/app.ts", title: "/repo/src/app.ts" });
+  assert.deepEqual(resolver.resolve("app.ts"), { path: "src/app.ts", title: "/repo/src/app.ts" });
+  assert.deepEqual(resolver.resolve("guide.md"), { path: "docs/guide.md", title: "/repo/docs/guide.md" });
+  assert.equal(resolver.resolve("index.ts"), undefined, "ambiguous basename must stay inert");
+  assert.equal(resolver.resolve("a/index.ts")?.path, "a/index.ts");
+  assert.equal(resolver.resolve("missing.ts"), undefined);
+  assert.equal(resolver.resolve("npm test"), undefined);
 });

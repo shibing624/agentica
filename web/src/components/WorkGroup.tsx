@@ -23,6 +23,7 @@ import { PreviewableImage } from "./ImageLightbox";
 import { HIGHLIGHT_LIMIT } from "../lib/highlight";
 import { parseSkillTurn } from "../lib/skillInvocation";
 import type { ChatFileContext } from "./ChatFileLink";
+import type { InlineFileMentionResolver } from "../lib/messageFiles";
 import { SkillTurn } from "./MessageExtras";
 import { invocableSkills } from "./SlashMenu";
 import { TaskCard, TodoList } from "./TaskCard";
@@ -97,6 +98,7 @@ export function WorkGroup({
   pendingToolCallId,
   onOpenFile,
   fileContext,
+  fileMentions,
 }: {
   items: MsgPart[];
   isLast: boolean;
@@ -104,6 +106,7 @@ export function WorkGroup({
   pendingToolCallId?: string;
   onOpenFile?: (path: string) => void;
   fileContext?: ChatFileContext;
+  fileMentions?: InlineFileMentionResolver;
 }) {
   const S = useStrings();
   const { running: unfinished } = workSummary(items, Date.now(), live);
@@ -135,7 +138,16 @@ export function WorkGroup({
     if (p.kind === "think") {
       const streamingThink = p.ms == null && running;
       if (!streamingThink && !p.text.trim()) return null;
-      return <ThinkRow key={i} part={p} streaming={streamingThink} fileContext={fileContext} />;
+      return (
+        <ThinkRow
+          key={i}
+          part={p}
+          streaming={streamingThink}
+          onOpenFile={onOpenFile}
+          fileContext={fileContext}
+          fileMentions={fileMentions}
+        />
+      );
     }
     if (p.kind === "tool") {
       return (
@@ -206,8 +218,12 @@ export function WorkGroup({
   );
 }
 
-function ThinkRow({ part, streaming, fileContext }: {
-  part: Extract<MsgPart, { kind: "think" }>; streaming: boolean; fileContext?: ChatFileContext;
+function ThinkRow({ part, streaming, onOpenFile, fileContext, fileMentions }: {
+  part: Extract<MsgPart, { kind: "think" }>;
+  streaming: boolean;
+  onOpenFile?: (path: string) => void;
+  fileContext?: ChatFileContext;
+  fileMentions?: InlineFileMentionResolver;
 }) {
   const S = useStrings();
   const [open, setOpen] = useState(false);
@@ -232,7 +248,7 @@ function ThinkRow({ part, streaming, fileContext }: {
       {open && part.text ? (
         <div className="wr-body think-text">
           <Suspense fallback={<span className="markdown-fallback">{part.text}</span>}>
-            <ChatMarkdown text={part.text} streaming={streaming} fileContext={fileContext} />
+            <ChatMarkdown text={part.text} streaming={streaming} onOpenFile={onOpenFile} fileContext={fileContext} fileMentions={fileMentions} />
           </Suspense>
         </div>
       ) : null}

@@ -39,6 +39,11 @@ if TYPE_CHECKING:
 
 from agentica.runner.types import ModelCallResult
 from agentica.runner.compress import CompressMixin
+from agentica.runner.multimodal_fallback import (
+    downgrade_multimodal_messages,
+    is_multimodal_unsupported_error,
+    messages_carry_images,
+)
 from agentica.runner.persist import PersistMixin
 from agentica.runner.quota_park import (
     ProviderQuotaParkError,
@@ -519,6 +524,10 @@ class RetryMixin:
                                         "model": current.id,
                                     }
                                 )
+                if not current.supports_images and messages_carry_images(messages):
+                    if await downgrade_multimodal_messages(messages, agent, current) > 0:
+                        state.context_collapsed = True
+
                 message_checkpoint = len(messages)
 
                 async def _call_current_model() -> Any:
@@ -693,6 +702,22 @@ class RetryMixin:
                         # does not fit — do not wrap/fallback; raise the original
                         # BadRequest so the CLI shows the model's limit text.
                         raise
+
+                    # Reactive multimodal fallback: catalog/config claimed
+                    # supports_images=True, but this deployment rejected image
+                    # input (HTTP 400). Disable supports_images on this model
+                    # instance, transcribe images via vision_model/OCR (or omit
+                    # cleanly), and retry once. Because the rewritten messages
+                    # carry no images, this is naturally one-shot.
+                    if (
+                        _is_request_rejected(last_exc)
+                        and messages_carry_images(messages)
+                        and is_multimodal_unsupported_error(last_exc)
+                    ):
+                        if await downgrade_multimodal_messages(messages, agent, current) > 0:
+                            state.context_collapsed = True
+                            message_checkpoint = len(messages)
+                            continue
 
                     # Some providers raise instead of returning a finish_reason.
                     # Switch candidates immediately; do not retry this model.

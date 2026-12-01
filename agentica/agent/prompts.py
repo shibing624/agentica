@@ -26,6 +26,7 @@ from agentica.prompts.base.soul import get_soul_prompt
 from agentica.prompts.builder import PromptBuilder
 from agentica.run.input import build_user_message_from_sequence
 from agentica.run.response import RunResponseExtraData
+from agentica.runner.multimodal_fallback import has_fallback_vision_model
 from agentica.shell_hooks.prompt import collect_prompt_context
 from agentica.tools.base import Tool
 from agentica.utils.log import logger
@@ -1035,7 +1036,8 @@ class PromptsMixin:
                     raise ValueError(f"Invalid messages item type: {type(_m)}")
 
         if any(user_message.images for user_message in user_messages):
-            self.model.validate_image_input()
+            if not self.model.supports_images and not has_fallback_vision_model(self):
+                self.model.validate_image_input()
 
         # Per-turn recall fires for both entry styles:
         # - ``message=str``: the string is the query.

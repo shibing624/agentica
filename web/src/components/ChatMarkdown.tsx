@@ -1,4 +1,4 @@
-import { memo, useMemo, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import { createContext, memo, useContext, useMemo, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import Markdown, { type ExtraProps } from "react-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -7,6 +7,7 @@ import { PreviewableImage } from "./ImageLightbox";
 import { ChatFileLink, type ChatFileContext } from "./ChatFileLink";
 import { workspaceContentUrl } from "../api";
 import { classifyPreviewTarget, splitExternalTarget } from "../lib/filePath";
+import type { InlineFileMentionResolver } from "../lib/messageFiles";
 import {
   GFM_PLUGINS, localMarkdownPath, markdownUrlTransform, resolveMarkdownImageSrc,
 } from "../lib/markdownPlugins";
@@ -68,30 +69,75 @@ const SETTLED_COMPONENTS = {
   table: MdTable,
 };
 
+const InsideLinkContext = createContext(false);
+
+function InlineOrBlockCode({
+  className,
+  children,
+  fileMentions,
+  fileContext,
+  onOpenFile,
+}: {
+  className?: string;
+  children?: ReactNode;
+  fileMentions?: InlineFileMentionResolver;
+  fileContext?: ChatFileContext;
+  onOpenFile?: (path: string) => void;
+}) {
+  const inLink = useContext(InsideLinkContext);
+  const raw = String(children ?? "");
+  if (/language-(\w+)/.test(className || "") || raw.includes("\n")) {
+    return <MarkdownCode className={className}>{children}</MarkdownCode>;
+  }
+  if (!inLink && fileMentions && fileContext) {
+    const hit = fileMentions.resolve(raw);
+    if (hit) {
+      return (
+        <code className={className}>
+          <ChatFileLink path={hit.path} title={hit.title} context={fileContext} onOpenFile={onOpenFile}>
+            {children}
+          </ChatFileLink>
+        </code>
+      );
+    }
+  }
+  return <code className={className}>{children}</code>;
+}
+
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   streaming = false,
   onOpenFile,
   fileContext,
+  fileMentions,
 }: {
   text: string;
   streaming?: boolean;
   onOpenFile?: (path: string) => void;
   fileContext?: ChatFileContext;
+  fileMentions?: InlineFileMentionResolver;
 }) {
   const components = useMemo(() => {
     const a = ({ node, ...props }: MarkdownAnchorProps & ExtraProps) => (
-      <MarkdownLink {...props} localPath={localMarkdownPath(node)} onOpenFile={onOpenFile} fileContext={fileContext} />
+      <InsideLinkContext.Provider value={true}>
+        <MarkdownLink {...props} localPath={localMarkdownPath(node)} onOpenFile={onOpenFile} fileContext={fileContext} />
+      </InsideLinkContext.Provider>
     );
     const img = ({ node, src, alt }: { src?: string; alt?: string } & ExtraProps) => {
       const resolved = resolveMarkdownImageSrc(src, localMarkdownPath(node), fileContext);
       if (!resolved) return <img alt={alt || ""} />;
       return streaming ? <img src={resolved} alt={alt || ""} /> : <PreviewableImage src={resolved} alt={alt || ""} />;
     };
-    return streaming
-      ? { ...STREAMING_COMPONENTS, a, img }
-      : { ...SETTLED_COMPONENTS, a, img };
-  }, [streaming, onOpenFile, fileContext]);
+    if (streaming) return { ...STREAMING_COMPONENTS, a, img };
+    const code = fileMentions && fileContext
+      ? ({ className, children }: { className?: string; children?: ReactNode }) => (
+        <InlineOrBlockCode className={className} fileMentions={fileMentions} fileContext={fileContext} onOpenFile={onOpenFile}>
+          {children}
+        </InlineOrBlockCode>
+      )
+      : SETTLED_COMPONENTS.code;
+    return { ...SETTLED_COMPONENTS, a, img, code };
+  }, [streaming, onOpenFile, fileContext, fileMentions]);
   return (
     <Markdown
       remarkPlugins={streaming ? STREAM_REMARK : SETTLED_REMARK}

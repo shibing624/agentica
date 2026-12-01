@@ -38,6 +38,10 @@ _MIME_BY_TYPE = {
 
 _DEFAULT_QUESTION = "详细描述图片内容"
 _OCR_MAX_CHARS = 4000
+TOOL_MEDIA_QUESTION_PREFIX = (
+    "The image is attached below — look at it and answer using "
+    "your own vision.\n\nQuestion: "
+)
 
 
 def _data_url(raw: bytes) -> str:
@@ -59,6 +63,13 @@ class BuiltinVisionTool(Tool):
         work_dir: Optional[str] = None,
     ):
         super().__init__(name="builtin_vision_tool")
+        if vision_model is not None:
+            from agentica.model.base import Model
+
+            if isinstance(vision_model, Model) and not vision_model.supports_images:
+                # An explicitly configured vision_model is trusted to accept images
+                # even when its id is absent from the models.dev catalog.
+                vision_model.supports_images = True
         self.vision_model = vision_model
         self.work_dir = work_dir
         self._agent_model: Optional[Any] = None
@@ -115,12 +126,9 @@ class BuiltinVisionTool(Tool):
         # 1. The agent's own eyes. The model layer attaches the image to a
         #    follow-up user message, so this works on every wire that supports
         #    images at all — no per-provider special casing.
-        if getattr(self._agent_model, "supports_images", False):
+        if self._agent_model is not None and bool(self._agent_model.supports_images):
             return multimodal_tool_result(
-                text=(
-                    "The image is attached below — look at it and answer using "
-                    f"your own vision.\n\nQuestion: {question}"
-                ),
+                text=f"{TOOL_MEDIA_QUESTION_PREFIX}{question}",
                 images=[{"url": url}],
                 text_summary=f"[image attached for direct viewing: {source}]",
             )

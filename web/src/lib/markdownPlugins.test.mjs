@@ -205,3 +205,31 @@ test("code spans, code fences, and non-br HTML tags stay safely escaped", () => 
   }
 });
 
+test("inline code file paths link only on settled renders, never inside anchors or code fences", async () => {
+  const { createInlineFileMentionResolver } = await vite.ssrLoadModule("/src/lib/messageFiles.ts");
+  const resolver = createInlineFileMentionResolver({
+    edits: [{ path: "src/app.ts", added: 1, removed: 0 }],
+    mentioned: ["docs/guide.md"],
+    workspace: "/repo",
+  });
+  const fileContext = { sessionId: "s1", workspace: "/repo", canOpenHost: true };
+  const text = [
+    "Edit `src/app.ts`, read `guide.md`, keep `missing.ts` plain,",
+    "skip [`src/app.ts`](https://example.com) inside links,",
+    "\n```ts\nsrc/app.ts\n```",
+  ].join(" ");
+  const settled = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+    text, streaming: false, fileContext, fileMentions: resolver, onOpenFile() {},
+  }));
+  assert.equal((settled.match(/class="chat-file-link"/g) || []).length, 2);
+  assert.match(settled, /<code><a[^>]*class="chat-file-link"[^>]*>.*?src\/app\.ts<\/a><\/code>/);
+  assert.match(settled, /<code><a[^>]*class="chat-file-link"[^>]*>.*?guide\.md<\/a><\/code>/);
+  assert.match(settled, /<code>missing\.ts<\/code>/);
+  assert.match(settled, /<a href="https:\/\/example\.com"><code>src\/app\.ts<\/code><\/a>/);
+
+  const live = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+    text, streaming: true, fileContext, fileMentions: resolver, onOpenFile() {},
+  }));
+  assert.equal((live.match(/class="chat-file-link"/g) || []).length, 0);
+});
+

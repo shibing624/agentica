@@ -54,6 +54,8 @@ import { BackgroundJobs } from "../components/BackgroundJobs";
 import { PreviewableImage } from "../components/ImageLightbox";
 import { FilesPanel } from "../workspace/FilesPanel";
 import { MessageFilesCard } from "../workspace/MessageFilesCard";
+import { createInlineFileMentionResolver, mentionedFileCandidates, messageEdits } from "../lib/messageFiles";
+import { cachedExisting, statWorkspaceFilesBatched } from "../lib/workspaceStat";
 import { WorktreePanel } from "../components/WorktreePanel";
 import type { FileEdits } from "../lib/fileDiff";
 import { useFilesPanel } from "../workspace/useFilesPanel";
@@ -1283,6 +1285,43 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
         : S.chat.turnProcessWorked;
   const finalAnswer = m.role === "assistant" ? finalAnswerOf(m) : "";
   const filesCardText = m.role === "assistant" ? finalAnswer : (m.content || "");
+  const edits = useMemo(
+    () => (live || !workspace ? [] : messageEdits(m.steps, workspace)),
+    [live, m.steps, workspace],
+  );
+  const candidates = useMemo(
+    () => (live || !workspace ? [] : mentionedFileCandidates({ content: filesCardText, steps: m.steps, files: m.files }, workspace, edits)),
+    [live, workspace, filesCardText, m.steps, m.files, edits],
+  );
+  const candidateSig = JSON.stringify([sessionId, workspace, candidates]);
+  const [verifiedMentions, setVerifiedMentions] = useState<{ sig: string; found: string[] } | null>(null);
+  useEffect(() => {
+    if (live || !workspace || !candidates.length) return;
+    if (m.mentionedFiles && m.mentionedFiles.length > 0) return;
+    const cached = cachedExisting(fileContext?.scope ?? workspace, candidates);
+    if (cached !== null) {
+      setVerifiedMentions({ sig: candidateSig, found: cached });
+      return;
+    }
+    let cancelled = false;
+    void (sessionId ? api.fetchWorkspaceScope(sessionId) : Promise.resolve(null)).then((result) => {
+      if (cancelled) return [];
+      const scope = result?.ok && result.data ? result.data : undefined;
+      return statWorkspaceFilesBatched(workspace, candidates, scope);
+    }).then((found) => {
+      if (!cancelled) setVerifiedMentions({ sig: candidateSig, found });
+    });
+    return () => { cancelled = true; };
+  }, [live, workspace, sessionId, candidateSig, candidates, m.mentionedFiles, fileContext?.scope]);
+  const resolvedMentions = m.mentionedFiles && m.mentionedFiles.length > 0
+    ? m.mentionedFiles
+    : (verifiedMentions?.sig === candidateSig ? verifiedMentions.found : []);
+  const fileMentions = useMemo(
+    () => (live || !workspace ? undefined : createInlineFileMentionResolver({
+      edits, steps: m.steps, mentioned: resolvedMentions, workspace,
+    })),
+    [live, workspace, edits, m.steps, resolvedMentions],
+  );
   const errorText = m.error ? `${S.chat.error(m.error)} - ${formatErrorStamp(m.errorTs ?? m.ts)}` : "";
   // Copy what is on screen: with replies folded away that is the answer alone,
   // otherwise the whole turn (copying must never silently drop a visible line),
@@ -1324,6 +1363,7 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
                 pendingToolCallId={pendingToolCallId}
                 onOpenFile={onOpenFile}
                 fileContext={fileContext}
+                fileMentions={fileMentions}
               />
             );
           }
@@ -1341,7 +1381,7 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
           return (
             <div className={"bub" + (live && isLast ? " streaming-bub" : "")} key={i}>
               <Suspense fallback={<span className="markdown-fallback">{text}</span>}>
-                <ChatMarkdown text={text} streaming={!!live && isLast} onOpenFile={onOpenFile} fileContext={fileContext} />
+                <ChatMarkdown text={text} streaming={!!live && isLast} onOpenFile={onOpenFile} fileContext={fileContext} fileMentions={fileMentions} />
               </Suspense>
             </div>
           );
@@ -1362,16 +1402,11 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
           )
         )}
         <MessageFilesCard
-          text={filesCardText}
           steps={m.steps}
-          uploaded={m.files}
-          mentionedFiles={m.mentionedFiles}
           workspace={workspace || null}
-          sessionId={sessionId}
           onOpenFile={onOpenFile}
           onOpenDiff={(files, path) => onOpenReview(turn, files, path)}
           live={!!live}
-          role={m.role}
         />
         {m.aborted && <div className="msg-note">{S.chat.aborted}</div>}
         {errorText && <div className="msg-error">{errorText}</div>}
