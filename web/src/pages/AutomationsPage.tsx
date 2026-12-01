@@ -562,13 +562,18 @@ function RuleEditor({ draft, onChange, creating }: {
 
   const targetOptions: AutomationTarget[] = draft.target === "session" ? ["session", "new_once", "new"] : ["new_once", "new"];
   const modelChoices = useMemo(() => {
-    const list: Array<{ value: string; profile: string; modelRole: "" | "main" | "auxiliary"; label: string; help?: string }> = [
+    const defaultName = s.serverProfile || s.profilesData.active;
+    const list: Array<{
+      value: string; profile: string; modelRole: "" | "main" | "auxiliary";
+      label: string; faceLabel: string; sub?: string;
+    }> = [
       {
         value: "",
         profile: "",
         modelRole: "",
         label: A.modelDefault,
-        help: s.serverProfile || s.profilesData.active || undefined,
+        faceLabel: defaultName ? `${A.modelDefault} (${defaultName})` : A.modelDefault,
+        sub: defaultName || undefined,
       },
     ];
     const profiles = (s.profilesData.profiles || []) as Array<{
@@ -579,13 +584,14 @@ function RuleEditor({ draft, onChange, creating }: {
     }>;
     for (const p of profiles) {
       if (!p?.name) continue;
-      const mainHelp = [p.model_provider, p.model_name].filter(Boolean).join("/");
+      const mainSub = [p.model_provider, p.model_name].filter(Boolean).join("/");
       list.push({
         value: `main:${p.name}`,
         profile: p.name,
         modelRole: "main",
         label: p.name,
-        help: mainHelp || undefined,
+        faceLabel: p.model_name ? `${p.name} - ${p.model_name}` : p.name,
+        sub: mainSub || undefined,
       });
       if (p.auxiliary?.model_name) {
         const auxProv = p.auxiliary.model_provider || p.model_provider;
@@ -593,8 +599,9 @@ function RuleEditor({ draft, onChange, creating }: {
           value: `auxiliary:${p.name}`,
           profile: p.name,
           modelRole: "auxiliary",
-          label: `${p.name} · aux`,
-          help: [auxProv, p.auxiliary.model_name].filter(Boolean).join("/"),
+          label: p.name,
+          faceLabel: `${p.name} · aux - ${p.auxiliary.model_name}`,
+          sub: [auxProv, p.auxiliary.model_name].filter(Boolean).join("/"),
         });
       }
     }
@@ -605,7 +612,8 @@ function RuleEditor({ draft, onChange, creating }: {
           value: key,
           profile: draft.profile,
           modelRole: draft.modelRole === "auxiliary" ? "auxiliary" : "main",
-          label: draft.modelRole === "auxiliary" ? `${draft.profile} · aux` : draft.profile,
+          label: draft.profile,
+          faceLabel: draft.modelRole === "auxiliary" ? `${draft.profile} · aux` : draft.profile,
         });
       }
     }
@@ -705,6 +713,7 @@ function RuleEditor({ draft, onChange, creating }: {
           {t.frequency !== "minutely" && t.frequency !== "hourly" && (
             <RuleSelect label={A.zone} value={t.timezone || systemZone()}
                         options={zoneOptions(t.timezone, A.zoneSystem)}
+                        searchPlaceholder="UTC / Asia/Shanghai"
                         onChange={(v) => setT({ timezone: v })} />
           )}
         </div>
@@ -730,19 +739,22 @@ function RuleEditor({ draft, onChange, creating }: {
           {draft.target !== "session" && (
             <RuleSelect label={A.workspace} value={draft.workDir || s.serverDir}
                         options={dirs.map((d) => ({ value: d, label: workspaceName(d), help: d }))}
+                        searchPlaceholder={A.workspaceSearchPlaceholder}
                         onChange={(v) => onChange({ ...draft, workDir: v })} />
           )}
           {draft.target !== "session" ? (
-            <RuleSelect label={A.model} value={selectedModelKey}
-                        options={modelChoices.map((o) => ({ value: o.value, label: o.label, help: o.help }))}
-                        onChange={(v) => {
-                          const picked = modelChoices.find((o) => o.value === v);
-                          onChange({
-                            ...draft,
-                            profile: picked?.profile || "",
-                            modelRole: picked?.modelRole || "",
-                          });
-                        }} />
+            <ModelRuleSelect
+              label={A.model}
+              value={selectedModelKey}
+              options={modelChoices}
+              searchPlaceholder={S.chat.pickerSearchModel}
+              noMatchText={S.chat.pickerNoMatch}
+              onChange={(picked) => onChange({
+                ...draft,
+                profile: picked.profile,
+                modelRole: picked.modelRole,
+              })}
+            />
           ) : (
             <div className="auto-rule-row">
               <span className="auto-rule-label">{A.model}</span>
@@ -768,11 +780,96 @@ function zoneOptions(current: string, systemLabel: (z: string) => string) {
   return [...new Set([...head, ...common, ...all])].map((z) => ({ value: z, label: z === sys ? systemLabel(z) : z }));
 }
 
+type ModelChoice = {
+  value: string;
+  profile: string;
+  modelRole: "" | "main" | "auxiliary";
+  label: string;
+  faceLabel: string;
+  sub?: string;
+};
+
+/** Aligned with ChatPage's ModelDropdown (`dd-search` + `dd-profile`), plus an `aux` pill. */
+function ModelRuleSelect({
+  label, value, options, searchPlaceholder, noMatchText, onChange,
+}: {
+  label: string;
+  value: string;
+  options: ModelChoice[];
+  searchPlaceholder: string;
+  noMatchText: string;
+  onChange: (choice: ModelChoice) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const current = options.find((o) => o.value === value);
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? options.filter((o) => `${o.label} ${o.faceLabel} ${o.sub || ""}`.toLowerCase().includes(q))
+    : options;
+  return (
+    <div className="auto-rule-row menu-row">
+      <button type="button" className="auto-rule-value" aria-haspopup="menu" aria-expanded={open}
+              onClick={() => setOpen((v) => !v)}>
+        <span className="auto-rule-label">{label}</span>
+        <span className="auto-rule-face">
+          <span className="auto-rule-current">{current?.faceLabel || value}</span>
+          <IconChevronDown />
+        </span>
+      </button>
+      {open && (
+        <>
+          <div className="auto-menu-scrim" onClick={() => { setOpen(false); setQuery(""); }} />
+          <div className="auto-menu auto-model-menu" role="menu">
+            <label className="dd-search">
+              <IconSearch />
+              <input
+                type="search"
+                autoFocus
+                value={query}
+                placeholder={searchPlaceholder}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    if (query) setQuery(""); else setOpen(false);
+                  }
+                }}
+              />
+            </label>
+            <div className="dd-profile-list">
+              {shown.length === 0 && <div className="dd-empty">{noMatchText}</div>}
+              {shown.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={o.value === value}
+                  className={"dd-profile" + (o.value === value ? " active" : "")}
+                  onClick={() => { setOpen(false); setQuery(""); onChange(o); }}
+                >
+                  <div className="dd-p-name">
+                    {o.label}
+                    {o.modelRole === "auxiliary" && <span className="auto-model-aux">aux</span>}
+                    {o.value === value && <span className="dd-active"> ●</span>}
+                  </div>
+                  {o.sub && <div className="dd-p-model">{o.sub}</div>}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** dsh's `RuleSelectRow`: label on the left, the value as a quiet pill with a chevron, a menu below. */
-function RuleSelect({ label, value, options, onChange }: {
+function RuleSelect({ label, value, options, searchPlaceholder, onChange }: {
   label: string;
   value: string;
   options: Array<{ value: string; label: string; help?: string }>;
+  searchPlaceholder?: string;
   onChange: (v: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -780,7 +877,7 @@ function RuleSelect({ label, value, options, onChange }: {
   const current = options.find((o) => o.value === value);
   const searchable = options.length > 12;
   const shown = searchable && filter
-    ? options.filter((o) => `${o.value} ${o.label}`.toLowerCase().includes(filter.toLowerCase()))
+    ? options.filter((o) => `${o.value} ${o.label} ${o.help || ""}`.toLowerCase().includes(filter.toLowerCase()))
     : options;
   return (
     <div className="auto-rule-row menu-row">
@@ -795,7 +892,7 @@ function RuleSelect({ label, value, options, onChange }: {
           <div className={"auto-menu rule" + (searchable ? " tall" : "")} role="menu">
             {searchable && (
               <input className="auto-menu-search" autoFocus type="search" value={filter}
-                     onChange={(e) => setFilter(e.target.value)} placeholder="UTC / Asia/Shanghai" />
+                     onChange={(e) => setFilter(e.target.value)} placeholder={searchPlaceholder || ""} />
             )}
             <div className="auto-menu-list">
               {shown.map((o) => (

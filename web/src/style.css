@@ -2257,15 +2257,19 @@ html[data-desktop="mac"] .auto-heading{-webkit-app-region:drag}
 .auto-more-wrap{position:relative;display:inline-flex}
 .ib.on{background:var(--hover)}
 .auto-menu-scrim{position:fixed;inset:0;z-index:40}
-.auto-menu{position:absolute;top:calc(100% + 4px);right:0;z-index:41;min-width:220px;max-width:min(360px,calc(100vw - 32px));padding:4px;border-radius:12px;background:var(--bg);box-shadow:var(--elev-pop);display:flex;flex-direction:column}
-.auto-menu button{display:flex;align-items:center;gap:10px;width:100%;min-height:34px;padding:6px 10px;border:none;border-radius:8px;background:transparent;color:var(--fg);font:inherit;font-size:13px;text-align:left;cursor:pointer}
+.auto-menu{position:absolute;top:calc(100% + 4px);right:0;z-index:41;min-width:220px;max-width:min(420px,calc(100vw - 32px));padding:4px;border-radius:12px;background:var(--bg);box-shadow:var(--elev-pop);display:flex;flex-direction:column}
+.auto-menu button{display:flex;align-items:center;flex-shrink:0;gap:10px;width:100%;min-height:34px;padding:6px 10px;border:none;border-radius:8px;background:transparent;color:var(--fg);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .auto-menu button:hover{background:var(--hover)}
 .auto-menu button.on{background:var(--hover);font-weight:500}
 .auto-menu button.danger{color:#dc2626}
 .auto-menu button svg{width:14px;height:14px;flex:none}
 .auto-menu-sep{height:var(--hair);margin:4px 6px;background:var(--border)}
 .auto-menu.rule{min-width:240px}
-.auto-menu.tall{width:320px}
+.auto-menu.tall{width:360px}
+.auto-menu.auto-model-menu{width:320px;padding:0;border:var(--hair) solid var(--border);border-radius:var(--radius-sm);overflow:hidden}
+.auto-menu.auto-model-menu .dd-profile-list{display:flex;flex-direction:column;max-height:280px;overflow-y:auto}
+.auto-menu.auto-model-menu .dd-profile{display:block;min-height:0;padding:8px 14px;border-radius:0}
+.auto-model-aux{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;background:var(--accent-soft);color:var(--accent);font-size:10px;font-weight:600;line-height:15px;vertical-align:1px}
 .auto-menu-list{display:flex;flex-direction:column;max-height:320px;overflow:auto}
 .auto-menu-search{margin:4px 4px 6px;height:30px;padding:0 10px;border:var(--hair) solid var(--border);border-radius:8px;background:var(--bg2);color:var(--fg);font:inherit;font-size:13px;outline:none}
 .auto-menu-item{display:flex;flex-direction:column;gap:2px;min-width:0}
