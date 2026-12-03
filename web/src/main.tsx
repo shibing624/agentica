@@ -2,7 +2,6 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./style.css";
-import "./trace.css";
 
 // The desktop shell appends AgenticaDesktop to its user agent (desktop/main.js).
 // On macOS it hides the title bar, so the page has to leave room for the traffic

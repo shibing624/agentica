@@ -20,7 +20,7 @@ import {
   fmtDurationMs, fmtN, fmtRunDuration, formatErrorStamp, parseTokenBudget,
   uid, UNLIMITED_TOKEN_BUDGET, updateQueuedMessageText,
 } from "../lib/format";
-import { primeSettings } from "../panels/SettingsModal";
+import { primeSettings } from "../lib/settingsModal";
 import { applyPendingModel, cachedSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
 import { chatApprovalMode, createSession, forkAt, hydrateSession, loadOlderMessages, markSessionRead, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, syncSessionRoundStats } from "../sessions";
 import { titleForFirstMessage } from "../lib/sessionTitle";

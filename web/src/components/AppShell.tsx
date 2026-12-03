@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import * as api from "../api";
@@ -8,7 +8,8 @@ import {
 } from "../data";
 import { useStrings } from "../i18n";
 import { fmtN, fmtTime } from "../lib/format";
-import { primeSettings, SettingsModal } from "../panels/SettingsModal";
+import { primeSettings } from "../lib/settingsModal";
+const SettingsModal = lazy(() => import("../panels/SettingsModal").then((m) => ({ default: m.SettingsModal })));
 import {
   awaitSessionHydration, clearPrefetchedSessionTranscript, loadSessions, newChat,
   pollSessionsPulse, prefetchSessionTranscript, sessionPath, switchTo, syncFromServer,
@@ -385,7 +386,7 @@ export function AppShell({
       )}
       {s.dirModal.open && <DirModal />}
       {s.workspaceAdd.open && <AddWorkspaceDialog />}
-      {s.settingsModal.open && <SettingsModal />}
+      {s.settingsModal.open && <Suspense fallback={null}><SettingsModal /></Suspense>}
       <ChangePasswordDialog />
     </>
   );

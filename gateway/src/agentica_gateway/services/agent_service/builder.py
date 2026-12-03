@@ -24,8 +24,13 @@ from agentica.agent.permissions import (
     validate_permission_mode,
     validate_sandbox_mode,
 )
+from agentica.agent.runtime_spec import (
+    build_product_agent_configs,
+    resolve_compact_token_limit,
+    resolve_compression_flags,
+    resolve_sandbox_settings,
+)
 from agentica.config.prefs import normalize_cli_prefs
-from agentica.compression.manager import parse_compact_token_limit
 from agentica.config.profiles import get_setting, human_wait_timeout
 from agentica.run.config import RunConfig
 from agentica.run.context import RunSource
@@ -250,15 +255,17 @@ class AgentBuilderMixin:
 
         permission_mode = self.get_session_approval_mode(session_id, owner)
         sandbox_mode, sandbox_network_access = self._sandbox_settings()
-        enable_evict = get_setting("enable_evict", True)
-        enable_auto_compact = get_setting("enable_auto_compact", True)
+        enable_evict, enable_auto_compact = resolve_compression_flags(get_setting_fn=get_setting)
         profile = pkg.get_profile(self.session_profile_name(session_id, owner) or pkg.get_active_profile_name()) or {}
-        compact_token_limit = parse_compact_token_limit(profile.get("compact_token_limit"))
-        if compact_token_limit is None:
-            compact_token_limit = parse_compact_token_limit(
-                get_setting("compact_token_limit", None)
-            )
+        compact_token_limit = resolve_compact_token_limit(profile=profile, get_setting_fn=get_setting)
         auto_extract = self._auto_extract_for(owner)
+        tool_config, long_term_memory_config, experience_config = build_product_agent_configs(
+            permission_mode=permission_mode,
+            enable_evict=enable_evict,
+            enable_auto_compact=enable_auto_compact,
+            compact_token_limit=compact_token_limit,
+            auto_extract_memory=auto_extract,
+        )
         load_system_skills()
         agent = pkg.DeepAgent(
             session_id=session_id,
@@ -289,32 +296,9 @@ class AgentBuilderMixin:
             permission_mode=permission_mode,
             sandbox=sandbox_mode,
             sandbox_network_access=sandbox_network_access,
-            tool_config=ToolConfig(
-                auto_load_mcp=True,
-                permission_mode=permission_mode,
-                enable_evict=bool(enable_evict),
-                enable_auto_compact=bool(enable_auto_compact),
-                compact_token_limit=compact_token_limit,
-            ),
-            long_term_memory_config=WorkspaceMemoryConfig(
-                auto_archive=True,
-                auto_extract_memory=auto_extract,
-                extract_every_n_turns=10,
-                extract_min_seconds_between=60,
-                load_workspace_context=True,
-                load_workspace_memory=True,
-                recall_memories=True,
-                recall_sessions=True,
-                track_intents=True,
-                max_memory_entries=5,
-            ),
-            experience_config=ExperienceConfig(
-                capture_tool_errors=True,
-                capture_user_corrections=True,
-                capture_success_patterns=False,
-                judge_every_n_turns=10,
-                judge_min_seconds_between=60,
-            ),
+            tool_config=tool_config,
+            long_term_memory_config=long_term_memory_config,
+            experience_config=experience_config,
         )
 
         agent.approve = self._make_session_approve(session_id, owner)
@@ -495,30 +479,8 @@ class AgentBuilderMixin:
 
     @staticmethod
     def _sandbox_settings() -> tuple:
-        """``(sandbox mode, network access)`` from config.yaml ``settings``.
-
-        Default off. A deployment-level value degrades to off with a warning
-        when this host cannot enforce it, instead of failing every request; an
-        explicit ``agentica --sandbox`` argument still raises in the CLI path
-        (argument = intent, config = deployment setting).
-        """
-        mode = get_setting("sandbox", "off")
-        if mode in (None, "", "off"):
-            return "off", False
-        try:
-            validate_sandbox_mode(mode)
-        except ValueError as e:
-            logger.warning("settings.sandbox is invalid (%s); using off", e)
-            return "off", False
-        from agentica.tools.os_sandbox import unsupported_reason
-
-        reason = unsupported_reason()
-        if reason:
-            logger.warning(
-                "settings.sandbox=%r is ignored: %s", mode, reason,
-            )
-            return "off", False
-        return mode, bool(get_setting("sandbox_network_access", False))
+        """``(sandbox mode, network access)`` from config.yaml ``settings``."""
+        return resolve_sandbox_settings(get_setting_fn=get_setting, check_os_support=True)
 
     def set_session_approval_mode(
         self, session_id: str, mode: str, owner: Optional[str] = None,

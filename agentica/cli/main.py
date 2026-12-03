@@ -11,7 +11,7 @@ import time
 
 _LAZY_CLI_MAIN = {
     "get_console": "agentica.cli.runtime",
-    "parse_args": "agentica.cli.runtime",
+    "parse_args": "agentica.cli.args",
     "configure_tools": "agentica.cli.runtime",
     "create_agent": "agentica.cli.runtime",
     "display_agent_execution_error": "agentica.cli.display",

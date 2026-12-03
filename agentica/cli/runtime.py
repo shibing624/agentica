@@ -4,7 +4,6 @@
 @description: CLI configuration - constants, tool registry, argument parsing, model/agent creation
 """
 
-import argparse
 import importlib
 import inspect
 import os
@@ -15,19 +14,24 @@ from rich.console import Console
 
 from agentica.agent.config import (
     ExperienceConfig,
-    SkillUpgradeConfig,
     ToolConfig,
     WorkspaceMemoryConfig,
 )
-from agentica.agent.permissions import SANDBOX_MODES
+from agentica.agent.runtime_spec import (
+    build_fallback_models as _shared_build_fallback_models,
+    build_product_agent_configs,
+    build_sibling_model as _shared_build_sibling_model,
+    resolve_compact_token_limit as _shared_resolve_compact_token_limit,
+    resolve_compression_flags as _shared_resolve_compression_flags,
+    resolve_sandbox_settings as _shared_resolve_sandbox_settings,
+)
+from agentica.cli.args import parse_args
 from agentica.config import AGENTICA_CACHE_DIR
 from agentica.config.profiles import get_setting, session_reasoning_kwargs
-from agentica.compression.manager import parse_compact_token_limit
 from agentica.skills import load_system_skills
 from agentica.tools.base import Tool
 from agentica.tools.registry import TOOL_REGISTRY
 from agentica.utils.log import logger
-from agentica.version import __version__
 from agentica.workspace import Workspace
 
 # Plain Rich console — used outside TUI mode (non-interactive queries, startup).
@@ -198,325 +202,6 @@ def _get_tool_import_path(tool_name: str) -> str:
     return f"agentica.tools.{module_name}_tool.{class_name}"
 
 
-def parse_args():
-    # Check if running in ACP mode (special handling)
-    if len(sys.argv) > 1 and sys.argv[1] == "acp":
-        return None  # Signal to run in ACP mode
-
-    # `agentica setup` — re-run the model provider onboarding wizard.
-    if len(sys.argv) > 1 and sys.argv[1] == "setup":
-        return argparse.Namespace(command="setup")
-
-    # `agentica doctor` — run the environment health check and exit.
-    if len(sys.argv) > 1 and sys.argv[1] == "doctor":
-        doctor_parser = argparse.ArgumentParser(description="Run Agentica environment diagnostics")
-        doctor_parser.add_argument(
-            "--enable-diagnostics",
-            action=argparse.BooleanOptionalAction,
-            default=True,
-            help="Report diagnostics as enabled (default: on; use --no-enable-diagnostics to disable)",
-        )
-        doctor_parser.add_argument(
-            "--diagnostics-server",
-            action="append",
-            dest="diagnostics_servers",
-            default=None,
-            help="LSP server to check (repeatable, default: pyright)",
-        )
-        doctor_parser.add_argument(
-            "--work_dir", type=str, default=None, help="Workspace directory to inspect for git/LSP suitability"
-        )
-        args = doctor_parser.parse_args(sys.argv[2:])
-        args.command = "doctor"
-        return args
-
-    # `agentica cron daemon` — run the standalone cron scheduler (no interactive CLI).
-    if len(sys.argv) > 1 and sys.argv[1] == "cron":
-        cron_parser = argparse.ArgumentParser(description="Agentica cron scheduler")
-        cron_sub = cron_parser.add_subparsers(dest="cron_command", required=True)
-        daemon_parser = cron_sub.add_parser("daemon", help="Run the cron scheduler in the foreground (Ctrl-C to stop)")
-        daemon_parser.add_argument(
-            "--interval", type=int, default=60, help="Seconds between schedule checks (default: 60)"
-        )
-        daemon_parser.add_argument("--verbose", action="store_true", help="Verbose tick logging")
-        args = cron_parser.parse_args(sys.argv[2:])
-        args.command = "cron"
-        return args
-
-    if len(sys.argv) > 1 and sys.argv[1] in ("skills", "extensions"):
-        parser = argparse.ArgumentParser(description="Manage Agentica skills")
-        subparsers = parser.add_subparsers(dest="skills_command", required=True)
-
-        install_parser = subparsers.add_parser(
-            "install",
-            help="Install skills from a git repository URL or local directory",
-        )
-        install_parser.add_argument("source", help="Git repository URL or local path")
-        install_parser.add_argument(
-            "--target-dir",
-            default=None,
-            help="Install target directory (default: ~/.agentica/skills)",
-        )
-        install_parser.add_argument(
-            "--force",
-            action="store_true",
-            help="Replace already installed skills with the same name",
-        )
-
-        list_parser = subparsers.add_parser(
-            "list",
-            help="List installed skills from the target directory",
-        )
-        list_parser.add_argument(
-            "--target-dir",
-            default=None,
-            help="Skill directory to inspect (default: ~/.agentica/skills)",
-        )
-
-        remove_parser = subparsers.add_parser(
-            "remove",
-            help="Remove an installed skill by name",
-        )
-        remove_parser.add_argument("skill_name", help="Installed skill directory name")
-        remove_parser.add_argument(
-            "--target-dir",
-            default=None,
-            help="Skill directory to modify (default: ~/.agentica/skills)",
-        )
-
-        reload_parser = subparsers.add_parser(
-            "reload",
-            help="Reload skills from disk and print the current registry count",
-        )
-        reload_parser.add_argument(
-            "--target-dir",
-            default=None,
-            help="Skill directory to inspect (default: ~/.agentica/skills)",
-        )
-
-        args = parser.parse_args(sys.argv[2:])
-        args.command = "skills"
-        return args
-
-    parser = argparse.ArgumentParser(description="CLI for agentica")
-    parser.add_argument(
-        "-V", "-v", "--version", action="version", version=f"agentica {__version__}"
-    )
-
-    parser.add_argument("--query", type=str, help="Question to ask the LLM", default=None)
-    parser.add_argument(
-        "--print",
-        dest="print_only",
-        action="store_true",
-        help="With --query: write only the agent's final answer to stdout, no banner "
-        "or styling. For scripts and for one agentica session delegating to another.",
-    )
-    parser.add_argument(
-        "--profile",
-        type=str,
-        default=None,
-        help="Run on a saved config.yaml profile instead of the active one, for this "
-        "session only (nothing is written). The way to start a session on a "
-        "different provider; --model_name alone cannot leave the current endpoint.",
-    )
-    # Default is None so saved CLI config (from the first-run wizard) can take
-    # effect; main.py resolves args > saved config > hardcoded default.
-    parser.add_argument(
-        "--model_provider", type=str, choices=list(_MODEL_IMPORTS), help="LLM model provider", default=None
-    )
-    parser.add_argument(
-        "--model_name",
-        type=str,
-        help="LLM model name to use, can be deepseek-v4-flash/deepseek-v4-pro/gpt-5/glm-4.7-flash/...",
-        default=None,
-    )
-    parser.add_argument("--base_url", type=str, help="API base URL for the LLM")
-    parser.add_argument("--api_key", type=str, help="API key for the LLM")
-    parser.add_argument("--max_tokens", type=int, help="Max output tokens (output limit) for the LLM")
-    parser.add_argument("--temperature", type=float, help="Temperature for the LLM")
-    parser.add_argument("--top_p", type=float, help="Top-p (nucleus sampling) for the LLM")
-    parser.add_argument(
-        "--context_window",
-        type=int,
-        help="Context window size (context limit) in tokens; overrides the value auto-detected "
-        "from the model catalog. Used for context-budget display and compression "
-        "(not sent to the API)",
-    )
-    parser.add_argument(
-        "--compact-token-limit",
-        type=int,
-        dest="compact_token_limit",
-        help="Working token cap for auto-compression. Layer 2 fires at "
-        "min(this, 95%% of context_window). Does not change the model's "
-        "context_window. Profile compact_token_limit / settings.compact_token_limit "
-        "also apply.",
-    )
-    parser.add_argument(
-        "--reasoning_effort",
-        type=str,
-        help="Reasoning/thinking depth for thinking models; passed through as-is "
-        "(no enum). DeepSeek CLI defaults to max when unset.",
-    )
-
-    # Auxiliary model: the cheap/fast model for all non-user-facing LLM work — memory
-    # extraction, context compression, user-correction classification, goal
-    # judging, skill upgrade, AND the `task` subagent tool. Omit to reuse the
-    # main model. Any field can differ (provider / api_key / base_url).
-    parser.add_argument(
-        "--auxiliary_model_provider",
-        type=str,
-        choices=list(_MODEL_IMPORTS),
-        help="Provider for the auxiliary model (defaults to --model_provider)",
-    )
-    parser.add_argument(
-        "--auxiliary_model_name",
-        type=str,
-        help="Model id for the auxiliary model (background tasks + `task` subagent; required to enable a separate auxiliary)",
-    )
-    parser.add_argument("--auxiliary_base_url", type=str, help="Base URL for the auxiliary model")
-    parser.add_argument("--auxiliary_api_key", type=str, help="API key for the auxiliary model")
-
-    # Prompt caching for OpenAI-compatible proxies that front Anthropic Claude.
-    # Default None = use the active profile's value (or off if the
-    # profile doesn't set it); --enable_cache_control / --no-enable_cache_control
-    # force on/off for this run.
-    parser.add_argument(
-        "--enable_cache_control",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable Anthropic-style cache_control blocks (for OpenAI-compatible proxies).",
-    )
-    parser.add_argument(
-        "--cache_control_messages",
-        type=int,
-        default=None,
-        help="Max cache breakpoints on trailing messages (Anthropic caps total at 4).",
-    )
-    parser.add_argument(
-        "--cache_control_session_header",
-        type=str,
-        default=None,
-        help="Sticky-routing header name for cache hits (e.g. X-Session-Id).",
-    )
-
-    parser.add_argument("--debug", type=int, help="enable verbose mode", default=0)
-    parser.add_argument(
-        "--chat-only",
-        action="store_true",
-        help="Show only inter-agent CHAT messages (suppress INFO/DEBUG/WARNING)",
-    )
-    parser.add_argument("--work_dir", type=str, help="Working directory for file operations", default=None)
-    parser.add_argument(
-        "--worktree",
-        type=str,
-        default=None,
-        help=(
-            "Start this process inside a per-task git worktree "
-            "(.worktrees/<name>, branch wt/<name>). Created on first "
-            "use. Mid-session worktrees do not move this process — pass "
-            "work_dir= on file/execute calls instead."
-        ),
-    )
-    parser.add_argument(
-        "--tools",
-        nargs="*",
-        choices=list(TOOL_REGISTRY.keys()),
-        help="Additional tools to enable (on top of built-in tools)",
-    )
-    parser.add_argument(
-        "--no-experience", action="store_true", help="Disable DeepAgent experience capture and self-evolution hooks"
-    )
-    parser.add_argument(
-        "--evict",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Layer 1: at the compaction line, prune old tool results to head + tail "
-        "(default: on; --no-evict disables). config.yaml settings.enable_evict also applies.",
-    )
-    parser.add_argument(
-        "--auto-compact",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        dest="auto_compact",
-        help="Layer 2: start a new context window when the window fills "
-        "(default: on; --no-auto-compact disables). /compact still works. "
-        "config.yaml settings.enable_auto_compact also applies.",
-    )
-    parser.add_argument(
-        "--enable-skill-upgrade", action="store_true", help="Enable automatic experience-to-skill upgrade"
-    )
-    parser.add_argument(
-        "--skill-upgrade-mode",
-        type=str,
-        default="shadow",
-        choices=["shadow", "draft"],
-        help="Skill upgrade mode when --enable-skill-upgrade is set",
-    )
-    parser.add_argument(
-        "--workspace", type=str, default=None, help="Workspace directory path (default: ~/.agentica/workspace)"
-    )
-    parser.add_argument("--no-workspace", action="store_true", help="Disable workspace context injection")
-    parser.add_argument(
-        "--enable-diagnostics",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Enable edit-time LSP diagnostics for built-in file tools (default: on; use --no-enable-diagnostics to disable). Needs a working language server, e.g. pip install 'pyright[nodejs]'; startup degrades if initialize fails.",
-    )
-    parser.add_argument(
-        "--diagnostics-server",
-        action="append",
-        dest="diagnostics_servers",
-        default=None,
-        help="LSP server to use for diagnostics (repeatable, default: pyright)",
-    )
-    parser.add_argument("--enable-skills", action="store_true", help="Enable skills loading (disabled by default)")
-    parser.add_argument("--allow-all", action="store_true", help="Auto-approve all tool executions without prompting")
-    parser.add_argument(
-        "--permissions",
-        type=str,
-        # None, not "allow-all", so `main.py` can tell "the user asked for
-        # allow-all" (which must beat a saved `ask`) from "it is just the
-        # default". The default itself is applied there.
-        default=None,
-        choices=["read-only", "auto", "allow-all"],
-        help="Permission mode: read-only (reads and network run; writes and "
-        "mutating commands need approval), auto (in-workspace writes and "
-        "ordinary commands run; the model reviews the rest before a human is "
-        "asked), allow-all (never ask; default — the CLI is a single-user tool)",
-    )
-    parser.add_argument(
-        "--sandbox",
-        type=str,
-        default=None,
-        choices=list(SANDBOX_MODES),
-        help="OS sandbox for shell commands: off (default) or workspace-write "
-        "(macOS Seatbelt / Linux bubblewrap: writes only in the project, temp and "
-        "caches, no network; a command that needs more is re-run with the user's "
-        "approval). config.yaml settings.sandbox / settings.sandbox_network_access also apply.",
-    )
-    parser.add_argument(
-        "command",
-        nargs="?",
-        choices=["acp", "resume"],
-        help="Run in ACP mode or resume a prior CLI session",
-    )
-    parser.add_argument(
-        "resume_session_id",
-        nargs="?",
-        help="Session id for `agentica resume <session-id>`",
-    )
-    parser.add_argument(
-        "--resume-at",
-        dest="resume_at_uuid",
-        default=None,
-        help="Resume the session at a specific message UUID",
-    )
-    args = parser.parse_args()
-    if args.command == "resume" and not args.resume_session_id:
-        parser.error("agentica resume requires a session id")
-    if args.command != "resume" and args.resume_session_id is not None:
-        parser.error("a session id is only valid with `agentica resume`")
-    return args
 
 
 def configure_tools(tool_names: Optional[List[str]] = None) -> List[Any]:
@@ -678,131 +363,32 @@ def _build_sibling_model(agent_config: dict, prefix: str):
     silently produce a broken client. In that case a None base_url/api_key is
     passed to the model factory, which uses the provider preset / env var.
     """
-    sibling_name = agent_config.get(f"{prefix}_model_name")
-    if not sibling_name:
-        return None
-    main_provider = agent_config["model_provider"]
-    sibling_provider = agent_config.get(f"{prefix}_model_provider") or main_provider
-    same_provider = sibling_provider == main_provider
-    return get_model(
-        model_provider=sibling_provider,
-        model_name=sibling_name,
-        base_url=agent_config.get(f"{prefix}_base_url") or (agent_config.get("base_url") if same_provider else None),
-        api_key=agent_config.get(f"{prefix}_api_key") or (agent_config.get("api_key") if same_provider else None),
-        wire_api=agent_config.get(f"{prefix}_wire_api"),
-        max_tokens=agent_config.get("max_tokens"),
-        temperature=agent_config.get("temperature"),
-        reasoning_effort=agent_config.get(f"{prefix}_reasoning_effort"),
-        reasoning=agent_config.get(f"{prefix}_reasoning"),
-        top_p=agent_config.get("top_p"),
-        context_window=agent_config.get("context_window"),
-        enable_cache_control=agent_config.get("enable_cache_control"),
-        cache_control_messages=agent_config.get("cache_control_messages"),
-        cache_control_session_header=agent_config.get("cache_control_session_header"),
-        # Auxiliary passthrough dicts are their own field (auxiliary_extra_*),
-        # never inherited from the main model even when same provider — a
-        # different deployment/endpoint may not want the same raw params.
-        extra_body=agent_config.get(f"{prefix}_extra_body"),
-        extra_headers=agent_config.get(f"{prefix}_extra_headers"),
+    return _shared_build_sibling_model(
+        agent_config,
+        prefix,
+        model_factory=get_model,
+        inherit_endpoint_when_same_provider=True,
     )
 
 
 def _build_fallback_models(agent_config: dict) -> List[Any]:
-    """Build cross-provider fallback model instances from resolved flat dicts.
-
-    ``agent_config["fallback_models"]`` is a list of flat dicts already resolved
-    by ``cli/setup.py`` — each carries ``model_provider``/``model_name``/
-    ``base_url``/``api_key`` plus optional tuning. Returns [] when no fallback
-    is configured. Entries missing a model_name are skipped (defensive; the
-    setup validation already rejects them, but a hand-built agent_config may
-    slip through).
-    """
-    models: List[Any] = []
-    for fb in agent_config.get("fallback_models") or []:
-        if not isinstance(fb, dict) or not fb.get("model_name"):
-            continue
-        models.append(
-            get_model(
-                model_provider=fb["model_provider"],
-                model_name=fb["model_name"],
-                base_url=fb.get("base_url"),
-                api_key=fb.get("api_key"),
-                wire_api=fb.get("wire_api"),
-                reasoning=fb.get("reasoning"),
-                reasoning_effort=fb.get("reasoning_effort"),
-                extra_body=fb.get("extra_body"),
-                extra_headers=fb.get("extra_headers"),
-            )
-        )
-    return models
-
-
-def _build_cli_experience_config(agent_config: dict) -> ExperienceConfig:
-    """Build the CLI's opinionated DeepAgent experience configuration."""
-    skill_upgrade = None
-    if agent_config.get("enable_skill_upgrade"):
-        skill_upgrade = SkillUpgradeConfig(
-            mode=agent_config.get("skill_upgrade_mode") or "shadow",
-        )
-    return ExperienceConfig(
-        capture_tool_errors=True,
-        capture_user_corrections=True,
-        # Pure success sequences (e.g. "read_file x76") teach the model nothing
-        # actionable; only failures and corrections carry real lessons.
-        capture_success_patterns=False,
-        # Batch the LLM judge: 1 call per 10 turns instead of per turn.
-        judge_every_n_turns=10,
-        judge_min_seconds_between=60,
-        skill_upgrade=skill_upgrade,
-    )
-
-
-def _build_cli_memory_config(agent_config: dict) -> WorkspaceMemoryConfig:
-    """Build the CLI's opinionated DeepAgent memory configuration."""
-    return WorkspaceMemoryConfig(
-        auto_archive=True,
-        auto_extract_memory=True,
-        # Batch the LLM extraction: 1 call per 10 turns instead of per turn.
-        extract_every_n_turns=10,
-        extract_min_seconds_between=60,
-        load_workspace_context=True,
-        load_workspace_memory=True,
-        recall_memories=True,
-        recall_sessions=True,
-        track_intents=True,
-        max_memory_entries=5,
-    )
-
+    """Build cross-provider fallback model instances from resolved flat dicts."""
+    return _shared_build_fallback_models(agent_config, model_factory=get_model)
 
 
 def _resolve_compression_flags(agent_config: dict) -> tuple[bool, bool]:
     """CLI flag (via agent_config) wins; else config.yaml settings; else on."""
-    evict = agent_config.get("enable_evict")
-    if evict is None:
-        evict = get_setting("enable_evict", True)
-    auto = agent_config.get("enable_auto_compact")
-    if auto is None:
-        auto = get_setting("enable_auto_compact", True)
-    return bool(evict), bool(auto)
+    return _shared_resolve_compression_flags(agent_config, get_setting_fn=get_setting)
 
 
 def _resolve_compact_token_limit(agent_config: dict) -> Optional[int]:
     """CLI flag / profile wins; else config.yaml settings; else unset."""
-    cap = parse_compact_token_limit(agent_config.get("compact_token_limit"))
-    if cap is not None:
-        return cap
-    return parse_compact_token_limit(get_setting("compact_token_limit", None))
+    return _shared_resolve_compact_token_limit(agent_config, get_setting_fn=get_setting)
 
 
 def _resolve_sandbox(agent_config: dict) -> tuple[str, bool]:
-    """``(sandbox mode, network access)`` for ``DeepAgent``.
-
-    CLI flag wins, else config.yaml ``settings.sandbox``; default "off" (the
-    host). ``DeepAgent`` validates the mode and builds the SandboxConfig, the
-    same way an SDK caller gets it.
-    """
-    mode = agent_config.get("sandbox") or get_setting("sandbox", "off")
-    return mode, bool(get_setting("sandbox_network_access", False))
+    """``(sandbox mode, network access)`` for ``DeepAgent``."""
+    return _shared_resolve_sandbox_settings(agent_config, get_setting_fn=get_setting)
 
 
 def create_agent(
@@ -907,8 +493,15 @@ def create_agent(
     max_api_retry = agent_config.get("max_api_retry")
     if max_api_retry is None:
         max_api_retry = 2
-    experience_config = _build_cli_experience_config(agent_config)
-    long_term_memory_config = _build_cli_memory_config(agent_config)
+    tool_config, long_term_memory_config, experience_config = build_product_agent_configs(
+        permission_mode=permission_mode,
+        enable_evict=enable_evict,
+        enable_auto_compact=enable_auto_compact,
+        compact_token_limit=compact_token_limit,
+        auto_extract_memory=True,
+        enable_skill_upgrade=bool(agent_config.get("enable_skill_upgrade")),
+        skill_upgrade_mode=agent_config.get("skill_upgrade_mode") or "shadow",
+    )
 
     # Build extra tools list
     work_dir = agent_config.get("work_dir")
@@ -1034,13 +627,7 @@ def create_agent(
         permission_mode=permission_mode,
         sandbox=sandbox_mode,
         sandbox_network_access=sandbox_network_access,
-        tool_config=ToolConfig(
-            auto_load_mcp=True,
-            permission_mode=permission_mode,
-            enable_evict=enable_evict,
-            enable_auto_compact=enable_auto_compact,
-            compact_token_limit=compact_token_limit,
-        ),
+        tool_config=tool_config,
         approve=approve,
     )
 

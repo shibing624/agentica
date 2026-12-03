@@ -9,6 +9,7 @@ import os
 import sys
 from typing import Any, Dict, List, Optional
 
+from agentica.agent.runtime_spec import build_fallback_models, build_sibling_model
 from agentica.config.profiles import (
     apply_global_config,
     provider_api_key_env,
@@ -269,58 +270,30 @@ class AgentModelMixin:
 
     @staticmethod
     def _sibling_model(cfg: Dict[str, Any], prefix: str) -> Optional[Any]:
-        """Build a sibling (auxiliary) model if a model name is configured.
-
-        Returns None when no sibling name is set — DeepAgent will reuse
-        the main model. The auxiliary model also serves as the task subagent
-        model (CLI unified them).
-        """
-        sibling_name = cfg.get(f"{prefix}_model_name")
-        if not sibling_name:
-            return None
-        return _pkg().create_model(
-            cfg.get(f"{prefix}_model_provider") or cfg["model_provider"],
-            sibling_name,
-            base_url=cfg.get(f"{prefix}_base_url") or None,
-            api_key=cfg.get(f"{prefix}_api_key") or None,
-            wire_api=cfg.get(f"{prefix}_wire_api"),
-            max_tokens=cfg.get("max_tokens") or 0,
-            temperature=cfg.get("temperature"),
-            top_p=cfg.get("top_p"),
-            context_window=cfg.get("context_window") or 0,
-            reasoning=cfg.get(f"{prefix}_reasoning"),
-            reasoning_effort=cfg.get(f"{prefix}_reasoning_effort"),
-            thinking=settings.model_thinking,
-            enable_cache_control=cfg.get("enable_cache_control"),
-            cache_control_messages=cfg.get("cache_control_messages"),
-            cache_control_session_header=cfg.get("cache_control_session_header") or None,
-            extra_body=cfg.get(f"{prefix}_extra_body"),
-            extra_headers=cfg.get(f"{prefix}_extra_headers"),
+        """Build a sibling (auxiliary) model if a model name is configured."""
+        return build_sibling_model(
+            cfg,
+            prefix,
+            model_factory=_pkg().create_model,
+            inherit_endpoint_when_same_provider=False,
+            positional_provider_name=True,
+            extra_kwargs={
+                "max_tokens": cfg.get("max_tokens") or 0,
+                "context_window": cfg.get("context_window") or 0,
+                "thinking": settings.model_thinking,
+            },
         )
 
     @staticmethod
     def _fallback_models(cfg: Dict[str, Any]) -> List[Any]:
         """Build fallback Model instances from resolved profile fallback entries."""
-        create_model = _pkg().create_model
-        models: List[Any] = []
-        for fb in cfg.get("fallback_models") or []:
-            if not isinstance(fb, dict) or not fb.get("model_provider") or not fb.get("model_name"):
-                continue
-            models.append(
-                create_model(
-                    fb["model_provider"],
-                    fb["model_name"],
-                    base_url=fb.get("base_url") or None,
-                    api_key=fb.get("api_key") or None,
-                    wire_api=fb.get("wire_api") or "",
-                    reasoning=fb.get("reasoning") or "",
-                    reasoning_effort="" if fb.get("wire_api") == "responses" else (fb.get("reasoning_effort") or ""),
-                    extra_body=fb.get("extra_body") if isinstance(fb.get("extra_body"), dict) else None,
-                    extra_headers=fb.get("extra_headers") if isinstance(fb.get("extra_headers"), dict) else None,
-                    default_headers=fb.get("default_headers") if isinstance(fb.get("default_headers"), dict) else None,
-                )
-            )
-        return models
+        return build_fallback_models(
+            cfg,
+            model_factory=_pkg().create_model,
+            require_provider=True,
+            coerce_dicts=True,
+            positional_provider_name=True,
+        )
 
     def _build_sibling_model(self, prefix: str) -> Optional[Any]:
         return self._sibling_model(self._default_model_config(), prefix)

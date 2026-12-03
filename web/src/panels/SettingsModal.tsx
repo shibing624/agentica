@@ -1,10 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import * as api from "../api";
-import {
-  loadAuthStatus, loadDirHistory, loadPlugins, loadProfiles,
-  loadProviders, loadStatus,
-} from "../data";
+import { loadPlugins, loadProfiles, loadProviders, loadStatus } from "../data";
 import { openPasswordDialog } from "../components/ChangePasswordDialog";
 import { getStrings, LANGS, setLang, useStrings, type Strings } from "../i18n";
 import {
@@ -881,12 +878,3 @@ function ProfileForm() {
   );
 }
 
-/** Loaded lazily so the settings modal always opens with current server state
- *  rather than whatever the chat page fetched at boot. */
-export async function primeSettings(tab: string) {
-  setState({ settingsModal: { open: true }, settingsTab: tab });
-  await Promise.all([
-    loadStatus(), loadProfiles(), loadProviders(), loadDirHistory(), loadPlugins(),
-    loadAuthStatus(),
-  ]);
-}
