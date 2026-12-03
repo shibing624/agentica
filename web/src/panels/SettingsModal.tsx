@@ -6,7 +6,6 @@ import {
   loadProviders, loadStatus, loadUsers,
 } from "../data";
 import { openPasswordDialog } from "../components/ChangePasswordDialog";
-import { DirPicker } from "../components/DirPicker";
 import { getStrings, LANGS, setLang, useStrings, type Strings } from "../i18n";
 import {
   IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconCopy, IconDatabase,
@@ -17,7 +16,7 @@ import { FONT_SIZE_SPECS, type FontRole } from "../lib/fontSize";
 import { unarchiveSession, deleteSession, loadSessions } from "../sessions";
 import {
   askConfirm, emptyMcpForm, emptyProfileForm, emptySkillForm,
-  getState, saveSessions, setBusyEnter, setFoldedReplies, setFontSize, setState, setTheme, showToast, useAppState, type ProfileForm,
+  getState, setBusyEnter, setFoldedReplies, setFontSize, setState, setTheme, showToast, useAppState, type ProfileForm,
 } from "../store";
 import { PluginsPanel } from "./PluginsPanel";
 import { AssistantPanel } from "../pages/AssistantPage";
@@ -149,27 +148,6 @@ function removeProfile(name: string) {
       showToast(S.settings.profileDeleted);
     },
   });
-}
-
-async function applyBaseDir(dir: string) {
-  const raw = dir.trim();
-  if (!raw) return;
-  const S = getStrings();
-  const previous = getState().serverDir;
-  const { ok } = await api.saveBaseDirApi(raw);
-  if (!ok) {
-    showToast(S.dir.invalid, 3500);
-    setState({ dirModal: { ...getState().dirModal, value: previous } });
-    return;
-  }
-  await loadStatus();
-  await loadDirHistory();
-  const st = getState();
-  if (st.curSess && st.sessions[st.curSess]) {
-    st.sessions[st.curSess].dir = st.serverDir || raw;
-    saveSessions();
-  }
-  showToast(S.dir.updated);
 }
 
 /** Change the web password.
@@ -710,19 +688,6 @@ function GeneralTab() {
             ))}
           </div>
         </div>
-      </div>
-
-      <div className="settings-block">
-        <div className="settings-block-title">{S.settings.defaultDir}</div>
-        <DirPicker
-          value={s.dirModal.value || s.serverDir}
-          onChange={(dir) => setState({ dirModal: { ...getState().dirModal, value: dir } })}
-          onCommit={(dir) => void applyBaseDir(dir)}
-          extraAction={
-            <button className="dp-btn primary"
-                    onClick={() => void applyBaseDir(s.dirModal.value || s.serverDir)}>{S.common.apply}</button>
-          }
-        />
       </div>
 
       <AccessBlock />

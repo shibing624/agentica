@@ -60,7 +60,6 @@ export const switchProfileApi = (name: string) => postJson("/api/profile/switch"
 export const fetchDirHistory = () => request("/api/config/dir_history");
 export const deleteDirHistoryApi = (path?: string) =>
   request(`/api/config/dir_history${path ? "?path=" + encodeURIComponent(path) : ""}`, { method: "DELETE" });
-export const saveBaseDirApi = (base_dir: string) => postJson("/api/config/base_dir", { base_dir });
 export const openPathApi = (path: string, app: string) => postJson("/api/open", { path, app });
 export type OpenApp = { id: string; name: string; kind: "files" | "editor" | "terminal" };
 /** Apps installed on the gateway's machine that a folder can open in. */
