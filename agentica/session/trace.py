@@ -22,6 +22,7 @@ from agentica.session.rows import (
     tool_error_of,
 )
 from agentica.model.usage import cache_hit_percent
+from agentica.utils import fast_json
 from agentica.utils.string import format_file_size
 from agentica.utils.tokens import count_text_tokens
 
@@ -91,7 +92,7 @@ def _detail(text: Any) -> str:
 def _pretty_json(value: Any) -> str:
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = fast_json.loads(value)
         except (ValueError, TypeError):
             return value
     try:
@@ -836,7 +837,7 @@ TASK_RESULT_CAP = 20000
 def _task_call_fields(raw_args: Any) -> Optional[Dict[str, Any]]:
     """``task`` arguments the Trace page shows as a header, not as JSON."""
     try:
-        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        args = fast_json.loads(raw_args) if isinstance(raw_args, str) else raw_args
     except (ValueError, TypeError):
         return None
     if not isinstance(args, dict):
@@ -865,7 +866,7 @@ def _task_result_fields(content: Any) -> Optional[Dict[str, Any]]:
     DETAIL_CHAR_CAP, and a long subagent report would cut the JSON in half.
     """
     try:
-        data = json.loads(content) if isinstance(content, str) else content
+        data = fast_json.loads(content) if isinstance(content, str) else content
     except (ValueError, TypeError):
         return None
     if not isinstance(data, dict) or "success" not in data:

@@ -39,12 +39,6 @@ from agentica.security.redact import redact_tool_outputs_enabled
 from agentica.utils.async_utils import close_subprocess_transport, terminate_subprocess
 from agentica.utils.log import logger
 from agentica.tools.helpers import CommandExecutionError, ToolDisplayOutput
-from agentica.compression.tool_result_storage import (
-    _build_persisted_message,
-    _build_truncated_message,
-    can_recover_spill,
-    get_tool_result_path,
-)
 
 # ─── File safety guards ──────────────────────────────────────────────────────
 # Ported from hermes-agent tools/file_tools.py
@@ -575,6 +569,12 @@ class BuiltinExecuteTool(Tool):
 
         session_id, user_id, cwd = self._spill_target(cwd)
         names = set(self.functions) if self.functions else {"execute"}
+        from agentica.compression.tool_result_storage import (
+            _build_persisted_message,
+            _build_truncated_message,
+            can_recover_spill,
+            get_tool_result_path,
+        )
         if can_recover_spill(names):
             file_path = get_tool_result_path(
                 f"execute-{uuid4().hex[:12]}",

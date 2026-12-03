@@ -30,7 +30,7 @@ import time
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Protocol, Union, runtime_checkable
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Protocol, Tuple, Union, runtime_checkable
 from uuid import uuid4
 
 from agentica.agent.history_filter import _text_from_content_blocks
@@ -50,6 +50,8 @@ from agentica.session.rows import (
 from agentica.utils.log import logger
 from agentica.utils.skill_invocation import invocation_label
 from agentica.utils.tokens import count_text_tokens
+from agentica.utils import fast_json
+from agentica.session import read_cache as _read_cache
 
 if TYPE_CHECKING:
     from agentica.model.message import Message
@@ -277,7 +279,7 @@ def _legacy_anthropic_assistant_blocks(content: Any) -> List[Dict[str, Any]]:
     if not isinstance(content, str) or not content.lstrip().startswith("["):
         return []
     try:
-        parsed = json.loads(content)
+        parsed = fast_json.loads(content)
     except (ValueError, TypeError):
         return []
     if not isinstance(parsed, list) or not parsed:
@@ -1359,24 +1361,24 @@ class SessionLog:
 
     def _load_full(self, resume_at: Optional[str] = None, model: Optional[str] = None) -> List[Dict[str, Any]]:
         """Load entire file (small files < 5MB), optionally truncated at resume_at."""
-        lines = self.path.read_text(encoding="utf-8").splitlines()
         entries: List[Dict] = []
         last_boundary_idx = -1
         last_boundary_summary: Optional[str] = None
         last_boundary_entry: Optional[Dict] = None
 
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-                entries.append(entry)
-                if entry.get("type") == "compact_boundary":
-                    last_boundary_idx = len(entries) - 1
-                    last_boundary_summary = entry.get("summary", "")
-                    last_boundary_entry = entry
-            except json.JSONDecodeError:
-                continue
+        with open(self.path, "rb") as f:
+            for raw in f:
+                if not raw.strip():
+                    continue
+                try:
+                    entry = fast_json.loads(raw)
+                    entries.append(entry)
+                    if entry.get("type") == "compact_boundary":
+                        last_boundary_idx = len(entries) - 1
+                        last_boundary_summary = entry.get("summary", "")
+                        last_boundary_entry = entry
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
 
         # CC's --resume-session-at: slice(0, target_index + 1)
         if resume_at is not None:
@@ -1412,25 +1414,78 @@ class SessionLog:
 
     def _load_large_file(self, model: Optional[str] = None) -> List[Dict[str, Any]]:
         """Large file optimization: only parse lines after the last compact_boundary."""
+        stat = self.path.stat()
+        path_str = str(self.path)
         last_boundary_offset = -1
         last_boundary_summary: Optional[str] = None
         last_boundary_entry: Optional[Dict] = None
+        scan_from = 0
 
-        with open(self.path, "r", encoding="utf-8") as f:
-            while True:
-                offset = f.tell()
-                line = f.readline()
-                if not line:
-                    break
-                if '"compact_boundary"' in line:
+        cached_b = _read_cache.get_boundary_state(path_str)
+        if cached_b is not None:
+            c_size, c_mtime, c_last_off, c_checked_off = cached_b
+            if c_size == stat.st_size and c_mtime == stat.st_mtime_ns:
+                if c_last_off >= 0:
                     try:
-                        entry = json.loads(line)
-                        if entry.get("type") == "compact_boundary":
-                            last_boundary_offset = offset
-                            last_boundary_summary = entry.get("summary", "")
-                            last_boundary_entry = entry
-                    except json.JSONDecodeError:
-                        pass
+                        with open(self.path, "rb") as f:
+                            f.seek(c_last_off)
+                            bline = f.readline()
+                            bentry = fast_json.loads(bline)
+                            if bentry.get("type") == "compact_boundary":
+                                last_boundary_offset = c_last_off
+                                last_boundary_summary = bentry.get("summary", "")
+                                last_boundary_entry = bentry
+                                scan_from = c_checked_off
+                    except Exception:
+                        scan_from = 0
+                else:
+                    scan_from = c_checked_off
+            elif 0 < c_checked_off <= stat.st_size:
+                try:
+                    with open(self.path, "rb") as f:
+                        if _read_cache.line_boundary_intact(f, c_checked_off):
+                            if c_last_off >= 0:
+                                f.seek(c_last_off)
+                                bline = f.readline()
+                                bentry = fast_json.loads(bline)
+                                if bentry.get("type") == "compact_boundary":
+                                    last_boundary_offset = c_last_off
+                                    last_boundary_summary = bentry.get("summary", "")
+                                    last_boundary_entry = bentry
+                                    scan_from = c_checked_off
+                            else:
+                                scan_from = c_checked_off
+                except Exception:
+                    scan_from = 0
+
+        checked_offset = scan_from
+        if scan_from < stat.st_size:
+            with open(self.path, "rb") as f:
+                if scan_from > 0:
+                    f.seek(scan_from)
+                while True:
+                    offset = f.tell()
+                    line = f.readline()
+                    if not line:
+                        break
+                    if line.endswith(b"\n"):
+                        checked_offset = f.tell()
+                    if b'"compact_boundary"' in line:
+                        try:
+                            entry = fast_json.loads(line)
+                            if entry.get("type") == "compact_boundary":
+                                last_boundary_offset = offset
+                                last_boundary_summary = entry.get("summary", "")
+                                last_boundary_entry = entry
+                        except (json.JSONDecodeError, UnicodeDecodeError):
+                            pass
+            _read_cache.put_boundary_state(
+                path_str,
+                size_bytes=stat.st_size,
+                mtime_ns=stat.st_mtime_ns,
+                last_boundary_offset=last_boundary_offset,
+                boundary_checked_offset=checked_offset,
+            )
 
         if self._stale_summary(last_boundary_entry, model):
             logger.warning(
@@ -1441,17 +1496,17 @@ class SessionLog:
             return self._load_full(model=model)
 
         entries: List[Dict] = []
-        with open(self.path, "r", encoding="utf-8") as f:
+        with open(self.path, "rb") as f:
             if last_boundary_offset >= 0:
                 f.seek(last_boundary_offset)
                 f.readline()  # skip the boundary line itself
-            for line in f:
-                if not line.strip():
+            for raw in f:
+                if not raw.strip():
                     continue
                 try:
-                    entry = json.loads(line)
+                    entry = fast_json.loads(raw)
                     entries.append(entry)
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
 
         if entries:
@@ -1649,13 +1704,13 @@ class SessionLog:
         """Yield parsed entries in file order, skipping unparseable lines."""
         if not self.path.exists():
             return
-        with open(self.path, "r", encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
+        with open(self.path, "rb") as f:
+            for raw in f:
+                if not raw.strip():
                     continue
                 try:
-                    yield json.loads(line)
-                except json.JSONDecodeError:
+                    yield fast_json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
 
     def has_entry(self, entry_uuid: str) -> bool:
@@ -1907,35 +1962,54 @@ class SessionLog:
     # ------------------------------------------------------------------
 
     @classmethod
-    def _session_entry(cls, path: Path, work_dir: Optional[str]) -> Dict[str, Any]:
+    def _session_entry(
+        cls,
+        path: Path,
+        work_dir: Optional[str],
+        *,
+        stat: Optional[os.stat_result] = None,
+        cached_ts: Optional[Tuple[Optional[str], Optional[str]]] = None,
+        has_meta: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         """Build one listing row for a session transcript."""
-        stat = path.stat()
-        first_timestamp = None
-        last_timestamp = None
-        try:
-            with open(path, "rb") as fh:
-                head = fh.readline().decode("utf-8", errors="replace")
-                if head.strip():
-                    first_timestamp = json.loads(head).get("timestamp")
-                for tail_bytes in (4096, 128 * 1024):
-                    offset = max(0, stat.st_size - tail_bytes)
-                    fh.seek(offset)
-                    tail = fh.read(stat.st_size - offset).rstrip(b"\r\n")
-                    if not tail:
-                        break
-                    _, separator, last_line = tail.rpartition(b"\n")
-                    if separator or not offset:
-                        last_timestamp = json.loads(last_line).get("timestamp")
-                        break
-                else:
-                    # One exceptionally large row: retain activity without
-                    # reading the whole tool output into every catalog refresh.
-                    last_timestamp = iso_timestamp(stat.st_mtime)
-        except Exception:
-            pass
+        if stat is None:
+            stat = path.stat()
+        path_str = str(path)
+        if cached_ts is None:
+            cached_ts = _read_cache.get_timestamps(path_str, stat.st_size, stat.st_mtime_ns)
+        if cached_ts is not None:
+            first_timestamp, last_timestamp = cached_ts
+        else:
+            first_timestamp = None
+            last_timestamp = None
+            try:
+                with open(path, "rb") as fh:
+                    head = fh.readline()
+                    if head.strip():
+                        first_timestamp = fast_json.loads(head).get("timestamp")
+                    for tail_bytes in (4096, 128 * 1024):
+                        offset = max(0, stat.st_size - tail_bytes)
+                        fh.seek(offset)
+                        tail = fh.read(stat.st_size - offset).rstrip(b"\r\n")
+                        if not tail:
+                            break
+                        _, separator, last_line = tail.rpartition(b"\n")
+                        if separator or not offset:
+                            last_timestamp = fast_json.loads(last_line).get("timestamp")
+                            break
+                    else:
+                        # One exceptionally large row: retain activity without
+                        # reading the whole tool output into every catalog refresh.
+                        last_timestamp = iso_timestamp(stat.st_mtime)
+            except Exception:
+                pass
+            _read_cache.put_timestamps(path_str, stat.st_size, stat.st_mtime_ns, first_timestamp, last_timestamp)
 
-        meta_path = path.parent / f"{path.stem}.meta.json"
-        meta = cls._read_meta(meta_path)
+        if has_meta is False:
+            meta: Dict[str, Any] = {}
+        else:
+            meta_path = path.parent / f"{path.stem}.meta.json"
+            meta = cls._read_meta(meta_path)
         return {
             "session_id": path.stem,
             "path": str(path),
@@ -1984,10 +2058,41 @@ class SessionLog:
             return []
 
         project_dir = work_dir or cls.project_work_dir(base)
-        return [
-            cls._session_entry(f, project_dir)
-            for f in sorted(base.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-        ]
+        files_with_stat = []
+        meta_names = set()
+        try:
+            with os.scandir(base) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.endswith(".jsonl") and entry.is_file():
+                        try:
+                            files_with_stat.append((Path(entry.path), entry.stat()))
+                        except OSError:
+                            continue
+                    elif name.endswith(".meta.json"):
+                        meta_names.add(name)
+        except OSError:
+            return []
+        files_with_stat.sort(key=lambda pair: pair[1].st_mtime, reverse=True)
+        dir_ts = _read_cache.get_dir_timestamps(str(base)) if files_with_stat else {}
+        out = []
+        for f, st in files_with_stat:
+            cached_row = dir_ts.get(_read_cache._norm_path(str(f))) if dir_ts else None
+            cached_ts = (
+                (cached_row[2], cached_row[3])
+                if cached_row is not None and cached_row[0] == st.st_size and cached_row[1] == st.st_mtime_ns
+                else None
+            )
+            out.append(
+                cls._session_entry(
+                    f,
+                    project_dir,
+                    stat=st,
+                    cached_ts=cached_ts,
+                    has_meta=(f"{f.stem}.meta.json" in meta_names),
+                )
+            )
+        return out
 
     # ------------------------------------------------------------------
     # Cross-project lookup (resuming a session started in another directory)
@@ -2100,42 +2205,81 @@ class SessionLog:
         cron_job_name = ""
         user_count = 0
         recent: deque = deque(maxlen=max(1, recent_limit))
+        use_cache = max_chars == 250 and recent_limit == 5
+        scan_from = 0
         try:
-            with open(path, "rb") as fh:
-                for raw in fh:
-                    # Fast structural prefilter: a JSON line with `"type": "user"`
-                    # contains `"user"` (or `\u` escape) so non-user rows skip decode.
-                    if b'"user"' not in raw and b"\\u" not in raw:
-                        continue
-                    s = raw.decode("utf-8", errors="replace").strip()
-                    if not s:
-                        continue
-                    try:
-                        entry = json.loads(s)
-                    except Exception:
-                        continue
-                    if entry.get("type") != "user":
-                        continue
-                    view = classify_user(entry)
-                    if view.steer:
-                        continue
-                    # Another agent's message or a job report: not a request
-                    # the person made, so not what the picker should show.
-                    if view.automated:
-                        if not first_user and not cron_job_name:
-                            cj = entry.get("cron_job")
-                            if isinstance(cj, dict) and isinstance(cj.get("name"), str) and cj["name"].strip():
-                                cron_job_name = cj["name"].strip()[:max_chars]
-                        continue
-                    content = view.text
-                    if not content.strip():
-                        continue
-                    user_count += 1
-                    # A /skill turn is stored expanded; show what was typed.
-                    clipped = (invocation_label(content) or content)[:max_chars]
-                    if not first_user:
-                        first_user = clipped
-                    recent.append(clipped)
+            stat = Path(path).stat()
+            if use_cache:
+                cached = _read_cache.get_preview_state(path)
+                if cached is not None:
+                    if cached["size_bytes"] == stat.st_size and cached["mtime_ns"] == stat.st_mtime_ns:
+                        first_user = cached["first_user"]
+                        cron_job_name = cached["cron_job_name"]
+                        user_count = cached["user_count"]
+                        recent.extend(cached["recent_users"])
+                        scan_from = stat.st_size
+                    elif 0 < cached["preview_offset"] <= stat.st_size:
+                        with open(path, "rb") as check_fh:
+                            if _read_cache.line_boundary_intact(check_fh, cached["preview_offset"]):
+                                first_user = cached["first_user"]
+                                cron_job_name = cached["cron_job_name"]
+                                user_count = cached["user_count"]
+                                recent.extend(cached["recent_users"])
+                                scan_from = cached["preview_offset"]
+            if scan_from < stat.st_size or not use_cache:
+                safe_offset = scan_from
+                with open(path, "rb") as fh:
+                    if scan_from > 0:
+                        fh.seek(scan_from)
+                    while True:
+                        raw = fh.readline()
+                        if not raw:
+                            break
+                        if raw.endswith(b"\n"):
+                            safe_offset = fh.tell()
+                        # Fast structural prefilter: a JSON line with `"type": "user"`
+                        # contains `"user"` (or `\u` escape) so non-user rows skip decode.
+                        if b'"user"' not in raw and b"\\u" not in raw:
+                            continue
+                        if not raw.strip():
+                            continue
+                        try:
+                            entry = fast_json.loads(raw)
+                        except Exception:
+                            continue
+                        if entry.get("type") != "user":
+                            continue
+                        view = classify_user(entry)
+                        if view.steer:
+                            continue
+                        # Another agent's message or a job report: not a request
+                        # the person made, so not what the picker should show.
+                        if view.automated:
+                            if not first_user and not cron_job_name:
+                                cj = entry.get("cron_job")
+                                if isinstance(cj, dict) and isinstance(cj.get("name"), str) and cj["name"].strip():
+                                    cron_job_name = cj["name"].strip()[:max_chars]
+                            continue
+                        content = view.text
+                        if not content.strip():
+                            continue
+                        user_count += 1
+                        # A /skill turn is stored expanded; show what was typed.
+                        clipped = (invocation_label(content) or content)[:max_chars]
+                        if not first_user:
+                            first_user = clipped
+                        recent.append(clipped)
+                if use_cache:
+                    _read_cache.put_preview_state(
+                        path,
+                        size_bytes=stat.st_size,
+                        mtime_ns=stat.st_mtime_ns,
+                        preview_offset=safe_offset,
+                        first_user=first_user,
+                        cron_job_name=cron_job_name,
+                        user_count=user_count,
+                        recent_users=list(recent),
+                    )
         except Exception:
             pass
         out: Dict[str, Any] = {
@@ -2208,10 +2352,8 @@ class SessionLog:
     def _read_meta(meta_path: Path) -> Dict[str, Any]:
         """Return sidecar metadata, or an empty dict if missing/malformed."""
         try:
-            if not meta_path.exists():
-                return {}
-            with open(meta_path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
+            with open(meta_path, "rb") as fh:
+                data = fast_json.loads(fh.read())
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}

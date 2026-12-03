@@ -4,26 +4,52 @@
 @description: CLI main entry point
 """
 
+import importlib
 import os
 import sys
 import time
 
-from agentica.cli.runtime import get_console, parse_args, configure_tools, create_agent
-from agentica.cli.display import display_agent_execution_error, format_session_summary, resumable_session_id
-from agentica.config.prefs import apply_cli_prefs, read_project_prefs
-from agentica.cli.setup import resolve_model_config, run_onboarding
-from agentica.model.cost import refresh_model_catalog_in_background
-from agentica.run.response import AgentCancelledError
-from agentica.shell_hooks import install_hook_egress
-from agentica.utils.log import suppress_console_logging, enable_process_file_logging
-from agentica.utils.string import replace_invalid_utf8
-from agentica.workspace import Workspace
-from agentica.skills import load_system_skills, get_skill_registry
+_LAZY_CLI_MAIN = {
+    "get_console": "agentica.cli.runtime",
+    "parse_args": "agentica.cli.runtime",
+    "configure_tools": "agentica.cli.runtime",
+    "create_agent": "agentica.cli.runtime",
+    "display_agent_execution_error": "agentica.cli.display",
+    "format_session_summary": "agentica.cli.display",
+    "resumable_session_id": "agentica.cli.display",
+    "apply_cli_prefs": "agentica.config.prefs",
+    "read_project_prefs": "agentica.config.prefs",
+    "resolve_model_config": "agentica.cli.setup",
+    "run_onboarding": "agentica.cli.setup",
+    "refresh_model_catalog_in_background": "agentica.model.cost",
+    "AgentCancelledError": "agentica.run.response",
+    "install_hook_egress": "agentica.shell_hooks",
+    "suppress_console_logging": "agentica.utils.log",
+    "enable_process_file_logging": "agentica.utils.log",
+    "replace_invalid_utf8": "agentica.utils.string",
+    "Workspace": "agentica.workspace",
+    "load_system_skills": "agentica.skills",
+    "get_skill_registry": "agentica.skills",
+}
+
+
+def __getattr__(name: str):
+    mod_path = _LAZY_CLI_MAIN.get(name)
+    if mod_path is not None:
+        mod = importlib.import_module(mod_path)
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _sym(name: str):
+    return getattr(sys.modules[__name__], name)
 
 
 def _enable_cli_file_logging() -> str:
     """Attach a file handler for this CLI session. See ``enable_process_file_logging``."""
-    return enable_process_file_logging()
+    return _sym("enable_process_file_logging")()
 
 
 def main():
@@ -35,7 +61,7 @@ def main():
 
         sys.exit(watch_main(sys.argv[2:]))
 
-    args = parse_args()
+    args = _sym("parse_args")()
 
     # Enable a default file log for the CLI (SDK stays silent by default).
     _enable_cli_file_logging()
@@ -46,7 +72,7 @@ def main():
     # reads that file on its own, so a service embedding Agent/DeepAgent on
     # this machine gets no recall injected and is not captured by the user's
     # consumers.
-    install_hook_egress()
+    _sym("install_hook_egress")()
 
     if getattr(args, "chat_only", False):
         from agentica.utils.log import logger, CHAT_LEVEL
@@ -71,7 +97,7 @@ def main():
 
     # `agentica setup` — re-run the onboarding wizard and exit.
     if hasattr(args, "command") and args.command == "setup":
-        run_onboarding(get_console())
+        _sym("run_onboarding")(_sym("get_console")())
         return
 
     # `agentica doctor` — run the environment health check and exit.
@@ -79,7 +105,7 @@ def main():
         from agentica.cli.doctor_display import show_doctor
 
         show_doctor(
-            get_console(),
+            _sym("get_console")(),
             enable_diagnostics=args.enable_diagnostics,
             diagnostics_servers=args.diagnostics_servers,
             work_dir=args.work_dir,
@@ -90,17 +116,17 @@ def main():
     if hasattr(args, "command") and args.command == "cron":
         from agentica.cli.cron_daemon import run_cron_daemon
 
-        run_cron_daemon(args, get_console())
+        run_cron_daemon(args, _sym("get_console")())
         return
 
     # Keep local catalog reads on the startup path and refresh stale pricing /
     # capability metadata in parallel. The daemon has a hard network timeout
     # and never delays the first prompt.
-    refresh_model_catalog_in_background()
+    _sym("refresh_model_catalog_in_background")()
 
     # Resolve provider/model/base_url: CLI args > saved config > defaults.
     # Triggers the first-run wizard when no key/config is present on a TTY.
-    resolved = resolve_model_config(args, console=get_console())
+    resolved = _sym("resolve_model_config")(args, console=_sym("get_console")())
 
     # Store agent configuration parameters
     agent_config = {
@@ -239,8 +265,8 @@ def main():
     # reads before it — already reflect them, and again after `/resume`, which
     # may have moved us to a session saved in another directory (see
     # `cli/commands/session.py::_cmd_resume`).
-    saved_prefs = read_project_prefs(agent_config.get("work_dir") or os.getcwd())
-    apply_cli_prefs(agent_config, saved_prefs)
+    saved_prefs = _sym("read_project_prefs")(agent_config.get("work_dir") or os.getcwd())
+    _sym("apply_cli_prefs")(agent_config, saved_prefs)
     if saved_prefs.get("extra_tools"):
         # Union, not replace: `--tools` says "also give me these", and dropping
         # a tool the user saved for this directory would answer a question they
@@ -256,7 +282,7 @@ def main():
     workspace = None
     if not args.no_workspace:
         workspace_path = args.workspace  # Can be None for default
-        workspace = Workspace(workspace_path, user_id="default")
+        workspace = _sym("Workspace")(workspace_path, user_id="default")
         if not workspace.exists():
             workspace.initialize()
         else:
@@ -268,19 +294,19 @@ def main():
     if args.enable_skills:
         # Suppress logging during skill loading for cleaner output
         if args.debug == 0:
-            suppress_console_logging()
-        load_system_skills()
-        skills_registry = get_skill_registry()
+            _sym("suppress_console_logging")()
+        _sym("load_system_skills")()
+        skills_registry = _sym("get_skill_registry")()
 
     if args.query:
         # Non-interactive mode
-        con = get_console()
-        query = replace_invalid_utf8(args.query)
+        con = _sym("get_console")()
+        query = _sym("replace_invalid_utf8")(args.query)
         # --print means the caller wants the answer and nothing else: another
         # agentica session delegating work, or a shell pipeline. Anything on
         # stdout that is not the answer is noise there, including log lines.
         if args.print_only:
-            suppress_console_logging()
+            _sym("suppress_console_logging")()
         else:
             con.print(f"Running query: {query}", style="cyan")
             tools_info = f", Extra Tools: {', '.join(extra_tool_names)}" if extra_tool_names else ""
@@ -289,8 +315,8 @@ def main():
                 style="magenta",
             )
 
-        extra_tools = configure_tools(extra_tool_names) if extra_tool_names else None
-        agent_instance = create_agent(
+        extra_tools = _sym("configure_tools")(extra_tool_names) if extra_tool_names else None
+        agent_instance = _sym("create_agent")(
             agent_config,
             extra_tools,
             workspace,
@@ -301,6 +327,7 @@ def main():
             include_ask_user_question=False,
         )
         started_at = time.monotonic()
+        cancelled_err = _sym("AgentCancelledError")
         try:
             response = agent_instance.run_stream_sync(query)
             for chunk in response:
@@ -316,19 +343,19 @@ def main():
                 sys.stdout.flush()
             else:
                 con.print()  # final newline
-        except (KeyboardInterrupt, InterruptedError, AgentCancelledError):
+        except (KeyboardInterrupt, InterruptedError, cancelled_err):
             con.print("\n[yellow]Interrupted.[/yellow]")
             assert agent_instance.model is not None
             con.print(
-                format_session_summary(
+                _sym("format_session_summary")(
                     elapsed_seconds=time.monotonic() - started_at,
                     usage=agent_instance.model.usage,
-                    session_id=resumable_session_id(agent_instance),
+                    session_id=_sym("resumable_session_id")(agent_instance),
                 )
             )
             sys.exit(130)
         except Exception as e:
-            display_agent_execution_error(con, e)
+            _sym("display_agent_execution_error")(con, e)
             # A one-shot run that failed must say so in its exit status: the
             # caller is a script or a delegating session, and both decide what
             # to do next from the return code.

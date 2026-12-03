@@ -30,6 +30,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from agentica.utils import fast_json
+
 from agentica.compression.token_budget import WINDOW_CONTINUATION_MARK
 
 RELAYED_MARKER = "__RELAYED__"
@@ -279,7 +281,7 @@ def legacy_tool_result_blocks(entry: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(content, str) or not content.lstrip().startswith("["):
         return []
     try:
-        parsed = json.loads(content)
+        parsed = fast_json.loads(content)
     except (ValueError, TypeError):
         return []
     if not isinstance(parsed, list) or not parsed:

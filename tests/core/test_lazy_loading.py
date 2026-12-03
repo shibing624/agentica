@@ -75,7 +75,12 @@ class TestLazyLoadOptional:
 import json
 import sys
 import agentica
-loaded = [name for name in ('openai', 'anthropic', 'imgocr', 'cv2') if name in sys.modules]
+heavy = (
+    'openai', 'anthropic', 'imgocr', 'cv2',
+    'agentica.memory.summarizer', 'agentica.agent.base',
+    'agentica.compression', 'httpx', 'rich.console',
+)
+loaded = [name for name in heavy if name in sys.modules]
 print(json.dumps(loaded))
 raise SystemExit(1 if loaded else 0)
 """

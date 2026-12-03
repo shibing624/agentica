@@ -25,10 +25,12 @@ export function ChatNav({
   msgs,
   areaRef,
   onLeaveFollow,
+  onRevealIdx,
 }: {
   msgs: ChatMsg[];
   areaRef: RefObject<HTMLDivElement | null>;
   onLeaveFollow: () => void;
+  onRevealIdx?: (idx: number) => void;
 }) {
   const S = useStrings();
   const ticks = buildChatNavTicks(msgs);
@@ -62,6 +64,14 @@ export function ChatNav({
     const area = areaRef.current;
     if (!area) return;
     leaveRef.current();
+    if (onRevealIdx) {
+      onRevealIdx(idx);
+      requestAnimationFrame(() => {
+        scrollChatToMessage(area, idx);
+        syncActive();
+      });
+      return;
+    }
     scrollChatToMessage(area, idx);
     syncActive();
   };

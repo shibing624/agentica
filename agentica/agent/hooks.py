@@ -33,7 +33,6 @@ from agentica.experience.learning_report import (
     write_learning_report,
 )
 from agentica.compression.new_window import notes_path_for
-from agentica.memory.intents import process_pending_intents
 from agentica.session.index import clip_both_ends
 from agentica.model.message import Message
 from agentica.prompts.memory import (
@@ -775,6 +774,8 @@ class IntentTrackHooks(RunHooks):
         )
         if queued < self._every_n_turns:
             return
+        from agentica.memory.intents import process_pending_intents
+
         future = background_loop.submit(
             process_pending_intents(
                 index, agent.resolve_auxiliary_model("intent_track"), slog.session_id, self._timeout,
@@ -792,6 +793,8 @@ class IntentTrackHooks(RunHooks):
         index = slog.search_index if slog is not None else None
         if index is None:
             return
+        from agentica.memory.intents import process_pending_intents
+
         await process_pending_intents(
             index, agent.resolve_auxiliary_model("intent_track"), slog.session_id, self._timeout,
         )

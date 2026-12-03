@@ -4,25 +4,50 @@
 @description: Canonical built-in tools package — factory + tool classes
 """
 
+import importlib
 from typing import List, Optional, TYPE_CHECKING
 
-from agentica.tools.base import Tool
-from agentica.tools.background_processes import BackgroundProcessRegistry
 from agentica.tools.builtin.file_tool import BuiltinFileTool
-from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
-from agentica.tools.builtin.context_tool import BuiltinContextTool
-from agentica.tools.builtin.task_state_tools import BuiltinMemoryTool, BuiltinTodoTool
-from agentica.tools.builtin.vision_tool import BuiltinVisionTool
-from agentica.tools.builtin.web_tools import (
-    BuiltinFetchUrlTool,
-    BuiltinWebSearchTool,
-    list_web_search_providers,
-    register_web_search_backend,
-)
-from agentica.tools.builtin_task_tool import BuiltinTaskTool
+from agentica.tools.builtin.task_state_tools import BuiltinTodoTool
 
 if TYPE_CHECKING:
     from agentica.model.base import Model
+    from agentica.tools.base import Tool  # noqa: F401
+    from agentica.tools.background_processes import BackgroundProcessRegistry  # noqa: F401
+    from agentica.tools.builtin.execute_tool import BuiltinExecuteTool  # noqa: F401
+    from agentica.tools.builtin.context_tool import BuiltinContextTool  # noqa: F401
+    from agentica.tools.builtin.task_state_tools import BuiltinMemoryTool  # noqa: F401
+    from agentica.tools.builtin.vision_tool import BuiltinVisionTool  # noqa: F401
+    from agentica.tools.builtin.web_tools import (  # noqa: F401
+        BuiltinFetchUrlTool,
+        BuiltinWebSearchTool,
+        list_web_search_providers,
+        register_web_search_backend,
+    )
+    from agentica.tools.builtin_task_tool import BuiltinTaskTool  # noqa: F401
+
+_LAZY_BUILTIN = {
+    "BuiltinExecuteTool": "agentica.tools.builtin.execute_tool",
+    "BuiltinContextTool": "agentica.tools.builtin.context_tool",
+    "BuiltinMemoryTool": "agentica.tools.builtin.task_state_tools",
+    "BuiltinVisionTool": "agentica.tools.builtin.vision_tool",
+    "BuiltinFetchUrlTool": "agentica.tools.builtin.web_tools",
+    "BuiltinWebSearchTool": "agentica.tools.builtin.web_tools",
+    "list_web_search_providers": "agentica.tools.builtin.web_tools",
+    "register_web_search_backend": "agentica.tools.builtin.web_tools",
+    "BuiltinTaskTool": "agentica.tools.builtin_task_tool",
+    "BackgroundProcessRegistry": "agentica.tools.background_processes",
+}
+
+
+def __getattr__(name: str):
+    mod_path = _LAZY_BUILTIN.get(name)
+    if mod_path is not None:
+        mod = importlib.import_module(mod_path)
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "BuiltinFileTool",
@@ -57,12 +82,12 @@ def get_builtin_tools(
         ask_user_question_callback=None,
         ask_user_question_batch_callback=None,
         sandbox_config=None,
-        background_process_registry: Optional[BackgroundProcessRegistry] = None,
+        background_process_registry: Optional["BackgroundProcessRegistry"] = None,
         enable_diagnostics: bool = False,
         diagnostics_servers: Optional[List[str]] = None,
         diagnostics_errors_only: bool = True,
         web_search_provider: Optional[str] = None,
-) -> List[Tool]:
+) -> List["Tool"]:
     """
     Get the list of built-in tools for Agent.
 
@@ -131,6 +156,8 @@ def get_builtin_tools(
         ))
 
     if include_execute:
+        from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
+
         tools.append(BuiltinExecuteTool(
             work_dir=work_dir,
             sandbox_config=sandbox_config,
@@ -138,18 +165,26 @@ def get_builtin_tools(
         ))
 
     if include_web_search:
+        from agentica.tools.builtin.web_tools import BuiltinWebSearchTool
+
         tools.append(BuiltinWebSearchTool(provider=web_search_provider))
 
     if include_fetch_url:
+        from agentica.tools.builtin.web_tools import BuiltinFetchUrlTool
+
         tools.append(BuiltinFetchUrlTool())
 
     if include_todos:
         tools.append(BuiltinTodoTool())
 
     if include_task:
+        from agentica.tools.builtin_task_tool import BuiltinTaskTool
+
         tools.append(BuiltinTaskTool(auxiliary_model=task_model))
 
     if include_vision:
+        from agentica.tools.builtin.vision_tool import BuiltinVisionTool
+
         tools.append(BuiltinVisionTool(vision_model=vision_model, work_dir=work_dir))
 
     if include_skills:

@@ -60,30 +60,12 @@ from agentica.config import (
     AGENTICA_CACHE_DIR,
 )
 
-# ── Unified config (config.yaml) shared by SDK + CLI ──
-from agentica.config.profiles import (
-    global_config_path,
-    load_global_config,
-    save_global_config,
-    get_profile,
-    get_profiles,
-    get_active_profile_name,
-    set_active_profile,
-    upsert_profile,
-    apply_global_config,
-)
-
 # ── Logging ──
 from agentica.utils.log import set_log_level_to_debug, logger, set_log_level_to_info
-from agentica.utils.io import write_audio_to_file
 
-# ── Core Model ──
-# Provider SDK-backed models stay lazy so `import agentica` is cheap. Importing
-# `OpenAIChat` / `OpenAIResponses` from the top-level package remains supported
-# through __getattr__ and api_registry.LAZY_IMPORTS.
-from agentica.model.message import Message, UserMessage, AssistantMessage, SystemMessage, ToolMessage
-from agentica.model.content import Media, Video, Audio, Image
-from agentica.model.usage import Usage, RequestUsage, TokenDetails
+# ── Lightweight builtin tools (kept eager for test_api_registry) ──
+from agentica.tools.builtin.file_tool import BuiltinFileTool
+from agentica.tools.builtin.task_state_tools import BuiltinTodoTool
 
 # ── OpenAI-Compatible provider factories ──
 # Each factory directly constructs OpenAIChat with hardcoded provider metadata.
@@ -323,119 +305,6 @@ PROVIDER_FACTORIES = {
     "internlm": InternLMChat,
 }
 
-# ── Pluggable provider registry ──
-from agentica.model.providers import (
-    register_provider,
-    unregister_provider,
-    get_provider_factory,
-    list_providers,
-    create_provider,
-)
-
-# ── Auxiliary task model router ──
-from agentica.model.auxiliary import AuxiliaryModelRouter
-
-# ── Think scrubber ──
-from agentica.model.think_scrubber import (
-    scrub_reasoning,
-    contains_reasoning_leak,
-    sanitize_assistant_content_for_history,
-)
-
-# ── Doctor lives in agentica.cli.diagnostics and is lazy: importing it loads
-# the CLI package. See api_registry.LAZY_IMPORTS.
-
-# ── Memory ──
-from agentica.memory import (
-    AgentRun,
-    SessionSummary,
-    MemorySummarizer,
-    WorkingMemory,
-    MemoryType,
-    MemoryEntry,
-)
-
-# ── Run Response ──
-from agentica.run.response import (
-    RunResponse,
-    RunEvent,
-    RunBreakReason,
-    RunResponseExtraData,
-    ToolCallInfo,
-    pprint_run_response,
-)
-from agentica.run.context import RunContext, RunSource, RunStatus, TaskAnchor
-from agentica.run.events import RunEventRecord, RunEventType
-from agentica.experience.learning_report import LearningReport, LearningStatus, write_learning_report
-
-# ── Tool base ──
-from agentica.tools.base import Tool, ModelTool, Function, FunctionCall
-from agentica.tools.decorators import tool  # @tool decorator for defining tool functions
-
-# ── Builtin tools (eager: lightweight, used by 90% of custom Agent setups) ──
-from agentica.tools.builtin import (
-    BuiltinFileTool,
-    BuiltinExecuteTool,
-    BuiltinFetchUrlTool,
-    BuiltinWebSearchTool,
-    BuiltinTodoTool,
-    BuiltinMemoryTool,
-    BuiltinTaskTool,
-    get_builtin_tools,
-)
-
-# ── Compression ──
-from agentica.compression import CompressionManager
-
-# ── Checkpoint / rollback primitive ──
-from agentica.agent.checkpoint import (
-    CheckpointManager,
-    Checkpoint,
-    CheckpointFile,
-    TurnCheckpointer,
-    RewindScope,
-    RewindResult,
-)
-
-# ── Token counting ──
-from agentica.utils.tokens import (
-    count_tokens,
-    count_text_tokens,
-    count_image_tokens,
-    count_message_tokens,
-    count_tool_tokens,
-)
-
-# ── Agent (core) ──
-from agentica.agent import Agent, AgentCancelledError
-from agentica.agent.deep import DeepAgent
-from agentica.agent.config import (
-    PromptConfig,
-    ToolConfig,
-    WorkspaceMemoryConfig,
-    HistoryConfig,
-    SandboxConfig,
-    ToolRuntimeConfig,
-    SkillRuntimeConfig,
-    ExperienceConfig,
-    SkillUpgradeConfig,
-)
-from agentica.run.config import RunConfig
-from agentica.agent.hooks import AgentHooks, RunHooks, ConversationArchiveHooks, MemoryExtractHooks, ExperienceCaptureHooks
-
-# ── Experience system ──
-from agentica.experience import (
-    ExperienceEventStore,
-    ExperienceCompiler,
-    CompiledExperienceStore,
-    SkillEvolutionManager,
-    SkillLifecycleHooks,
-    NoopSkillLifecycleHooks,
-)
-
-# ── Workspace ──
-from agentica.workspace import Workspace, WorkspaceConfig
-
 _LAZY_CACHE = {}
 _LAZY_LOCK = threading.Lock()
 
@@ -465,6 +334,10 @@ def __dir__():
 
 
 if TYPE_CHECKING:
+    from agentica.agent import Agent, AgentCancelledError  # noqa: F401
+    from agentica.agent.deep import DeepAgent  # noqa: F401
+    from agentica.model.message import Message, UserMessage, AssistantMessage, SystemMessage, ToolMessage  # noqa: F401
+    from agentica.workspace import Workspace, WorkspaceConfig  # noqa: F401
     from agentica.model.openai.chat import OpenAIChat  # noqa: F401
     from agentica.model.openai.responses import OpenAIResponses  # noqa: F401
     from agentica.model.litellm.chat import LiteLLMChat  # noqa: F401

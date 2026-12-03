@@ -25,7 +25,6 @@ from agentica.tools.patch import PatchContextError, PatchNoChangeError, apply_di
 from agentica.utils.async_utils import close_subprocess_transport, terminate_subprocess
 from agentica.utils.log import logger
 from agentica.utils.string import truncate_if_too_long
-from agentica.model.media import get_image_type
 
 # grep/glob self-imposed timeout (seconds). Covers rg, pathlib.glob, and the
 # pure-Python grep fallback so a missing rg or a stuck network mount cannot
@@ -477,6 +476,8 @@ def _binary_refusal(path: Path) -> Optional[str]:
             head = handle.read(_BINARY_SNIFF_BYTES)
     except OSError:
         return None
+
+    from agentica.model.media import get_image_type
 
     image_type = get_image_type(head)
     if image_type is not None:

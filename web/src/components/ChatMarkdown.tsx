@@ -1,12 +1,11 @@
 import { createContext, memo, useContext, useMemo, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import Markdown, { type ExtraProps } from "react-markdown";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
 import { MarkdownCode } from "./CodeFrame";
 import { PreviewableImage } from "./ImageLightbox";
 import { ChatFileLink, type ChatFileContext } from "./ChatFileLink";
 import { workspaceContentUrl } from "../api";
 import { classifyPreviewTarget, splitExternalTarget } from "../lib/filePath";
+import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
 import type { InlineFileMentionResolver } from "../lib/messageFiles";
 import {
   GFM_PLUGINS, localMarkdownPath, markdownUrlTransform, resolveMarkdownImageSrc,
@@ -15,11 +14,10 @@ import {
 /**
  * Frozen plugin / component maps so a per-frame stream bump does not remount
  * every code block (new `components={{}}` identity was the flash). Streaming
- * skips KaTeX + highlight; settle flips `streaming` once and highlights.
+ * skips KaTeX + highlight; settle flips `streaming` once and highlights. KaTeX
+ * and remark-math are lazy-loaded only when the text contains math delimiters.
  */
-const STREAM_REMARK = GFM_PLUGINS;
-const SETTLED_REMARK = [...GFM_PLUGINS, remarkMath];
-const SETTLED_REHYPE = [rehypeKatex];
+const BASE_REMARK = GFM_PLUGINS;
 
 function StreamCode({ className, children }: { className?: string; children?: ReactNode }) {
   const text = String(children ?? "").replace(/\n$/, "");
@@ -117,6 +115,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   fileContext?: ChatFileContext;
   fileMentions?: InlineFileMentionResolver;
 }) {
+  const mathPlugins = useMathPlugins(!streaming && hasMathDelimiters(text));
+  const remarkPlugins = useMemo(
+    () => (mathPlugins ? [...BASE_REMARK, mathPlugins.remarkMath] : BASE_REMARK),
+    [mathPlugins],
+  );
+  const rehypePlugins = useMemo(
+    () => (mathPlugins ? [mathPlugins.rehypeKatex] : undefined),
+    [mathPlugins],
+  );
   const components = useMemo(() => {
     const a = ({ node, ...props }: MarkdownAnchorProps & ExtraProps) => (
       <InsideLinkContext.Provider value={true}>
@@ -140,8 +147,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   }, [streaming, onOpenFile, fileContext, fileMentions]);
   return (
     <Markdown
-      remarkPlugins={streaming ? STREAM_REMARK : SETTLED_REMARK}
-      rehypePlugins={streaming ? undefined : SETTLED_REHYPE}
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
       components={components}
       urlTransform={markdownUrlTransform}
     >

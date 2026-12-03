@@ -7,9 +7,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import Markdown, { type ExtraProps } from "react-markdown";
-import remarkMath from "remark-math";
 import rehypeRaw from "rehype-raw";
-import rehypeKatex from "rehype-katex";
 import * as api from "../api";
 import { CodeFrame, MarkdownCode } from "../components/CodeFrame";
 import { useStrings } from "../i18n";
@@ -17,6 +15,7 @@ import { fmtFileSize } from "../lib/format";
 import { languageFromFilename, HIGHLIGHT_LIMIT } from "../lib/highlight";
 import { classifyPreviewTarget, expandHomePath, joinWorkspacePath, splitExternalTarget, toWorkspaceRelative } from "../lib/filePath";
 import { GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
+import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
 import { expandWorkspaceAncestors, toggleWorkspaceDirectory } from "../lib/panelTabs";
 import { MarkdownLink } from "../components/ChatMarkdown";
 import { FileContextMenu } from "../components/FileContextMenu";
@@ -82,6 +81,15 @@ const MarkdownDoc = memo(function MarkdownDoc({
   isExternal: boolean;
   onOpenFile: (path: string) => void;
 }) {
+  const mathPlugins = useMathPlugins(hasMathDelimiters(content));
+  const remarkPlugins = useMemo(
+    () => (mathPlugins ? [...GFM_PLUGINS, mathPlugins.remarkMath] : GFM_PLUGINS),
+    [mathPlugins],
+  );
+  const rehypePlugins = useMemo(
+    () => (mathPlugins ? [rehypeRaw, mathPlugins.rehypeKatex] : BASE_MD_REHYPE),
+    [mathPlugins],
+  );
   const components = useMemo(() => ({
     img: ({ src, alt }: { src?: string; alt?: string }) => {
       if (!src) return <img alt={alt || ""} />;
@@ -113,13 +121,12 @@ const MarkdownDoc = memo(function MarkdownDoc({
   }), [root, scope, docPath, isExternal, onOpenFile]);
   return (
     <div className="md-doc">
-      <Markdown remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={components} urlTransform={markdownUrlTransform}>{content}</Markdown>
+      <Markdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={markdownUrlTransform}>{content}</Markdown>
     </div>
   );
 });
 
-const MD_REMARK = [...GFM_PLUGINS, remarkMath];
-const MD_REHYPE = [rehypeRaw, rehypeKatex];
+const BASE_MD_REHYPE = [rehypeRaw];
 
 export function FilePreview({
   root, scope, path: filePath, onOpenFile, allowNativeOpen = true, showFileMenu = false, active = true, revision = "",

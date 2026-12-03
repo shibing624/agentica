@@ -6,6 +6,8 @@ This module provides classes for managing tools.
 It includes an abstract base class for tools and a class for managing tool instances.
 """
 
+from __future__ import annotations
+
 import asyncio
 import ast
 import inspect
@@ -13,12 +15,14 @@ import json
 import re
 import weakref
 from collections import OrderedDict
-from typing import Callable, get_type_hints, Any, Dict, Union, Optional, Type, TypeVar, List
+from typing import TYPE_CHECKING, Callable, get_type_hints, Any, Dict, Union, Optional, Type, TypeVar, List
 from pydantic import BaseModel, Field, ValidationError, field_validator, validate_call
-from agentica.model.message import Message
 from agentica.tools.origin import ToolOrigin
 from agentica.utils.json_parse import extract_json_array, extract_json_object
 from agentica.utils.log import logger
+
+if TYPE_CHECKING:
+    from agentica.model.message import Message
 
 T = TypeVar("T")
 

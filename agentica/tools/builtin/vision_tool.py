@@ -23,7 +23,6 @@ import base64
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from agentica.model.media import get_image_type, multimodal_tool_result
 from agentica.tools.base import Tool
 from agentica.utils.log import logger
 from agentica.utils.ocr import ocr_image_text
@@ -50,6 +49,8 @@ def _data_url(raw: bytes) -> str:
     A PNG saved as ``.jpg`` must not be announced as JPEG: providers decode by
     the declared type and reject the mismatch.
     """
+    from agentica.model.media import get_image_type
+
     mime = _MIME_BY_TYPE.get(get_image_type(raw) or "", "image/png")
     return f"data:{mime};base64,{base64.b64encode(raw).decode('utf-8')}"
 
@@ -114,6 +115,7 @@ class BuiltinVisionTool(Tool):
                 path = Path(self.work_dir) / path
             if not path.exists():
                 raise FileNotFoundError(f"Image not found: {image_path_or_url}")
+            from agentica.model.media import get_image_type
             raw = await asyncio.get_running_loop().run_in_executor(None, path.read_bytes)
             if get_image_type(raw) is None:
                 raise ValueError(
@@ -127,6 +129,8 @@ class BuiltinVisionTool(Tool):
         #    follow-up user message, so this works on every wire that supports
         #    images at all — no per-provider special casing.
         if self._agent_model is not None and bool(self._agent_model.supports_images):
+            from agentica.model.media import multimodal_tool_result
+
             return multimodal_tool_result(
                 text=f"{TOOL_MEDIA_QUESTION_PREFIX}{question}",
                 images=[{"url": url}],

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Collection, Dict, List, Mapping, Optional
 
 from agentica.config.prefs import normalize_cli_prefs
+from agentica.session import read_cache as _read_cache
 from agentica.session.log import SessionLog, is_session_unread, iso_timestamp
 from agentica.session.rows import strip_image_markers
 from agentica.tools.background_processes import count_running_session_jobs
@@ -130,6 +131,7 @@ def session_preview(entry: Mapping[str, Any]) -> Dict[str, Any]:
 def forget_preview(path: str) -> None:
     with _preview_lock:
         _preview_cache.pop(str(path), None)
+    _read_cache.forget(str(path))
 
 
 @dataclass

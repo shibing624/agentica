@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from agentica.tools.base import Tool
-from agentica.tools.url_crawler_tool import UrlCrawlerTool
 from agentica.utils.log import logger
 
 DEFAULT_WEB_SEARCH_PROVIDER = "exa"
@@ -319,8 +318,20 @@ class BuiltinFetchUrlTool(Tool):
         """
         super().__init__(name="builtin_fetch_url_tool")
         self.max_content_length = max_content_length
-        self._crawler = UrlCrawlerTool(max_content_length=max_content_length)
+        self._crawler_instance = None
         self.register(self.fetch_url, concurrency_safe=True, is_read_only=True)
+
+    @property
+    def _crawler(self):
+        if self._crawler_instance is None:
+            from agentica.tools.url_crawler_tool import UrlCrawlerTool
+
+            self._crawler_instance = UrlCrawlerTool(max_content_length=self.max_content_length)
+        return self._crawler_instance
+
+    @_crawler.setter
+    def _crawler(self, value):
+        self._crawler_instance = value
 
     async def fetch_url(self, url: str) -> str:
         """Fetch the content of a specific HTTP(S) URL and return it as clean text.

@@ -17,14 +17,6 @@ import weakref
 from pathlib import Path
 from typing import List, Optional
 
-from agentica.compression.new_window import notes_path_for
-from agentica.session.log import SessionLog, local_turn_stamp
-from agentica.memory.session_recall import intent_line, turn_line
-from agentica.session.search import (
-    score_content,
-    search_terms,
-    snippet_for,
-)
 from agentica.tools.base import Tool
 
 _SEARCH_QUERY_DESC = (
@@ -121,6 +113,8 @@ class BuiltinContextTool(Tool):
         return agent._session_log
 
     def _format_hit_line(self, hit: dict, *, with_type: bool) -> str:
+        from agentica.session.log import local_turn_stamp
+
         stamp = local_turn_stamp(hit.get("timestamp"))
         body = hit["snippet"]
         if with_type:
@@ -140,6 +134,9 @@ class BuiltinContextTool(Tool):
 
     @staticmethod
     def _notes_hit(slog, query: str):
+        from agentica.compression.new_window import notes_path_for
+        from agentica.session.search import score_content, search_terms, snippet_for
+
         path = notes_path_for(slog)
         if not path:
             return None
@@ -156,6 +153,8 @@ class BuiltinContextTool(Tool):
 
     def _open_session(self, current, needle: str):
         """``(SessionLog, "")`` for the session ``needle`` names, or ``(None, error)``."""
+        from agentica.session.log import SessionLog
+
         if current.session_id.startswith(needle):
             return current, ""
         found = SessionLog.find_sessions(needle, user_id=self._agent.user_id)
@@ -171,6 +170,8 @@ class BuiltinContextTool(Tool):
 
     @staticmethod
     def _search_across(slog, query: str, scope: str, cap: int) -> str:
+        from agentica.memory.session_recall import intent_line, turn_line
+
         index = slog.search_index
         if index is None:
             return "No cross-session index on this agent; only scope=session is available."
@@ -206,6 +207,8 @@ class BuiltinContextTool(Tool):
 
     @staticmethod
     def _read_entry(slog, handle: str, cross: bool) -> str:
+        from agentica.session.log import local_turn_stamp
+
         matches = slog.find_entries(handle)
         if not matches and cross and slog.search_index is not None:
             rows = slog.search_index.find_turn(handle)

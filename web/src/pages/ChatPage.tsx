@@ -68,6 +68,9 @@ const ChatMarkdown = lazy(() => import("../components/ChatMarkdown").then((m) =>
 const OLDER_PREFETCH_PX = 800;
 /** How long a spliced-in page may keep growing before the reader's position is let go. */
 const PAGING_HOLD_MS = 1500;
+/** Progressive window for long transcripts in DOM: keep recent messages fast. */
+const MSG_WINDOW_SIZE = 40;
+const MSG_WINDOW_STEP = 40;
 const msgKeys = new WeakMap<ChatMsg, string | number>();
 let nextMsgKey = 1;
 function keyOfMsg(m: ChatMsg): string | number {
@@ -106,6 +109,7 @@ export function ChatPage() {
   const pagingHoldRef = useRef<{ node: HTMLElement; top: number; until: number } | null>(null);
   const olderFailedRef = useRef(new Set<string>());
   const [showJump, setShowJump] = useState(false);
+  const [visibleTail, setVisibleTail] = useState(MSG_WINDOW_SIZE);
   const [slashActive, setSlashActive] = useState(0);
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusActive, setPlusActive] = useState(0);
@@ -154,6 +158,19 @@ export function ChatPage() {
   // an idle Enter simply sends, so naming queue/steer there would be a lie.
   const sendLabel = !busy ? S.chat.send : enterMode === "steer" ? S.chat.sendSteer : S.chat.sendQueue;
   const cur = s.curSess ? s.sessions[s.curSess] : null;
+  const totalMsgs = cur ? cur.msgs.length : 0;
+  useEffect(() => {
+    if (totalMsgs <= visibleTail) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        setVisibleTail(totalMsgs);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [totalMsgs, visibleTail]);
+  const sliceStart = cur && cur.msgs.length > visibleTail ? Math.max(0, cur.msgs.length - visibleTail) : 0;
+  const visibleMsgs = cur ? (sliceStart > 0 ? cur.msgs.slice(sliceStart) : cur.msgs) : [];
   const queued = s.messageQueue.filter((q) => q.sessionId === s.curSess);
   const pendingImages = s.pendingFiles.filter((f) => f.type.startsWith("image/"));
   const pendingApprovals = s.curSess ? (s.streams[s.curSess]?.pendingApprovals || []) : [];
@@ -322,7 +339,12 @@ export function ChatPage() {
     const el = msgsRef.current;
     const id = activeSessRef.current.id;
     const sess = id ? getState().sessions[id] : undefined;
-    if (!el || !id || !sess || !sess.msgs.length || !sess.hasOlder || sess.loadingOlder) return;
+    if (!el || !id || !sess || !sess.msgs.length) return;
+    if (sess.msgs.length > visibleTail && el.scrollTop <= OLDER_PREFETCH_PX) {
+      setVisibleTail((n) => Math.max(n, Math.min(sess.msgs.length, n + MSG_WINDOW_STEP)));
+      return;
+    }
+    if (!sess.hasOlder || sess.loadingOlder) return;
     // A failed page is retried only when the reader scrolls again, not on every render.
     if (fromScroll) olderFailedRef.current.delete(id);
     else if (olderFailedRef.current.has(id)) return;
@@ -356,6 +378,7 @@ export function ChatPage() {
 
     if (switched) {
       pagingAnchorRef.current = null;
+      setVisibleTail(MSG_WINDOW_SIZE);
     }
     if (startedStreaming) {
       followRef.current.resume();
@@ -582,16 +605,24 @@ export function ChatPage() {
                       {cur.loadingOlder && <><IconSpinner /><span>{S.common.loading}</span></>}
                     </div>
                   )}
-                  {cur.msgs.map((m, i) => {
+                  {sliceStart > 0 && (
+                    <div className="chat-older">
+                      <button type="button" className="chat-older-btn" onClick={() => setVisibleTail((n) => n + MSG_WINDOW_STEP)}>
+                        {S.chat.showMore(sliceStart)}
+                      </button>
+                    </div>
+                  )}
+                  {visibleMsgs.map((m, i) => {
+                    const idx = sliceStart + i;
                     const isLiveMsg = Boolean(
                       s.curSess && (
                         s.streams[s.curSess]?.aiMsg === m
-                        || (!s.streams[s.curSess] && cur.running && i === cur.msgs.length - 1 && m.role === "assistant" && !m.compact && m.inFlight)
+                        || (!s.streams[s.curSess] && cur.running && idx === cur.msgs.length - 1 && m.role === "assistant" && !m.compact && m.inFlight)
                       ),
                     );
                     return (
-                      <MessageView key={keyOfMsg(m)} idx={i} m={m} sessionId={s.curSess} workspace={workspace}
-                        turn={(cur.olderTurns || 0) + turnOf(cur.msgs, i)}
+                      <MessageView key={keyOfMsg(m)} idx={idx} m={m} sessionId={s.curSess} workspace={workspace}
+                        turn={(cur.olderTurns || 0) + turnOf(cur.msgs, idx)}
                         onOpenFile={files.browsePath} onOpenReview={files.openReview} onOpenSkill={files.openSkill}
                         fileContext={fileContext}
                         live={isLiveMsg}
@@ -606,6 +637,10 @@ export function ChatPage() {
             msgs={cur?.msgs || []}
             areaRef={msgsRef}
             onLeaveFollow={() => { followRef.current.leave(); saveCurrentSessionScroll(); }}
+            onRevealIdx={(idx) => {
+              const need = totalMsgs - idx;
+              if (need > visibleTail) setVisibleTail(need);
+            }}
           />
           {showJump && (
             <button type="button" className="scroll-bottom-btn visible has-hint hint-end" data-hint={S.chat.jumpLatest} aria-label={S.chat.jumpLatest}
