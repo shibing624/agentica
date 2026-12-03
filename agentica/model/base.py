@@ -1672,6 +1672,31 @@ class Model(ABC):
     # ── Default tool call handling (OpenAI-compatible protocol) ──────────────
     # Providers using a different protocol (e.g. Anthropic) override these.
 
+    def _prepare_function_calls(
+            self,
+            assistant_message: Message,
+            messages: List[Message],
+            tool_role: str = "tool",
+    ) -> List[FunctionCall]:
+        """Resolve tool calls on ``assistant_message``; append refusals inline."""
+        function_calls_to_run: List[FunctionCall] = []
+        for tool_call in assistant_message.tool_calls or ():
+            _function_call = get_function_call_for_tool_call(tool_call, self.functions)
+            if _function_call is None:
+                messages.append(
+                    self.refused_tool_result(
+                        tool_call,
+                        unknown_tool_error(tool_call["function"]["name"], self.functions),
+                        tool_role,
+                    )
+                )
+                continue
+            if _function_call.error is not None:
+                messages.append(self.refused_tool_result(tool_call, _function_call.error, tool_role))
+                continue
+            function_calls_to_run.append(_function_call)
+        return function_calls_to_run
+
     async def handle_tool_calls(
             self,
             assistant_message: Message,
@@ -1687,22 +1712,7 @@ class Model(ABC):
             if model_response.content is None:
                 model_response.content = ""
             function_call_results: List[Message] = []
-            function_calls_to_run: List[FunctionCall] = []
-            for tool_call in assistant_message.tool_calls:
-                _function_call = get_function_call_for_tool_call(tool_call, self.functions)
-                if _function_call is None:
-                    messages.append(
-                        self.refused_tool_result(
-                            tool_call,
-                            unknown_tool_error(tool_call["function"]["name"], self.functions),
-                            tool_role,
-                        )
-                    )
-                    continue
-                if _function_call.error is not None:
-                    messages.append(self.refused_tool_result(tool_call, _function_call.error, tool_role))
-                    continue
-                function_calls_to_run.append(_function_call)
+            function_calls_to_run = self._prepare_function_calls(assistant_message, messages, tool_role)
 
             async for tool_response in self.run_function_calls(
                     function_calls=function_calls_to_run, function_call_results=function_call_results,
@@ -1731,23 +1741,8 @@ class Model(ABC):
         Providers with a different tool-call protocol (e.g. Claude, Ollama) should override.
         """
         if assistant_message.tool_calls is not None and len(assistant_message.tool_calls) > 0 and self.run_tools:
-            function_calls_to_run: List[FunctionCall] = []
             function_call_results: List[Message] = []
-            for tool_call in assistant_message.tool_calls:
-                _function_call = get_function_call_for_tool_call(tool_call, self.functions)
-                if _function_call is None:
-                    messages.append(
-                        self.refused_tool_result(
-                            tool_call,
-                            unknown_tool_error(tool_call["function"]["name"], self.functions),
-                            tool_role,
-                        )
-                    )
-                    continue
-                if _function_call.error is not None:
-                    messages.append(self.refused_tool_result(tool_call, _function_call.error, tool_role))
-                    continue
-                function_calls_to_run.append(_function_call)
+            function_calls_to_run = self._prepare_function_calls(assistant_message, messages, tool_role)
 
             async for function_call_response in self.run_function_calls(
                     function_calls=function_calls_to_run, function_call_results=function_call_results,
@@ -1763,6 +1758,75 @@ class Model(ABC):
                 )
 
     # ── Default usage metrics update (shared across providers) ───────────────
+
+    @staticmethod
+    def _extract_token_details(details_obj: Any) -> Optional[Dict[str, Any]]:
+        if details_obj is None:
+            return None
+        if isinstance(details_obj, dict):
+            return details_obj
+        from pydantic import BaseModel as PydanticBaseModel
+
+        if isinstance(details_obj, PydanticBaseModel):
+            return details_obj.model_dump(exclude_none=True)
+        return None
+
+    def _record_usage_entry(self, assistant_message: Message, metrics: Metrics) -> None:
+        """Commit populated ``metrics`` onto ``assistant_message``, ``self.metrics``, ``self.usage``, and cost tracker."""
+        for field in ("input_tokens", "output_tokens", "prompt_tokens", "completion_tokens", "total_tokens"):
+            val = getattr(metrics, field, 0)
+            if val:
+                assistant_message.metrics[field] = val
+                self.metrics[field] = self.metrics.get(field, 0) + val
+
+        entry = RequestUsage(
+            input_tokens=metrics.input_tokens,
+            output_tokens=metrics.output_tokens,
+            total_tokens=metrics.total_tokens,
+            response_time=metrics.response_timer.elapsed,
+        )
+        if metrics.prompt_tokens_details is not None:
+            assistant_message.metrics["prompt_tokens_details"] = metrics.prompt_tokens_details
+            entry.input_tokens_details = TokenDetails(
+                cached_tokens=metrics.prompt_tokens_details.get("cached_tokens", 0),
+                cache_read_tokens=metrics.prompt_tokens_details.get(
+                    "cache_read_tokens",
+                    metrics.prompt_tokens_details.get("cached_tokens", 0),
+                ),
+                cache_creation_tokens=metrics.prompt_tokens_details.get(
+                    "cache_creation_tokens",
+                    metrics.prompt_tokens_details.get("cache_write_tokens", 0),
+                ),
+            )
+            bucket = self.metrics.setdefault("prompt_tokens_details", {})
+            for k, v in metrics.prompt_tokens_details.items():
+                bucket[k] = bucket.get(k, 0) + v
+        if metrics.input_tokens:
+            record_context_tokens(assistant_message, metrics.input_tokens, metrics.prompt_tokens_details)
+
+        if metrics.completion_tokens_details is not None:
+            assistant_message.metrics["completion_tokens_details"] = metrics.completion_tokens_details
+            entry.output_tokens_details = TokenDetails(
+                reasoning_tokens=metrics.completion_tokens_details.get("reasoning_tokens", 0),
+            )
+            bucket = self.metrics.setdefault("completion_tokens_details", {})
+            for k, v in metrics.completion_tokens_details.items():
+                bucket[k] = bucket.get(k, 0) + v
+
+        self.usage.add(entry)
+        if self._cost_tracker is not None:
+            prompt_details_dict = metrics.prompt_tokens_details
+            fresh_input, cache_read, cache_write = split_prompt_usage(
+                metrics.input_tokens,
+                prompt_details_dict if isinstance(prompt_details_dict, dict) else None,
+            )
+            self._cost_tracker.record(
+                model_id=self.id,
+                input_tokens=fresh_input,
+                output_tokens=metrics.output_tokens,
+                cache_read_tokens=cache_read,
+                cache_write_tokens=cache_write,
+            )
 
     def update_usage_metrics(
             self, assistant_message: Message, metrics: Metrics, response_usage: Optional[Any]
@@ -1788,93 +1852,20 @@ class Model(ABC):
             if prompt_tokens:
                 metrics.input_tokens = prompt_tokens
                 metrics.prompt_tokens = prompt_tokens
-                assistant_message.metrics["input_tokens"] = prompt_tokens
-                assistant_message.metrics["prompt_tokens"] = prompt_tokens
-                self.metrics["input_tokens"] = self.metrics.get("input_tokens", 0) + prompt_tokens
-                self.metrics["prompt_tokens"] = self.metrics.get("prompt_tokens", 0) + prompt_tokens
             if completion_tokens:
                 metrics.output_tokens = completion_tokens
                 metrics.completion_tokens = completion_tokens
-                assistant_message.metrics["output_tokens"] = completion_tokens
-                assistant_message.metrics["completion_tokens"] = completion_tokens
-                self.metrics["output_tokens"] = self.metrics.get("output_tokens", 0) + completion_tokens
-                self.metrics["completion_tokens"] = self.metrics.get("completion_tokens", 0) + completion_tokens
             if total_tokens:
                 metrics.total_tokens = total_tokens
-                assistant_message.metrics["total_tokens"] = total_tokens
-                self.metrics["total_tokens"] = self.metrics.get("total_tokens", 0) + total_tokens
 
-            entry = RequestUsage(
-                input_tokens=metrics.input_tokens,
-                output_tokens=metrics.output_tokens,
-                total_tokens=metrics.total_tokens,
-                response_time=metrics.response_timer.elapsed,
-            )
-
-            # Parse prompt_tokens_details (only on CompletionUsage, not dict)
             if not isinstance(response_usage, dict):
-                prompt_details = response_usage.prompt_tokens_details
-                if prompt_details is not None:
-                    from pydantic import BaseModel as PydanticBaseModel
-                    if isinstance(prompt_details, dict):
-                        metrics.prompt_tokens_details = prompt_details
-                    elif isinstance(prompt_details, PydanticBaseModel):
-                        metrics.prompt_tokens_details = prompt_details.model_dump(exclude_none=True)
-                    assistant_message.metrics["prompt_tokens_details"] = metrics.prompt_tokens_details
-                    if metrics.prompt_tokens_details is not None:
-                        entry.input_tokens_details = TokenDetails(
-                            cached_tokens=metrics.prompt_tokens_details.get("cached_tokens", 0),
-                            cache_read_tokens=metrics.prompt_tokens_details.get(
-                                "cache_read_tokens",
-                                metrics.prompt_tokens_details.get("cached_tokens", 0),
-                            ),
-                            cache_creation_tokens=metrics.prompt_tokens_details.get(
-                                "cache_creation_tokens",
-                                metrics.prompt_tokens_details.get("cache_write_tokens", 0),
-                            ),
-                        )
-                        if "prompt_tokens_details" not in self.metrics:
-                            self.metrics["prompt_tokens_details"] = {}
-                        for k, v in metrics.prompt_tokens_details.items():
-                            self.metrics["prompt_tokens_details"][k] = self.metrics["prompt_tokens_details"].get(k, 0) + v
-            if prompt_tokens:
-                record_context_tokens(assistant_message, prompt_tokens, metrics.prompt_tokens_details)
-
-            # Parse completion_tokens_details (only on CompletionUsage, not dict)
-            if not isinstance(response_usage, dict):
-                completion_details = response_usage.completion_tokens_details
-                if completion_details is not None:
-                    from pydantic import BaseModel as PydanticBaseModel
-                    if isinstance(completion_details, dict):
-                        metrics.completion_tokens_details = completion_details
-                    elif isinstance(completion_details, PydanticBaseModel):
-                        metrics.completion_tokens_details = completion_details.model_dump(exclude_none=True)
-                    assistant_message.metrics["completion_tokens_details"] = metrics.completion_tokens_details
-                    if metrics.completion_tokens_details is not None:
-                        entry.output_tokens_details = TokenDetails(
-                            reasoning_tokens=metrics.completion_tokens_details.get("reasoning_tokens", 0),
-                        )
-                        if "completion_tokens_details" not in self.metrics:
-                            self.metrics["completion_tokens_details"] = {}
-                        for k, v in metrics.completion_tokens_details.items():
-                            self.metrics["completion_tokens_details"][k] = self.metrics["completion_tokens_details"].get(k, 0) + v
-
-            self.usage.add(entry)
-
-            # Cost tracking (v3): record USD cost for this invoke()
-            if self._cost_tracker is not None:
-                prompt_details_dict = metrics.prompt_tokens_details
-                fresh_input, cache_read, cache_write = split_prompt_usage(
-                    metrics.input_tokens,
-                    prompt_details_dict if isinstance(prompt_details_dict, dict) else None,
+                metrics.prompt_tokens_details = self._extract_token_details(
+                    response_usage.prompt_tokens_details
                 )
-                self._cost_tracker.record(
-                    model_id=self.id,
-                    input_tokens=fresh_input,
-                    output_tokens=metrics.output_tokens,
-                    cache_read_tokens=cache_read,
-                    cache_write_tokens=cache_write,
+                metrics.completion_tokens_details = self._extract_token_details(
+                    response_usage.completion_tokens_details
                 )
+            self._record_usage_entry(assistant_message, metrics)
 
     def update_stream_metrics(self, assistant_message: Message, metrics: Metrics) -> None:
         """Update usage metrics from a streaming response.
@@ -1888,70 +1879,7 @@ class Model(ABC):
             assistant_message.metrics["time_to_first_token"] = metrics.time_to_first_token
             self.metrics.setdefault("time_to_first_token", []).append(metrics.time_to_first_token)
 
-        if metrics.input_tokens:
-            assistant_message.metrics["input_tokens"] = metrics.input_tokens
-            self.metrics["input_tokens"] = self.metrics.get("input_tokens", 0) + metrics.input_tokens
-        if metrics.output_tokens:
-            assistant_message.metrics["output_tokens"] = metrics.output_tokens
-            self.metrics["output_tokens"] = self.metrics.get("output_tokens", 0) + metrics.output_tokens
-        if metrics.prompt_tokens:
-            assistant_message.metrics["prompt_tokens"] = metrics.prompt_tokens
-            self.metrics["prompt_tokens"] = self.metrics.get("prompt_tokens", 0) + metrics.prompt_tokens
-        if metrics.completion_tokens:
-            assistant_message.metrics["completion_tokens"] = metrics.completion_tokens
-            self.metrics["completion_tokens"] = self.metrics.get("completion_tokens", 0) + metrics.completion_tokens
-        if metrics.total_tokens:
-            assistant_message.metrics["total_tokens"] = metrics.total_tokens
-            self.metrics["total_tokens"] = self.metrics.get("total_tokens", 0) + metrics.total_tokens
-
-        entry = RequestUsage(
-            input_tokens=metrics.input_tokens,
-            output_tokens=metrics.output_tokens,
-            total_tokens=metrics.total_tokens,
-            response_time=metrics.response_timer.elapsed,
-        )
-        if metrics.prompt_tokens_details is not None:
-            assistant_message.metrics["prompt_tokens_details"] = metrics.prompt_tokens_details
-            entry.input_tokens_details = TokenDetails(
-                cached_tokens=metrics.prompt_tokens_details.get("cached_tokens", 0),
-                cache_read_tokens=metrics.prompt_tokens_details.get(
-                    "cache_read_tokens",
-                    metrics.prompt_tokens_details.get("cached_tokens", 0),
-                ),
-                cache_creation_tokens=metrics.prompt_tokens_details.get(
-                    "cache_creation_tokens",
-                    metrics.prompt_tokens_details.get("cache_write_tokens", 0),
-                ),
-            )
-            if "prompt_tokens_details" not in self.metrics:
-                self.metrics["prompt_tokens_details"] = {}
-            for k, v in metrics.prompt_tokens_details.items():
-                self.metrics["prompt_tokens_details"][k] = self.metrics["prompt_tokens_details"].get(k, 0) + v
-        if metrics.input_tokens:
-            record_context_tokens(assistant_message, metrics.input_tokens, metrics.prompt_tokens_details)
-        if metrics.completion_tokens_details is not None:
-            assistant_message.metrics["completion_tokens_details"] = metrics.completion_tokens_details
-            entry.output_tokens_details = TokenDetails(
-                reasoning_tokens=metrics.completion_tokens_details.get("reasoning_tokens", 0),
-            )
-            if "completion_tokens_details" not in self.metrics:
-                self.metrics["completion_tokens_details"] = {}
-            for k, v in metrics.completion_tokens_details.items():
-                self.metrics["completion_tokens_details"][k] = self.metrics["completion_tokens_details"].get(k, 0) + v
-        self.usage.add(entry)
-
-        # Cost tracking (v3): record USD cost for this streaming invoke()
-        if self._cost_tracker is not None:
-            fresh_input, cache_read, cache_write = split_prompt_usage(
-                metrics.input_tokens, metrics.prompt_tokens_details
-            )
-            self._cost_tracker.record(
-                model_id=self.id,
-                input_tokens=fresh_input,
-                output_tokens=metrics.output_tokens,
-                cache_read_tokens=cache_read,
-                cache_write_tokens=cache_write,
-            )
+        self._record_usage_entry(assistant_message, metrics)
 
     def _image_block(self, raw: bytes, mime_type: str) -> Dict[str, Any]:
         encoded = base64.b64encode(raw).decode("utf-8")

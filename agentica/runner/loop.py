@@ -617,6 +617,125 @@ class LoopMixin:
                 )
                 observation_context.__exit__(None, None, None)
 
+    def _prepare_runner_tool_calls(
+        self,
+        messages: List[Message],
+        model: "Model",
+    ) -> Optional[tuple[bool, List[FunctionCall], Dict[str, Any]]]:
+        """Parse the last assistant message's tool calls for runner execution.
+
+        Returns ``None`` when the assistant message has no tool calls, or
+        ``(True, function_calls, provider_metadata)`` otherwise.
+        """
+        assistant_msg = self._get_last_assistant_message(messages)
+        if assistant_msg is None or not assistant_msg.tool_calls:
+            return None
+        function_calls, provider_metadata = model.parse_tool_calls(assistant_msg, messages, tool_role="tool")
+        self._note_cut_off_tool_call(assistant_msg, messages)
+        return True, function_calls, provider_metadata
+
+    async def _check_safety_and_recover(
+        self,
+        messages_for_model: List[Message],
+        loop_state: LoopState,
+        agent: "Agent",
+    ) -> Optional[tuple[bool, Optional[ModelResponse]]]:
+        """Run loop safety checks; on break, attempt fallback recovery.
+
+        Returns ``None`` if safe to continue, or ``(True, recovery_response)``
+        when the loop should abort (possibly with a fallback-generated answer).
+        """
+        _loop_break = self._loop_safety_checks(messages_for_model, loop_state, agent)
+        if not _loop_break:
+            return None
+        agent.run_response.break_reason = _loop_break.reason
+        agent.run_response.break_message = _loop_break.message
+        logger.warning(
+            f"Agent '{agent.identifier}': loop aborted "
+            f"({_loop_break.reason}) — {_loop_break.message}"
+        )
+        _recovery = await self._recover_with_fallback(
+            messages_for_model,
+            loop_state,
+            agent,
+            _loop_break.reason,
+        )
+        if _recovery is not None:
+            agent.run_response.fallback_used = True
+            if loop_state.last_used_model_id is not None:
+                agent.run_response.model = loop_state.last_used_model_id
+        return True, _recovery
+
+    async def _advance_turn_or_break(
+        self,
+        *,
+        agent: "Agent",
+        messages_for_model: List[Message],
+        active_model: "Model",
+        model_response: ModelResponse,
+        loop_state: LoopState,
+        had_tool_calls: bool,
+        tried_empty_models: set[int],
+        fallback_transaction_model: Optional["Model"],
+        fallback_transaction_marker: Optional[Message],
+        empty_fallback_primary_id: Optional[str],
+        fallback_compacted_tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> tuple[bool, Optional["Model"], Optional[Message], Optional[str]]:
+        """Evaluate post-response continuation, empty-reply delay/fallback, and budget wrap-up.
+
+        Returns ``(should_break, fallback_transaction_model, fallback_transaction_marker, empty_fallback_primary_id)``.
+        """
+        should_continue = self._loop_post_response(
+            messages_for_model,
+            active_model,
+            loop_state,
+            had_tool_calls,
+        )
+        if (
+            empty_fallback_primary_id is not None
+            and loop_state.empty_response_retry_count == 0
+            and not loop_state.empty_response
+        ):
+            self._record_empty_fallback_recovery(agent, empty_fallback_primary_id, active_model)
+            empty_fallback_primary_id = None
+        if should_continue and not had_tool_calls and loop_state.empty_response_retry_count > 0:
+            _delay = self._empty_retry_delay_seconds(loop_state)
+            if _delay > 0:
+                await asyncio.sleep(_delay)
+                agent._check_cancelled()
+        if should_continue and had_tool_calls:
+            self._maybe_inject_budget_wrapup(messages_for_model, loop_state)
+        if not should_continue:
+            if loop_state.empty_response:
+                _next_fb = await self._try_switch_fallback_on_empty(
+                    agent,
+                    messages_for_model,
+                    loop_state,
+                    active_model,
+                    tried_empty_models,
+                )
+                if _next_fb is not None:
+                    if empty_fallback_primary_id is None:
+                        empty_fallback_primary_id = active_model.id
+                    return False, _next_fb, fallback_transaction_marker, empty_fallback_primary_id
+            if (
+                not loop_state.empty_response
+                and fallback_transaction_model is not None
+                and fallback_transaction_marker is not None
+            ):
+                compacted = self._compact_fallback_transaction(
+                    messages_for_model,
+                    fallback_transaction_marker,
+                    model_response,
+                    fallback_transaction_model,
+                )
+                if fallback_compacted_tools is not None:
+                    fallback_compacted_tools.extend(compacted)
+                fallback_transaction_model = None
+                fallback_transaction_marker = None
+            return True, fallback_transaction_model, fallback_transaction_marker, empty_fallback_primary_id
+        return False, fallback_transaction_model, fallback_transaction_marker, empty_fallback_primary_id
+
     async def _handle_tool_calls_in_runner(
         self,
         messages: List[Message],
@@ -625,13 +744,10 @@ class LoopMixin:
         stream: bool = False,
     ) -> ToolHandlingResult:
         """Check for tool calls in the last assistant message, execute them, format results."""
-        assistant_msg = self._get_last_assistant_message(messages)
-        if assistant_msg is None or not assistant_msg.tool_calls:
+        prepared = self._prepare_runner_tool_calls(messages, model)
+        if prepared is None:
             return ToolHandlingResult(False, [])
-
-        # Parse tool calls (provider-specific)
-        function_calls, provider_metadata = model.parse_tool_calls(assistant_msg, messages, tool_role="tool")
-        self._note_cut_off_tool_call(assistant_msg, messages)
+        _, function_calls, provider_metadata = prepared
         if not function_calls:
             # All tool calls had errors (already appended to messages by parse_tool_calls)
             return ToolHandlingResult(True, [])
@@ -652,21 +768,20 @@ class LoopMixin:
         # Execute tool calls
         function_call_results: List[Message] = []
         tool_role = provider_metadata.get("tool_role", "tool")
-        async for _tool_resp in self._execute_tool_calls(
-            function_calls=function_calls,
-            function_call_results=function_call_results,
-            agent=agent,
-            model=model,
-            tool_role=tool_role,
-            stream=stream,
-        ):
-            pass  # Events consumed by streaming loop if needed
-
-        tool_records = self._tool_records_from_messages(function_call_results)
-
-        # Format and append results (provider-specific)
-        model.format_tool_results(function_call_results, messages, provider_metadata)
-        return ToolHandlingResult(True, tool_records)
+        try:
+            async for _tool_resp in self._execute_tool_calls(
+                function_calls=function_calls,
+                function_call_results=function_call_results,
+                agent=agent,
+                model=model,
+                tool_role=tool_role,
+                stream=stream,
+            ):
+                pass  # Events consumed by streaming loop if needed
+        finally:
+            # Format and append results even on abort/cancel so tool_use never orphans.
+            model.format_tool_results(function_call_results, messages, provider_metadata)
+        return ToolHandlingResult(True, self._tool_records_from_messages(function_call_results))
 
     async def _handle_tool_calls_in_runner_stream(
         self,
@@ -679,12 +794,10 @@ class LoopMixin:
         Yields tool_call_started / tool_call_completed events for streaming consumers.
         Returns after all tool calls are done.
         """
-        assistant_msg = self._get_last_assistant_message(messages)
-        if assistant_msg is None or not assistant_msg.tool_calls:
+        prepared = self._prepare_runner_tool_calls(messages, model)
+        if prepared is None:
             return
-
-        function_calls, provider_metadata = model.parse_tool_calls(assistant_msg, messages, tool_role="tool")
-        self._note_cut_off_tool_call(assistant_msg, messages)
+        _, function_calls, provider_metadata = prepared
         if not function_calls:
             return
 
@@ -1213,46 +1326,17 @@ class LoopMixin:
                             f"agent={agent.identifier}, messages={len(messages_for_model)}"
                         )
 
-                        # Safety checks (death spiral + cost budget). The break
-                        # reason is recorded as structured metadata on the
-                        # RunResponse, NOT streamed as content, so downstream
-                        # never has to strip internal error text from the reply.
-                        _loop_break = self._loop_safety_checks(
-                            messages_for_model,
-                            loop_state,
-                            agent,
-                        )
-                        if _loop_break:
-                            agent.run_response.break_reason = _loop_break.reason
-                            agent.run_response.break_message = _loop_break.message
-                            logger.warning(
-                                f"Agent '{agent.identifier}': loop aborted "
-                                f"({_loop_break.reason}) — {_loop_break.message}"
-                            )
-                            _recovery = await self._recover_with_fallback(
-                                messages_for_model,
-                                loop_state,
-                                agent,
-                                _loop_break.reason,
-                            )
-                            if _recovery is not None:
-                                agent.run_response.fallback_used = True
-                                if loop_state.last_used_model_id is not None:
-                                    agent.run_response.model = loop_state.last_used_model_id
-                                if _recovery.content:
-                                    # Recovery replaces the (usually empty)
-                                    # partial. We yield it as a chunk AND make it
-                                    # the authoritative final content; if earlier
-                                    # turns streamed visible text, consumers should
-                                    # treat run_response.content as the source of
-                                    # truth (see docs: fallback_on_break).
-                                    model_response.content = _recovery.content
-                                    yield RunResponse(
-                                        event=RunEvent.run_response,
-                                        content=_recovery.content,
-                                        run_id=agent.run_id,
-                                        agent_id=agent.agent_id,
-                                    )
+                        _safety = await self._check_safety_and_recover(messages_for_model, loop_state, agent)
+                        if _safety is not None:
+                            _, _recovery = _safety
+                            if _recovery is not None and _recovery.content:
+                                model_response.content = _recovery.content
+                                yield RunResponse(
+                                    event=RunEvent.run_response,
+                                    content=_recovery.content,
+                                    run_id=agent.run_id,
+                                    agent_id=agent.agent_id,
+                                )
                             break
 
                         # Safety: cancellation
@@ -1626,50 +1710,24 @@ class LoopMixin:
                         if _post_tool_hook is not None:
                             await _post_tool_hook(messages_for_model, [])
 
-                        # Check if loop should continue
-                        should_continue = self._loop_post_response(
-                            messages_for_model,
-                            active_model,
-                            loop_state,
-                            _had_tool_calls,
+                        (
+                            _should_break,
+                            fallback_transaction_model,
+                            fallback_transaction_marker,
+                            empty_fallback_primary_id,
+                        ) = await self._advance_turn_or_break(
+                            agent=agent,
+                            messages_for_model=messages_for_model,
+                            active_model=active_model,
+                            model_response=model_response,
+                            loop_state=loop_state,
+                            had_tool_calls=_had_tool_calls,
+                            tried_empty_models=tried_empty_models,
+                            fallback_transaction_model=fallback_transaction_model,
+                            fallback_transaction_marker=fallback_transaction_marker,
+                            empty_fallback_primary_id=empty_fallback_primary_id,
                         )
-                        if empty_fallback_primary_id is not None and loop_state.empty_response_retry_count == 0 and not loop_state.empty_response:
-                            self._record_empty_fallback_recovery(agent, empty_fallback_primary_id, active_model)
-                            empty_fallback_primary_id = None
-                        if should_continue and not _had_tool_calls and loop_state.empty_response_retry_count > 0:
-                            _delay = self._empty_retry_delay_seconds(loop_state)
-                            if _delay > 0:
-                                await asyncio.sleep(_delay)
-                                agent._check_cancelled()
-                        if should_continue and _had_tool_calls:
-                            self._maybe_inject_budget_wrapup(messages_for_model, loop_state)
-                        if not should_continue:
-                            if loop_state.empty_response:
-                                _next_fb = await self._try_switch_fallback_on_empty(
-                                    agent,
-                                    messages_for_model,
-                                    loop_state,
-                                    active_model,
-                                    tried_empty_models,
-                                )
-                                if _next_fb is not None:
-                                    if empty_fallback_primary_id is None:
-                                        empty_fallback_primary_id = active_model.id
-                                    fallback_transaction_model = _next_fb
-                                    continue
-                            if (
-                                not loop_state.empty_response
-                                and fallback_transaction_model is not None
-                                and fallback_transaction_marker is not None
-                            ):
-                                self._compact_fallback_transaction(
-                                    messages_for_model,
-                                    fallback_transaction_marker,
-                                    model_response,
-                                    fallback_transaction_model,
-                                )
-                                fallback_transaction_model = None
-                                fallback_transaction_marker = None
+                        if _should_break:
                             break
 
                 else:
@@ -1692,33 +1750,11 @@ class LoopMixin:
                         )
                         agent._check_cancelled()
 
-                        # Safety checks (death spiral + cost budget). The break
-                        # reason is recorded as structured metadata on the
-                        # RunResponse, NOT appended to content, so downstream
-                        # never has to strip internal error text from the reply.
-                        _loop_break = self._loop_safety_checks(
-                            messages_for_model,
-                            loop_state,
-                            agent,
-                        )
-                        if _loop_break:
-                            agent.run_response.break_reason = _loop_break.reason
-                            agent.run_response.break_message = _loop_break.message
-                            logger.warning(
-                                f"Agent '{agent.identifier}': loop aborted "
-                                f"({_loop_break.reason}) — {_loop_break.message}"
-                            )
-                            _recovery = await self._recover_with_fallback(
-                                messages_for_model,
-                                loop_state,
-                                agent,
-                                _loop_break.reason,
-                            )
+                        _safety = await self._check_safety_and_recover(messages_for_model, loop_state, agent)
+                        if _safety is not None:
+                            _, _recovery = _safety
                             if _recovery is not None:
                                 model_response = _recovery
-                                agent.run_response.fallback_used = True
-                                if loop_state.last_used_model_id is not None:
-                                    agent.run_response.model = loop_state.last_used_model_id
                             break
 
                         if messages is None:
@@ -1807,52 +1843,25 @@ class LoopMixin:
                         if _post_tool_hook is not None:
                             await _post_tool_hook(messages_for_model, [])
 
-                        # Check if loop should continue
-                        should_continue = self._loop_post_response(
-                            messages_for_model,
-                            active_model,
-                            loop_state,
-                            _had_tool_calls,
+                        (
+                            _should_break,
+                            fallback_transaction_model,
+                            fallback_transaction_marker,
+                            empty_fallback_primary_id,
+                        ) = await self._advance_turn_or_break(
+                            agent=agent,
+                            messages_for_model=messages_for_model,
+                            active_model=active_model,
+                            model_response=model_response,
+                            loop_state=loop_state,
+                            had_tool_calls=_had_tool_calls,
+                            tried_empty_models=tried_empty_models,
+                            fallback_transaction_model=fallback_transaction_model,
+                            fallback_transaction_marker=fallback_transaction_marker,
+                            empty_fallback_primary_id=empty_fallback_primary_id,
+                            fallback_compacted_tools=fallback_compacted_tools,
                         )
-                        if empty_fallback_primary_id is not None and loop_state.empty_response_retry_count == 0 and not loop_state.empty_response:
-                            self._record_empty_fallback_recovery(agent, empty_fallback_primary_id, active_model)
-                            empty_fallback_primary_id = None
-                        if should_continue and not _had_tool_calls and loop_state.empty_response_retry_count > 0:
-                            _delay = self._empty_retry_delay_seconds(loop_state)
-                            if _delay > 0:
-                                await asyncio.sleep(_delay)
-                                agent._check_cancelled()
-                        if should_continue and _had_tool_calls:
-                            self._maybe_inject_budget_wrapup(messages_for_model, loop_state)
-                        if not should_continue:
-                            if loop_state.empty_response:
-                                _next_fb = await self._try_switch_fallback_on_empty(
-                                    agent,
-                                    messages_for_model,
-                                    loop_state,
-                                    active_model,
-                                    tried_empty_models,
-                                )
-                                if _next_fb is not None:
-                                    if empty_fallback_primary_id is None:
-                                        empty_fallback_primary_id = active_model.id
-                                    fallback_transaction_model = _next_fb
-                                    continue
-                            if (
-                                not loop_state.empty_response
-                                and fallback_transaction_model is not None
-                                and fallback_transaction_marker is not None
-                            ):
-                                fallback_compacted_tools.extend(
-                                    self._compact_fallback_transaction(
-                                        messages_for_model,
-                                        fallback_transaction_marker,
-                                        model_response,
-                                        fallback_transaction_model,
-                                    )
-                                )
-                                fallback_transaction_model = None
-                                fallback_transaction_marker = None
+                        if _should_break:
                             break
 
                     # --- Context window usage warning ---
