@@ -390,6 +390,12 @@ class TestCommandParsing:
         assert parse_im_command("/stop all") == im_bot_mod.ImCommand(kind="stop_bg", arg="all")
         assert parse_im_command("/verbose").arg == "on"
         assert parse_im_command("简洁").arg == "off"
+        assert parse_im_command("/history") == im_bot_mod.ImCommand(kind="history", arg="")
+        assert parse_im_command("/recent 5") == im_bot_mod.ImCommand(kind="history", arg="5")
+        assert parse_im_command("历史").kind == "history"
+        assert parse_im_command("最近对话").kind == "history"
+        # Keep `/h` bound to `/help`.
+        assert parse_im_command("/h").kind == "help"
 
     def test_parses_fullwidth_and_suffixed_numbers(self):
         assert normalize_im_command_text("１２") == "12"
@@ -462,6 +468,8 @@ class TestImBotControllerFlows:
         # 3. Reply with proj_b's number -> switches to proj_b and binds its session
         await bot.handle(_msg(f"{idx_b}。"))
         assert "已切换项目" in ch.sent[-1][1]
+        assert "分析一下缓存命中率" in ch.sent[-1][1]
+        assert "已经定位到问题" in ch.sent[-1][1]
         assert state.work_dir == str(proj_b.resolve())
         assert state.session_id == "sess-b-11111111"
 
@@ -1304,6 +1312,70 @@ class TestImBotControllerFlows:
         resume_text = ch.sent[-1][1]
         assert "做标签统计" in resume_text and "修了网关" in resume_text
         assert "跑一下示例" not in resume_text and "old 0" not in resume_text
+
+    @pytest.mark.asyncio
+    async def test_session_switch_and_history_command_show_recent_context(self, tmp_path):
+        proj_a = tmp_path / "proj_a"
+        proj_b = tmp_path / "proj_b"
+        proj_a.mkdir()
+        proj_b.mkdir()
+
+        log_b1 = SessionLog(session_id="sess-b-1", work_dir=str(proj_b), user_id="default")
+        log_b1.set_source("gateway")
+        log_b1.set_name("性能优化")
+        log_b1.append("user", "先测一下启动耗时")
+        log_b1.append("assistant", "CLI --help 从 900ms 降到 176ms")
+        log_b1.append("user", "Web 打包大小呢？")
+        log_b1.append("assistant", "index.js 从 581kB 降到 535kB")
+        log_b1.append("user", "还有什么能拆吗？")
+        log_b1.append("assistant", "建议把 Trace CSS 懒加载也拆出来")
+
+        log_b2 = SessionLog(session_id="sess-b-2", work_dir=str(proj_b), user_id="default")
+        log_b2.set_source("gateway")
+        log_b2.append("user", "修一下登录态过期")
+        log_b2.append("assistant", "已修复 token 刷新逻辑")
+
+        ch = FakeChannel()
+        bot = ImBotController(
+            channel_manager=FakeChannelManager(ch),
+            agent_service=FakeAgentService(default_work_dir=str(proj_a)),
+            state_file=tmp_path / "im_state.json",
+        )
+        state = bot.state_for(_msg("noop"))
+        bot._bind_session(state, str(proj_b), "sess-b-2")
+
+        # `/session` shows latest question hint only when different from title.
+        await bot.handle(_msg("/session"))
+        picker = ch.sent[-1][1]
+        assert "性能优化" in picker
+        assert "近问: 还有什么能拆吗？" in picker
+        assert "近问: 修一下登录态过期" not in picker
+
+        # Selecting sess-b-1 attaches recent 2 turns right in the reply.
+        idx_b1 = next(i for i, opt in enumerate(state.pending.options, 1) if opt.get("session_id") == "sess-b-1")
+        await bot.handle(_msg(str(idx_b1)))
+        bound_reply = ch.sent[-1][1]
+        assert "已挂载会话" in bound_reply
+        assert "最近对话（近 2 轮）" in bound_reply
+        assert "Web 打包大小呢？" in bound_reply
+        assert "还有什么能拆吗？" in bound_reply
+        assert "建议把 Trace CSS 懒加载也拆出来" in bound_reply
+        assert "先测一下启动耗时" not in bound_reply
+        assert "/history" in bound_reply
+
+        # `/history 5` shows all 3 turns from the session.
+        await bot.handle(_msg("/history 5"))
+        hist_reply = ch.sent[-1][1]
+        assert "最近对话（近 3 轮）" in hist_reply
+        assert "先测一下启动耗时" in hist_reply
+        assert "CLI --help 从 900ms 降到 176ms" in hist_reply
+        assert "还有什么能拆吗？" in hist_reply
+
+        # `/history` on a brand-new empty session reports cleanly without crashing.
+        await bot.handle(_msg("/new"))
+        await bot.handle(_msg("/history"))
+        empty_hist = ch.sent[-1][1]
+        assert "暂无历史对话记录" in empty_hist
 
 
 

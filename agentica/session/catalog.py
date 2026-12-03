@@ -174,6 +174,8 @@ def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_ru
     source = source_of(entry)
     preview = session_preview(entry)
     first_user = strip_image_markers(preview.get("first_user", "") or "")
+    recent_users = preview.get("recent_users") or []
+    last_user = strip_image_markers(recent_users[-1]) if recent_users else ""
     cron_title = str(preview.get("cron_job_name") or "").strip()
     first_ts = entry.get("first_timestamp")
     if not first_ts and entry.get("mtime"):
@@ -184,6 +186,7 @@ def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_ru
         "session_id": sid,
         "name": SessionLog.display_title(name=entry.get("name"), first_user=first_user, cron_job_name=cron_title),
         "preview": first_user or cron_title,
+        "last_user": last_user,
         "user_count": preview.get("user_count", 0),
         "first_timestamp": first_ts,
         "last_timestamp": last_ts,

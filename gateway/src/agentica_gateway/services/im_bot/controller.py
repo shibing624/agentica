@@ -190,7 +190,7 @@ class ImBotController(ImMenusMixin, ImInteractionsMixin, ImTurnsMixin):
             await self._reply(state, reply)
             return True
 
-        if cmd.kind in ("menu", "help", "status", "ps", "stop_bg", "project", "new", "session", "model", "cancel", "verbose"):
+        if cmd.kind in ("menu", "help", "status", "history", "ps", "stop_bg", "project", "new", "session", "model", "cancel", "verbose"):
             if cmd.kind not in ("cancel", "stop_bg"):
                 state.clear_pending()
             reply = await self._dispatch_command(state, cmd, message)

@@ -44,6 +44,7 @@ from agentica.session.rows import (
     is_window_replay,
     legacy_tool_result_blocks,
     mark_window_replays,
+    split_image_markers,
     strip_image_markers,
     tool_error_of,
 )
@@ -2296,6 +2297,110 @@ class SessionLog:
         if cron_job_name:
             out["cron_job_name"] = cron_job_name
         return out
+
+    @classmethod
+    def recent_turns(
+        cls,
+        path: Union[str, Path],
+        *,
+        limit: int = 3,
+    ) -> List[Dict[str, Any]]:
+        """Return the last ``limit`` conversation turns from ``path`` via tail reads.
+
+        Each returned dict has keys ``timestamp``, ``user``, ``automated``,
+        ``assistant``, ``tool_calls``, and ``interrupted``. Uses expanding tail
+        slices so multi-MB session logs do not require a full-file parse.
+        """
+        from agentica.session.search import drop_shadowed_by_boundary
+
+        n_limit = max(1, int(limit))
+        p = Path(path)
+        try:
+            stat = p.stat()
+        except OSError:
+            return []
+        if stat.st_size <= 0:
+            return []
+
+        role_markers = (b'"user"', b'"assistant"', b'"tool"', b'"tool_audit"', b'"compact_boundary"', b"\\u")
+        turns: List[Dict[str, Any]] = []
+        for window in (256 * 1024, 1024 * 1024, None):
+            offset = 0 if (window is None or stat.st_size <= window) else (stat.st_size - window)
+            try:
+                with open(p, "rb") as fh:
+                    if offset > 0:
+                        fh.seek(offset)
+                    raw = fh.read()
+            except OSError:
+                return []
+            if offset > 0:
+                if b"\n" not in raw:
+                    continue
+                raw = raw.split(b"\n", 1)[1]
+            typed: List[Dict[str, Any]] = []
+            for line in raw.splitlines():
+                if not line.strip() or not any(tok in line for tok in role_markers):
+                    continue
+                try:
+                    entry = fast_json.loads(line)
+                except Exception:
+                    continue
+                if entry.get("type", "") in ("user", "assistant", "tool", "tool_audit", "compact_boundary"):
+                    typed.append(entry)
+            if offset > 0:
+                first_open = next(
+                    (i for i, e in enumerate(typed) if e.get("type") == "user" and classify_user(e).opens_round),
+                    None,
+                )
+                if first_open is None:
+                    continue
+                typed = typed[first_open:]
+
+            turns = []
+            cur: Optional[Dict[str, Any]] = None
+            for entry in drop_shadowed_by_boundary(mark_window_replays(typed)):
+                etype = entry.get("type")
+                if etype == "compact_boundary":
+                    continue
+                if is_window_replay(entry) and etype != "user":
+                    continue
+                if etype == "user":
+                    view = classify_user(entry)
+                    if view.is_pure_window or view.steer or not view.opens_round:
+                        continue
+                    prose, images = (view.text, []) if view.automated else split_image_markers(view.text)
+                    user_text = (invocation_label(prose) or prose).strip()
+                    if images:
+                        img_tag = "[图片]" if len(images) == 1 else f"[图片×{len(images)}]"
+                        user_text = f"{user_text} {img_tag}".strip() if user_text else img_tag
+                    cur = {
+                        "timestamp": entry.get("timestamp") or "",
+                        "user": user_text,
+                        "automated": view.automated,
+                        "assistant": "",
+                        "tool_calls": 0,
+                        "interrupted": False,
+                    }
+                    turns.append(cur)
+                elif etype == "assistant" and cur is not None:
+                    tcs = entry.get("tool_calls")
+                    if isinstance(tcs, list):
+                        cur["tool_calls"] += len(tcs)
+                    raw_c = entry["partial_content"] if entry.get("partial_content") is not None else entry.get("content")
+                    if isinstance(raw_c, list):
+                        atext = _text_from_content_blocks(raw_c)
+                    else:
+                        atext = "" if raw_c is None else str(raw_c)
+                    if atext.strip():
+                        cur["assistant"] = atext.strip()
+                    cur["interrupted"] = entry.get("finish_reason") in ("interrupted", "cancelled")
+            if len(turns) >= n_limit or offset == 0:
+                break
+        return turns[-n_limit:]
+
+    def get_recent_turns(self, limit: int = 3) -> List[Dict[str, Any]]:
+        """Return the last ``limit`` conversation turns for this session."""
+        return self.recent_turns(self.path, limit=limit)
 
     @staticmethod
     def display_title(

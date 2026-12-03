@@ -46,6 +46,20 @@ def _pkg():
     return sys.modules["agentica_gateway.services.im_bot"]
 
 
+def _clip_im_text(text: str, max_chars: int, *, single_line: bool = True) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if single_line:
+        norm = " ".join(raw.split())
+    else:
+        lines = [" ".join(line.split()) for line in raw.splitlines()]
+        norm = "\n".join(line for line in lines if line)
+    if len(norm) <= max_chars:
+        return norm
+    return norm[:max_chars].rstrip() + "…"
+
+
 class ImMenusMixin:
     """Command dispatch, numbered menus, /project, /session, /model, /status, /ps."""
 
@@ -56,6 +70,8 @@ class ImMenusMixin:
             return HELP_TEXT + "\n\n" + self._render_model_line(state)
         if cmd.kind == "status":
             return self._render_status(state)
+        if cmd.kind == "history":
+            return self._render_history(state, cmd.arg)
         if cmd.kind == "ps":
             return await self._handle_ps_command(state, cmd.arg)
         if cmd.kind == "stop_bg":
@@ -191,6 +207,64 @@ class ImMenusMixin:
         if step_line:
             lines.append(f"  实时进度：{step_line}")
         return "\n".join(lines)
+
+    def _render_recent_context(
+        self,
+        state: ImChatState,
+        *,
+        limit: int = 2,
+        user_cap: int = 120,
+        assistant_cap: int = 240,
+        single_line: bool = True,
+        hint_more: bool = True,
+    ) -> str:
+        log = SessionLog(session_id=state.session_id, work_dir=state.work_dir, user_id=self._user_id())
+        turns = SessionLog.recent_turns(log.path, limit=limit)
+        if not turns:
+            return ""
+        busy = self._is_busy(state.session_id)
+        lines = [f"📝 最近对话（近 {len(turns)} 轮）："]
+        last_idx = len(turns) - 1
+        for idx, turn in enumerate(turns):
+            stamp = local_turn_stamp(turn.get("timestamp"))
+            short_stamp = stamp[5:] if len(stamp) >= 16 else stamp
+            stamp_tag = f"[{short_stamp}] " if short_stamp else ""
+            who = "你（自动汇报）" if turn.get("automated") else "你"
+            u_text = _clip_im_text(turn.get("user") or "", user_cap, single_line=single_line) or "（空）"
+            lines.append(f"  {stamp_tag}{who}：{u_text}")
+            a_text = _clip_im_text(turn.get("assistant") or "", assistant_cap, single_line=single_line)
+            if a_text:
+                suffix = "（未完/已中断）" if turn.get("interrupted") else ""
+                lines.append(f"  助手：{a_text}{suffix}")
+            elif idx == last_idx and busy:
+                lines.append("  助手：（正在生成回复…）")
+            elif turn.get("interrupted"):
+                lines.append("  助手：（上轮已中断，未生成回复）")
+            elif int(turn.get("tool_calls") or 0) > 0:
+                lines.append(f"  助手：（执行了 {int(turn['tool_calls'])} 次工具调用，暂无正文回复）")
+            else:
+                lines.append("  助手：（暂无回复）")
+        if hint_more:
+            lines.append("💡 发送 /history 查看更多内容，直接发文字即可继续对话。")
+        return "\n".join(lines)
+
+    def _render_history(self, state: ImChatState, arg: str = "") -> str:
+        n = 3
+        raw = (arg or "").strip()
+        if raw.isdigit():
+            n = max(1, min(10, int(raw)))
+        title = self._session_title(state.work_dir, state.session_id)
+        body = self._render_recent_context(
+            state,
+            limit=n,
+            user_cap=300,
+            assistant_cap=800,
+            single_line=False,
+            hint_more=False,
+        )
+        if not body:
+            return f"📌 当前会话：{title} [{state.session_id[:8]}]\n暂无历史对话记录。"
+        return f"📌 当前会话：{title} [{state.session_id[:8]}]\n\n{body}"
 
     def _render_menu(self, state: ImChatState) -> str:
         banner = self._render_bound_banner(state)
@@ -392,7 +466,11 @@ class ImMenusMixin:
             return banner + (f"\n另有 {hidden} 个较早/归档会话，发送 /session all 查看。" if hidden else "")
         if len(sessions) == 1 and not hidden:
             self._bind_session(state, real_dir, sessions[0]["session_id"])
-            return self._render_bound_banner(state, prefix="✅ 已切换项目")
+            banner = self._render_bound_banner(state, prefix="✅ 已切换项目")
+            ctx = self._render_recent_context(state)
+            if ctx:
+                return f"{banner}\n\n{ctx}"
+            return banner
         self._bind_session(state, real_dir, sessions[0]["session_id"])
         return self._open_session_picker(
             state,
@@ -420,6 +498,7 @@ class ImMenusMixin:
                 "session_id": sid,
                 "work_dir": real_dir,
                 "title": (peer.task if peer is not None and peer.task else row["name"]),
+                "last_user": row.get("last_user") or "",
                 "stamp": "已归档" if row["archived"] else local_turn_stamp(row["last_timestamp"] or row["mtime"]),
                 "source": row["source"],
                 "live_peer": peer,
@@ -473,7 +552,12 @@ class ImMenusMixin:
             else:
                 badge = item.get("stamp") or ""
             badge_str = f" ({badge})" if badge else ""
-            lines.append(f"  {idx}. {item['title']}{src_tag}{cur}{badge_str} [{sid[:6]}]")
+            title_norm = " ".join(str(item["title"] or "").split())
+            last_norm = " ".join(str(item.get("last_user") or "").split())
+            last_hint = ""
+            if last_norm and not title_norm.startswith(last_norm[:20]) and not last_norm.startswith(title_norm[:20]):
+                last_hint = f" · 近问: {_clip_im_text(last_norm, 22)}"
+            lines.append(f"  {idx}. {item['title']}{src_tag}{cur}{badge_str} [{sid[:6]}]{last_hint}")
         if has_more:
             lines.append("  0. 下一页")
         if more_note:
@@ -586,7 +670,11 @@ class ImMenusMixin:
                 self._bind_session(state, item["work_dir"], new_sid)
                 return self._render_bound_banner(state, prefix="🆕 已新建并绑定会话")
             self._bind_session(state, item["work_dir"], item["session_id"])
-            return self._render_bound_banner(state, prefix="✅ 已挂载会话")
+            banner = self._render_bound_banner(state, prefix="✅ 已挂载会话")
+            ctx = self._render_recent_context(state)
+            if ctx:
+                return f"{banner}\n\n{ctx}"
+            return banner
 
         if kind == "model":
             prof_name, _ = chosen

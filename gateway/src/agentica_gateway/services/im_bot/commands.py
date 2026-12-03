@@ -71,6 +71,10 @@ def parse_im_command(text: str) -> ImCommand:
         return ImCommand(kind="help")
     if lower_head in ("/status") or trimmed == "状态":
         return ImCommand(kind="status")
+    if lower_head in ("/history", "/recent") or trimmed in (
+        "历史", "最近", "上下文", "最近对话",
+    ):
+        return ImCommand(kind="history", arg=rest)
     if lower_head in ("/project", "/projects", "/p", "/workspace") or trimmed in (
         "项目", "切换项目", "切换工作区",
     ):
@@ -239,6 +243,7 @@ IM_COMMANDS: List[Tuple[str, str, str]] = [
     ("/project", "项目", "切换本机项目工作区（多会话时继续选择会话）"),
     ("/model", "", "切换当前会话模型"),
     ("/status", "状态", "查看当前目录、会话、模型、实时执行步骤与后台任务"),
+    ("/history", "最近对话", "查看当前会话最近几轮对话内容（可跟条数，如 /history 5）"),
     ("/ps", "后台", "查看后台任务实时进度、最新日志并支持停止"),
     ("/cancel", "取消", "中止当前正在运行的对话轮次（/stop <编号|all> 停止后台任务）"),
     ("/verbose", "详细", "汇报附带工具统计与思考摘要"),
@@ -263,6 +268,7 @@ MENU_COMMANDS = [
     ("/status", "查看当前状态与实时步骤"),
     ("/cancel", "停止当前任务"),
     ("/ps", "查看后台任务与实时日志"),
+    ("/history", "查看最近对话上下文"),
 ]
 
 _APPROVAL_LABELS = {

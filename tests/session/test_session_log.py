@@ -1928,5 +1928,64 @@ class TestLocalTurnStamp:
         assert local_turn_stamp("not-a-date") == "not-a-date"
 
 
+class TestRecentTurns:
+    """SessionLog.recent_turns: tail-read recent Q&A pairs for IM handoff."""
+
+    def test_returns_empty_for_missing_or_empty_log(self, tmp_dir):
+        from pathlib import Path
+        missing = Path(tmp_dir) / "missing.jsonl"
+        assert SessionLog.recent_turns(missing) == []
+        empty = Path(tmp_dir) / "empty.jsonl"
+        empty.write_text("", encoding="utf-8")
+        assert SessionLog.recent_turns(empty) == []
+
+    def test_tail_slice_over_256kb_handles_large_tool_outputs_and_limits_turns(self, tmp_dir):
+        log = SessionLog("big-tail", base_dir=tmp_dir)
+        log.append("user", "第 1 轮问题")
+        log.append("assistant", "第 1 轮回答")
+        # Inflate middle turn beyond the first 256KB tail slice.
+        log.append("user", "第 2 轮大工具日志")
+        log.append("assistant", "", tool_calls=[{"id": "tc-big", "function": {"name": "read_file"}}])
+        log.append("tool", "x" * (300 * 1024), tool_call_id="tc-big", tool_name="read_file")
+        log.append("assistant", "第 2 轮大工具总结")
+        log.append("user", "第 3 轮问题")
+        log.append("assistant", "第 3 轮最终答复")
+
+        recent2 = log.get_recent_turns(limit=2)
+        assert [t["user"] for t in recent2] == ["第 2 轮大工具日志", "第 3 轮问题"]
+        assert recent2[0]["tool_calls"] == 1
+        assert recent2[0]["assistant"] == "第 2 轮大工具总结"
+        assert recent2[1]["assistant"] == "第 3 轮最终答复"
+
+    def test_respects_interrupted_partial_content_images_and_window_replay(self, tmp_dir):
+        from agentica.session.rows import image_marker
+
+        log = SessionLog("edge-turns", base_dir=tmp_dir)
+        log.append("user", f"看下这张图{image_marker([f'{"a" * 64}.png'])}")
+        log.append("assistant", "截图里报错在第 10 行")
+        log.append("compact_boundary", "", summary="summary")
+        log.append(
+            "user",
+            f"<context_window>\nkept\n</context_window>\n\n看下这张图{image_marker([f'{"a" * 64}.png'])}",
+            window_replay=True,
+        )
+        log.append("assistant", "截图里报错在第 10 行", window_replay=True)
+        log.append("user", "继续修掉它")
+        log.append(
+            "assistant",
+            "[Session ended before the assistant replied]",
+            finish_reason="interrupted",
+            partial_content="改了一半",
+        )
+
+        turns = log.get_recent_turns(limit=3)
+        assert len(turns) == 2
+        assert turns[0]["user"] == "看下这张图 [图片]"
+        assert turns[0]["assistant"] == "截图里报错在第 10 行"
+        assert turns[1]["user"] == "继续修掉它"
+        assert turns[1]["assistant"] == "改了一半"
+        assert turns[1]["interrupted"] is True
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

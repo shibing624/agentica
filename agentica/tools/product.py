@@ -67,7 +67,7 @@ the authoritative list lives; do not type one from memory).
 - Web / desktop chat box: `/goal`, `/queue`, `/compact`, `/permission`,
   `/model`, `/export`, plus `/<skill>` for user-invocable skills.
 - IM channels: `/menu`, `/session`, `/new`, `/project`, `/model`, `/status`,
-  `/ps`, `/cancel`, `/verbose`, `/concise`, `/help`.
+  `/history`, `/ps`, `/cancel`, `/verbose`, `/concise`, `/help`.
 
 Terminal-only commands (`/cron daemon on`, `/upgrade`, `/config`, …) exist
 only in the `agentica` CLI. Do not hand them to a user on the web or in IM.
