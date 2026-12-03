@@ -129,3 +129,26 @@ test("YAML (.yaml / .yml) and Python (.py) files resolve to highlighted code pre
   assert.equal(split.lineCount, 3);
   assert.match(split.html, /hljs-attr/);
 });
+
+test("resolveHostPath and expandHomePath produce absolute paths for relative, home, and absolute inputs", () => {
+  assert.equal(
+    FP.resolveHostPath("agentica/cli/interactive/stream_loop.py", "/Users/xuming/Documents/Codes/agentica", "/Users/xuming"),
+    "/Users/xuming/Documents/Codes/agentica/agentica/cli/interactive/stream_loop.py",
+  );
+  assert.equal(
+    FP.resolveHostPath("./src/app.ts", "~/Codes/agentica/", "/Users/xuming"),
+    "/Users/xuming/Codes/agentica/src/app.ts",
+  );
+  assert.equal(
+    FP.resolveHostPath("~/.agentica/skills/foo.md", "/Users/xuming/Documents/Codes/agentica", "/Users/xuming"),
+    "/Users/xuming/.agentica/skills/foo.md",
+  );
+  assert.equal(
+    FP.resolveHostPath("/Users/xuming/Documents/temp/report.html", "/Users/xuming/Documents/Codes/agentica", "/Users/xuming"),
+    "/Users/xuming/Documents/temp/report.html",
+  );
+  assert.equal(
+    FP.expandHomePath("~/notes.md", "/Users/xuming"),
+    "/Users/xuming/notes.md",
+  );
+});

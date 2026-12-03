@@ -147,11 +147,8 @@ async def check_update(force: bool = False):
 
 
 @router.post("/api/update/apply")
-async def apply_update(request: Request):
+async def apply_update():
     """Upgrade agentica + agentica-gateway via pip/uv and restart the gateway."""
-    principal = request.state.principal
-    if not principal.is_admin:
-        raise HTTPException(status_code=403, detail="Administrator access required")
     if _update_lock.locked():
         raise HTTPException(status_code=409, detail="Update already in progress")
     async with _update_lock:
@@ -182,17 +179,7 @@ async def apply_update(request: Request):
 
 
 def _files_base(request: Request) -> Path:
-    from ..workspace_files import WorkspacePathError, account_files_root
-
-    principal = request.state.principal
-    if principal.is_admin:
-        return settings.base_dir
-    try:
-        root = account_files_root(settings.workspace_path, principal.user_id)
-    except WorkspacePathError as err:
-        raise HTTPException(status_code=err.status, detail=err.detail) from err
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    return settings.base_dir
 
 
 @router.get("/api/status")
@@ -214,6 +201,7 @@ async def status(request: Request):
     return {
         "workspace": str(settings.workspace_path),
         "base_dir": str(_files_base(request)),
+        "home_dir": str(Path.home()),
         "platform": sys.platform,
         "model": f"{svc.model_provider}/{svc.model_name}" if svc else f"{settings.model_provider}/{settings.model_name}",
         "model_provider": svc.model_provider if svc else settings.model_provider,
@@ -795,9 +783,6 @@ async def browse_fs(request: Request, path: Optional[str] = None):
     (read-only). Falls back to settings.base_dir when path is omitted."""
     allowed = _files_base(request)
     base = Path(path).expanduser().resolve() if path else allowed
-    restricted = not request.state.principal.is_admin
-    if restricted and not base.is_relative_to(allowed):
-        raise HTTPException(status_code=403, detail="Directory is not allowed for this account")
     if not base.exists() or not base.is_dir():
         raise HTTPException(status_code=400, detail=f"Not a directory: {base}")
     try:
@@ -807,9 +792,9 @@ async def browse_fs(request: Request, path: Optional[str] = None):
     dirs = [
         {"name": entry.name, "path": str(entry)}
         for entry in entries
-        if entry.is_dir() and not entry.name.startswith(".") and (not restricted or entry.resolve().is_relative_to(allowed))
+        if entry.is_dir() and not entry.name.startswith(".")
     ]
-    parent = str(base.parent) if base.parent != base and (not restricted or base != allowed) else None
+    parent = str(base.parent) if base.parent != base else None
     return {"path": str(base), "parent": parent, "dirs": dirs}
 
 
@@ -865,8 +850,6 @@ async def pick_fs_directory(request: Request):
     to the HTTP folder walk of ``/api/fs/browse``, which works from anywhere.
     """
     forwarded = "x-forwarded-for" in request.headers or "forwarded" in request.headers
-    if not request.state.principal.is_admin:
-        raise HTTPException(status_code=403, detail="Native folder selection requires administrator access")
     if request.client is None or request.client.host not in _LOCAL_HOSTS or forwarded:
         raise HTTPException(status_code=409, detail="The folder dialog only opens for a client on the gateway's own machine")
     cmd = _pick_command()
@@ -887,8 +870,7 @@ async def make_temp_workspace(request: Request):
     Same idea as leaving the CLI cwd blank: the directory must exist, so the
     server makes one under ``$AGENTICA_HOME/tmp/web-chats``.
     """
-    root = (Path(AGENTICA_HOME) / "tmp" / "web-chats" if request.state.principal.is_admin
-            else _files_base(request) / "web-chats")
+    root = Path(AGENTICA_HOME) / "tmp" / "web-chats"
     root.mkdir(parents=True, exist_ok=True)
     path = Path(tempfile.mkdtemp(prefix="chat-", dir=str(root)))
     return {"path": str(path)}
@@ -1002,11 +984,9 @@ async def open_app_icon(app_id: str):
     return FileResponse(out, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
 
 @router.post("/api/open")
-async def open_path(request: OpenRequest, http_request: Request):
+async def open_path(request: OpenRequest):
     """Open a local path or an http(s) URL with the OS default handler, or a
     folder in one of the apps ``/api/open/apps`` lists."""
-    if not http_request.state.principal.is_admin:
-        raise HTTPException(status_code=403, detail="Opening an application on the gateway requires administrator access")
     # Reject unknown values instead of silently opening with the wrong handler.
     if request.app not in ("finder", "editor", "reveal", "terminal") and request.app not in _APP_NAMES:
         raise HTTPException(status_code=422, detail=f"Unknown app: {request.app}")
@@ -1051,7 +1031,7 @@ def _open_command(target: str, app: str, platform: Optional[str] = None) -> Opti
         if app == "terminal":
             return ["open", "-a", "Terminal", target]
         if app == "reveal":
-            return ["open", "-R", target]
+            return ["open", target] if os.path.isdir(target) else ["open", "-R", target]
         if app == "editor":
             return ["open", "-t", target]
         return ["open", target]
@@ -1068,7 +1048,7 @@ def _open_command(target: str, app: str, platform: Optional[str] = None) -> Opti
             return None
         return ["xdg-open", target]
     if app == "reveal":
-        return ["explorer", f"/select,{target}"]
+        return ["explorer", target] if os.path.isdir(target) else ["explorer", f"/select,{target}"]
     if app == "editor":
         return ["notepad", target]
     return ["explorer", target]

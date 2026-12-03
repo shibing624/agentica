@@ -5,24 +5,16 @@ import { getStrings, useStrings } from "../i18n";
 import { getState, setState, showToast, useAppState } from "../store";
 import { Dialog, Field } from "./Dialog";
 
-/** Change a password.
-
- *  Two forms, because they answer different questions:
- *  - your own (the built-in administrator, or a user via the account menu):
- *    current + new + confirm. The initial-password hint is only for the
- *    seeded admin — that is the password printed at first start.
- *  - somebody else (admin changing a user): new + confirm. The admin is
- *    already signed in; asking for a current password is a reset in disguise.
- *  A token/desktop session changing its own may skip current: they already
+/** Change the gateway password.
+ *
+ *  A token/desktop session may skip current: they already
  *  proved they can read a 0600 file on this machine. */
 export function ChangePasswordDialog() {
   const s = useAppState();
   const S = useStrings();
   const dlg = s.passwordDialog;
-  const self = dlg.userId === s.accountId;
   const skipOld = s.sessionVia === "token" || s.sessionVia === "desktop";
-  const needOld = self && !skipOld;
-  const builtinAdmin = dlg.userId === s.defaultAccountId;
+  const needOld = !skipOld;
   const min = s.minPasswordLength;
   const [old, setOld] = useState("");
   const [next, setNext] = useState("");
@@ -49,9 +41,7 @@ export function ChangePasswordDialog() {
     if (nextErr.old || nextErr.next || nextErr.repeat) { setErrors(nextErr); return; }
     setBusy(true);
     setErrors({});
-    const res = self
-      ? await api.setPasswordApi(next, needOld ? old : undefined)
-      : await api.changeUserPasswordApi(dlg.userId, next);
+    const res = await api.setPasswordApi(next, needOld ? old : undefined);
     setBusy(false);
     if (!res.ok) {
       const detail = String((res.data as any)?.detail || S.settings.setFailed);
@@ -66,7 +56,7 @@ export function ChangePasswordDialog() {
 
   return (
     <Dialog
-      title={S.users.changePassword}
+      title={S.settings.changePassword}
       onClose={close}
       footer={
         <>
@@ -75,25 +65,22 @@ export function ChangePasswordDialog() {
         </>
       }
     >
-      {!self && (
-        <p className="dlg-note">{S.users.changeFor(dlg.userId)}</p>
-      )}
       {needOld && (
-        <Field label={S.users.currentPassword} required
-               hint={builtinAdmin ? S.users.currentAdminPasswordHint : undefined}
+        <Field label={S.settings.currentPassword} required
+               hint={s.passwordIsInitial ? S.settings.currentPasswordInitialHint : undefined}
                error={errors.old}>
           <input className="pf-input" type="password" autoComplete="current-password"
                  autoFocus value={old}
                  onChange={(e) => { setOld(e.target.value); setErrors({}); }} />
         </Field>
       )}
-      <Field label={S.users.newPassword} required
-             hint={S.users.passwordHint(min)} error={errors.next}>
+      <Field label={S.settings.newPassword(min)} required
+             error={errors.next}>
         <input className="pf-input" type="password" autoComplete="new-password"
                autoFocus={!needOld} value={next}
                onChange={(e) => { setNext(e.target.value); setErrors({}); }} />
       </Field>
-      <Field label={S.users.confirmPassword} required error={errors.repeat}>
+      <Field label={S.settings.repeatPassword} required error={errors.repeat}>
         <input className="pf-input" type="password" autoComplete="new-password"
                value={repeat}
                onChange={(e) => { setRepeat(e.target.value); setErrors({}); }} />

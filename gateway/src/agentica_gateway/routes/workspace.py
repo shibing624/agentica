@@ -24,13 +24,13 @@ from ..workspace_files import (
     MAX_READ_BYTES,
     TEXT_PREVIEW_BYTES,
     WorkspacePathError,
-    authorized_workspace_root,
     content_type_for,
     is_text_ext,
     list_entries,
     read_preview_text,
     require_relative_path,
     resolve_existing,
+    resolve_root,
     resolve_write,
     search_workspace,
     stat_existing,
@@ -69,10 +69,7 @@ def _scope(request: Request, session_id: str, draft_root: str | None = None) -> 
     if current is None and draft_root is None:
         raise HTTPException(status_code=404, detail="Session workspace is not bound")
     try:
-        root = str(authorized_workspace_root(
-            current if current is not None else draft_root, settings.workspace_path,
-            principal.user_id, principal.is_admin,
-        ))
+        root = str(resolve_root(current if current is not None else draft_root))
     except WorkspacePathError as err:
         raise HTTPException(status_code=err.status, detail=err.detail) from err
     if current is None:
@@ -101,8 +98,6 @@ def _root(request: Request, root: str | None, session_id: str | None, binding: s
         for path in paths:
             require_relative_path(path)
         return scope["root"]
-    if not request.state.principal.is_admin:
-        raise HTTPException(status_code=403, detail="Explicit filesystem paths require administrator access")
     if root is None:
         raise HTTPException(status_code=422, detail="A session binding or root is required")
     return root

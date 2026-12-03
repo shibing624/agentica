@@ -13,7 +13,8 @@ import { IconChevronDown, IconExternal, IconFileCode, IconFinder, IconNowrap, Ic
 import {
   diffCounts, hunkHeader, hunkRows, oneSided, renderedEdits, splitRows, MAX_RENDERED_LINES, type DiffHunk, type FileEdits,
 } from "../lib/fileDiff";
-import { showToast, useAppState } from "../store";
+import { expandHomePath } from "../lib/filePath";
+import { getState, showToast, useAppState } from "../store";
 import { CommitBar } from "./CommitBar";
 
 const SPLIT_KEY = "ag_diff_split";
@@ -113,14 +114,14 @@ export function DiffView({
 }) {
   const S = useStrings();
   const D = S.files;
-  const canGit = useAppState().accountRole === "admin";
+  const canGit = true;
   const [splitPref, toggleSplit] = useStoredFlag(SPLIT_KEY);
   const [wrap, toggleWrap] = useStoredFlag(WRAP_KEY);
   const edits = (files.find((f) => f.path === path) ?? files[0])?.edits ?? [];
   // Only additions (a new file) or only deletions: one column, whatever was picked.
   const split = splitPref && !oneSided(edits);
   const shown = useMemo(() => renderedEdits(edits), [edits]);
-  const abs = root.replace(/\/+$/, "") + "/" + path;
+  const abs = expandHomePath(root.replace(/\/+$/, "") + "/" + path, getState().serverHome);
   const open = (app: "finder" | "reveal") => {
     void (app === "reveal" ? api.revealPathApi(abs) : api.openPathApi(abs, "finder"))
       .then(({ ok }) => { if (!ok) showToast(S.chat.openFailed, 2500); });

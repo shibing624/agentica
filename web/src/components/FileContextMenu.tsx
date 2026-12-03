@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import { IconClose, IconCopy, IconDownload, IconExternal, IconFinder, IconSidebarRight } from "../icons";
-import { classifyPreviewTarget, isAbsOrHomePath, splitExternalTarget, toWorkspaceRelative } from "../lib/filePath";
+import { classifyPreviewTarget, expandHomePath, isAbsOrHomePath, resolveHostPath, splitExternalTarget, toWorkspaceRelative } from "../lib/filePath";
 import { baseName } from "../lib/panelTabs";
 import { getState, showToast } from "../store";
 
@@ -82,9 +82,10 @@ function FloatingPreview({ path, source, canOpenHost, onClose, trigger }: {
   );
 }
 
-export function FileContextMenu({ path, source, canOpenHost, onOpenSidebar, directory = false, extraItems, children }: {
+export function FileContextMenu({ path, source, workspace, canOpenHost, onOpenSidebar, directory = false, extraItems, children }: {
   path: string;
   source: FileSource;
+  workspace?: string;
   canOpenHost: boolean;
   onOpenSidebar?: () => void;
   directory?: boolean;
@@ -95,17 +96,25 @@ export function FileContextMenu({ path, source, canOpenHost, onOpenSidebar, dire
   const [floating, setFloating] = useState<{ path: string; source: FileSource } | null>(null);
   const trigger = useRef<HTMLElement>(null);
   const canPreview = !directory && classifyPreviewTarget(path) !== "unsupported";
-  const platform = getState().serverPlatform;
-  const fullPath = typeof source === "function" ? path : absolutePath(source);
-  const hostPath = platform === "win32" ? fullPath.replaceAll("/", "\\") : fullPath;
+  const { serverPlatform: platform, serverHome } = getState();
+  const toHostPath = (abs: string) => (platform === "win32" ? abs.replaceAll("/", "\\") : abs);
+  const fullPath = typeof source === "function"
+    ? resolveHostPath(path, workspace, serverHome)
+    : expandHomePath(absolutePath(source), serverHome);
+  const hostPath = toHostPath(fullPath);
   const revealLabel = platform === "darwin" ? S.files.revealInFinder
     : platform === "win32" ? S.files.revealInExplorer : S.files.revealInFolder;
   const openHost = async (app: "reveal" | "finder") => {
-    if (typeof source !== "function" && typeof source.target === "object" && !directory) {
+    let targetPath = hostPath;
+    if (typeof source === "function") {
+      const resolved = await source(path);
+      if (!resolved) { showToast(S.chat.openFailed); return; }
+      targetPath = toHostPath(expandHomePath(absolutePath(resolved), serverHome));
+    } else if (typeof source.target === "object" && !directory) {
       const { ok, data } = await api.statWorkspaceFiles(source.target, [source.path]);
       if (!ok || !data?.existing.includes(source.path)) { showToast(S.chat.openFailed); return; }
     }
-    if (!(await api.openPathApi(hostPath, app)).ok) showToast(S.chat.openFailed);
+    if (!(await api.openPathApi(targetPath, app)).ok) showToast(S.chat.openFailed);
   };
   return <>
     <ContextMenu.Root>

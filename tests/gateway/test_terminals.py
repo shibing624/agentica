@@ -242,19 +242,3 @@ def test_cross_site_socket_is_refused(client, tmp_path):
                                       headers={"origin": "https://evil.example"}) as ws:
             ws.receive_json()
     assert excinfo.value.code == 4401
-
-
-def test_non_admin_is_refused():
-    from fastapi import HTTPException
-    from agentica_gateway.auth import Principal
-    from agentica_gateway.routes.terminals import _admin
-
-    class _Req:
-        class state:
-            principal = Principal("alice", "session", "user")
-
-    with pytest.raises(HTTPException) as excinfo:
-        _admin(_Req())
-    assert excinfo.value.status_code == 403
-    _Req.state.principal = Principal("default", "session", "admin")
-    assert _admin(_Req()) == "default"

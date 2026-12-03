@@ -262,6 +262,8 @@ export function FilesPanel({
                       path={tab.path}
                       onOpenFile={panel.browsePath}
                       allowNativeOpen={panel.canTerminal}
+                      active={shown && active}
+                      revision={`${panel.previewRevision ?? panel.revision ?? ""}:${panel.tabReloads?.[tab.key] ?? 0}`}
                       showFileMenu
                     />
                   </Suspense>
@@ -330,7 +332,7 @@ export function FilesPanel({
             {panel.scope ? (
               <Suspense fallback={<p className="ws-muted">{S.common.loading}</p>}>
                 <WorkspaceBrowser key={`${panel.accountId}:${panel.sessionKey}:${panel.scope.binding}`} scope={panel.scope}
-                                  accountId={panel.accountId} isAdmin={panel.canTerminal} revision={panel.revision}
+                                  accountId={panel.accountId} revision={panel.revision}
                                   active={shown && (onFiles || sideTree)} currentFile={currentFile}
                                   projectDir={panel.projectDir} onOpenFile={sideTree ? panel.replacePreview : panel.browsePath} />
               </Suspense>

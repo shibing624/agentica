@@ -20,6 +20,7 @@ const vite = await createServer({
 });
 const { ChatMarkdown, MarkdownLink } = await vite.ssrLoadModule("/src/components/ChatMarkdown.tsx");
 const { FilesPanel } = await vite.ssrLoadModule("/src/workspace/FilesPanel.tsx");
+const { planPreviewLoad } = await vite.ssrLoadModule("/src/workspace/WorkspaceBrowser.tsx");
 after(() => vite.close());
 
 function render(text, streaming) {
@@ -231,5 +232,38 @@ test("inline code file paths link only on settled renders, never inside anchors 
     text, streaming: true, fileContext, fileMentions: resolver, onOpenFile() {},
   }));
   assert.equal((live.match(/class="chat-file-link"/g) || []).length, 0);
+});
+
+test("inline relative file links resolve their href against workspace/scope instead of an empty root", async () => {
+  const { createInlineFileMentionResolver } = await vite.ssrLoadModule("/src/lib/messageFiles.ts");
+  const resolver = createInlineFileMentionResolver({
+    edits: [],
+    mentioned: ["agentica/cli/interactive/stream_loop.py"],
+    workspace: "/Users/xuming/Documents/Codes/agentica",
+  });
+  const html = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+    text: "See `agentica/cli/interactive/stream_loop.py`.",
+    streaming: false,
+    fileContext: {
+      sessionId: "s1",
+      workspace: "/Users/xuming/Documents/Codes/agentica",
+      canOpenHost: true,
+    },
+    fileMentions: resolver,
+    onOpenFile() {},
+  })).replaceAll("&amp;", "&");
+  assert.match(
+    html,
+    /href="\/api\/workspace\/content\?root=%2FUsers%2Fxuming%2FDocuments%2FCodes%2Fagentica&path=agentica%2Fcli%2Finteractive%2Fstream_loop\.py&download=1"/,
+  );
+});
+
+test("planPreviewLoad reloads an already-open file preview when revision changes while preserving mode", () => {
+  const targetKey = "/tmp/report.html\0/tmp\0report.html";
+  assert.equal(planPreviewLoad({ targetKey: "", revision: "" }, { active: true, targetKey, revision: "10:1:0" }), "load");
+  assert.equal(planPreviewLoad({ targetKey, revision: "10:1:0" }, { active: true, targetKey, revision: "10:1:0" }), "skip");
+  assert.equal(planPreviewLoad({ targetKey, revision: "10:1:0" }, { active: false, targetKey, revision: "10:2:0" }), "skip");
+  assert.equal(planPreviewLoad({ targetKey, revision: "10:1:0" }, { active: true, targetKey, revision: "10:2:0" }), "reload");
+  assert.equal(planPreviewLoad({ targetKey, revision: "10:1:0" }, { active: true, targetKey: "other", revision: "10:1:0" }), "load");
 });
 

@@ -3,13 +3,13 @@ import type { ReactNode } from "react";
 import * as api from "../api";
 import {
   loadAuthStatus, loadDirHistory, loadPlugins, loadProfiles,
-  loadProviders, loadStatus, loadUsers,
+  loadProviders, loadStatus,
 } from "../data";
 import { openPasswordDialog } from "../components/ChangePasswordDialog";
 import { getStrings, LANGS, setLang, useStrings, type Strings } from "../i18n";
 import {
   IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconCopy, IconDatabase,
-  IconExpand, IconGear, IconPlug, IconProfiles, IconUser, DefaultAvatar,
+  IconExpand, IconGear, IconPlug, IconProfiles, DefaultAvatar,
 } from "../icons";
 import { agoStr, lastQueryTs, shortenPath } from "../lib/format";
 import { FONT_SIZE_SPECS, type FontRole } from "../lib/fontSize";
@@ -20,9 +20,8 @@ import {
 } from "../store";
 import { PluginsPanel } from "./PluginsPanel";
 import { AssistantPanel } from "../pages/AssistantPage";
-import { UsersPanel } from "../pages/UsersPage";
 
-type SettingsTabRow = [id: string, label: (S: Strings) => string, icon: () => ReactNode, adminOnly?: boolean];
+type SettingsTabRow = [id: string, label: (S: Strings) => string, icon: () => ReactNode];
 
 /** All settings and administration panels live inside this unified modal. */
 const TABS: SettingsTabRow[] = [
@@ -31,7 +30,6 @@ const TABS: SettingsTabRow[] = [
   ["memory", (S) => S.nav.memory, () => <IconDatabase />],
   ["plugins", (S) => S.nav.plugins, () => <IconPlug />],
   ["assistant", (S) => S.nav.assistant, () => <IconChat />],
-  ["users", (S) => S.nav.users, () => <IconUser />, true],
   ["archived", (S) => S.settings.tabArchived, () => <IconArchive />],
 ];
 
@@ -159,7 +157,6 @@ function removeProfile(name: string) {
 function AccessBlock() {
   const s = useAppState();
   const S = useStrings();
-  const roleLabel = s.accountRole === "admin" ? S.users.roleAdmin : S.users.roleUser;
   return (
     <div className="settings-block">
       <div className="settings-block-title">{S.settings.access}</div>
@@ -167,9 +164,6 @@ function AccessBlock() {
         <span className="account-avatar"><DefaultAvatar /></span>
         <div className="settings-account-meta">
           <span className="settings-account-name">{s.accountId}</span>
-          <span className={"settings-role-badge" + (s.accountRole === "admin" ? " admin" : "")}>
-            {roleLabel}
-          </span>
         </div>
       </div>
       <div className="settings-row-hint access-hint">
@@ -197,9 +191,8 @@ async function logout() {
 export function SettingsModal() {
   const s = useAppState();
   const S = useStrings();
-  const [createUserOpen, setCreateUserOpen] = useState(false);
   const archived = Object.entries(s.sessions).filter(([, sess]) => sess.archived);
-  const visibleTabs = TABS.filter(([, , , adminOnly]) => !adminOnly || s.accountRole === "admin");
+  const visibleTabs = TABS;
   const activeTab = visibleTabs.some(([id]) => id === s.settingsTab) ? s.settingsTab : visibleTabs[0][0];
   const close = () => setState({
     settingsModal: { open: false },
@@ -222,7 +215,6 @@ export function SettingsModal() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);
-  useEffect(() => { setCreateUserOpen(false); }, [activeTab]);
   // Close on a click that both starts and ends on the backdrop. Dragging a
   // text selection out of a field ends on the backdrop too, and used to
   // close the modal and drop the form.
@@ -261,9 +253,6 @@ export function SettingsModal() {
                 )}
               </>
             )}
-            {activeTab === "users" && s.accountRole === "admin" && (
-              <button className="settings-new-btn" onClick={() => setCreateUserOpen(true)}>{S.users.add}</button>
-            )}
             <button className="ib" onClick={close} title={S.common.close}><IconClose /></button>
           </div>
         </div>
@@ -273,9 +262,6 @@ export function SettingsModal() {
           {activeTab === "memory" && <MemoryTab />}
           {activeTab === "profiles" && <ProfilesTab />}
           {activeTab === "plugins" && <PluginsPanel />}
-          {activeTab === "users" && (
-            <UsersPanel createOpen={createUserOpen} onCloseCreate={() => setCreateUserOpen(false)} />
-          )}
           {activeTab === "archived" && (
             <div className="settings-list">
               {!archived.length && <div className="settings-empty">{S.settings.noArchived}</div>}
@@ -903,7 +889,4 @@ export async function primeSettings(tab: string) {
     loadStatus(), loadProfiles(), loadProviders(), loadDirHistory(), loadPlugins(),
     loadAuthStatus(),
   ]);
-  if (getState().accountRole === "admin") {
-    await loadUsers();
-  }
 }

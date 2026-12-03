@@ -275,22 +275,6 @@ def test_status_outside_a_repository_is_404(client, stub_git):
     assert "not a git repository" in res.json()["detail"]
 
 
-def test_git_actions_are_admin_only():
-    from fastapi import HTTPException
-    from agentica_gateway.auth import Principal
-    from agentica_gateway.routes.git import _admin
-
-    class _Req:
-        class state:
-            principal = Principal("alice", "session", "user")
-
-    with pytest.raises(HTTPException) as excinfo:
-        _admin(_Req())
-    assert excinfo.value.status_code == 403
-    _Req.state.principal = Principal("default", "session", "admin")
-    _admin(_Req())
-
-
 def test_commit_message_is_drafted_on_the_side_task_model(client, stub_git):
     from agentica_gateway import deps
 

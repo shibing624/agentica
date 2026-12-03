@@ -80,7 +80,7 @@ _OPEN_PATHS = (
 
 # Paths that answer with the SPA shell, so an unauthorized request should get
 # somewhere it can act on rather than a JSON envelope no browser will render.
-_SHELL_PREFIXES = ("/chat", "/traces", "/users", "/assistant", "/plugins")
+_SHELL_PREFIXES = ("/chat", "/traces", "/automations", "/assistant", "/plugins")
 
 _token: Optional[str] = None
 
@@ -100,14 +100,6 @@ class Principal:
     # "open" (the gate is off). Only "session" is ambient, which is what the
     # CSRF check and the password rules turn on.
     kind: str
-    # "admin" or "user". Admin covers account management and host operations
-    # such as unrestricted filesystem access. Resolved on every request, so
-    # demoting somebody does not wait for their cookie to expire.
-    role: str = accounts.ROLE_USER
-
-    @property
-    def is_admin(self) -> bool:
-        return self.role == accounts.ROLE_ADMIN
 
 
 def auth_enabled() -> bool:
@@ -217,21 +209,13 @@ def resolve(request: Request) -> tuple[Optional[Principal], bool]:
     if presented is not None:
         if token_is_valid(presented):
             account = token_account()
-            # An admin either way: on a machine whose accounts have not been
-            # seeded yet there is no record to read a role from, and the token
-            # holder is the one who would seed it.
-            return Principal(account, "token", _role(account, accounts.ROLE_ADMIN)), from_query
+            return Principal(account, "token"), from_query
         return None, False
 
     session = accounts.store().read_session(request.cookies.get(SESSION_COOKIE))
     if session is not None:
-        return Principal(session.user_id, "session", _role(session.user_id)), False
+        return Principal(token_account(), "session"), False
     return None, False
-
-
-def _role(user_id: str, fallback: str = accounts.ROLE_USER) -> str:
-    account = accounts.store().get_account(user_id)
-    return account.role if account is not None else fallback
 
 
 def set_session_cookie(response: Response, token: str) -> None:
@@ -299,7 +283,7 @@ async def token_middleware(request: Request, call_next):
         # Still name who the request is: a route behind the gate reads
         # `request.state.principal` unconditionally, and the alternative is
         # every such route guessing at a missing attribute.
-        request.state.principal = Principal(token_account(), "open", accounts.ROLE_ADMIN)
+        request.state.principal = Principal(token_account(), "open")
         return await call_next(request)
 
     if request.method == "OPTIONS" or _is_open(request.url.path):

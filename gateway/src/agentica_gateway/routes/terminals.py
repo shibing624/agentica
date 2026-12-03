@@ -27,25 +27,18 @@ class CreateTerminal(BaseModel):
     rows: int = 24
 
 
-def _admin(request: Request) -> str:
-    principal = request.state.principal
-    if not principal.is_admin:
-        raise HTTPException(status_code=403, detail="Terminals are for the admin account")
-    return principal.user_id
-
-
 def _raise(err: TerminalError) -> None:
     raise HTTPException(status_code=err.status, detail=err.detail) from err
 
 
 @router.get("/api/terminals")
 async def list_terminals(request: Request):
-    return {"terminals": manager.list(_admin(request))}
+    return {"terminals": manager.list(request.state.principal.user_id)}
 
 
 @router.post("/api/terminals")
 async def create_terminal(request: Request, body: CreateTerminal):
-    owner = _admin(request)
+    owner = request.state.principal.user_id
     try:
         term = manager.create(owner, body.session_id, body.cwd, body.cols, body.rows)
     except TerminalError as e:
@@ -57,7 +50,7 @@ async def create_terminal(request: Request, body: CreateTerminal):
 @router.delete("/api/terminals/{term_id}")
 async def close_terminal(request: Request, term_id: str):
     try:
-        manager.close(_admin(request), term_id)
+        manager.close(request.state.principal.user_id, term_id)
     except TerminalError as e:
         _raise(e)
     return {"ok": True}
@@ -78,9 +71,6 @@ async def terminal_stream(websocket: WebSocket, term_id: str):
         await websocket.close(code=4401)
         return
     owner = websocket_account(websocket)
-    if auth_enabled() and not accounts.store().is_admin(owner):
-        await websocket.close(code=4403)
-        return
     try:
         term = manager.get(owner, term_id)
     except TerminalError:

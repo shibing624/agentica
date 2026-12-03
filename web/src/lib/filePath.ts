@@ -117,6 +117,24 @@ export function isAbsOrHomePath(path: string): boolean {
   return path.startsWith("/") || path === "~" || path.startsWith("~/") || WINDOWS_DRIVE_ROOT.test(path);
 }
 
+export function expandHomePath(path: string, homeDir?: string): string {
+  const home = homeDir ? homeDir.replace(/[\\/]+$/, "") : "";
+  if (!home) return path;
+  if (path === "~") return home;
+  if (path.startsWith("~/")) return `${home}/${path.slice(2)}`;
+  if (path.startsWith("~\\")) return `${home}\\${path.slice(2)}`;
+  return path;
+}
+
+export function resolveHostPath(path: string, workspaceRoot?: string, homeDir?: string): string {
+  const expanded = expandHomePath(path, homeDir);
+  if (isAbsOrHomePath(expanded)) return expanded;
+  const root = expandHomePath(workspaceRoot || "", homeDir).replace(/[\\/]+$/, "");
+  if (!root) return expanded;
+  const cleanRel = expanded.replace(/^\.[\\/]+/, "").replace(/^[\\/]+/, "");
+  return cleanRel ? `${root}/${cleanRel}` : root;
+}
+
 /**
  * Resolve `filePath` into `{ targetRoot, targetRel, absPath, isExternal }` for
  * `/api/workspace/content` and `/api/open`. Both `/abs/path` and `~/.agentica/...`

@@ -1137,8 +1137,6 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .settings-account-card{display:flex;align-items:center;gap:10px;margin-bottom:8px}
 .settings-account-meta{display:flex;align-items:center;gap:8px;min-width:0}
 .settings-account-name{font-size:13px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.settings-role-badge{font-size:11px;font-weight:500;padding:2px 8px;border-radius:999px;background:var(--bg3);color:var(--fg2)}
-.settings-role-badge.admin{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
 .settings-block-title{font-size:11px;font-weight:700;color:var(--fg3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:8px}
 .mem-page{display:flex;flex-direction:column;gap:18px;padding-bottom:8px}
 .mem-intro{margin:0;font-size:13px;line-height:1.55;color:var(--fg2)}
@@ -1423,24 +1421,9 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .fld .pf-toggle{margin-bottom:0}
 .fld.has-error .pf-input{border-color:#dc2626}
 
-/* ===== USERS PAGE ===== */
 .page-title{margin:0;font-size:15px;font-weight:600}
 .page-body{flex:1;min-height:0;overflow:auto;padding:20px 24px}
 .muted{color:var(--fg3);font-size:13px}
-.users-table-wrap{border:var(--hair) solid var(--border);border-radius:10px;overflow:auto;background:var(--bg)}
-.users-table{width:100%;border-collapse:collapse;font-size:13px}
-.users-table th{text-align:left;font-size:11px;font-weight:600;color:var(--fg3);letter-spacing:.02em;padding:8px 12px;background:var(--bg2);border-bottom:var(--hair) solid var(--border);white-space:nowrap}
-.users-table td{padding:10px 12px;border-bottom:var(--hair) solid var(--border);vertical-align:middle}
-.users-table tr:last-child td{border-bottom:none}
-.users-table th.num,.users-table td.num{text-align:right;white-space:nowrap}
-.users-table td.muted{font-family:var(--mono);font-size:12px}
-.users-table tr.is-you td{background:var(--accent-soft)}
-.users-id{font-weight:600;margin-right:6px}
-.users-badge{display:inline-flex;align-items:center;font-size:10px;font-weight:600;color:var(--fg2);background:var(--bg3);border-radius:999px;padding:1px 7px;margin-left:4px;vertical-align:middle}
-.users-badge.you{color:#16a34a;background:rgba(34,197,94,.12)}
-.users-empty{text-align:center;color:var(--fg3);padding:28px 12px}
-.users-table .cron-act{border:var(--hair) solid var(--border);background:var(--bg);font-size:11px;padding:2px 8px;margin-left:4px}
-.users-table .cron-act:first-child{margin-left:0}
 
 /* ===== PERSONAL ASSISTANT (/assistant) ===== */
 .asst-body{max-width:720px}

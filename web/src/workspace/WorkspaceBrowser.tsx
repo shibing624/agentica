@@ -15,12 +15,12 @@ import { CodeFrame, MarkdownCode } from "../components/CodeFrame";
 import { useStrings } from "../i18n";
 import { fmtFileSize } from "../lib/format";
 import { languageFromFilename, HIGHLIGHT_LIMIT } from "../lib/highlight";
-import { classifyPreviewTarget, joinWorkspacePath, splitExternalTarget, toWorkspaceRelative } from "../lib/filePath";
+import { classifyPreviewTarget, expandHomePath, joinWorkspacePath, splitExternalTarget, toWorkspaceRelative } from "../lib/filePath";
 import { GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
 import { expandWorkspaceAncestors, toggleWorkspaceDirectory } from "../lib/panelTabs";
 import { MarkdownLink } from "../components/ChatMarkdown";
 import { FileContextMenu } from "../components/FileContextMenu";
-import { askConfirm, showToast } from "../store";
+import { askConfirm, getState, showToast } from "../store";
 import { FileTypeIcon, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconFinder, IconFolder, IconRefresh, IconSearch, IconTerminal, IconUpload } from "../icons";
 import { PlainText, PreviewActions, type ViewMode } from "./PreviewActions";
 import { SheetView } from "./SheetView";
@@ -35,6 +35,7 @@ type Preview = {
   kind: "code" | "text" | "md" | "table" | "workbook" | "image" | "html" | "pdf" | "unsupported";
   content?: string;
   truncated?: boolean;
+  version: number;
 };
 
 function dirOf(filePath: string): string {
@@ -51,6 +52,17 @@ function resolveRelative(baseDir: string, ref: string): string {
     else out.push(seg);
   }
   return (ref.startsWith("/") ? "/" : "") + out.join("/");
+}
+
+/** Decide whether `FilePreview` should fetch (and whether to preserve its view mode). */
+export function planPreviewLoad(
+  prev: { targetKey: string; revision: string },
+  next: { active: boolean; targetKey: string; revision: string },
+): "skip" | "load" | "reload" {
+  if (!next.active && prev.targetKey === next.targetKey) return "skip";
+  if (prev.targetKey !== next.targetKey) return "load";
+  if (prev.revision !== next.revision) return "reload";
+  return "skip";
 }
 
 /**
@@ -110,7 +122,7 @@ const MD_REMARK = [...GFM_PLUGINS, remarkMath];
 const MD_REHYPE = [rehypeRaw, rehypeKatex];
 
 export function FilePreview({
-  root, scope, path: filePath, onOpenFile, allowNativeOpen = true, showFileMenu = false,
+  root, scope, path: filePath, onOpenFile, allowNativeOpen = true, showFileMenu = false, active = true, revision = "",
 }: {
   root: string;
   scope?: api.WorkspaceScope;
@@ -118,6 +130,8 @@ export function FilePreview({
   onOpenFile: (path: string) => void;
   allowNativeOpen?: boolean;
   showFileMenu?: boolean;
+  active?: boolean;
+  revision?: string;
 }) {
   const S = useStrings();
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -128,9 +142,12 @@ export function FilePreview({
   // Workbooks fetch their own bytes; a refresh remounts the table to refetch.
   const [refreshKey, setRefreshKey] = useState(0);
   const seq = useRef(0);
+  const loadedTargetRef = useRef("");
+  const loadedRevisionRef = useRef("");
   const relative = scope && toWorkspaceRelative(filePath, scope.root.replaceAll("\\", "/"));
   const { targetRoot, targetRel, absPath: resolvedAbsPath, isExternal } = splitExternalTarget(relative || filePath, root);
   const target = !isExternal && scope ? scope : targetRoot;
+  const targetKey = `${filePath}\0${typeof target === "string" ? target : target.binding}\0${targetRel}`;
 
   /** `keepMode` is a refresh: same file, same view. */
   const load = useCallback(async (keepMode: boolean) => {
@@ -138,13 +155,13 @@ export function FilePreview({
     const targetKind = classifyPreviewTarget(name);
     const nonce = ++seq.current;
     const present = (p: Preview) => { if (nonce === seq.current) setPreview(p); };
-    if (targetKind === "image") { present({ path: filePath, name, kind: "image" }); return; }
-    if (targetKind === "pdf") { present({ path: filePath, name, kind: "pdf" }); return; }
-    if (targetKind === "workbook") { present({ path: filePath, name, kind: "workbook" }); return; }
-    if (targetKind === "unsupported") { present({ path: filePath, name, kind: "unsupported" }); return; }
+    if (targetKind === "image") { present({ path: filePath, name, kind: "image", version: nonce }); return; }
+    if (targetKind === "pdf") { present({ path: filePath, name, kind: "pdf", version: nonce }); return; }
+    if (targetKind === "workbook") { present({ path: filePath, name, kind: "workbook", version: nonce }); return; }
+    if (targetKind === "unsupported") { present({ path: filePath, name, kind: "unsupported", version: nonce }); return; }
     const { ok, data } = await api.fetchWorkspacePreview(target, targetRel);
     if (nonce !== seq.current) return;
-    if (!ok || !data) { present({ path: filePath, name, kind: "unsupported" }); return; }
+    if (!ok || !data) { present({ path: filePath, name, kind: "unsupported", version: nonce }); return; }
     const content = data.content || "";
     if (!keepMode) {
       setMode(
@@ -165,16 +182,27 @@ export function FilePreview({
       kind: targetKind,
       content,
       truncated: !!data.truncated,
+      version: nonce,
     });
   }, [filePath, target, targetRel]);
 
-  useEffect(() => { void load(false); }, [load]);
+  useEffect(() => {
+    const action = planPreviewLoad(
+      { targetKey: loadedTargetRef.current, revision: loadedRevisionRef.current },
+      { active, targetKey, revision },
+    );
+    if (action === "skip") return;
+    loadedTargetRef.current = targetKey;
+    loadedRevisionRef.current = revision;
+    void load(action === "reload");
+  }, [active, targetKey, revision, load]);
 
   if (!preview) return <div className="ws-browser"><p className="ws-muted">{S.common.loading}</p></div>;
 
-  const src = api.workspaceContentUrl(target, targetRel);
+  const baseSrc = api.workspaceContentUrl(target, targetRel);
+  const src = preview.version > 1 ? `${baseSrc}&_v=${preview.version}` : baseSrc;
   const dl = api.workspaceContentUrl(target, targetRel, true);
-  const absPath = isExternal ? preview.path : resolvedAbsPath;
+  const absPath = expandHomePath(isExternal ? preview.path : resolvedAbsPath, getState().serverHome);
   const hasText = preview.content !== undefined;
   const modes: ViewMode[] = preview.kind === "md" ? ["markdown", "code", "text"]
     : preview.kind === "html" ? ["web", "code", "text"]
@@ -221,13 +249,13 @@ export function FilePreview({
         + (view === "table" || preview.kind === "workbook" ? " sheet" : "")
         + (view === "web" || preview.kind === "pdf" ? " frame" : "")}>
         {preview.kind === "image" && <PreviewableImage className="ws-preview-img" src={src} alt={preview.name} />}
-        {preview.kind === "pdf" && <iframe src={src} title={preview.name} />}
-        {preview.kind === "workbook" && <SheetView key={refreshKey} name={preview.name} src={src} />}
+        {preview.kind === "pdf" && <iframe key={preview.version} src={src} title={preview.name} />}
+        {preview.kind === "workbook" && <SheetView key={`${refreshKey}:${preview.version}`} name={preview.name} src={src} />}
         {view === "table" && hasText && (
           <SheetView name={preview.name} text={preview.content} truncated={preview.truncated} />
         )}
         {view === "web" && hasText && (
-          <iframe srcDoc={preview.content} title={preview.name} sandbox="allow-scripts" />
+          <iframe key={preview.version} srcDoc={preview.content} title={preview.name} sandbox="allow-scripts" />
         )}
         {view === "markdown" && (
           <MarkdownDoc root={targetRoot} scope={!isExternal ? scope : undefined} path={targetRel} content={preview.content || ""} isExternal={isExternal} onOpenFile={onOpenFile} />
@@ -252,7 +280,6 @@ export function FilePreview({
 
 type DirectoryProps = {
   scope: api.WorkspaceScope;
-  isAdmin: boolean;
   path: string;
   active: boolean;
   expanded: string[];
@@ -265,7 +292,7 @@ type DirectoryProps = {
 };
 
 function DirectoryChildren(props: DirectoryProps) {
-  const { scope, isAdmin, path, active, expanded, selected, currentFile, onCurrentRow, revision, toggle, onOpenFile } = props;
+  const { scope, path, active, expanded, selected, currentFile, onCurrentRow, revision, toggle, onOpenFile } = props;
   const S = useStrings();
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -292,7 +319,7 @@ function DirectoryChildren(props: DirectoryProps) {
         return (
           <li key={child}>
             <div className={"ws-tree-row" + (current || directory && selected === child ? " selected" : "")}>
-              <FileContextMenu path={child} source={{ target: scope, path: child }} canOpenHost={isAdmin}
+              <FileContextMenu path={child} source={{ target: scope, path: child }} canOpenHost={true}
                                directory={directory} onOpenSidebar={() => onOpenFile(child)}>
                 <button type="button" className="ws-row" ref={active && current ? onCurrentRow : undefined}
                         title={child} aria-expanded={directory ? open : undefined} aria-current={current ? true : undefined}
@@ -318,11 +345,10 @@ function DirectoryChildren(props: DirectoryProps) {
 
 /** One tree for a scoped session, shared by the Files page and its previews. */
 export function WorkspaceBrowser({
-  scope, accountId, isAdmin, active, revision, currentFile, projectDir, onOpenFile,
+  scope, accountId, active, revision, currentFile, projectDir, onOpenFile,
 }: {
   scope: api.WorkspaceScope;
   accountId: string;
-  isAdmin: boolean;
   active: boolean;
   revision: string;
   currentFile: string | null;
@@ -484,7 +510,7 @@ export function WorkspaceBrowser({
           <input type="file" multiple hidden disabled={uploading} onChange={onUpload} />
           <IconUpload />
         </label>
-        {isAdmin && <OpenFolderButton dir={path ? cleanRoot + "/" + path : root} />}
+        <OpenFolderButton dir={path ? cleanRoot + "/" + path : root} />
       </div>
       <div className="ws-search-field">
         <span className="ws-search-icon" aria-hidden="true"><IconSearch /></span>
@@ -504,7 +530,7 @@ export function WorkspaceBrowser({
         if (!query.trim()) try { localStorage.setItem(`${storageKey}:scroll`, String(e.currentTarget.scrollTop)); } catch { /* session remains usable */ }
       }}>
         <div ref={content} hidden={!!query.trim()}>
-          <DirectoryChildren scope={scope} isAdmin={isAdmin} path="" active={active && !query.trim()} expanded={expanded} selected={path}
+          <DirectoryChildren scope={scope} path="" active={active && !query.trim()} expanded={expanded} selected={path}
                              currentFile={currentFile} onCurrentRow={onCurrentRow}
                              revision={`${revision}:${reloadTick}`} onOpenFile={onOpenFile} toggle={(next) => {
               const opens = !expanded.includes(next);
@@ -521,7 +547,7 @@ export function WorkspaceBrowser({
                 {results.paths.map((match) => {
                   const open = () => { clearSearch(); onOpenFile(match); };
                   return <FileContextMenu key={match} path={match} source={{ target: scope, path: match }}
-                                          canOpenHost={isAdmin} onOpenSidebar={open}>
+                                          canOpenHost={true} onOpenSidebar={open}>
                     <button type="button" className="ws-row" title={match} onClick={open}>
                       <span className="ws-tree-caret" aria-hidden="true" /><FileTypeIcon path={match} size={16} />
                       <span className="ws-row-name">{match}</span>

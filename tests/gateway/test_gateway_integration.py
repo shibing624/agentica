@@ -782,6 +782,26 @@ class TestOpenUrlAndWechatQr:
         assert _open_command("/x", "terminal", platform="darwin") == ["open", "-a", "Terminal", "/x"]
         assert _open_command("/x", "finder", platform="darwin") == ["open", "/x"]
 
+    def test_reveal_adapts_to_file_vs_directory(self, tmp_path):
+        from agentica_gateway.routes.settings import _open_command
+
+        folder = tmp_path / "docs"
+        folder.mkdir()
+        file = folder / "report.html"
+        file.write_text("<h1>hi</h1>", encoding="utf-8")
+        assert _open_command(str(file), "reveal", platform="darwin") == ["open", "-R", str(file)]
+        assert _open_command(str(folder), "reveal", platform="darwin") == ["open", str(folder)]
+        assert _open_command(str(file), "reveal", platform="win32") == ["explorer", f"/select,{file}"]
+        assert _open_command(str(folder), "reveal", platform="win32") == ["explorer", str(folder)]
+        assert _open_command(str(file), "reveal", platform="linux") == ["xdg-open", str(folder)]
+        assert _open_command(str(folder), "reveal", platform="linux") == ["xdg-open", str(folder)]
+
+    def test_status_reports_home_dir(self, mock_app):
+        client, _ = mock_app
+        resp = client.get("/api/status")
+        assert resp.status_code == 200
+        assert resp.json()["home_dir"] == str(Path.home())
+
     def test_open_commands_on_windows(self):
         from agentica_gateway.routes.settings import _open_command
 

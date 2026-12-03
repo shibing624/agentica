@@ -175,7 +175,7 @@ def test_session_file_requests_use_the_binding_not_a_client_root(client):
     assert found.json()["paths"] == ["same.md"]
 
 
-def test_member_cannot_browse_an_admin_root_or_another_accounts_session(tmp_path, monkeypatch):
+def test_authenticated_owner_can_bind_any_workspace_while_traversal_is_blocked(tmp_path, monkeypatch):
     from fastapi import FastAPI
 
     from agentica_gateway import deps
@@ -187,25 +187,24 @@ def test_member_cannot_browse_an_admin_root_or_another_accounts_session(tmp_path
     monkeypatch.setattr(Settings, "workspace_path", property(lambda self: tmp_path))
     service = AgentService(workspace_path=str(tmp_path))
     monkeypatch.setattr(deps, "agent_service", service)
-    private = tmp_path / "users" / "alice" / "files"
-    private.mkdir(parents=True)
-    service.set_session_work_dir("admin-session", str(tmp_path), "admin")
+    project = tmp_path / "my_project"
+    project.mkdir(parents=True)
     app = FastAPI()
     app.include_router(workspace.router)
 
     @app.middleware("http")
-    async def member(request, call_next):
-        request.state.principal = Principal("alice", "session", "user")
+    async def owner(request, call_next):
+        request.state.principal = Principal("default", "session")
         return await call_next(request)
 
     c = TestClient(app)
-    assert c.get("/api/workspace/scope", params={"session_id": "admin-session"}).status_code == 404
-    assert c.get("/api/workspace/files", params={"root": str(tmp_path)}).status_code == 403
+    assert c.get("/api/workspace/scope", params={"session_id": "missing-session"}).status_code == 404
+    assert c.get("/api/workspace/files", params={"root": str(project)}).status_code == 200
     target = {"session_id": "new-session"}
-    assert c.post("/api/workspace/scope", json={**target, "root": str(tmp_path)}).status_code == 403
-    bound = c.post("/api/workspace/scope", json={**target, "root": str(private)})
+    bound = c.post("/api/workspace/scope", json={**target, "root": str(project)})
     assert bound.status_code == 200
     assert c.get("/api/workspace/files", params={**target, "binding": bound.json()["binding"]}).json()["entries"] == []
+    assert c.get("/api/workspace/files", params={**target, "binding": bound.json()["binding"], "path": ".."}).status_code == 400
 
 
 def test_any_file_type_uploads_unchanged(client):

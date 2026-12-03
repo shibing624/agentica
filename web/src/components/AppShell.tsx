@@ -15,7 +15,7 @@ import {
 } from "../sessions";
 import {
   Logo, IconPlus, IconSearch, IconClose, IconClock, IconPlug,
-  IconSidebar, IconArchive, IconGear, IconProfiles, IconUser, IconLogout,
+  IconSidebar, IconArchive, IconGear, IconProfiles, IconLogout,
   IconChat, IconDatabase, IconFolderPlus, IconDownload, IconSpinner, DefaultAvatar,
 } from "../icons";
 import { clampSidebarWidth, getState, readLastSessionId, sessionViews, setState, useAppState, type Session } from "../store";
@@ -34,12 +34,12 @@ import { SessionTree } from "./SessionTree";
  * item. The session tree still sits here on `/traces` so leaving a trace for
  * that conversation is one click.
  *
- * Chat / traces / users share one shell via `<AppLayout>` so navigating to a
+ * Chat / traces / automations share one shell via `<AppLayout>` so navigating to a
  * trace does not remount this tree and refetch `/api/sessions` (that refetch
  * used to replace the sidebar and drop a conversation the list had not yet
  * included).
  *
- * `list` is the column under the nav — chat, traces, and users all put the
+ * `list` is the column under the nav — chat, traces, and automations all put the
  * same session tree there.
  */
 export function AppLayout() {
@@ -196,7 +196,7 @@ export function AppShell({
   const asideRef = useRef<HTMLElement | null>(null);
   const showSearch = active === "chat" || active === "traces";
 
-  // On <html> so every page (chat topbar, trace page, users) can clear the
+  // On <html> so every page (chat topbar, trace page, automations) can clear the
   // floating seat without each one reading the store for it.
   useEffect(() => {
     const root = document.documentElement;
@@ -302,9 +302,7 @@ export function AppShell({
                ["memory", S.nav.memory, <IconDatabase key="m" />, "memory"],
                ["plugins", S.nav.plugins, <IconPlug key="pl" />, "plugins"],
                ["assistant", S.nav.assistant, <IconChat key="asst" />, "assistant"],
-               ["users", S.nav.users, <IconUser key="u" />, "users"],
                ["archived", S.nav.archivedSessions, <IconArchive key="a" />, "archived"]] as const)
-              .filter(([, , , tab]) => tab !== "users" || s.accountRole === "admin")
               .map(([key, label, icon, tab]) => (
                 <button key={key} className="account-action"
                         onClick={() => {

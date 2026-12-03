@@ -1,15 +1,14 @@
 # -*- coding: utf-8 -*-
 """Commit / commit+push a turn's changes from the review tab.
 
-Runs git as the gateway process, outside the approval gate, so only an admin
-gets it — same rule as the terminals.
+Runs git on the host for the signed-in owner.
 """
 from __future__ import annotations
 
 import asyncio
 from typing import List
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import deps
@@ -28,18 +27,12 @@ class GitCommit(GitFiles):
     push: bool = False
 
 
-def _admin(request: Request) -> None:
-    if not request.state.principal.is_admin:
-        raise HTTPException(status_code=403, detail="Git actions are for the admin account")
-
-
 def _raise(err: GitError) -> None:
     raise HTTPException(status_code=err.status, detail=err.detail) from err
 
 
 @router.post("/api/git/status")
-async def git_status(body: GitFiles, request: Request):
-    _admin(request)
+async def git_status(body: GitFiles):
     try:
         return await asyncio.to_thread(status, body.cwd, body.files)
     except GitError as e:
@@ -47,10 +40,9 @@ async def git_status(body: GitFiles, request: Request):
 
 
 @router.post("/api/git/message")
-async def git_message(body: GitFiles, request: Request):
+async def git_message(body: GitFiles):
     """Draft a commit message for ``files`` on the side-task model
     (auxiliary when configured, else the main model)."""
-    _admin(request)
     try:
         diff = await asyncio.to_thread(diff_for_message, body.cwd, body.files)
         history = await asyncio.to_thread(recent_subjects, body.cwd)
@@ -76,8 +68,7 @@ async def git_message(body: GitFiles, request: Request):
 
 
 @router.post("/api/git/commit")
-async def git_commit(body: GitCommit, request: Request):
-    _admin(request)
+async def git_commit(body: GitCommit):
     try:
         return await asyncio.to_thread(commit, body.cwd, body.files, body.message, body.push)
     except GitError as e:

@@ -29,7 +29,7 @@ from ..models import (
 from ..services.agent_service import AgentService
 from ..services import chat_images, live_turn
 from ..services.uploads import save_upload
-from ..workspace_files import WorkspacePathError, authorized_workspace_root
+from ..workspace_files import WorkspacePathError, resolve_root
 from .settings import _files_base, show_cli_sessions_pref
 
 try:
@@ -245,7 +245,7 @@ async def chat(
 ):
     """Send a message to the agent (non-streaming)."""
     account = _account(request)
-    if body.work_dir or not request.state.principal.is_admin:
+    if body.work_dir:
         await _apply_session_work_dir(svc, body.session_id, body.work_dir, request)
     if body.approval_mode is not None:
         svc.set_session_approval_mode(body.session_id, body.approval_mode, owner=account)
@@ -360,7 +360,7 @@ async def run_goal(
 async def _start_chat_run(body: ChatRequest, request: Request, svc: AgentService) -> live_turn.LiveTurn:
     account = _account(request)
     session_id = body.session_id
-    if body.work_dir or not request.state.principal.is_admin:
+    if body.work_dir:
         await _apply_session_work_dir(svc, session_id, body.work_dir, request)
     if body.approval_mode is not None:
         svc.set_session_approval_mode(session_id, body.approval_mode, owner=account)
@@ -1127,15 +1127,14 @@ async def _apply_session_work_dir(
         # work_dir is a legacy creation hint, not a rebind command. In
         # particular a stale browser tab must not undo an explicit worktree bind.
         current = svc.session_workspace_dir(session_id, owner)
-        if current is not None and principal.is_admin:
+        if current is not None:
             return
         selected = current or work_dir or str(_files_base(request))
         try:
-            path = authorized_workspace_root(selected, settings.workspace_path, owner, principal.is_admin)
+            path = resolve_root(selected)
         except WorkspacePathError as err:
             raise HTTPException(status_code=err.status, detail=err.detail) from err
-        if current is None:
-            svc.set_session_work_dir(session_id, str(path), owner)
+        svc.set_session_work_dir(session_id, str(path), owner)
 
 
 def _touch_session_log(svc: AgentService, session_id: str, owner: str) -> None:

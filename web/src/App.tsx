@@ -13,7 +13,7 @@ import { applyLang } from "./i18n";
 import { primeSettings } from "./panels/SettingsModal";
 import { applyFontSizes, applyTheme, getState } from "./store";
 
-/** Legacy standalone routes (`/users`, `/assistant`, `/plugins`) open their
+/** Legacy standalone routes (`/assistant`, `/plugins`) open their
  *  matching tab inside the unified Settings modal over the chat workspace. */
 function SettingsRoute({ tab }: { tab: string }) {
   useEffect(() => {
@@ -56,7 +56,6 @@ export function App() {
               <Route path="/chat" element={<ChatPage />} />
               <Route path="/traces" element={<TracesPage />} />
               <Route path="/automations" element={<AutomationsPage />} />
-              <Route path="/users" element={<SettingsRoute tab="users" />} />
               <Route path="/assistant" element={<SettingsRoute tab="assistant" />} />
               <Route path="/plugins" element={<SettingsRoute tab="plugins" />} />
             </Route>

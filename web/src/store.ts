@@ -240,6 +240,7 @@ export type AppState = {
   goalCompose: { budgetText: string } | null;
   serverModel: string;
   serverDir: string;
+  serverHome: string;
   serverPlatform: string;
   serverProvider: string;
   serverModelName: string;
@@ -336,9 +337,7 @@ export type AppState = {
   /** The signed-in account. Also names the ``users/<id>/`` partition its
    *  conversations and memory live in, so it is what the sidebar shows. */
   accountId: string;
-  /** "admin" or "user". Only account management is admin-only. */
-  accountRole: string;
-  /** The seeded administrator. Its initial password is the one printed at first start. */
+  /** The seeded host owner account. Its initial password is printed at first start. */
   defaultAccountId: string;
   /** How the current session was issued: "password" | "token" | "desktop". */
   sessionVia: string;
@@ -346,11 +345,6 @@ export type AppState = {
   /** Change-password overlay. `userId` is whose password; current password
    *  typed in the form is always the person at the keyboard's. */
   passwordDialog: { open: boolean; userId: string };
-  /** The account table, admin only. Empty until the page loads it. */
-  users: Array<{
-    user_id: string; role: string; created_at: string;
-    password_is_initial: boolean; has_password: boolean; is_admin: boolean;
-  }>;
 };
 
 export function emptyProfileForm(): ProfileForm {
@@ -420,6 +414,7 @@ const state: AppState = {
   goalCompose: null,
   serverModel: "-",
   serverDir: "",
+  serverHome: "",
   serverPlatform: "",
   serverProvider: "",
   serverModelName: "",
@@ -492,11 +487,9 @@ const state: AppState = {
   passwordSet: false,
   passwordIsInitial: false,
   accountId: "default",
-  accountRole: "user",
   defaultAccountId: "default",
   sessionVia: "",
   minPasswordLength: 6,
-  users: [],
   passwordDialog: { open: false, userId: "" },
 };
 

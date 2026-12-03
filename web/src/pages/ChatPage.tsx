@@ -454,8 +454,8 @@ export function ChatPage() {
   const workspace = cur?.dir || s.pendingNewChatDir || s.serverDir || "";
   const files = useFilesPanel(s.curSess, workspace);
   const fileContext = useMemo<ChatFileContext | undefined>(() => s.curSess ? {
-    sessionId: s.curSess, workspace, canOpenHost: s.accountRole === "admin", scope: files.scope,
-  } : undefined, [s.curSess, workspace, s.accountRole, files.scope]);
+    sessionId: s.curSess, workspace, canOpenHost: true, scope: files.scope,
+  } : undefined, [s.curSess, workspace, files.scope]);
   useEffect(() => { setCtxOpen(false); setTitleEditing(false); }, [s.curSess]);
   // This page is where the session was left; reopening it comes back here.
   useEffect(() => {

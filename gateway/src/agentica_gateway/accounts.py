@@ -30,11 +30,9 @@ conversations and nobody else's. Two consequences that are not optional:
   rename. Renaming is what would move a conversation out of view, which is the
   trap this design is otherwise built to avoid.
 
-Roles decide one thing: who may add, change passwords of, and remove
-accounts (``ROLE_ADMIN``). Everything else — models, skills, cron, the
-working directory — is machine-wide configuration that any signed-in
-account may change, because this is somebody's own machine and not a
-tenanted service.
+Single-user model: this is the owner's own machine, not a multi-tenant service.
+One seeded account (``default``) holds the web password gate; desktop and CLI
+authenticate as that same owner.
 
 A gateway with no password is not a gateway with no credential. First start
 seeds ``default`` with a generated one and prints it, because the alternative
@@ -56,14 +54,12 @@ import base64
 import hashlib
 import json
 import os
-import re
 import secrets
 import time
-import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 from agentica.config import AGENTICA_HOME
 from agentica.utils.log import logger
@@ -71,20 +67,6 @@ from agentica.utils.log import logger
 from .config import settings
 
 AUTH_FILE = Path(AGENTICA_HOME) / "gateway" / "auth.json"
-
-#: Roles. Only ``admin`` may manage accounts; both may use the gateway.
-ROLE_ADMIN = "admin"
-ROLE_USER = "user"
-
-# An account id is a directory name (``users/<id>/`` and the default Project
-# folder). Input is sanitised first (spaces/hyphens → ``_``, other junk
-# dropped); what remains must match this whitelist: 2–32 chars, a lowercase
-# letter then lowercase letters, digits or underscore.
-_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
-
-# Workspace root already has these folders; an account of the same name would
-# mkdir over them as the default Project.
-_RESERVED_IDS = frozenset({"users", "skills"})
 
 # The account seeded before this one existed. Migrated once (see
 # `seed_default_account`) rather than kept working: its id would now name a
@@ -141,36 +123,6 @@ class LoginThrottled(Exception):
         super().__init__(f"Too many failed attempts; retry in {retry_after:.0f}s")
 
 
-def normalize_account_id(raw: str) -> str:
-    """Turn typed input into a directory-safe account id.
-
-    Lowercase, NFKC, spaces/hyphens to ``_``, drop other characters, collapse
-    underscores, prefix ``u_`` when it would start with a digit, then cap at
-    32. Returns ``""`` when nothing usable is left — the caller refuses that.
-    """
-    text = unicodedata.normalize("NFKC", raw or "").strip().lower()
-    buf: list[str] = []
-    prev_us = False
-    for ch in text:
-        if ch.isspace() or ch == "-":
-            if buf and not prev_us:
-                buf.append("_")
-                prev_us = True
-            continue
-        if ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch == "_":
-            if ch == "_" and prev_us:
-                continue
-            buf.append(ch)
-            prev_us = ch == "_"
-            continue
-    cleaned = "".join(buf).strip("_")
-    if cleaned[:1].isdigit():
-        cleaned = "u_" + cleaned
-    if len(cleaned) > 32:
-        cleaned = cleaned[:32].rstrip("_")
-    return cleaned
-
-
 def default_account_id() -> str:
     """The id of the account seeded on first start.
 
@@ -184,10 +136,9 @@ def default_account_id() -> str:
 
 @dataclass
 class Account:
-    """One login, and the ``users/<id>/`` partition it owns."""
+    """The host owner's gateway account."""
 
     user_id: str
-    role: str
     created_at: str
     # Whether the password is still the one the gateway generated. The UI says
     # so next to the name: a generated password is on somebody's screenshot or
@@ -195,18 +146,12 @@ class Account:
     password_is_initial: bool
     has_password: bool
 
-    @property
-    def is_admin(self) -> bool:
-        return self.role == ROLE_ADMIN
-
     def to_dict(self) -> dict:
         return {
             "user_id": self.user_id,
-            "role": self.role,
             "created_at": self.created_at,
             "password_is_initial": self.password_is_initial,
             "has_password": self.has_password,
-            "is_admin": self.is_admin,
         }
 
 
@@ -338,7 +283,8 @@ class AccountStore:
         """
         accounts = self._read()["accounts"]
         if user_id is None:
-            return any(a.get("password") for a in accounts.values() if isinstance(a, dict))
+            entry = accounts.get(default_account_id())
+            return bool(isinstance(entry, dict) and entry.get("password"))
         entry = accounts.get(user_id)
         return bool(isinstance(entry, dict) and entry.get("password"))
 
@@ -348,13 +294,8 @@ class AccountStore:
         data = self._read()
         entry = data["accounts"].get(user_id)
         if not isinstance(entry, dict):
-            # The first account on the machine is an admin whoever creates it:
-            # `--set-password` on a fresh install runs before the server has
-            # ever seeded one, and a machine whose only account cannot add the
-            # second one has no way back.
             entry = {
                 "created_at": _now().isoformat(timespec="seconds"),
-                "role": ROLE_ADMIN if not data["accounts"] else ROLE_USER,
             }
         entry["password"] = hash_password(password)
         entry["password_set_at"] = _now().isoformat(timespec="seconds")
@@ -377,17 +318,6 @@ class AccountStore:
         # hold a password that no longer works.
         self.initial_password_path.unlink(missing_ok=True)
 
-    # ---- accounts as a table ----
-
-    def list_accounts(self) -> List[Account]:
-        """Every account, oldest first — the order the admin page renders."""
-        out = [
-            self._account(uid, entry)
-            for uid, entry in self._read()["accounts"].items()
-            if isinstance(entry, dict)
-        ]
-        return sorted(out, key=lambda a: (a.created_at, a.user_id))
-
     def get_account(self, user_id: str) -> Optional[Account]:
         entry = self._read()["accounts"].get(user_id)
         if not isinstance(entry, dict):
@@ -398,70 +328,10 @@ class AccountStore:
     def _account(user_id: str, entry: dict) -> Account:
         return Account(
             user_id=user_id,
-            role=str(entry.get("role") or ROLE_USER),
             created_at=str(entry.get("created_at") or ""),
             password_is_initial=bool(entry.get("password_is_initial")),
             has_password=bool(entry.get("password")),
         )
-
-    def is_admin(self, user_id: str) -> bool:
-        account = self.get_account(user_id)
-        return account is not None and account.is_admin
-
-    def create_account(
-        self, user_id: str, password: Optional[str] = None, role: str = ROLE_USER,
-    ) -> str:
-        """Add an account and return its password (generated when not given).
-
-        The generated password is returned rather than stored in plaintext: the
-        admin who created the account is looking at the page that will show it,
-        and a second readable copy of somebody else's credential has no reader
-        after that.
-        """
-        user_id = normalize_account_id(user_id)
-        if not _ID_RE.match(user_id):
-            raise ValueError(
-                "A username is 2–32 characters after cleanup: a letter, then "
-                "letters, digits or underscore. Spaces and hyphens become "
-                "underscores; other characters are dropped."
-            )
-        if user_id in _RESERVED_IDS:
-            raise ValueError(f"{user_id} is reserved")
-        if role not in (ROLE_ADMIN, ROLE_USER):
-            raise ValueError(f"Unknown role: {role}")
-        if user_id in self._read()["accounts"]:
-            raise ValueError(f"{user_id} already exists")
-        generated = password is None
-        secret = password or generate_initial_password()
-        self.set_password(user_id, secret, initial=generated)
-        data = self._read()
-        data["accounts"][user_id]["role"] = role
-        self._write(data)
-        return secret
-
-    def delete_account(self, user_id: str) -> None:
-        """Remove an account and sign its browsers out.
-
-        The ``users/<id>/`` data is left on disk. Deleting a login is an
-        administrative act; deleting somebody's conversations is a different one
-        and must not happen as a side effect of it.
-        """
-        data = self._read()
-        if user_id not in data["accounts"]:
-            raise ValueError(f"{user_id} does not exist")
-        remaining_admins = [
-            uid for uid, e in data["accounts"].items()
-            if uid != user_id and isinstance(e, dict) and e.get("role") == ROLE_ADMIN
-        ]
-        if not remaining_admins:
-            raise ValueError("The last administrator cannot be removed")
-        data["accounts"].pop(user_id, None)
-        data["sessions"] = {
-            h: s for h, s in data["sessions"].items()
-            if not (isinstance(s, dict) and s.get("user_id") == user_id)
-        }
-        self._write(data)
-        self._failures.pop(user_id, None)
 
     # ---- first run ----
 
@@ -479,9 +349,11 @@ class AccountStore:
         still reachable from a browser later).
         """
         self._migrate_legacy_seed()
-        if self._read()["accounts"]:
+        owner = default_account_id()
+        if owner in self._read()["accounts"]:
             return None
-        password = self.create_account(default_account_id(), role=ROLE_ADMIN)
+        password = generate_initial_password()
+        self.set_password(owner, password, initial=True)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(self.initial_password_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -508,7 +380,6 @@ class AccountStore:
         entry = data["accounts"].get(_LEGACY_SEED_ID)
         if not isinstance(entry, dict) or target in data["accounts"] or target == _LEGACY_SEED_ID:
             return
-        entry.setdefault("role", ROLE_ADMIN)
         data["accounts"][target] = data["accounts"].pop(_LEGACY_SEED_ID)
         # The sessions carry the old id, so they would resolve to an account
         # that no longer exists. Re-point rather than drop: the desktop shell's

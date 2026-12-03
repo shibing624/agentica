@@ -25,7 +25,6 @@ export function LoginPage() {
   const [params] = useSearchParams();
   const next = safeNext(params.get("next"));
   const [status, setStatus] = useState<Status | null>(null);
-  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   // Kept as the status code plus whatever the server said, not as a finished
   // sentence: a rendered message would not follow a language change.
@@ -42,9 +41,6 @@ export function LoginPage() {
       // with a live session means a stale link, not a sign-out.
       if (st && (st.authenticated || !st.auth_enabled)) nav(next, { replace: true });
       else {
-        // Prefilled with the account every machine has, so the single-account
-        // case is still "type the password and press Enter".
-        setUsername(st?.default_account_id || "default");
         input.current?.focus();
       }
     })();
@@ -55,7 +51,8 @@ export function LoginPage() {
     if (!password || busy) return;
     setBusy(true);
     setErr(null);
-    const { ok, status: code, data } = await api.loginApi(username, password);
+    const account = status?.default_account_id || "default";
+    const { ok, status: code, data } = await api.loginApi(account, password);
     setBusy(false);
     if (ok) { nav(next, { replace: true }); return; }
     setErr({ code, detail: String((data as any)?.detail || "") });
@@ -96,13 +93,7 @@ export function LoginPage() {
           {S.login.signInAs}<code>{status.default_account_id}</code>
           {status.password_is_initial ? S.login.printedOnStart : S.login.fullStop}
         </p>
-        {/* Editable now that an admin can add accounts, and prefilled with the
-            seeded one so nothing changes for a machine that has just the one.
-            The field would be here regardless: a password manager will not
-            offer to save a credential it cannot see a username for. */}
-        <input className="pf-input" type="text" autoComplete="username"
-               placeholder={S.login.username}
-               value={username} onChange={(e) => setUsername(e.target.value)} />
+        <input type="hidden" autoComplete="username" value={status.default_account_id} readOnly />
         <input
           ref={input}
           className="pf-input"
@@ -113,7 +104,7 @@ export function LoginPage() {
           onChange={(e) => setPassword(e.target.value)}
         />
         {!!errorText && <div className="login-error">{errorText}</div>}
-        <button className="dp-btn primary login-submit" type="submit" disabled={busy || !password || !username}>
+        <button className="dp-btn primary login-submit" type="submit" disabled={busy || !password}>
           {busy ? S.login.submitting : S.login.submit}
         </button>
         <p className="login-foot">

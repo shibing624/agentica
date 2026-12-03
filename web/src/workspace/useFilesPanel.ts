@@ -19,6 +19,8 @@ export type FilesPanelState = {
   scopeError: boolean;
   accountId: string;
   revision: string;
+  previewRevision: string;
+  tabReloads: Record<string, number>;
   open: boolean;
   setOpen: (open: boolean) => void;
   width: number;
@@ -93,7 +95,7 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
   const [fullscreen, setFullscreen] = useState(false);
   const [saved, setSaved] = useState(readSaved);
   const { width, floating } = resolvePanelLayout(preferredWidth(saved, viewport), viewport, sidebar);
-  const canTerminal = s.accountRole === "admin";
+  const canTerminal = true;
 
   // Panel state (open + opened file history tabs + active tab + directory path)
   // belongs to each session (dsh's `dsh.sidebar-right.v1.<sessionId>`):
@@ -163,7 +165,12 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
   }, [updateRecord]);
 
   const open = state.open;
-  const revision = String(sessionId ? s.sessions[sessionId]?.sizeBytes ?? 0 : 0);
+  const sess = sessionId ? s.sessions[sessionId] : undefined;
+  const revision = String(sess?.sizeBytes ?? 0);
+  const previewRevision = sessionId
+    ? `${revision}:${sess?.msgs.length ?? 0}:${s.streams[sessionId] ? 1 : 0}`
+    : revision;
+  const [tabReloads, setTabReloads] = useState<Record<string, number>>({});
   const scopeKey = JSON.stringify([s.accountId, sessionKey, workspace]);
   const [scoped, setScoped] = useState<{ key: string; scope: api.WorkspaceScope | null } | null>(null);
   useEffect(() => {
@@ -245,8 +252,10 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
   }, [width]);
 
   const browsePath = useCallback((path: string) => {
+    const key = fileKey(path);
+    setTabReloads((prev) => ({ ...prev, [key]: (prev[key] || 0) + 1 }));
     updateRecord((rec) => {
-      const next = openTab({ tabs: rec.tabs, active: rec.active }, { key: fileKey(path), kind: "file", path });
+      const next = openTab({ tabs: rec.tabs, active: rec.active }, { key, kind: "file", path });
       return { ...rec, open: true, tabs: next.tabs, active: next.active, preferredActive: undefined };
     });
   }, [updateRecord]);
@@ -344,6 +353,7 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
   return {
     sessionKey,
     accountId: s.accountId, revision,
+    previewRevision, tabReloads,
     scope: resolvedScope?.scope ?? null, scopeError: resolvedScope !== null && !resolvedScope.scope,
     open, setOpen, width, floating, startResize, resetWidth, fullscreen, setFullscreen,
     treeWidth: state.treeWidth ?? TREE_DEFAULT_WIDTH, setTreeWidth,

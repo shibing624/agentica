@@ -65,10 +65,6 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENTICA_GATEWAY_TOKEN", TOKEN)
     monkeypatch.setattr(runtime, "RUNTIME_FILE", tmp_path / "gateway" / "runtime.json")
     auth.reset_token_for_tests()
-    monkeypatch.setattr(
-        "agentica_gateway.routes.auth._scaffold_user",
-        lambda uid: (tmp_path / "ws" / "users" / uid).mkdir(parents=True, exist_ok=True),
-    )
 
     svc = _agent_service_stub()
     svc._ensure_initialized = AsyncMock()
@@ -235,7 +231,7 @@ class TestPasswordLogin:
         body = client.get("/api/auth/status").json()
         assert body["authenticated"] is True
         assert body["user_id"] == body["default_account_id"]
-        assert (body["role"], body["is_admin"]) == ("admin", True)
+        assert "role" not in body and "is_admin" not in body
 
     def test_the_seeded_password_is_the_way_in(self, client):
         """What a user does on a fresh install: read the password out of the
@@ -519,7 +515,7 @@ class TestAccountStore:
 
 
 class TestAccounts:
-    """More than one account, and the partition each of them owns."""
+    """Single-owner account store: ``default`` seed, legacy ``admin`` migration, password hygiene."""
 
     def store(self, tmp_path):
         from agentica_gateway.accounts import AccountStore
@@ -534,9 +530,9 @@ class TestAccounts:
         st = self.store(tmp_path)
         assert st.seed_default_account()
         assert accounts.default_account_id() == "default"
-        (only,) = st.list_accounts()
+        only = st.get_account("default")
+        assert only is not None
         assert only.user_id == "default"
-        assert only.is_admin is True
 
     def test_a_pre_existing_admin_account_is_renamed_and_keeps_its_password(self, tmp_path):
         """The upgrade path. Leaving `admin` alone would keep working while
@@ -546,112 +542,13 @@ class TestAccounts:
         token = st.open_session("admin", "password")
 
         assert st.seed_default_account() is None  # an account already exists
-        assert [a.user_id for a in st.list_accounts()] == ["default"]
+        assert st.get_account("default") is not None
+        assert st.get_account("admin") is None
         assert st.check_password("default", "correct horse battery") is True
         assert st.check_password("admin", "correct horse battery") is False
         # The desktop shell's cookie is one of these; re-pointed, not dropped.
         session = st.read_session(token)
         assert session is not None and session.user_id == "default"
-
-    def test_a_generated_password_is_returned_and_not_stored_in_clear(self, tmp_path):
-        st = self.store(tmp_path)
-        st.seed_default_account()
-        password = st.create_account("kk")
-        assert len(password) >= 6
-        assert password not in st.path.read_text()
-        assert st.check_password("kk", password) is True
-
-    def test_a_new_account_is_a_plain_user(self, tmp_path):
-        st = self.store(tmp_path)
-        st.seed_default_account()
-        st.create_account("kk")
-        assert st.is_admin("kk") is False
-        assert st.is_admin("default") is True
-
-    @pytest.mark.parametrize("bad", ["", "a", "!!!", ".", "..", "---", "_"])
-    def test_an_id_that_is_not_a_safe_directory_name_is_refused(self, tmp_path, bad):
-        st = self.store(tmp_path)
-        with pytest.raises(ValueError):
-            st.create_account(bad)
-
-    @pytest.mark.parametrize(
-        "raw, want",
-        [
-            ("John Doe", "john_doe"),
-            ("kk-1", "kk_1"),
-            ("1kk", "u_1kk"),
-            ("../etc", "etc"),
-            ("a/b", "ab"),
-            ("-flag", "flag"),
-            ("kk!", "kk"),
-            ("x" * 33, "x" * 32),
-        ],
-    )
-    def test_typed_usernames_are_sanitised_into_directory_ids(self, tmp_path, raw, want):
-        st = self.store(tmp_path)
-        st.create_account(raw)
-        assert [a.user_id for a in st.list_accounts()] == [want]
-
-    def test_a_sanitised_duplicate_is_refused(self, tmp_path):
-        st = self.store(tmp_path)
-        st.create_account("John Doe")
-        with pytest.raises(ValueError, match="already exists"):
-            st.create_account("john_doe")
-        with pytest.raises(ValueError, match="already exists"):
-            st.create_account("john doe")
-
-    @pytest.mark.parametrize("reserved", ["users", "skills"])
-    def test_reserved_workspace_folder_names_are_refused(self, tmp_path, reserved):
-        st = self.store(tmp_path)
-        with pytest.raises(ValueError, match="reserved"):
-            st.create_account(reserved)
-
-    def test_scaffold_project_folder_is_the_username(self, tmp_path, monkeypatch):
-        from agentica_gateway.routes.auth import _scaffold_user
-
-        monkeypatch.setattr("agentica.workspace.AGENTICA_WORKSPACE_DIR", str(tmp_path / "ws"))
-        _scaffold_user("kk")
-        assert (tmp_path / "ws" / "kk").is_dir()
-        assert not (tmp_path / "ws" / "kk-default_project").exists()
-        assert (tmp_path / "ws" / "users" / "kk").is_dir()
-
-    def test_a_username_is_case_folded(self, tmp_path):
-        """The id is a directory name, so `KK` and `kk` cannot be two accounts
-        on a case-insensitive filesystem — and typing it capitalised at the
-        login form is not a different user."""
-        st = self.store(tmp_path)
-        st.create_account("KK")
-        assert [a.user_id for a in st.list_accounts()] == ["kk"]
-        with pytest.raises(ValueError):
-            st.create_account("Kk")
-
-    def test_the_last_administrator_cannot_be_removed(self, tmp_path):
-        st = self.store(tmp_path)
-        st.seed_default_account()
-        st.create_account("kk")
-        with pytest.raises(ValueError):
-            st.delete_account("default")
-        st.delete_account("kk")
-        assert [a.user_id for a in st.list_accounts()] == ["default"]
-
-    def test_removing_an_account_signs_only_that_account_out(self, tmp_path):
-        st = self.store(tmp_path)
-        st.seed_default_account()
-        st.create_account("kk")
-        mine, theirs = st.open_session("default", "password"), st.open_session("kk", "password")
-        st.delete_account("kk")
-        assert st.read_session(theirs) is None
-        assert st.read_session(mine) is not None
-
-    def test_a_password_change_does_not_sign_everybody_else_out(self, tmp_path):
-        """It used to clear every session on the machine, which turned one
-        user's hygiene into everybody else's interruption."""
-        st = self.store(tmp_path)
-        st.seed_default_account()
-        st.create_account("kk")
-        theirs = st.open_session("kk", "password")
-        st.set_password("default", "a brand new one")
-        assert st.read_session(theirs) is not None
 
     def test_the_readable_copy_is_deleted_when_the_password_moves_on(self, tmp_path):
         """It only ever holds the seeded password, so a stale copy would be a
@@ -664,108 +561,16 @@ class TestAccounts:
         assert st.password_is_initial() is False
 
 
-class TestUserRoutes:
-    """`/api/auth/users` — the only admin-only surface in the gateway."""
+class TestSingleOwnerRoutes:
+    """Single-owner routes stay behind the gate and act as ``default``."""
 
-    def _sign_in_as(self, client, user_id):
+    def test_multi_user_routes_are_removed_and_unknown_username_rejected(self, client):
         from agentica_gateway import accounts
 
-        password = accounts.store().create_account(user_id)
-        client.cookies.clear()
-        resp = client.post("/api/auth/login", json={"username": user_id, "password": password})
-        assert resp.status_code == 200, resp.text
-        return resp
-
-    def test_an_admin_can_list_add_change_password_and_remove(self, client):
-        listing = client.get("/api/auth/users", headers=_auth()).json()
-        assert [u["user_id"] for u in listing["users"]] == [ADMIN_ID]
-
-        created = client.post("/api/auth/users", headers=_auth(),
-                              json={"username": "kk", "password": "kk-pass1", "role": "user"})
-        assert created.status_code == 200, created.text
-        assert created.json()["user_id"] == "kk"
-        assert client.post("/api/auth/login",
-                           json={"username": "kk", "password": "kk-pass1"}).status_code == 200
-
-        client.cookies.clear()
-        # Token holder skips the caller's current password; the new one is
-        # typed, not generated — there is no second secret to copy off the page.
-        changed = client.post("/api/auth/users/kk/password", headers=_auth(),
-                              json={"password": "kk-pass2"})
-        assert changed.status_code == 200, changed.text
-        assert "password" not in changed.json()
-        assert client.post("/api/auth/login",
-                           json={"username": "kk", "password": "kk-pass2"}).status_code == 200
-        assert client.request("DELETE", "/api/auth/users/kk", headers=_auth()).status_code == 200
-        assert [u["user_id"] for u in client.get("/api/auth/users", headers=_auth()).json()["users"]] == [ADMIN_ID]
-
-    def test_creating_an_account_without_a_password_is_refused(self, client):
-        resp = client.post("/api/auth/users", headers=_auth(), json={"username": "kk"})
-        assert resp.status_code == 400
-
-    def test_creating_an_administrator_is_refused(self, client):
-        resp = client.post("/api/auth/users", headers=_auth(),
-                           json={"username": "boss", "password": "boss-pass", "role": "admin"})
-        assert resp.status_code == 400
-        ids = [u["user_id"] for u in client.get("/api/auth/users", headers=_auth()).json()["users"]]
-        assert "boss" not in ids
-
-    def test_changing_someone_else_does_not_need_a_current_password(self, client):
-        """The admin is already signed in. Changing a user is the new password
-        alone; asking for a current one is a reset in disguise."""
-        from agentica_gateway import accounts
-
-        accounts.store().set_password(ADMIN_ID, "admin-pass")
-        assert client.post("/api/auth/users", headers=_auth(),
-                           json={"username": "kk", "password": "old-kk"}).status_code == 200
-        client.cookies.clear()
-        assert client.post("/api/auth/login",
-                           json={"username": ADMIN_ID, "password": "admin-pass"}).status_code == 200
-        assert client.post("/api/auth/users/kk/password",
-                           json={"password": "new-kk"}).status_code == 200
-        assert client.post("/api/auth/login",
-                           json={"username": "kk", "password": "new-kk"}).status_code == 200
-
-    def test_changing_your_own_still_needs_the_current_password(self, client):
-        from agentica_gateway import accounts
-
-        accounts.store().set_password(ADMIN_ID, "admin-pass")
-        client.cookies.clear()
-        assert client.post("/api/auth/login",
-                           json={"username": ADMIN_ID, "password": "admin-pass"}).status_code == 200
-        assert client.post("/api/auth/users/" + ADMIN_ID + "/password",
-                           json={"password": "newer-pass"}).status_code == 400
-        assert client.post("/api/auth/users/" + ADMIN_ID + "/password",
-                           json={"password": "newer-pass", "old_password": "admin-pass"}).status_code == 200
-        assert client.post("/api/auth/login",
-                           json={"username": ADMIN_ID, "password": "newer-pass"}).status_code == 200
-
-    def test_a_plain_user_cannot_see_or_change_the_account_table(self, client):
-        self._sign_in_as(client, "kk")
-        assert client.get("/api/auth/users").status_code == 403
-        assert client.post("/api/auth/users", json={"username": "zz"}).status_code == 403
-        assert client.request("DELETE", f"/api/auth/users/{ADMIN_ID}").status_code == 403
-
-    def test_a_plain_user_may_still_use_the_gateway(self, client):
-        """Only account management is gated. The rest configures one machine,
-        and a locked-out account would just be a broken product."""
-        self._sign_in_as(client, "kk")
-        assert client.get("/api/status").status_code == 200
-        assert client.get("/api/sessions").status_code == 200
-
-    def test_status_names_the_signed_in_account_and_its_role(self, client):
-        self._sign_in_as(client, "kk")
-        body = client.get("/api/auth/status").json()
-        assert body["user_id"] == "kk"
-        assert body["role"] == "user" and body["is_admin"] is False
-
-    def test_you_cannot_remove_the_account_you_are_holding(self, client):
-        """It would sign the admin out and can leave the machine with none."""
-        from agentica_gateway import accounts
-
+        assert client.get("/api/auth/users", headers=_auth()).status_code == 404
         accounts.store().set_password(ADMIN_ID, "correct horse battery")
-        client.post("/api/auth/login", json={"username": ADMIN_ID, "password": "correct horse battery"})
-        assert client.request("DELETE", f"/api/auth/users/{ADMIN_ID}").status_code == 400
+        resp = client.post("/api/auth/login", json={"username": "other", "password": "correct horse battery"})
+        assert resp.status_code == 401
 
     def test_new_session_routes_stay_behind_the_gate(self, client, opened_externally):
         """Fork / feedback / one memory entry all read account-owned data; none
@@ -807,68 +612,6 @@ class TestUserRoutes:
         assert deps.agent_service.session_feedback.call_args.kwargs["owner"] == ADMIN_ID
         client.get("/api/memory/entry?filename=x.md", headers=_auth())
         assert deps.agent_service.read_memory_entry.await_args.args[0] == ADMIN_ID
-
-    def test_sessions_are_listed_per_account(self, client, monkeypatch):
-        """The route reads the owner off the credential, so two accounts asking
-        the same question get two different partitions."""
-        from agentica_gateway import deps
-
-        # The pref lives in $AGENTICA_HOME/gateway/prefs; do not read the real one.
-        monkeypatch.setattr("agentica_gateway.routes.chat.show_cli_sessions_pref", lambda uid: False)
-        client.get("/api/sessions", headers=_auth())
-        assert deps.agent_service.session_catalog.call_args.args == (ADMIN_ID,)
-        assert deps.agent_service.session_catalog.call_args.kwargs == {
-            "scope": "recent", "recent_days": 30,
-            "include_cli": False, "hide_temp_dirs": True,
-        }
-
-        self._sign_in_as(client, "kk")
-        client.get("/api/sessions")
-        assert deps.agent_service.session_catalog.call_args.args == ("kk",)
-        assert deps.agent_service.session_catalog.call_args.kwargs == {
-            "scope": "recent", "recent_days": 30,
-            "include_cli": False, "hide_temp_dirs": True,
-        }
-
-    def test_cron_jobs_are_listed_and_edited_per_account(self, client, tmp_path, monkeypatch):
-        """The scheduler used to treat the gateway as one user, so `kk`
-        opening Scheduled saw `default`'s jobs and could pause them."""
-        from agentica.cron import jobs as cronjobs
-
-        cron_dir = tmp_path / "cron"
-        cron_dir.mkdir()
-        monkeypatch.setattr(cronjobs, "CRON_DIR", cron_dir)
-        monkeypatch.setattr(cronjobs, "JOBS_FILE", cron_dir / "jobs.json")
-        monkeypatch.setattr(cronjobs, "OUTPUT_DIR", cron_dir / "output")
-        monkeypatch.setattr(cronjobs, "RUNS_FILE", cron_dir / "runs.jsonl")
-
-        created = client.post(
-            "/api/scheduler/jobs", headers=_auth(),
-            json={"prompt": "admin job", "schedule": "every 1h", "name": "admin-job"},
-        )
-        assert created.status_code == 200, created.text
-        admin_id = created.json()["job"]["id"]
-
-        self._sign_in_as(client, "kk")
-        listing = client.get("/api/scheduler/jobs")
-        assert listing.status_code == 200
-        assert listing.json()["jobs"] == []
-        assert client.get(f"/api/scheduler/jobs/{admin_id}").status_code == 404
-        assert client.post(f"/api/scheduler/jobs/{admin_id}/pause").status_code == 404
-
-        mine = client.post(
-            "/api/scheduler/jobs",
-            json={"prompt": "kk job", "schedule": "every 2h", "name": "kk-job"},
-        )
-        assert mine.status_code == 200, mine.text
-        kk_id = mine.json()["job"]["id"]
-        kk_ids = [j["id"] for j in client.get("/api/scheduler/jobs").json()["jobs"]]
-        assert kk_ids == [kk_id]
-
-        client.cookies.clear()
-        admin_ids = [j["id"] for j in client.get("/api/scheduler/jobs", headers=_auth()).json()["jobs"]]
-        assert admin_id in admin_ids
-        assert kk_id not in admin_ids
 
 
 class TestCsrf:

@@ -15,6 +15,7 @@ export async function loadStatus() {
     serverModelName: data.model_name || "",
     serverProvider: data.model_provider || "",
     serverDir: data.base_dir || "",
+    serverHome: data.home_dir || "",
     serverPlatform: data.platform || "",
     serverVersion: data.version || "",
     serverConfigPath: data.config_path || "",
@@ -90,7 +91,6 @@ export async function loadAuthStatus() {
     passwordSet: !!data.password_set,
     passwordIsInitial: !!data.password_is_initial,
     accountId: data.user_id || data.default_account_id || "default",
-    accountRole: data.role || "user",
     defaultAccountId: data.default_account_id || "default",
     sessionVia: data.via || "",
     // The server owns the minimum: a number hardcoded here would go stale the
@@ -137,12 +137,6 @@ export async function loadPrefs() {
   applyFontSizes();
   setState({ showCliSessions: !!data.show_cli_sessions });
   setState({ workspaces: Array.isArray(data.workspaces) ? data.workspaces : [] });
-}
-
-/** The account table. Admin-only server-side; a 403 just leaves it empty. */
-export async function loadUsers() {
-  const { ok, data } = await api.fetchUsers();
-  setState({ users: ok && data ? data.users || [] : [] });
 }
 
 export async function loadProfiles() {

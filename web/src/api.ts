@@ -161,13 +161,6 @@ export const fetchAuthStatus = () => request("/api/auth/status");
 export const loginApi = (username: string, password: string) =>
   postJson("/api/auth/login", { username, password });
 export const logoutApi = () => postJson("/api/auth/logout", {});
-export const fetchUsers = () => request("/api/auth/users");
-export const createUserApi = (username: string, password: string) =>
-  postJson("/api/auth/users", { username, password });
-export const changeUserPasswordApi = (userId: string, password: string) =>
-  postJson(`/api/auth/users/${encodeURIComponent(userId)}/password`, { password });
-export const deleteUserApi = (userId: string) =>
-  request(`/api/auth/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
 export const setPasswordApi = (password: string, old_password?: string) =>
   postJson("/api/auth/password", old_password ? { password, old_password } : { password });
 
@@ -322,7 +315,7 @@ export const searchWorkspaceFiles = (scope: WorkspaceScope, q: string, signal: A
   );
 
 export const fetchWorkspacePreview = (target: WorkspaceTarget, path: string) =>
-  request(`${workspaceContentUrl(target, path)}&preview=1`);
+  request(`${workspaceContentUrl(target, path)}&preview=1`, { cache: "no-store" });
 
 export type TerminalInfo = {
   id: string; session_id: string; cwd: string; shell: string;
