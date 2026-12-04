@@ -2375,6 +2375,7 @@ class SessionLog:
                         user_text = f"{user_text} {img_tag}".strip() if user_text else img_tag
                     cur = {
                         "timestamp": entry.get("timestamp") or "",
+                        "assistant_timestamp": "",
                         "user": user_text,
                         "automated": view.automated,
                         "assistant": "",
@@ -2393,6 +2394,9 @@ class SessionLog:
                         atext = "" if raw_c is None else str(raw_c)
                     if atext.strip():
                         cur["assistant"] = atext.strip()
+                    ats = entry.get("timestamp") or ""
+                    if ats and (atext.strip() or not cur["assistant_timestamp"]):
+                        cur["assistant_timestamp"] = ats
                     cur["interrupted"] = entry.get("finish_reason") in ("interrupted", "cancelled")
             if len(turns) >= n_limit or offset == 0:
                 break

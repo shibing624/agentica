@@ -46,18 +46,23 @@ def _pkg():
     return sys.modules["agentica_gateway.services.im_bot"]
 
 
-def _clip_im_text(text: str, max_chars: int, *, single_line: bool = True) -> str:
+def _clip_im_text(text: str, max_chars: Optional[int], *, single_line: bool = True) -> str:
     raw = (text or "").strip()
     if not raw:
         return ""
     if single_line:
         norm = " ".join(raw.split())
     else:
-        lines = [" ".join(line.split()) for line in raw.splitlines()]
-        norm = "\n".join(line for line in lines if line)
-    if len(norm) <= max_chars:
+        norm = raw
+    if max_chars is None or max_chars <= 0 or len(norm) <= max_chars:
         return norm
     return norm[:max_chars].rstrip() + "…"
+
+
+def _short_im_stamp(ts: Any) -> str:
+    stamp = local_turn_stamp(ts)
+    short_stamp = stamp[5:] if len(stamp) >= 16 else stamp
+    return f"[{short_stamp}] " if short_stamp else ""
 
 
 class ImMenusMixin:
@@ -213,9 +218,9 @@ class ImMenusMixin:
         state: ImChatState,
         *,
         limit: int = 2,
-        user_cap: int = 120,
-        assistant_cap: int = 240,
-        single_line: bool = True,
+        user_cap: Optional[int] = None,
+        assistant_cap: Optional[int] = None,
+        single_line: bool = False,
         hint_more: bool = True,
     ) -> str:
         log = SessionLog(session_id=state.session_id, work_dir=state.work_dir, user_id=self._user_id())
@@ -225,25 +230,31 @@ class ImMenusMixin:
         busy = self._is_busy(state.session_id)
         lines = [f"📝 最近对话（近 {len(turns)} 轮）："]
         last_idx = len(turns) - 1
+        full_from = max(0, len(turns) - 2)
         for idx, turn in enumerate(turns):
-            stamp = local_turn_stamp(turn.get("timestamp"))
-            short_stamp = stamp[5:] if len(stamp) >= 16 else stamp
-            stamp_tag = f"[{short_stamp}] " if short_stamp else ""
+            if idx > 0:
+                lines.append("")
+            # Keep the latest two Q&A turns untruncated in IM; older turns in
+            # `/history N` honor caller caps (if any).
+            u_cap = None if idx >= full_from else user_cap
+            a_cap = None if idx >= full_from else assistant_cap
+            u_stamp_tag = _short_im_stamp(turn.get("timestamp"))
+            a_stamp_tag = _short_im_stamp(turn.get("assistant_timestamp"))
             who = "你（自动汇报）" if turn.get("automated") else "你"
-            u_text = _clip_im_text(turn.get("user") or "", user_cap, single_line=single_line) or "（空）"
-            lines.append(f"  {stamp_tag}{who}：{u_text}")
-            a_text = _clip_im_text(turn.get("assistant") or "", assistant_cap, single_line=single_line)
+            u_text = _clip_im_text(turn.get("user") or "", u_cap, single_line=single_line) or "（空）"
+            lines.append(f"  {u_stamp_tag}{who}：{u_text}")
+            a_text = _clip_im_text(turn.get("assistant") or "", a_cap, single_line=single_line)
             if a_text:
                 suffix = "（未完/已中断）" if turn.get("interrupted") else ""
-                lines.append(f"  助手：{a_text}{suffix}")
+                lines.append(f"  {a_stamp_tag}助手：{a_text}{suffix}")
             elif idx == last_idx and busy:
-                lines.append("  助手：（正在生成回复…）")
+                lines.append(f"  {a_stamp_tag}助手：（正在生成回复…）")
             elif turn.get("interrupted"):
-                lines.append("  助手：（上轮已中断，未生成回复）")
+                lines.append(f"  {a_stamp_tag}助手：（上轮已中断，未生成回复）")
             elif int(turn.get("tool_calls") or 0) > 0:
-                lines.append(f"  助手：（执行了 {int(turn['tool_calls'])} 次工具调用，暂无正文回复）")
+                lines.append(f"  {a_stamp_tag}助手：（执行了 {int(turn['tool_calls'])} 次工具调用，暂无正文回复）")
             else:
-                lines.append("  助手：（暂无回复）")
+                lines.append(f"  {a_stamp_tag}助手：（暂无回复）")
         if hint_more:
             lines.append("💡 发送 /history 查看更多内容，直接发文字即可继续对话。")
         return "\n".join(lines)
@@ -257,8 +268,8 @@ class ImMenusMixin:
         body = self._render_recent_context(
             state,
             limit=n,
-            user_cap=300,
-            assistant_cap=800,
+            user_cap=800,
+            assistant_cap=2000,
             single_line=False,
             hint_more=False,
         )

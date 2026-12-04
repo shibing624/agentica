@@ -1315,6 +1315,8 @@ class TestImBotControllerFlows:
 
     @pytest.mark.asyncio
     async def test_session_switch_and_history_command_show_recent_context(self, tmp_path):
+        import re
+
         proj_a = tmp_path / "proj_a"
         proj_b = tmp_path / "proj_b"
         proj_a.mkdir()
@@ -1325,8 +1327,10 @@ class TestImBotControllerFlows:
         log_b1.set_name("性能优化")
         log_b1.append("user", "先测一下启动耗时")
         log_b1.append("assistant", "CLI --help 从 900ms 降到 176ms")
-        log_b1.append("user", "Web 打包大小呢？")
-        log_b1.append("assistant", "index.js 从 581kB 降到 535kB")
+        long_q = "Web 打包大小呢？" + "详细对比一下各个分包体积变化，" * 25
+        long_a = "index.js 从 581kB 降到 535kB；" + "懒加载把设置、登录、Trace CSS 独立拆包，" * 30
+        log_b1.append("user", long_q)
+        log_b1.append("assistant", long_a)
         log_b1.append("user", "还有什么能拆吗？")
         log_b1.append("assistant", "建议把 Trace CSS 懒加载也拆出来")
 
@@ -1352,23 +1356,30 @@ class TestImBotControllerFlows:
         assert "近问: 修一下登录态过期" not in picker
 
         # Selecting sess-b-1 attaches recent 2 turns right in the reply.
+        sent_before = len(ch.sent)
         idx_b1 = next(i for i, opt in enumerate(state.pending.options, 1) if opt.get("session_id") == "sess-b-1")
         await bot.handle(_msg(str(idx_b1)))
-        bound_reply = ch.sent[-1][1]
+        bound_reply = "\n".join(m[1] for m in ch.sent[sent_before:])
         assert "已挂载会话" in bound_reply
         assert "最近对话（近 2 轮）" in bound_reply
-        assert "Web 打包大小呢？" in bound_reply
+        # Latest two turns are shown in full without truncation, with assistant timestamps.
+        assert long_q in bound_reply
+        assert long_a in bound_reply
         assert "还有什么能拆吗？" in bound_reply
         assert "建议把 Trace CSS 懒加载也拆出来" in bound_reply
+        assert re.search(r"\[\d{2}-\d{2} \d{2}:\d{2}\] 助手：", bound_reply)
         assert "先测一下启动耗时" not in bound_reply
         assert "/history" in bound_reply
 
         # `/history 5` shows all 3 turns from the session.
+        sent_before = len(ch.sent)
         await bot.handle(_msg("/history 5"))
-        hist_reply = ch.sent[-1][1]
+        hist_reply = "\n".join(m[1] for m in ch.sent[sent_before:])
         assert "最近对话（近 3 轮）" in hist_reply
         assert "先测一下启动耗时" in hist_reply
         assert "CLI --help 从 900ms 降到 176ms" in hist_reply
+        assert long_q in hist_reply
+        assert long_a in hist_reply
         assert "还有什么能拆吗？" in hist_reply
 
         # `/history` on a brand-new empty session reports cleanly without crashing.

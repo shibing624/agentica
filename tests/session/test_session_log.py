@@ -1985,6 +1985,8 @@ class TestRecentTurns:
         assert turns[1]["user"] == "继续修掉它"
         assert turns[1]["assistant"] == "改了一半"
         assert turns[1]["interrupted"] is True
+        assert turns[0]["assistant_timestamp"]
+        assert turns[1]["assistant_timestamp"]
 
 
 if __name__ == "__main__":
