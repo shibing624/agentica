@@ -18,8 +18,25 @@ pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
 
 from agentica.agent.prompts import VOLATILE_SYSTEM_MARKER
 from agentica.cli.runtime import create_agent
+from agentica.skills.catalog import render_skills_catalog as _render_skills_catalog
 from agentica.tools.background_processes import BackgroundProcessRegistry
 from agentica_gateway.services.agent_service import AgentService
+
+
+#: The skills catalog drops descriptions from its tail once it stops fitting the
+#: model's window (``agentica/skills/catalog.py``). The two surfaces resolve
+#: ``context_window`` from different places — the CLI's model catalog versus the
+#: gateway's settings — and this test builds the CLI from a bare config dict, so
+#: the same session rendered a different catalog *budget* on each side. Whether
+#: that budget happens to clip the last description depended on the profile and
+#: on how many skills the machine has installed, which made the test fail only
+#: in a full-suite run. This test is about prompt assembly, not about where the
+#: window came from: render the catalog with one pinned budget on both sides.
+PARITY_CONTEXT_WINDOW = 128_000
+
+
+def _pinned_catalog(skills, **kwargs):
+    return _render_skills_catalog(skills, **{**kwargs, "context_window": PARITY_CONTEXT_WINDOW})
 
 
 def _stable_prefix(agent) -> str:
@@ -47,6 +64,9 @@ def pair(tmp_path_factory):
     mp = pytest.MonkeyPatch()
     mp.setenv("AGENTICA_HOME", str(tmp_path / "home"))
     mp.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+    # Both surfaces reach the catalog through a module-level import.
+    mp.setattr("agentica.tools.skill_tool.render_skills_catalog", _pinned_catalog)
+    mp.setattr("agentica.skills.skill_registry.render_skills_catalog", _pinned_catalog)
     (tmp_path / "home").mkdir()
     work = tmp_path / "proj"
     work.mkdir()
