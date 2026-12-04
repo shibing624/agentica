@@ -705,16 +705,18 @@ def patch_context_error(fc: FunctionCall, *, work_dir: Optional[str]) -> Optiona
     """
     if fc.function.name != "apply_patch":
         return None
-    from agentica.tools.patch import PatchContextError, apply_diff, parse_patch_envelope
+    from agentica.tools.patch import PatchContextError, apply_diff
 
-    try:
-        operations = parse_patch_envelope((fc.arguments or {}).get("patch") or "")
-    except ValueError:
+    operations = _patch_operations(fc)
+    if not operations:
         return None
-    paths = call_paths(fc, work_dir=work_dir)
-    for operation, path in zip(operations, paths):
+    call_work_dir = (fc.arguments or {}).get("work_dir")
+    if isinstance(call_work_dir, str) and call_work_dir:
+        work_dir = _resolve_tool_path(call_work_dir, work_dir)
+    for operation in operations:
         if operation.action != "update":
             continue
+        path = _resolve_tool_path(operation.path, work_dir)
         try:
             apply_diff(Path(path).read_text(encoding="utf-8"), operation.diff)
         except PatchContextError as exc:
@@ -725,6 +727,19 @@ def patch_context_error(fc: FunctionCall, *, work_dir: Optional[str]) -> Optiona
         except (OSError, ValueError):
             continue
     return None
+
+
+def _patch_operations(fc: FunctionCall) -> List[Any]:
+    """Parsed ``apply_patch`` operations; empty when the patch is unusable."""
+    patch = (fc.arguments or {}).get("patch") or ""
+    if not isinstance(patch, str):
+        return []
+    try:
+        from agentica.tools.patch import parse_patch_envelope
+
+        return parse_patch_envelope(patch)
+    except (ValueError, TypeError):
+        return []
 
 
 def call_paths(fc: FunctionCall, *, work_dir: Optional[str], edits_only: bool = False) -> List[str]:
@@ -746,18 +761,14 @@ def call_paths(fc: FunctionCall, *, work_dir: Optional[str], edits_only: bool = 
         else:
             raw.append(".")
     elif name == "apply_patch":
-        patch = args.get("patch") or ""
-        if not isinstance(patch, str):
+        operations = _patch_operations(fc)
+        # A move removes its source, so it is not an "edit" for grant purposes.
+        if edits_only and any(op.action == "delete" or op.move_path for op in operations):
             return []
-        try:
-            from agentica.tools.patch import parse_patch_envelope
-
-            operations = parse_patch_envelope(patch)
-            if edits_only and any(op.action == "delete" for op in operations):
-                return []
-            raw.extend(op.path for op in operations)
-        except (ValueError, TypeError):
-            return []
+        for operation in operations:
+            raw.append(operation.path)
+            if operation.move_path:
+                raw.append(operation.move_path)
     return [_resolve_tool_path(p, work_dir) for p in raw]
 
 

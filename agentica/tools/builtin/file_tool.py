@@ -13,6 +13,7 @@ import tempfile
 import threading
 from collections import OrderedDict, deque
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, List, Dict, Tuple
 
@@ -21,7 +22,13 @@ import aiofiles
 from agentica.tools.base import Tool
 from agentica.tools.helpers import ToolDisplayOutput, file_change_meta, file_display_meta
 from agentica.tools.os_sandbox import cache_roots, repository_paths, writable_temp_roots
-from agentica.tools.patch import PatchContextError, PatchNoChangeError, apply_diff, parse_patch_envelope
+from agentica.tools.patch import (
+    FilePatch,
+    PatchContextError,
+    PatchNoChangeError,
+    apply_diff,
+    parse_patch_envelope,
+)
 from agentica.utils.async_utils import close_subprocess_transport, terminate_subprocess
 from agentica.utils.log import logger
 from agentica.utils.string import truncate_if_too_long
@@ -523,6 +530,21 @@ def _check_sensitive_write_path(filepath: str) -> Optional[str]:
 def is_sensitive_write_path(filepath: str) -> bool:
     """True if a write to ``filepath`` hits a sensitive system/credentials location."""
     return _check_sensitive_write_path(filepath) is not None
+
+
+@dataclass
+class _PreparedPatchFile:
+    """One file change that passed preflight and is ready to commit."""
+
+    operation: FilePatch
+    path: Path
+    old_content: Optional[str]
+    new_content: Optional[str]
+    result_path: str
+    added: int
+    removed: int
+    move_path: Optional[Path] = None
+    move_result_path: str = ""
 
 
 class BuiltinFileTool(Tool):
@@ -1225,8 +1247,10 @@ class BuiltinFileTool(Tool):
         read-then-patch one file at a time.
         Use ``*** Add File: <path>`` (``+`` lines) to create a file alongside
         related updates, ``*** Delete File: <path>`` to remove a file, or
+        ``*** Move to: <path>`` right under an ``*** Update File:`` header to
+        rename it (with or without a diff body), or
         ``write_file`` for a standalone whole-file write.
-        Matching is per whole line. This tool cannot edit one oversized
+        Matching is per whole line, so this tool cannot edit one oversized
         line (a JSONL record); write a unique-literal replace for that case.
 
         After ``@@``, the first character of each line is a space (keep an
@@ -1250,10 +1274,11 @@ class BuiltinFileTool(Tool):
         +assert run() == 30
         *** End Patch
 
-        Context must match each file exactly — no whitespace or quote
-        rewriting. Parallel ``read_file`` the files you will edit, then
-        one patch covering all of them; do not reconstruct context from
-        memory.
+        Context is matched as written first; a block that differs only in
+        trailing whitespace or in typographic quotes and dashes still applies.
+        Indentation must match. Parallel ``read_file`` the files you will
+        edit, then one patch covering all of them; do not reconstruct context
+        from memory.
         The whole patch is preflight-checked (syntax, hunk matching, paths)
         before any file is modified, so a rejected patch changes nothing. A
         markdown fence, heredoc, or omitted Begin/End around a File header is
@@ -1262,7 +1287,7 @@ class BuiltinFileTool(Tool):
         ' ', '-', or '+'.
 
         Args:
-            patch: Patch text: start with *** Begin Patch and end with *** End Patch. Use *** Add File: path with + lines; *** Update File: path with @@ hunks (space-prefixed context, - removed, + added, optional *** End of File anchor); *** Delete File: path to delete. Relative paths resolve against work_dir or the session directory.
+            patch: Patch text: start with *** Begin Patch and end with *** End Patch. Use *** Add File: path with + lines; *** Update File: path with an optional *** Move to: new_path line followed by @@ hunks (space-prefixed context, - removed, + added, optional *** End of File anchor); *** Delete File: path to delete. Relative paths resolve against work_dir or the session directory.
             work_dir: Working directory for relative patch paths (e.g. a worktree path). Omit to use the session directory.
 
         Returns:
@@ -1287,21 +1312,33 @@ class BuiltinFileTool(Tool):
                 )
             seen_paths.add(path_key)
 
-            resolved.append((operation, path, path_key))
+            move_path = None
+            if operation.move_path:
+                move_path = self._validate_write_path(
+                    operation.move_path, root=root, policy=policy, canonical=True
+                )
+                move_key = str(move_path)
+                if move_key in seen_paths:
+                    raise ValueError(
+                        f"Patch paths resolve to the same file more than once: "
+                        f"{operation.move_path!r}."
+                    )
+                seen_paths.add(move_key)
+
+            resolved.append((operation, path, path_key, move_path))
 
         # Acquire every target lock in stable order so no same-tool edit can
         # change a file between preflight and commit.
-        lock_by_path = {
-            path_key: self._get_file_lock(path_key)
-            for _, _, path_key in resolved
-        }
+        lock_keys = {path_key for _, _, path_key, _ in resolved}
+        lock_keys.update(str(move_path) for _, _, _, move_path in resolved if move_path)
+        lock_by_path = {path_key: self._get_file_lock(path_key) for path_key in lock_keys}
         async with AsyncExitStack() as stack:
             for path_key in sorted(lock_by_path):
                 await stack.enter_async_context(lock_by_path[path_key])
 
             prepared = []
             preflight_errors = []
-            for operation, path, path_key in resolved:
+            for operation, path, path_key, move_path in resolved:
                 result_path = self._result_path(operation.path, root=root)
                 try:
                     if operation.action == "add":
@@ -1316,16 +1353,25 @@ class BuiltinFileTool(Tool):
                             )
                         if not path.is_file():
                             raise IsADirectoryError("Path is not a file.")
-                        async with aiofiles.open(path, "r", encoding="utf-8") as handle:
+                        # newline="" keeps CRLF intact so apply_diff preserves it on disk.
+                        async with aiofiles.open(path, "r", encoding="utf-8", newline="") as handle:
                             old_content = await handle.read()
                         if operation.action == "update":
-                            new_content = apply_diff(old_content, operation.diff, mode="default")
-                            if new_content == old_content:
+                            new_content = (
+                                apply_diff(old_content, operation.diff, mode="default")
+                                if operation.diff else old_content
+                            )
+                            if new_content == old_content and move_path is None:
                                 raise PatchNoChangeError(
                                     "Update does not change the file. "
                                     "A leading space keeps the line; "
                                     "to delete a line start it with '-'; "
                                     "to add a line start it with '+'."
+                                )
+                            if move_path is not None and move_path.exists():
+                                raise FileExistsError(
+                                    f"Cannot move {operation.path!r} onto an existing file "
+                                    f"{operation.move_path!r}."
                                 )
                         else:
                             new_content = None
@@ -1334,9 +1380,20 @@ class BuiltinFileTool(Tool):
                     continue
 
                 added, removed = self._content_change_counts(old_content, new_content)
-                prepared.append(
-                    (operation, path, path_key, old_content, new_content, result_path, added, removed)
-                )
+                prepared.append(_PreparedPatchFile(
+                    operation=operation,
+                    path=path,
+                    old_content=old_content,
+                    new_content=new_content,
+                    result_path=result_path,
+                    added=added,
+                    removed=removed,
+                    move_path=move_path,
+                    move_result_path=(
+                        self._result_path(operation.move_path, root=root)
+                        if operation.move_path else ""
+                    ),
+                ))
 
             if preflight_errors:
                 file_noun = "file" if len(preflight_errors) == 1 else "files"
@@ -1386,34 +1443,48 @@ class BuiltinFileTool(Tool):
 
             # Diagnostics snapshots are captured only after every file
             # and hunk has passed preflight.
-            for operation, path, path_key, old_content, *_ in prepared:
-                await self._diagnostics_snapshot(path)
+            for item in prepared:
+                await self._diagnostics_snapshot(item.path)
+                if item.move_path is not None:
+                    await self._diagnostics_snapshot(item.move_path)
 
-            for _, path, *_ in prepared:
-                self._recheck_approved_write(path)
+            for item in prepared:
+                self._recheck_approved_write(item.path)
+                if item.move_path is not None:
+                    self._recheck_approved_write(item.move_path)
             applied = []
             try:
-                for operation, path, _, _, new_content, result_path, _, _ in prepared:
+                for item in prepared:
+                    operation, path = item.operation, item.path
                     self._recheck_approved_write(path)
-                    new_text = new_content or ""
+                    new_text = item.new_content or ""
                     if operation.action == "delete":
                         path.unlink()
                     else:
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        tmp_fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+                        target = item.move_path or path
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_fd, tmp_path = tempfile.mkstemp(dir=str(target.parent), suffix=".tmp")
                         try:
                             os.close(tmp_fd)
-                            async with aiofiles.open(tmp_path, "w", encoding="utf-8") as handle:
+                            async with aiofiles.open(tmp_path, "w", encoding="utf-8", newline="") as handle:
                                 await handle.write(new_text)
-                            self._recheck_approved_write(path)
-                            os.replace(tmp_path, str(path))
+                            self._recheck_approved_write(target)
+                            os.replace(tmp_path, str(target))
                         except Exception:
                             try:
                                 os.unlink(tmp_path)
                             except OSError:
                                 pass
                             raise
-                    applied.append(result_path)
+                        if item.move_path is not None:
+                            # Destination first: a failed unlink then leaves both
+                            # files instead of losing content.
+                            path.unlink()
+                            self._note_seen(item.move_path)
+                    applied.append(
+                        f"{item.result_path} -> {item.move_result_path}"
+                        if item.move_result_path else item.result_path
+                    )
                     self._note_seen(path)
             except Exception as exc:
                 applied_text = ", ".join(applied) if applied else "none"
@@ -1423,31 +1494,45 @@ class BuiltinFileTool(Tool):
                 ) from exc
 
         action_codes = {"add": "A", "update": "M", "delete": "D"}
-        added_lines = sum(item[-2] for item in prepared)
-        removed_lines = sum(item[-1] for item in prepared)
+        added_lines = sum(item.added for item in prepared)
+        removed_lines = sum(item.removed for item in prepared)
         file_noun = "file" if len(prepared) == 1 else "files"
         result_lines = [
             f"Successfully applied patch to {len(prepared)} {file_noun} "
             f"(+{added_lines} -{removed_lines}):",
             *(
-                f"{action_codes[operation.action]} {result_path} (+{added} -{removed})"
-                for operation, _, _, _, _, result_path, added, removed in prepared
+                f"{action_codes[item.operation.action]} {item.result_path}"
+                + (f" -> {item.move_result_path}" if item.move_result_path else "")
+                + f" (+{item.added} -{item.removed})"
+                for item in prepared
             ),
         ]
         diagnostics = []
-        for operation, path, _, _, _, result_path, _, _ in prepared:
-            if operation.action != "delete":
-                diag_text = await self._diagnostics_after(path)
+        for item in prepared:
+            if item.operation.action != "delete":
+                diag_text = await self._diagnostics_after(item.move_path or item.path)
                 if diag_text:
-                    diagnostics.append(f"{result_path}:\n{diag_text}")
+                    diagnostics.append(
+                        f"{item.move_result_path or item.result_path}:\n{diag_text}"
+                    )
         if diagnostics:
             result_lines.extend(("", "\n\n".join(diagnostics)))
+        display_changes = []
+        for item in prepared:
+            if item.move_result_path:
+                display_changes.append(
+                    file_change_meta(item.result_path, "delete", item.old_content, None)
+                )
+                display_changes.append(
+                    file_change_meta(item.move_result_path, "add", None, item.new_content)
+                )
+            else:
+                display_changes.append(file_change_meta(
+                    item.result_path, item.operation.action, item.old_content, item.new_content
+                ))
         return ToolDisplayOutput(
             "\n".join(result_lines),
-            file_display_meta([
-                file_change_meta(result_path, operation.action, old_content, new_content)
-                for operation, _, _, old_content, new_content, result_path, _, _ in prepared
-            ]),
+            file_display_meta(display_changes),
         )
 
 

@@ -11,7 +11,11 @@ reuse the parser to list which files a patch touches.
 
 The envelope is extracted the way Codex (lenient) and OpenCode do: find
 Begin/End anywhere, unwrap a markdown fence or heredoc, and wrap a bare
-``*** Update/Add/Delete File:`` body. Hunk context matching stays exact.
+``*** Update/Add/Delete File:`` body. Hunk context matching follows Codex's
+``seek_sequence`` minus its both-sides-trim pass: exact, then trailing
+whitespace ignored, then typographic punctuation normalised to ASCII.
+Indentation must match — a hunk that only matches once both sides are trimmed
+would write the patch's own indentation into the file.
 """
 import json
 import re
@@ -61,77 +65,13 @@ class ContextMatch:
     fuzz: int
 
 
-@dataclass(frozen=True)
-class ContextFailure:
-    """One update hunk whose context was not found in the current file."""
-
-    hunk_number: int
-    eof: bool = False
-    unmatched: str = ""
-    contiguous: bool = False
-    # Why the hunk missed, when the file can explain it without being quoted
-    # back. Kept as a classification, never as the file's text: the tool must
-    # not hand the model a line it has not read (that is what the old
-    # Expected/Actual preview did, and it was removed on purpose).
-    #   "near"     — the file has this text, with different indentation or
-    #                spacing (covers a dropped internal space: the model
-    #                squeezing prose is the production case)
-    #   "above"    — the block is in the file as written, more than once, but
-    #                only above where the previous hunk matched
-    #   "truncated" — exactly one file line contains this text and is longer:
-    #                the hunk carries only a piece of a long line (the head of
-    #                a CHANGELOG entry, a sentence from a prose paragraph)
-    #   "absent"   — no line in the file resembles it
-    reason: str = ""
-    line_number: int = 0
-
-    def render(self) -> str:
-        location = "EOF context" if self.eof else "context"
-        prefix = f"Hunk {self.hunk_number}: {location} not found"
-        if self.contiguous:
-            return f"{prefix} as a contiguous block{self.unmatched}"
-        if not self.unmatched:
-            return f"{prefix}."
-        tip = self.unmatched if len(self.unmatched) <= 120 else self.unmatched[:119] + "…"
-        detail = self._diagnosis()
-        return f"{prefix}: {tip!r}.{detail}"
-
-    def _diagnosis(self) -> str:
-        """Which repair the caller should make, without quoting the file.
-
-        Echoing the hunk's own text back is not an answer: it cannot tell
-        "wrong indentation" from "that line is not in this file" from "the
-        spaces got dropped", and those need different fixes. Naming the class
-        of mismatch is enough to choose the repair, and it never shows a line
-        the model has not read.
-        """
-        if self.reason == "near":
-            return (
-                f" The file has this text at line {self.line_number} with "
-                f"different indentation or spacing; send it exactly as the "
-                f"file has it."
-            )
-        if self.reason == "above":
-            return (
-                f" It matches at line {self.line_number} and elsewhere, all above "
-                f"where the previous hunk matched; order the hunks as they "
-                f"appear in the file."
-            )
-        if self.reason == "truncated":
-            return (
-                f" Line {self.line_number} contains this text but is longer; "
-                f"a hunk line must be the whole line. Send the full line "
-                f"exactly as the file has it, or anchor on a shorter line."
-            )
-        return " No line in the file matches it; read the file again before patching."
-
-
 class PatchContextError(ValueError):
-    """All context mismatches found while preflighting one file patch."""
+    """Update hunks whose expected lines are not in the file.
 
-    def __init__(self, failures: List[ContextFailure]):
-        self.failures = tuple(failures)
-        super().__init__("\n".join(failure.render() for failure in self.failures))
+    The message echoes the hunk's own lines — text the model wrote into the
+    patch — and never the file's, so it cannot hand back a line the model has
+    not read.
+    """
 
 
 class PatchNoChangeError(ValueError):
@@ -148,6 +88,7 @@ class FilePatch:
     action: PatchAction
     path: str
     diff: str = ""
+    move_path: Optional[str] = None
 
 
 # V4A diff markers
@@ -167,6 +108,7 @@ _FILE_MARKER_RE = re.compile(
     r"^\*\*\*\s*(Add|Update|Delete)\s+File:\s*(.+?)\s*$",
     re.IGNORECASE,
 )
+_MOVE_TO_RE = re.compile(r"^\*\*\*\s*Move\s+to:\s*(.*?)\s*$", re.IGNORECASE)
 _BEGIN_RE = re.compile(r"^\*\*\*\s*Begin Patch\s*$", re.IGNORECASE)
 _END_RE = re.compile(r"^\*\*\*\s*End Patch\s*$", re.IGNORECASE)
 _FENCE_OPEN_RE = re.compile(r"^```(?:patch|diff|apply_patch)?\s*$", re.IGNORECASE)
@@ -234,6 +176,10 @@ def _file_marker(line: str) -> Optional[re.Match]:
     return _FILE_MARKER_RE.fullmatch(line.rstrip())
 
 
+def _move_marker(line: str) -> Optional[re.Match]:
+    return _MOVE_TO_RE.fullmatch(line.rstrip())
+
+
 def _extract_envelope_lines(text: str) -> List[str]:
     """Return canonical ``Begin … End`` lines, or raise a model-facing error."""
     raw = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
@@ -277,9 +223,9 @@ def parse_patch_envelope(patch: str) -> List[FilePatch]:
     """Parse a multi-file ``*** Begin Patch`` envelope.
 
     Envelope wrapping is lenient (fence / heredoc / preamble / omitted
-    Begin-End around a File header). Hunk bodies stay exact. Per-file
-    update bodies are validated later against current file content by
-    ``apply_diff`` before any filesystem mutation occurs.
+    Begin-End around a File header). Per-file update bodies are validated
+    later against current file content by ``apply_diff`` before any
+    filesystem mutation occurs.
     """
     lines = _extract_envelope_lines(patch)
 
@@ -304,20 +250,38 @@ def parse_patch_envelope(patch: str) -> List[FilePatch]:
         seen_paths.add(path)
 
         index += 1
+        move_path = None
+        move_marker = _move_marker(lines[index]) if index < len(lines) - 1 else None
+        if move_marker is not None:
+            if action != "update":
+                raise ValueError(f"Move to is only valid under Update File, not {path!r}.")
+            move_path = move_marker.group(1).strip()
+            if not move_path:
+                raise ValueError(f"Missing file path on patch line {index + 1}.")
+            if move_path in seen_paths:
+                raise ValueError(f"Duplicate file operation for {move_path!r}.")
+            seen_paths.add(move_path)
+            index += 1
+
         body_start = index
         while index < len(lines) - 1 and _file_marker(lines[index]) is None:
             if _BEGIN_RE.fullmatch(lines[index].strip()):
                 raise ValueError(f"Unexpected nested patch marker on line {index + 1}.")
+            if _move_marker(lines[index]) is not None:
+                raise ValueError(
+                    f"Move to on patch line {index + 1} must come right after "
+                    "its Update File header."
+                )
             index += 1
         body = "\n".join(lines[body_start:index])
 
         if action == "delete":
             if body:
                 raise ValueError(f"Delete File {path!r} must not contain a diff body.")
-        elif not body:
+        elif not body and not move_path:
             raise ValueError(f"{action.title()} File {path!r} requires a diff body.")
 
-        operations.append(FilePatch(action=action, path=path, diff=body))
+        operations.append(FilePatch(action=action, path=path, diff=body, move_path=move_path))
 
     if not operations:
         raise ValueError("Patch contains no file operations.")
@@ -342,8 +306,13 @@ def apply_diff(input_text: str, diff: str, mode: ApplyDiffMode = "default") -> s
     if mode == "create":
         return _parse_create_diff(diff_lines)
 
-    parsed = _parse_update_diff(diff_lines, input_text)
-    return _apply_chunks(input_text, parsed.chunks)
+    # Preserve line endings for pure-CRLF files so inserted lines do not turn
+    # them into mixed CRLF/LF. Mixed-ending files keep per-line \r untouched.
+    use_crlf = "\r\n" in input_text and "\n" not in input_text.replace("\r\n", "")
+    normalized_input = input_text.replace("\r\n", "\n") if use_crlf else input_text
+    parsed = _parse_update_diff(diff_lines, normalized_input)
+    result = _apply_chunks(normalized_input, parsed.chunks)
+    return result.replace("\n", "\r\n") if use_crlf else result
 
 
 def _normalize_diff_lines(diff: str) -> List[str]:
@@ -388,118 +357,7 @@ def _parse_create_diff(lines: List[str]) -> str:
             raise ValueError(f"Invalid Add File Line: {line}")
         output.append(line[1:])
 
-    return "\n".join(output)
-
-
-def _trim_context_tip(text: str, limit: int = 80) -> str:
-    if len(text) <= limit:
-        return text
-    return text[: limit - 1] + "…"
-
-
-def _contiguous_break_note(
-    context: List[str],
-    input_lines: List[str],
-    start: int,
-) -> str:
-    """Where a hunk whose lines all exist fails to match as one block.
-
-    Quotes the file's line here on purpose (db165e12): every line of this hunk
-    exists in the file, so the model is patching a span it has already read.
-    Naming the line that breaks the block answers "which one is out of order"
-    without sending it back to re-read what it already has.
-    """
-    if not context:
-        return ""
-    first = context[0]
-    search_from = start
-    if not any(line == first for line in input_lines[start:]):
-        search_from = 0
-    for i in range(search_from, len(input_lines)):
-        if input_lines[i] != first:
-            continue
-        for j, expected in enumerate(context):
-            pos = i + j
-            actual = input_lines[pos] if pos < len(input_lines) else None
-            if actual != expected:
-                got = "EOF" if actual is None else repr(_trim_context_tip(actual))
-                want = repr(_trim_context_tip(expected))
-                return f" (line {pos + 1}). file: {got}, hunk: {want}."
-        break
-    return ""
-
-
-def _context_failure(
-    hunk_number: int,
-    eof: bool,
-    context: List[str],
-    input_lines: List[str],
-    start: int,
-) -> ContextFailure:
-    present = set(input_lines)
-    # A line the file does not have at all is the simplest answer and must win
-    # over the contiguous-block note: with one line missing, the block cannot
-    # match either, and "block does not line up" would send the model hunting
-    # for an ordering problem it does not have.
-    missing = next((line for line in context if line not in present), None)
-    if missing is not None:
-        line_number = _near_line_number(missing, input_lines, start)
-        if line_number:
-            return ContextFailure(
-                hunk_number=hunk_number, eof=eof, unmatched=missing,
-                reason="near", line_number=line_number,
-            )
-        line_number = _containing_line_number(missing, input_lines)
-        return ContextFailure(
-            hunk_number=hunk_number, eof=eof, unmatched=missing,
-            reason="truncated" if line_number else "absent", line_number=line_number,
-        )
-    note = _contiguous_break_note(context, input_lines, start)
-    if note:
-        return ContextFailure(
-            hunk_number=hunk_number, eof=eof, unmatched=note, contiguous=True,
-        )
-    # Every line is there and the block lines up, so it matches as written —
-    # only above ``start``, and more than once (a single match is applied).
-    return ContextFailure(
-        hunk_number=hunk_number, eof=eof, unmatched=context[0], reason="above",
-        line_number=_find_context_core(input_lines, context, 0).new_index + 1,
-    )
-
-
-def _near_line_number(wanted: str, input_lines: List[str], start: int) -> int:
-    """1-based line equal to ``wanted`` once all whitespace is removed, else 0.
-
-    Prefers the first such line at or after ``start`` (where the hunk was
-    aimed). Only the number is reported, never the line: the model may not
-    have read it.
-    """
-    squeezed = "".join(wanted.split())
-    first = 0
-    for index, line in enumerate(input_lines):
-        if "".join(line.split()) == squeezed:
-            if index >= start:
-                return index + 1
-            first = first or index + 1
-    return first
-
-
-def _containing_line_number(wanted: str, input_lines: List[str]) -> int:
-    """1-based line that contains ``wanted`` and is longer, else 0.
-
-    Surrounding whitespace on the hunk line is ignored: a hand-copied piece
-    of a long line is often re-indented too. Only a unique match is reported —
-    a short piece (``}`` inside ``});``) found on many lines does not say which
-    line was meant. Never quotes the line, as ``_near_line_number``.
-    """
-    head = wanted.strip()
-    if not head:
-        return 0
-    hits = [
-        index + 1 for index, line in enumerate(input_lines)
-        if head in line and len(line.strip()) > len(head)
-    ]
-    return hits[0] if len(hits) == 1 else 0
+    return ("\n".join(output) + "\n") if output else ""
 
 
 def _recover_unprefixed_keep_lines(
@@ -546,7 +404,7 @@ def _parse_update_diff(lines: List[str], input_text: str) -> ParsedUpdateDiff:
     lines = _recover_unprefixed_keep_lines(lines, input_lines)
     parser = ParserState(lines=[*lines, END_PATCH])
     chunks: List[Chunk] = []
-    failures: List[ContextFailure] = []
+    failures: List[str] = []
     cursor = 0
     hunk_number = 0
 
@@ -579,9 +437,8 @@ def _parse_update_diff(lines: List[str], input_text: str) -> ParsedUpdateDiff:
         parser.index = section.end_index
         if find_result.new_index == -1:
             failures.append(
-                _context_failure(
-                    hunk_number, section.eof, section.next_context, input_lines, cursor
-                )
+                f"Hunk {hunk_number}: expected lines not found in the file:\n"
+                + "\n".join(section.next_context)
             )
             continue
 
@@ -598,7 +455,7 @@ def _parse_update_diff(lines: List[str], input_text: str) -> ParsedUpdateDiff:
             )
 
     if failures:
-        raise PatchContextError(failures)
+        raise PatchContextError("\n\n".join(failures))
     chunks.sort(key=lambda chunk: chunk.orig_index)
     return ParsedUpdateDiff(chunks=chunks, fuzz=parser.fuzz)
 
@@ -608,13 +465,16 @@ def _advance_cursor_to_anchor(
     input_lines: List[str],
     cursor: int,
 ) -> int:
-    """Advance cursor to the first exact match of the @@ anchor line."""
-    if any(line == anchor for line in input_lines[:cursor]):
+    """Advance the cursor past the first match of the ``@@`` anchor line.
+
+    An anchor that already occurred above the cursor is left alone: the hunk
+    body decides where the change goes.
+    """
+    first = _find_context_core(input_lines, [anchor], 0).new_index
+    if first != -1 and first < cursor:
         return cursor
-    for i in range(cursor, len(input_lines)):
-        if input_lines[i] == anchor:
-            return i + 1
-    return cursor
+    found = _find_context_core(input_lines, [anchor], cursor).new_index
+    return found + 1 if found != -1 else cursor
 
 
 def _read_section(lines: List[str], start_index: int) -> ReadSectionResult:
@@ -703,7 +563,19 @@ def _read_section(lines: List[str], start_index: int) -> ReadSectionResult:
 def _find_context(lines: List[str], context: List[str], start: int, eof: bool) -> ContextMatch:
     """Find context lines in the source."""
     if eof:
-        end_start = max(0, len(lines) - len(context))
+        # input_text.split("\n") leaves a trailing "" sentinel when the file
+        # ends with \n. Aim before that sentinel unless the hunk itself ends
+        # with a blank line, and never jump backward before ``start``.
+        has_trailing_sentinel = len(lines) > 0 and lines[-1] == ""
+        if not context:
+            eof_pos = len(lines) - 1 if has_trailing_sentinel else len(lines)
+            return ContextMatch(new_index=max(start, eof_pos), fuzz=0)
+        eof_end = (
+            len(lines) - 1
+            if has_trailing_sentinel and context[-1] != ""
+            else len(lines)
+        )
+        end_start = max(start, eof_end - len(context))
         end_match = _find_context_core(lines, context, end_start)
         if end_match.new_index != -1:
             return end_match
@@ -722,15 +594,48 @@ def _find_unique_context(lines: List[str], context: List[str]) -> ContextMatch:
     return first
 
 
+_PUNCTUATION_TO_ASCII = {
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-",
+    "\u2015": "-", "\u2212": "-",
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
+    "\u00a0": " ", "\u2002": " ", "\u2003": " ", "\u2004": " ", "\u2005": " ",
+    "\u2006": " ", "\u2007": " ", "\u2008": " ", "\u2009": " ", "\u200a": " ",
+    "\u202f": " ", "\u205f": " ", "\u3000": " ",
+}
+
+
+def _normalise_punctuation(line: str) -> str:
+    """Map typographic dashes, quotes and spaces to ASCII, indentation kept."""
+    return "".join(_PUNCTUATION_TO_ASCII.get(char, char) for char in line.rstrip())
+
+
+_MATCH_PASSES = (
+    lambda line: line,
+    lambda line: line.rstrip(),
+    _normalise_punctuation,
+)
+
+
 def _find_context_core(lines: List[str], context: List[str], start: int) -> ContextMatch:
-    """Find an exact context match. No whitespace or quote rewriting."""
+    """Find a context block at or after ``start``, Codex-style.
+
+    Each pass runs over the whole remaining range before the next, more
+    permissive one is tried: exact, then trailing whitespace ignored, then
+    typographic punctuation normalised. The first match wins; a file that
+    does not contain the block at all still fails.
+    """
     if not context:
         return ContextMatch(new_index=start, fuzz=0)
 
     n = len(context)
-    for i in range(start, len(lines) - n + 1):
-        if lines[i:i + n] == context:
-            return ContextMatch(new_index=i, fuzz=0)
+    if n > len(lines):
+        return ContextMatch(new_index=-1, fuzz=0)
+    for fuzz, normalise in enumerate(_MATCH_PASSES):
+        pattern = [normalise(line) for line in context]
+        for i in range(start, len(lines) - n + 1):
+            if all(normalise(lines[i + j]) == pattern[j] for j in range(n)):
+                return ContextMatch(new_index=i, fuzz=fuzz)
     return ContextMatch(new_index=-1, fuzz=0)
 
 

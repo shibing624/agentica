@@ -126,7 +126,7 @@ class TestMissingCallWorkDir:
 
             assert decision == "deny" and registry.size == 0
             assert fc.approval_trace["reason"] == "patch_context"
-            assert "Line 1 contains this text but is longer" in fc.denied_result
+            assert "Hunk 1: expected lines not found" in fc.denied_result
             assert Path(real, "a.md").read_text(encoding="utf-8") == "**Title.** body text\n"
 
     def test_a_patch_that_matches_still_parks(self):

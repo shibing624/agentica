@@ -128,7 +128,7 @@ class TestBuiltinFileToolApplyPatch:
                 },
                 {
                     "path": "add.py", "action": "add",
-                    "before": None, "after": "created = True",
+                    "before": None, "after": "created = True\n",
                 },
                 {
                     "path": "delete.py", "action": "delete",
@@ -247,7 +247,7 @@ class TestBuiltinFileToolApplyPatch:
         assert "D obsolete.py (+0 -1)" in result
         assert Path(tmp_dir, "app.py").read_text() == "VALUE = 2\nKEEP = True\n"
         assert Path(tmp_dir, "tests/test_app.py").read_text() == (
-            "def test_value():\n    assert True"
+            "def test_value():\n    assert True\n"
         )
         assert not Path(tmp_dir, "obsolete.py").exists()
 
@@ -315,8 +315,8 @@ class TestBuiltinFileToolApplyPatch:
         message = str(exc.value)
         assert "Patch not applied for 3 files" in message
         assert "- first.py:" in message
-        assert "Hunk 1: context not found" in message
-        assert "Hunk 2: context not found" in message
+        assert "Hunk 1: expected lines not found" in message
+        assert "Hunk 2: expected lines not found" in message
         assert "- second.py:" in message
         assert "- existing.py:" in message
         assert "Expected context:" not in message
@@ -342,7 +342,7 @@ class TestBuiltinFileToolApplyPatch:
 
         message = str(exc.value)
         assert "Patch context not found for 1 file" in message
-        assert "Hunk 1: context not found" in message
+        assert "Hunk 1: expected lines not found" in message
         assert "beta" in message
         assert "Expected context:" not in message
         assert "Actual from line" not in message
@@ -364,6 +364,92 @@ class TestBuiltinFileToolApplyPatch:
         ))
         assert "Successfully applied patch" in result
         assert target.read_text() == "def max_matching(n_left, n_right, adj):\n    return 1\n"
+
+    def test_move_to_renames_and_edits_in_one_call(self, file_tool, tmp_dir):
+        Path(tmp_dir, "old.py").write_text("VALUE = 1\nKEEP = True\n")
+        patch_text = (
+            "*** Begin Patch\n"
+            "*** Update File: old.py\n"
+            "*** Move to: pkg/new.py\n"
+            "@@\n"
+            "-VALUE = 1\n"
+            "+VALUE = 2\n"
+            "*** End Patch"
+        )
+
+        result = asyncio.run(file_tool.apply_patch(patch_text))
+
+        assert "M old.py -> pkg/new.py (+1 -1)" in result
+        assert not Path(tmp_dir, "old.py").exists()
+        assert Path(tmp_dir, "pkg/new.py").read_text() == "VALUE = 2\nKEEP = True\n"
+        assert result.display_meta == {
+            "files": [
+                {
+                    "path": "old.py", "action": "delete",
+                    "before": "VALUE = 1\nKEEP = True\n", "after": None,
+                },
+                {
+                    "path": "pkg/new.py", "action": "add",
+                    "before": None, "after": "VALUE = 2\nKEEP = True\n",
+                },
+            ]
+        }
+
+    def test_move_to_without_a_diff_body_is_a_pure_rename(self, file_tool, tmp_dir):
+        Path(tmp_dir, "a.txt").write_text("x\n")
+        patch_text = "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n*** End Patch"
+
+        result = asyncio.run(file_tool.apply_patch(patch_text))
+
+        assert "M a.txt -> b.txt (+0 -0)" in result
+        assert not Path(tmp_dir, "a.txt").exists()
+        assert Path(tmp_dir, "b.txt").read_text() == "x\n"
+
+    def test_move_to_an_existing_file_writes_nothing(self, file_tool, tmp_dir):
+        Path(tmp_dir, "src.txt").write_text("src\n")
+        Path(tmp_dir, "dst.txt").write_text("dst\n")
+        patch_text = "*** Begin Patch\n*** Update File: src.txt\n*** Move to: dst.txt\n*** End Patch"
+
+        with pytest.raises(FileExistsError, match="dst.txt"):
+            asyncio.run(file_tool.apply_patch(patch_text))
+
+        assert Path(tmp_dir, "src.txt").read_text() == "src\n"
+        assert Path(tmp_dir, "dst.txt").read_text() == "dst\n"
+
+    def test_trailing_whitespace_and_smart_quotes_in_context_still_apply(self, file_tool, tmp_dir):
+        Path(tmp_dir, "prose.md").write_text("Title \u2014 intro   \nkeep\n")
+        patch_text = (
+            "*** Begin Patch\n"
+            "*** Update File: prose.md\n"
+            "@@\n"
+            " Title - intro\n"
+            "-keep\n"
+            "+changed\n"
+            "*** End Patch"
+        )
+
+        result = asyncio.run(file_tool.apply_patch(patch_text))
+
+        assert "Successfully applied patch" in result
+        assert Path(tmp_dir, "prose.md").read_text() == "Title \u2014 intro   \nchanged\n"
+
+    def test_crlf_file_preserves_crlf_line_endings_on_disk(self, file_tool, tmp_dir):
+        target = Path(tmp_dir, "crlf.txt")
+        target.write_bytes(b"head\r\ntarget = 1\r\nfoot\r\n")
+        patch_text = (
+            "*** Begin Patch\n"
+            "*** Update File: crlf.txt\n"
+            "@@\n"
+            " head\n"
+            "-target = 1\n"
+            "+target = 2\n"
+            "*** End Patch"
+        )
+
+        result = asyncio.run(file_tool.apply_patch(patch_text))
+
+        assert "Successfully applied patch" in result
+        assert target.read_bytes() == b"head\r\ntarget = 2\r\nfoot\r\n"
 
     def test_absolute_patch_path_is_reported_relative_to_work_dir(self, file_tool, tmp_dir):
         target = Path(tmp_dir, "pkg", "app.py")
