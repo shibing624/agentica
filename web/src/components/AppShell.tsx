@@ -19,7 +19,7 @@ import {
   IconSidebar, IconArchive, IconGear, IconProfiles, IconLogout,
   IconChat, IconDatabase, IconFolderPlus, IconDownload, IconSpinner, DefaultAvatar,
 } from "../icons";
-import { clampSidebarWidth, getState, readLastSessionId, sessionViews, setState, useAppState, type Session } from "../store";
+import { clampSidebarWidth, getState, readLastSessionId, resolveSidebarDrag, sessionViews, setState, useAppState, type Session } from "../store";
 import { pickWorkspace } from "../workspaces";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog";
 import { ChangePasswordDialog } from "./ChangePasswordDialog";
@@ -87,7 +87,7 @@ export function AppShell({
           loadStatus(),
           loadAuthStatus(),
           loadPrefs(),
-          loadSessions(undefined, { restoreLast: false }),
+          loadSessions({ restoreLast: false }),
         ]);
         if (isNew) {
           clearPrefetchedSessionTranscript();
@@ -213,15 +213,32 @@ export function AppShell({
     el.setPointerCapture(e.pointerId);
     setDragging(true);
     let width = s.sidebarWidth;
-    const move = (ev: PointerEvent) => {
-      width = clampSidebarWidth(ev.clientX - left);
-      asideRef.current?.style.setProperty("--sidebar-w", width + "px");
-    };
-    const up = () => {
+    const cleanup = () => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
       setDragging(false);
+    };
+    const move = (ev: PointerEvent) => {
+      const next = resolveSidebarDrag(ev.clientX - left);
+      if (next.collapse) {
+        cleanup();
+        if (typeof el.hasPointerCapture === "function" && el.hasPointerCapture(ev.pointerId)) {
+          el.releasePointerCapture(ev.pointerId);
+        }
+        // Keep the last real width: expanding again returns to what the user
+        // had, not to the minimum they were fighting. The drag preview wrote an
+        // inline --sidebar-w that React will not reconcile (its own value never
+        // changed), so put it back here.
+        asideRef.current?.style.setProperty("--sidebar-w", s.sidebarWidth + "px");
+        setState({ sidebarCollapsed: true });
+        return;
+      }
+      width = next.width;
+      asideRef.current?.style.setProperty("--sidebar-w", width + "px");
+    };
+    const up = () => {
+      cleanup();
       localStorage.setItem("ag_sidebar_w", String(width));
       setState({ sidebarWidth: width });
     };

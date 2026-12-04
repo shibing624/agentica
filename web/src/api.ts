@@ -76,8 +76,8 @@ export const pollWechatQrApi = (id: string) =>
 /** Open the OS folder dialog on the gateway's machine (only answers for a local client). */
 export const pickDirectoryApi = () => request<{ path: string | null }>("/api/fs/pick", { method: "POST" });
 export const fetchFsBrowse = (path: string) => request(`/api/fs/browse${path ? "?path=" + encodeURIComponent(path) : ""}`);
-export const fetchSessions = (scope: "recent" | "all" = "recent", signal?: AbortSignal) =>
-  request(`/api/sessions?scope=${scope}&recent_days=30`, { signal });
+export const fetchSessions = (signal?: AbortSignal) =>
+  request("/api/sessions?scope=all", { signal });
 export type SessionContentHit = {
   turn: number;
   role: "user" | "assistant";
@@ -85,12 +85,11 @@ export type SessionContentHit = {
 };
 export const searchSessionsApi = (
   q: string,
-  scope: "recent" | "all" = "recent",
   signal?: AbortSignal,
   only?: { sessionId: string; perSession: number },
 ) =>
   request<{ results: Record<string, SessionContentHit[]> }>(
-    `/api/sessions/search?q=${encodeURIComponent(q)}&scope=${scope}`
+    `/api/sessions/search?q=${encodeURIComponent(q)}&scope=all`
       + (only ? `&session_id=${encodeURIComponent(only.sessionId)}&per_session=${only.perSession}` : ""),
     { signal },
   );

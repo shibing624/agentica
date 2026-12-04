@@ -320,7 +320,6 @@ export type AppState = {
   sidebarSearch: string;
   /** Jump target inside the open chat when the user clicks a search match or steps prev/next. */
   chatSearchTarget: { sessionId: string; query: string; turn: number; role?: "user" | "assistant"; seq: number } | null;
-  sessionScope: "recent" | "all";
   /** List CLI/SDK sessions too (account pref; off keeps web history separate). */
   showCliSessions: boolean;
   sessionsLoading: boolean;
@@ -372,6 +371,16 @@ export const SIDEBAR_DEFAULT = 280;
 export function clampSidebarWidth(w: number) {
   if (!Number.isFinite(w)) return SIDEBAR_DEFAULT;
   return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(w)));
+}
+
+/** A drag that keeps narrowing past the minimum folds the sidebar away: the
+ *  pinned width would otherwise sit there with no feedback under the pointer. */
+export function resolveSidebarDrag(rawWidth: number): { width: number; collapse: boolean } {
+  if (!Number.isFinite(rawWidth)) return { width: SIDEBAR_DEFAULT, collapse: false };
+  if (rawWidth < SIDEBAR_MIN) {
+    return { width: SIDEBAR_MIN, collapse: true };
+  }
+  return { width: clampSidebarWidth(rawWidth), collapse: false };
 }
 
 function readSidebarWidth() {
@@ -478,7 +487,6 @@ const state: AppState = {
   cronJobs: [],
   sidebarSearch: "",
   chatSearchTarget: null,
-  sessionScope: "recent",
   showCliSessions: false,
   sessionsLoading: false,
   sessionsError: "",

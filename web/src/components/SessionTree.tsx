@@ -76,7 +76,7 @@ export function SessionTree() {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [q, s.sessionScope]);
+  }, [q]);
 
   const labels = useMemo(() => {
     const m: Record<string, string> = {};
@@ -170,20 +170,8 @@ export function SessionTree() {
     if (pathname !== "/chat") nav("/chat");
   };
 
-  const toggleScope = () => {
-    const scope = s.sessionScope === "recent" ? "all" : "recent";
-    setState({ sessionScope: scope });
-    void loadSessions(scope);
-  };
-
   return (
     <div className="s-list">
-      <div className="session-scope-row">
-        <span>{s.sessionScope === "recent" ? S.chat.recentSessions : S.chat.allSessions}</span>
-        <button type="button" onClick={toggleScope} disabled={s.sessionsLoading}>
-          {s.sessionScope === "recent" ? S.chat.showAllSessions : S.chat.showRecentSessions}
-        </button>
-      </div>
       {s.sessionsError && (
         <div className="session-error" role="alert">
           <span>{S.chat.loadSessionsFailed}</span>
@@ -236,7 +224,6 @@ export function SessionTree() {
               )}
               {renaming !== g.id && (
                 <div className="p-tools">
-                  <span className="p-count">{g.sessions.length || ""}</span>
                   <div className="p-menu-wrap" ref={menuFor === g.id ? menuRef : undefined}>
                     <button type="button" className="p-more" title={S.workspace.more} aria-haspopup="menu"
                             aria-expanded={menuFor === g.id}

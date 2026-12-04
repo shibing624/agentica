@@ -23,7 +23,7 @@ import {
  *  tab so restoring a session there updates the tree without a reload. */
 
 let catalogGeneration = 0;
-let catalogFlight: { scope: "recent" | "all"; promise: Promise<boolean> } | null = null;
+let catalogFlight: Promise<boolean> | null = null;
 let catalogAbort: AbortController | null = null;
 const hydrateGenerations: Record<string, number> = {};
 const hydrateFlights = new Map<string, { turns: number; allowResuming: boolean; promise: Promise<void> }>();
@@ -51,11 +51,10 @@ function noteLocalEdit(id: string, edit: { deleted?: boolean; archived?: boolean
 }
 
 export function loadSessions(
-  scope: "recent" | "all" = getState().sessionScope,
   opts: { restoreLast?: boolean } = {},
 ): Promise<boolean> {
   const restoreLast = opts.restoreLast !== false;
-  if (catalogFlight?.scope === scope) return catalogFlight.promise;
+  if (catalogFlight) return catalogFlight;
   catalogAbort?.abort();
   const controller = new AbortController();
   catalogAbort = controller;
@@ -63,9 +62,9 @@ export function loadSessions(
   const startedAt = Date.now();
   const promise = (async () => {
     const cur = getState();
-    const showSpinner = cur.sessionScope !== scope || Object.keys(cur.sessions).length === 0;
+    const showSpinner = Object.keys(cur.sessions).length === 0;
     if (showSpinner) setState({ sessionsLoading: true, sessionsError: "" });
-    const { ok, data, error } = await api.fetchSessions(scope, controller.signal);
+    const { ok, data, error } = await api.fetchSessions(controller.signal);
     if (generation !== catalogGeneration) return false;
     if (!ok || !Array.isArray(data?.sessions)) {
       setState({
@@ -135,7 +134,6 @@ export function loadSessions(
     }
     setState({
       sessions: merged,
-      sessionScope: scope,
       sessionsLoading: false,
       sessionsError: "",
       pulseSeq: getState().pulseSeq + 1,
@@ -147,10 +145,10 @@ export function loadSessions(
     if (restoreLast && last && merged[last] && !getState().curSess) switchTo(last);
     return true;
   })().finally(() => {
-    if (catalogFlight?.promise === promise) catalogFlight = null;
+    if (catalogFlight === promise) catalogFlight = null;
     if (catalogAbort === controller) catalogAbort = null;
   });
-  catalogFlight = { scope, promise };
+  catalogFlight = promise;
   return promise;
 }
 
@@ -286,7 +284,7 @@ export async function syncSessionStatus() {
 export async function syncFromServer(force = false) {
   if (!force && Date.now() - lastCatalogLoadAt < FOCUS_SYNC_COOLDOWN_MS) return false;
   // A completion pulse cannot be acknowledged by a catalog requested before it.
-  if (force && catalogFlight) await catalogFlight.promise;
+  if (force && catalogFlight) await catalogFlight;
   // A scheduled run starting or finishing moves the pulse too; its job's
   // "running" and next-run time come with the catalog.
   const [loaded] = await Promise.all([loadSessions(), loadCronJobs()]);
@@ -810,13 +808,12 @@ export async function searchAllSessionsContent(
 ): Promise<Record<string, SessionContentHit[]>> {
   const q = query.trim();
   if (!q) return {};
-  const st = getState();
   const out: Record<string, SessionContentHit[]> = {};
 
   const [{ ok, data }, focused] = await Promise.all([
-    api.searchSessionsApi(q, st.sessionScope, signal),
+    api.searchSessionsApi(q, signal),
     focusSessionId
-      ? api.searchSessionsApi(q, st.sessionScope, signal, { sessionId: focusSessionId, perSession: FOCUS_SESSION_HITS })
+      ? api.searchSessionsApi(q, signal, { sessionId: focusSessionId, perSession: FOCUS_SESSION_HITS })
       : Promise.resolve(null),
   ]);
   if (signal?.aborted) return {};
