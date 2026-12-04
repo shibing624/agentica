@@ -374,16 +374,7 @@ If a matching skill is later installed, load it with `get_skill_info(skill_name)
         # of the system prompt, and an order that follows usage re-renders
         # differently in the next process (dsh sorts by name the same way).
         ranked = sorted(skills, key=lambda s: s.name)
-        context_window = None
-        if self._agent is not None:
-            model = self._agent.model
-            if model is not None:
-                context_window = model.context_window
-        return render_skills_catalog(
-            ranked,
-            context_window=context_window,
-            include_workflow=True,
-        )
+        return render_skills_catalog(ranked, include_workflow=True)
 
     def __repr__(self) -> str:
         self._ensure_initialized()

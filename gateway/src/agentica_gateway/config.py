@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from agentica.config import AGENTICA_CACHE_DIR, AGENTICA_WORKSPACE_DIR, AGENTICA_NUM_HISTORY_TURNS
+from agentica.config.context_window import resolve_context_window
 from agentica.config.profiles import apply_global_config, get_profile
 
 
@@ -285,8 +286,7 @@ class Settings:
                 or os.getenv("AGENTICA_MAX_TOKENS", "0") or 0),
             temperature=_sampling_value(profile.get("temperature"), "AGENTICA_TEMPERATURE"),
             top_p=_sampling_value(profile.get("top_p"), "AGENTICA_TOP_P"),
-            context_window=int(profile.get("context_window")
-                or os.getenv("AGENTICA_CONTEXT_WINDOW", "0") or 0),
+            context_window=resolve_context_window(profile) or 0,
 
             # Auxiliary model (leave empty to reuse main model)
             auxiliary_model_provider=(aux_profile.get("model_provider")

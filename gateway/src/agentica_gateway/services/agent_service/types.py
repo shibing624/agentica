@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from agentica import DeepAgent
 from agentica.compression.new_window import notes_path_for
+from agentica.config.context_window import resolve_context_window
 from agentica.run.display import RunDisplayEventKind, classify_run_response
 from agentica.utils.log import logger
 
@@ -87,7 +88,9 @@ def _profile_model_config(name: str, profile: Dict[str, Any], model_role: str = 
             "max_tokens": int(aux_block.get("max_tokens") or profile.get("max_tokens") or 0),
             "temperature": aux_block.get("temperature") if aux_block.get("temperature") is not None else profile.get("temperature"),
             "top_p": aux_block.get("top_p") if aux_block.get("top_p") is not None else profile.get("top_p"),
-            "context_window": int(aux_block.get("context_window") or profile.get("context_window") or 0),
+            "context_window": resolve_context_window(
+                {"context_window": aux_block.get("context_window") or profile.get("context_window")}
+            ) or 0,
             "enable_cache_control": profile.get("enable_cache_control"),
             "cache_control_messages": profile.get("cache_control_messages"),
             "cache_control_session_header": profile.get("cache_control_session_header") or "",
@@ -111,7 +114,7 @@ def _profile_model_config(name: str, profile: Dict[str, Any], model_role: str = 
         "max_tokens": int(profile.get("max_tokens") or 0),
         "temperature": profile.get("temperature"),
         "top_p": profile.get("top_p"),
-        "context_window": int(profile.get("context_window") or 0),
+        "context_window": resolve_context_window(profile) or 0,
         "enable_cache_control": profile.get("enable_cache_control"),
         "cache_control_messages": profile.get("cache_control_messages"),
         "cache_control_session_header": profile.get("cache_control_session_header") or "",

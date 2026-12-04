@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 
 from prompt_toolkit import prompt as pt_prompt
 
+from agentica.config.context_window import resolve_context_window
 from agentica.config.profiles import (
     DEFAULT_PROFILE_NAME,
     get_profile,
@@ -1345,7 +1346,9 @@ def resolve_named_profile_config(name: str, source: str = "session", model_role:
             "reasoning_effort": auxiliary.get("auxiliary_reasoning_effort"),
             "reasoning": auxiliary.get("auxiliary_reasoning"),
             "top_p": auxiliary_block.get("top_p") if auxiliary_block.get("top_p") is not None else profile.get("top_p"),
-            "context_window": auxiliary_block.get("context_window") or profile.get("context_window"),
+            "context_window": resolve_context_window(
+                {"context_window": auxiliary_block.get("context_window") or profile.get("context_window")}
+            ),
             "compact_token_limit": profile.get("compact_token_limit"),
             "extra_body": auxiliary_block.get("extra_body"),
             "extra_headers": auxiliary_block.get("extra_headers"),
@@ -1382,7 +1385,7 @@ def resolve_named_profile_config(name: str, source: str = "session", model_role:
         "reasoning_effort": profile.get("reasoning_effort"),
         "reasoning": profile.get("reasoning"),
         "top_p": profile.get("top_p"),
-        "context_window": profile.get("context_window"),
+        "context_window": resolve_context_window(profile),
         "compact_token_limit": profile.get("compact_token_limit"),
         "extra_body": profile.get("extra_body"),
         "extra_headers": profile.get("extra_headers"),
@@ -1673,11 +1676,7 @@ def resolve_model_config(args, console=None) -> Dict:
         "reasoning_effort": profile_params.get("reasoning_effort"),
         "reasoning": profile_params.get("reasoning"),
         "top_p": profile_params.get("top_p"),
-        "context_window": (
-            env_model["context_window"]
-            if env_model and env_model["context_window"] is not None
-            else profile_params.get("context_window")
-        ),
+        "context_window": resolve_context_window(active_profile if use_profile else None),
         "compact_token_limit": profile_params.get("compact_token_limit"),
         # Raw passthrough dicts for endpoints whose tuning knobs don't map to
         # a standard OpenAI param (e.g. Hunyuan's taiji gateway).

@@ -11,6 +11,8 @@ prevents double-execution when both run at once.
 
 import threading
 
+from agentica.config.context_window import resolve_context_window
+
 
 def run_cron_daemon(args, console) -> None:
     """Run the cron scheduler loop in the foreground until interrupted.
@@ -44,7 +46,7 @@ def run_cron_daemon(args, console) -> None:
         "reasoning": profile.get("reasoning"),
         "reasoning_effort": profile.get("reasoning_effort"),
         "top_p": profile.get("top_p"),
-        "context_window": profile.get("context_window"),
+        "context_window": resolve_context_window(profile),
         "compact_token_limit": profile.get("compact_token_limit"),
         "debug": verbose,
     }

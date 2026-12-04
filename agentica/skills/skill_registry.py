@@ -190,7 +190,7 @@ class SkillRegistry:
         for location in self._skills_by_location:
             self._skills_by_location[location].clear()
 
-    def get_skills_summary(self, context_window: Optional[int] = None) -> str:
+    def get_skills_summary(self) -> str:
         """Render the skills catalog for session guidance (no SkillTool workflow).
 
         The live agent path is ``SkillTool.get_system_prompt()``; this is the
@@ -199,7 +199,6 @@ class SkillRegistry:
         """
         return render_skills_catalog(
             self.list_all(),
-            context_window=context_window,
             include_workflow=False,
         )
 

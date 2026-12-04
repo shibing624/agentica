@@ -10,6 +10,7 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from agentica.agent.runtime_spec import build_fallback_models, build_sibling_model
+from agentica.config.context_window import resolve_context_window
 from agentica.config.profiles import (
     apply_global_config,
     provider_api_key_env,
@@ -369,7 +370,7 @@ class AgentModelMixin:
             settings.max_tokens = int(profile.get("max_tokens") or 0)
             settings.temperature = profile.get("temperature")
             settings.top_p = profile.get("top_p")
-            settings.context_window = int(profile.get("context_window") or 0)
+            settings.context_window = resolve_context_window(profile) or 0
             settings.auxiliary_model_provider = aux_profile.get("model_provider") or ""
             settings.auxiliary_model_name = aux_profile.get("model_name") or ""
             settings.auxiliary_base_url = aux_profile.get("base_url") or ""

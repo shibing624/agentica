@@ -4,14 +4,17 @@
 @description:
 Render the session-guidance skills catalog (name + description, budgeted).
 """
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Sequence
 
 from agentica.skills.skill import Skill
 
-# Catalog occupies this share of the model context window when the window is known.
-SKILL_CATALOG_WINDOW_PERCENT = 2
-# Fallback when the model has no context_window (chars, not tokens).
-DEFAULT_SKILL_CATALOG_CHAR_BUDGET = 8000
+# The catalog sits in the cached system-prompt prefix, so its budget must not
+# depend on anything that differs between surfaces. It used to be 2% of the
+# model's context_window, which the CLI and the gateway resolve from different
+# places: one session could render two different prefixes. A fixed char budget
+# keeps the prefix identical everywhere; the renderer still sheds tail
+# descriptions and then tail entries when a machine has more skills than fit.
+SKILL_CATALOG_CHAR_BUDGET = 12_000
 # Front-load trigger language; tails get this cap before budget allocation.
 MAX_SKILL_DESCRIPTION_CHARS = 1024
 _DESC_TRUNCATION_SUFFIX = "..."
@@ -40,40 +43,11 @@ _WORKFLOW = (
 )
 
 
-def approx_catalog_tokens(text: str) -> int:
-    """Byte/4 estimate; same order of magnitude as Codex `approx_token_count`."""
-    if not text:
-        return 0
-    return (len(text.encode("utf-8")) + 3) // 4
-
-
-def skill_catalog_budget(
-    context_window: Optional[int] = None,
-) -> Tuple[str, int]:
-    """Return ``("tokens"|"chars", limit)`` for the whole catalog block."""
-    # isinstance guard, same convention as runner/compress.py: the value
-    # reaches here straight off a Model instance, and a test double (bare
-    # MagicMock) or an uncoerced config string must degrade to the char
-    # budget rather than raise inside agent construction.
-    if isinstance(context_window, int) and not isinstance(context_window, bool) and context_window > 0:
-        return (
-            "tokens",
-            max(1, (context_window * SKILL_CATALOG_WINDOW_PERCENT) // 100),
-        )
-    return "chars", DEFAULT_SKILL_CATALOG_CHAR_BUDGET
-
-
 def cap_skill_description(description: str) -> str:
     if len(description) <= MAX_SKILL_DESCRIPTION_CHARS:
         return description
     keep = MAX_SKILL_DESCRIPTION_CHARS - len(_DESC_TRUNCATION_SUFFIX)
     return description[:keep] + _DESC_TRUNCATION_SUFFIX
-
-
-def _cost(text: str, unit: str) -> int:
-    if unit == "tokens":
-        return approx_catalog_tokens(text)
-    return len(text)
 
 
 def _skill_line(skill: Skill, *, full: bool) -> str:
@@ -87,25 +61,25 @@ def _skill_line(skill: Skill, *, full: bool) -> str:
 def render_skills_catalog(
     skills: Sequence[Skill],
     *,
-    context_window: Optional[int] = None,
     include_workflow: bool = True,
 ) -> str:
     """Render a progressive-disclosure catalog.
 
     ``skills`` is already in display order (caller ranks). Every skill keeps a
     name line if the budget allows; descriptions are dropped from the tail
-    first, then whole entries. The selected SKILL.md is never inlined here.
+    first, then whole entries. The selected SKILL.md is never inlined here. The
+    budget is a fixed char count, so the same skills render the same catalog on
+    every surface whatever the model's context window is.
     """
     skills = list(skills)
     if not skills:
         return ""
 
-    unit, limit = skill_catalog_budget(context_window)
     total = len(skills)
     fixed = _HYGIENE_INTRO
     if include_workflow:
         fixed = f"{fixed}\n\n{_WORKFLOW}"
-    line_limit = max(0, limit - _cost(fixed, unit))
+    line_limit = max(0, SKILL_CATALOG_CHAR_BUDGET - len(fixed))
 
     def body(full_count: int, included: int) -> str:
         lines: List[str] = []
@@ -134,7 +108,7 @@ def render_skills_catalog(
         return "\n".join(parts) + "\n"
 
     def body_fits(full_count: int, included: int) -> bool:
-        return _cost(body(full_count, included), unit) <= line_limit
+        return len(body(full_count, included)) <= line_limit
 
     if body_fits(total, total):
         return assemble(total, total)

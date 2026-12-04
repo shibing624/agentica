@@ -8,10 +8,9 @@ from unittest.mock import MagicMock
 
 from agentica.skills.catalog import (
     MAX_SKILL_DESCRIPTION_CHARS,
-    approx_catalog_tokens,
+    SKILL_CATALOG_CHAR_BUDGET,
     cap_skill_description,
     render_skills_catalog,
-    skill_catalog_budget,
 )
 from agentica.skills.skill import Skill
 from agentica.skills.skill_registry import SkillRegistry, reset_skill_registry
@@ -30,27 +29,10 @@ def _skill(name: str, description: str = "", trigger: str = None) -> Skill:
 
 
 class TestSkillCatalogBudget(unittest.TestCase):
-    def test_window_percent(self):
-        unit, limit = skill_catalog_budget(100_000)
-        self.assertEqual(unit, "tokens")
-        self.assertEqual(limit, 2_000)
-
-    def test_no_window_falls_back_to_chars(self):
-        unit, limit = skill_catalog_budget(None)
-        self.assertEqual(unit, "chars")
-        self.assertEqual(limit, 8000)
-
-    def test_non_int_window_falls_back_to_chars(self):
-        """A model mock (or a config value that slipped through uncoerced)
-        must degrade to the char budget, not crash agent construction."""
-        from unittest.mock import MagicMock
-
-        unit, limit = skill_catalog_budget(MagicMock())
-        self.assertEqual(unit, "chars")
-        self.assertEqual(limit, 8000)
-        # Quoted YAML value that never hit a pydantic int field:
-        unit, limit = skill_catalog_budget("192000")
-        self.assertEqual(unit, "chars")
+    def test_budget_is_a_fixed_char_count(self):
+        """Not a share of the model's context_window: the CLI and the gateway
+        resolve that from different places, and the catalog is a cached prefix."""
+        self.assertEqual(SKILL_CATALOG_CHAR_BUDGET, 12_000)
 
     def test_description_cap_front_loads(self):
         long = "TRIGGER " + ("x" * 2000)
@@ -78,32 +60,22 @@ class TestRenderSkillsCatalog(unittest.TestCase):
         self.assertNotIn("get_skill_info", prompt)
 
     def test_drops_tail_descriptions_before_omitting_names(self):
-        skills = [
-            _skill("keep-me", "alpha " + ("A" * 400)),
-            _skill("maybe", "beta " + ("B" * 400)),
-            _skill("tail", "gamma " + ("C" * 400)),
-        ]
-        # 16k window → 320 tokens, no workflow: 3 full descriptions overflow,
-        # 3 name lines do not. Descriptions drop from the tail first.
-        prompt = render_skills_catalog(
-            skills, context_window=16_000, include_workflow=False
-        )
-        self.assertIn("keep-me", prompt)
-        self.assertIn("maybe", prompt)
-        self.assertIn("tail", prompt)
-        self.assertLessEqual(approx_catalog_tokens(prompt), 320)
-        self.assertIn("**keep-me**", prompt)
-        self.assertNotIn("gamma ", prompt)
+        skills = [_skill(f"s{i:02d}", "d" * 1000) for i in range(20)]
+        # 20 x 1k descriptions overflow the fixed budget; 20 name lines do not.
+        # Descriptions drop from the tail first.
+        prompt = render_skills_catalog(skills, include_workflow=False)
+        self.assertIn("**s00**", prompt)
+        self.assertIn("- s19", prompt)
+        self.assertNotIn("**s19**", prompt)
+        self.assertLessEqual(len(prompt), SKILL_CATALOG_CHAR_BUDGET)
 
     def test_omits_tail_when_names_overflow(self):
-        skills = [_skill(f"s{i:03d}", "d") for i in range(80)]
-        prompt = render_skills_catalog(
-            skills, context_window=8_000, include_workflow=False
-        )
+        skills = [_skill(f"s{i:03d}-" + ("x" * 400), "d") for i in range(60)]
+        prompt = render_skills_catalog(skills, include_workflow=False)
         self.assertIn("s000", prompt)
         self.assertIn("omitted to fit the catalog budget", prompt)
-        self.assertNotIn("s079", prompt)
-        self.assertLessEqual(approx_catalog_tokens(prompt), 160)
+        self.assertNotIn("s059", prompt)
+        self.assertLessEqual(len(prompt), SKILL_CATALOG_CHAR_BUDGET)
 
     def test_registry_summary_uses_catalog(self):
         registry = SkillRegistry()
@@ -124,7 +96,7 @@ class TestSkillToolCatalog(unittest.TestCase):
     def tearDown(self):
         reset_skill_registry()
 
-    def test_get_system_prompt_uses_model_window(self):
+    def test_get_system_prompt_does_not_depend_on_the_model_window(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
         skill_dir = Path(tmp) / "wide"
@@ -134,15 +106,16 @@ class TestSkillToolCatalog(unittest.TestCase):
             encoding="utf-8",
         )
         tool = SkillTool(custom_skill_dirs=[str(skill_dir)], auto_load=False)
-        agent = MagicMock()
-        agent.model.context_window = 15_000
-        tool._agent = agent
+        narrow, wide = MagicMock(), MagicMock()
+        narrow.model.context_window = 15_000
+        wide.model.context_window = 1_000_000
+        tool._agent = narrow
         prompt = tool.get_system_prompt()
+        tool._agent = wide
+        self.assertEqual(prompt, tool.get_system_prompt())
         self.assertIn("wide", prompt)
         self.assertIn("Do not carry skills across turns unless re-mentioned", prompt)
-        self.assertLessEqual(approx_catalog_tokens(prompt), 300)
         self.assertNotIn("# Body", prompt)
-        self.assertNotIn("Z" * 40, prompt)
 
 
 if __name__ == "__main__":
