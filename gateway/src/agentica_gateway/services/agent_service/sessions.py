@@ -45,6 +45,7 @@ from agentica.tools.background_processes import (
     release_job_claim,
     render_batch_report,
     stop_all_session_jobs,
+    scan_orphaned_watch_records,
     stop_session_job,
     undelivered_job_records,
 )
@@ -283,6 +284,10 @@ class AgentSessionsMixin:
             ).start()
         else:
             registry.bind_session(session_id=session_id, records_dir=records_dir)
+        try:
+            registry.reconcile_watches()
+        except Exception as exc:
+            logger.warning(f"Failed to reconcile background watches for {session_id}: {exc}")
         return registry
 
     def _deliver_background_reports(
@@ -500,7 +505,26 @@ class AgentSessionsMixin:
 
     def stop_all_background_jobs(self) -> None:
         for registry in list(self._session_background.values()):
-            registry.stop()
+            registry.stop_on_shutdown()
+
+    async def reconcile_background_watches(self) -> int:
+        """Re-attach orphaned ``agentica watch`` monitors after Gateway startup."""
+        orphans = await asyncio.to_thread(scan_orphaned_watch_records)
+        seen_sessions: set[tuple[str, str]] = set()
+        reattached = 0
+        for path, rec in orphans:
+            sid = str(rec.get("session_id") or path.parent.parent.name)
+            if not sid:
+                continue
+            # Parent layout: <projects_root>/<user_seg>/<proj_seg>/<session_id>/background/<id>.json
+            user_seg = str(rec.get("user_id") or path.parent.parent.parent.parent.name) or self._owner(None)
+            pair = (user_seg, sid)
+            if pair in seen_sessions:
+                continue
+            seen_sessions.add(pair)
+            registry = self._background_registry(sid, user_seg)
+            reattached += sum(1 for item in registry.list(include_finished=False) if item.kind == "watch")
+        return reattached
 
     def active_background_job_count(self) -> int:
         return sum(registry.running_count() for registry in list(self._session_background.values()))

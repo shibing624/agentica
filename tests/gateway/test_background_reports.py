@@ -592,3 +592,108 @@ def test_a_standby_gateway_takes_over_im_when_the_owner_exits(monkeypatch):
     monkeypatch.setattr(main, "IM_TAKEOVER_POLL_S", 0.01)
     _run(main._take_over_im_when_free())
     assert connected == [1]
+
+
+def test_gateway_reconciles_suspended_watch_after_restart_and_delivers_result(tmp_path, monkeypatch):
+    """A watch running during Gateway shutdown is suspended (not user-stopped) and
+    automatically re-attached on the next Gateway startup to report completion."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+    from agentica.tools.background_processes import BackgroundProcessRegistry
+
+    short_root = tempfile.mkdtemp(prefix="ag-watch-")
+    try:
+        projects_dir = Path(short_root) / "projects"
+        monkeypatch.setenv("AGENTICA_HOME", short_root)
+        monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(projects_dir))
+
+        marker = tmp_path / "remote.exit"
+        done_cmd = f"test -f '{marker}'"
+        result_cmd = f"echo 'eval_acc=0.95'; exit $(cat '{marker}')"
+        watch_cmd = (
+            f"{sys.executable} -m agentica.tools.job_watch "
+            f"--interval 0.05 --done \"{done_cmd}\" --result \"{result_cmd}\""
+        )
+
+        async def scenario():
+            # 1. Start a live watch under Gateway #1, then cleanly shut down Gateway #1.
+            svc1 = _svc(tmp_path, lambda *args: asyncio.sleep(0))
+            await svc1._ensure_initialized()
+            reg1 = svc1._background_registry("s-reattach", "alice")
+            item = reg1.start(watch_cmd, cwd=str(tmp_path), label="gpu-watch")
+            rec_path = Path(item.record_path)
+
+            # Wait until `agentica watch` self-registers `watch_spec` on disk.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                rec = json.loads(rec_path.read_text(encoding="utf-8"))
+                if isinstance(rec.get("watch_spec"), dict):
+                    break
+                await asyncio.sleep(0.05)
+            assert isinstance(json.loads(rec_path.read_text(encoding="utf-8")).get("watch_spec"), dict)
+
+            # Clean Gateway shutdown stops the local watch child without closing the job record.
+            await asyncio.to_thread(svc1.stop_all_background_jobs)
+            rec_after_stop = json.loads(rec_path.read_text(encoding="utf-8"))
+            assert rec_after_stop["finished_at"] is None
+            assert rec_after_stop["stop_requested"] is False
+
+            # 2. Gateway #2 starts up and reconciles orphaned watches.
+            got = []
+            done = asyncio.Event()
+
+            async def handler2(session_id, owner, report):
+                got.append((session_id, owner, report))
+                done.set()
+
+            svc2 = _svc(tmp_path, handler2)
+            await svc2._ensure_initialized()
+            reattached = await svc2.reconcile_background_watches()
+            assert reattached == 1
+
+            # Now the remote job writes its exit marker while Gateway #2 is watching.
+            marker.write_text("0", encoding="utf-8")
+            await asyncio.wait_for(done.wait(), timeout=15)
+            await asyncio.to_thread(svc2.stop_all_background_jobs)
+            return got
+
+        got = _run(scenario())
+        assert len(got) == 1
+        sid, owner, report = got[0]
+        assert (sid, owner) == ("s-reattach", "alice")
+        assert "eval_acc=0.95" in report
+        assert "watch reattached after host restart" in report or "finished:" in report
+    finally:
+        shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_user_stopped_watch_is_not_resurrected_by_reconcile(tmp_path, monkeypatch):
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    short_root = tempfile.mkdtemp(prefix="ag-watch-stop-")
+    try:
+        projects_dir = Path(short_root) / "projects"
+        monkeypatch.setenv("AGENTICA_HOME", short_root)
+        monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(projects_dir))
+
+        async def scenario():
+            svc = _svc(tmp_path, lambda *args: asyncio.sleep(0))
+            await svc._ensure_initialized()
+            reg = svc._background_registry("s-stopped", "alice")
+            watch_cmd = f"{sys.executable} -m agentica.tools.job_watch --interval 0.1 --done 'exit 1'"
+            item = reg.start(watch_cmd, cwd=str(tmp_path), label="stopped-watch")
+            rec_path = Path(item.record_path)
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if isinstance(json.loads(rec_path.read_text(encoding="utf-8")).get("watch_spec"), dict):
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.to_thread(reg.stop, item.id)
+            assert await svc.reconcile_background_watches() == 0
+
+        _run(scenario())
+    finally:
+        shutil.rmtree(short_root, ignore_errors=True)

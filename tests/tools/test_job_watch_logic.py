@@ -11,9 +11,11 @@ from agentica.tools import job_watch
 from agentica.tools.job_watch import (
     LOST_CONTACT_EXIT,
     RESULT_UNKNOWN_EXIT,
+    STALL_ALERT_EXIT,
     new_lines,
     watch,
 )
+from agentica.tools.background_processes import BackgroundProcessCompleted, background_result_for_agent
 
 
 def _probes(monkeypatch, queues):
@@ -107,3 +109,68 @@ def test_new_lines_strips_the_previous_tail():
     assert new_lines(["a"], ["x", "y"]) == ["x", "y"]
     assert new_lines([], ["x"]) == ["x"]
     assert new_lines(["a"], ["a"]) == []
+
+
+def test_stall_seconds_alerts_when_progress_stops_advancing(monkeypatch, capsys):
+    clock = iter([0.0, 5.0, 16.0])
+    monkeypatch.setattr(job_watch.time, "monotonic", lambda: next(clock, 16.0))
+    calls = _probes(monkeypatch, {
+        "done": [(1, ""), (1, ""), (1, "")],
+        "progress": [(0, "step 1\n"), (0, "step 1\n")],
+        "result": [(0, "should not run")],
+    })
+
+    assert watch(_spec(stall_seconds=10)) == STALL_ALERT_EXIT
+    out = capsys.readouterr().out
+    assert "stall alert" in out
+    assert "result" not in calls
+
+
+def test_stall_seconds_resets_when_new_progress_lines_arrive(monkeypatch, capsys):
+    clock = iter([0.0, 4.0, 8.0, 12.0])
+    monkeypatch.setattr(job_watch.time, "monotonic", lambda: next(clock, 12.0))
+    _probes(monkeypatch, {
+        "done": [(1, ""), (1, ""), (0, "")],
+        "progress": [(0, "step 1\n"), (0, "step 2\n")],
+        "result": [(0, "ok\n")],
+    })
+
+    assert watch(_spec(stall_seconds=6)) == 0
+    out = capsys.readouterr().out
+    assert "stall alert" not in out
+    assert "[job finished: exit 0]" in out
+
+
+def test_watch_main_registers_spec_into_record_file(tmp_path, monkeypatch):
+    import json
+
+    rec_path = tmp_path / "term_1.json"
+    rec_path.write_text(json.dumps({"id": "term_1", "kind": "command"}), encoding="utf-8")
+    monkeypatch.setenv(job_watch.AGENTICA_BG_RECORD_ENV, str(rec_path))
+    _probes(monkeypatch, {"done": [(0, "")]})
+
+    rc = job_watch.main(["--done", "done", "--progress", "tail -n 3 log", "--stall-seconds", "120"])
+    assert rc == 0
+    saved = json.loads(rec_path.read_text(encoding="utf-8"))
+    assert saved["kind"] == "watch"
+    assert saved["watch_spec"]["done"] == "done"
+    assert saved["watch_spec"]["stall_seconds"] == 120.0
+
+
+def test_background_report_formats_stall_exit_without_calling_job_failed(tmp_path):
+    log = tmp_path / "watch.log"
+    log.write_text("$ agentica watch\n\n[stall alert: no new progress for 600s; the job itself was not stopped]\n", encoding="utf-8")
+    event = BackgroundProcessCompleted(
+        id="term_1",
+        num=1,
+        pid=1234,
+        command="agentica watch --done ...",
+        cwd=str(tmp_path),
+        log_path=str(log),
+        started_at=100.0,
+        completed_at=700.0,
+        returncode=STALL_ALERT_EXIT,
+    )
+    report = background_result_for_agent(event)
+    assert "stalled:" in report
+    assert "job itself was not stopped" in report

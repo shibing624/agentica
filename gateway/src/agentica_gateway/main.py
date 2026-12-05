@@ -206,6 +206,7 @@ async def lifespan(app: FastAPI):
         user_id_provider=_home_account,
     )
     logger.info("IM bot controller started (/menu, /session, /project, /new, /cancel, /c/<token>)")
+    reconcile_task = asyncio.create_task(agent_svc.reconcile_background_watches())
 
     # Publish how to reach this process (port + token) so a desktop shell or a
     # second terminal can find it.
@@ -263,6 +264,8 @@ async def lifespan(app: FastAPI):
         parent_task.cancel()
     if im_task is not None:
         im_task.cancel()
+    if not reconcile_task.done():
+        reconcile_task.cancel()
     await deps.scheduler.shutdown()
     if deps.im_bot:
         await deps.im_bot.stop()

@@ -419,3 +419,44 @@ class TestBatchedHandover:
         deliver_undelivered_jobs(tmp_path, deliver_batch=lambda pairs: batches.append(len(pairs)))
 
         assert batches == [1], "a stopped job is settled, not reported"
+
+
+def test_list_all_job_views_and_jobs_main_are_read_only_and_show_unwatched(tmp_path, monkeypatch, capsys):
+    from agentica.tools.background_processes import jobs_main, list_all_job_views
+
+    proj_root = tmp_path / "projects"
+    bg_dir = proj_root / "default" / "proj" / "sess-abc123" / "background"
+    bg_dir.mkdir(parents=True)
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n\nepoch 4/10\n", encoding="utf-8")
+    rec_file = bg_dir / "term_1.json"
+    rec_file.write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": 999_999,
+        "session_id": "sess-abc123",
+        "kind": "watch",
+        "label": "train-qwen",
+        "command": "agentica watch --done ...",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 30,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "watch_spec": {"done": "test -f done", "interval": 10},
+    }), encoding="utf-8")
+
+    monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(proj_root))
+    views = list_all_job_views(running_only=True)
+    assert len(views) == 1
+    assert views[0]["status"] == "unwatched"
+    assert views[0]["has_watch_spec"] is True
+    # Read-only scan must never mutate finished_at on disk.
+    assert json.loads(rec_file.read_text(encoding="utf-8"))["finished_at"] is None
+
+    assert jobs_main(["--json", "--running"]) == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed[0]["id"] == "term_1"
+    assert parsed[0]["status"] == "unwatched"

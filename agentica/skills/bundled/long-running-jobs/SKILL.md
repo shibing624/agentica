@@ -30,7 +30,7 @@ loop, with the failure handling already right.
 ## agentica watch
 
 ```
-agentica watch --done CMD [--progress CMD] [--result CMD] [--interval SECONDS]
+agentica watch --done CMD [--progress CMD] [--result CMD] [--interval SECONDS] [--stall-seconds SECONDS]
 ```
 
 Each option is a shell command, judged by exit code only:
@@ -45,6 +45,8 @@ Each option is a shell command, judged by exit code only:
   exit code is the job's. Without it, a finished job reports exit 0. If this
   check times out, the watch exits 124 and the log says the job finished but
   its exit code is unknown — that is not lost contact, and not the job's code.
+- `--stall-seconds`: optional; if `--progress` prints no new lines for N
+  seconds while still running, exit 76 (stalled) so the session wakes up early.
 
 ## Launch so the end is checkable
 
@@ -82,8 +84,11 @@ watch it the same way. With no exit-code marker, leave out `--result`.
 - Stopping the watch (the user's Stop, the session ending) never touches the
   job. Stopping the job is its own command (`tmux kill-session -t train`,
   `ssh gpu 'kill -- -<pgid>'`).
-- After a restart the job keeps running but its watch is gone: read the marker
-  first, then watch it again if it is still running.
+- Exit 76 means `--progress` produced no new lines for `--stall-seconds`; the
+  job itself was not stopped. Check the remote process/logs and re-attach.
+- Gateway restarts automatically reconcile and re-attach saved `agentica watch`
+  jobs; in standalone CLI, inspect persisted jobs anytime via `agentica jobs`
+  (or `agentica jobs --json`).
 
 If the user keeps a wrapper that launches, re-attaches and stops jobs on their
 machines, launch and stop with it, and give its checks to `agentica watch`.

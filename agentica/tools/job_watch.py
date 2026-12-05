@@ -24,6 +24,7 @@ Stopping the watch (Stop in the UI, the session ending) ends only the watch.
 
 import argparse
 import os
+import json
 import signal
 import subprocess
 import sys
@@ -31,9 +32,11 @@ import time
 from typing import List, Optional, Tuple
 
 LOST_CONTACT_EXIT = 75
+STALL_ALERT_EXIT = 76
 # The job already finished, but ``--result`` did not return an exit code.
 # Distinct from ``LOST_CONTACT_EXIT``: that one means the job's state is unknown.
 RESULT_UNKNOWN_EXIT = 124
+AGENTICA_BG_RECORD_ENV = "AGENTICA_BG_RECORD_PATH"
 DEFAULT_MAX_FAILURES = 10
 DEFAULT_PROBE_TIMEOUT = 120.0
 
@@ -115,9 +118,11 @@ def watch(spec: dict) -> int:
         interval = 30
     max_failures = int(spec.get("max_failures", DEFAULT_MAX_FAILURES))
     probe_timeout = float(spec.get("probe_timeout", DEFAULT_PROBE_TIMEOUT))
+    stall_seconds = float(spec.get("stall_seconds", 0) or 0)
 
     failures = 0
     shown: List[str] = []
+    last_progress_at = time.monotonic()
     while True:
         rc, out = _run(done, probe_timeout)
         if rc == 0:
@@ -131,7 +136,14 @@ def watch(spec: dict) -> int:
                     fresh = new_lines(shown, lines)
                     if fresh:
                         _emit("\n".join(fresh))
+                        last_progress_at = time.monotonic()
                     shown = lines
+                    if not fresh and stall_seconds > 0 and (time.monotonic() - last_progress_at) >= stall_seconds:
+                        _emit(
+                            f"[stall alert: no new progress for {int(stall_seconds)}s; "
+                            "the job itself was not stopped]"
+                        )
+                        return STALL_ALERT_EXIT
         else:
             failures += 1
             why = "timed out" if rc is None else f"exit {rc}"
@@ -162,6 +174,31 @@ def watch(spec: dict) -> int:
     return rc
 
 
+def _register_watch_record(spec: dict) -> None:
+    """Persist ``watch_spec`` onto our background record so a restarted host can re-attach."""
+    record_path = os.environ.get(AGENTICA_BG_RECORD_ENV, "").strip()
+    if not record_path:
+        return
+    try:
+        with open(record_path, "r", encoding="utf-8") as fh:
+            rec = json.load(fh)
+        if not isinstance(rec, dict):
+            return
+        rec["kind"] = "watch"
+        rec["watch_spec"] = {
+            key: spec[key]
+            for key in ("done", "progress", "result", "interval", "max_failures", "probe_timeout", "stall_seconds")
+            if key in spec
+        }
+        tmp = f"{record_path}.{os.getpid()}.watch.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh, ensure_ascii=False)
+        os.replace(tmp, record_path)
+    except OSError:
+        pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agentica watch",
@@ -178,10 +215,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help=f"failed checks in a row before exiting {LOST_CONTACT_EXIT} (default {DEFAULT_MAX_FAILURES})")
     parser.add_argument("--probe-timeout", type=float, default=DEFAULT_PROBE_TIMEOUT,
                         help=f"seconds one check may take (default {DEFAULT_PROBE_TIMEOUT:g})")
+    parser.add_argument("--stall-seconds", type=float, default=0,
+                        help="alert and exit "
+                        f"{STALL_ALERT_EXIT} when --progress emits no new lines for N seconds (0 disables)")
     args = parser.parse_args(argv)
+    spec = vars(args)
+    _register_watch_record(spec)
     signal.signal(signal.SIGTERM, _stopped)
     signal.signal(signal.SIGINT, _stopped)
-    return watch(vars(args))
+    return watch(spec)
 
 
 if __name__ == "__main__":

@@ -61,6 +61,11 @@ def main():
 
         sys.exit(watch_main(sys.argv[2:]))
 
+    if len(sys.argv) > 1 and sys.argv[1] == "jobs":
+        from agentica.tools.background_processes import jobs_main
+
+        sys.exit(jobs_main(sys.argv[2:]))
+
     args = _sym("parse_args")()
 
     # Enable a default file log for the CLI (SDK stays silent by default).
