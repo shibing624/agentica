@@ -728,29 +728,39 @@ def test_watch_exit_before_record_write_does_not_duplicate_result_on_reconcile(t
 
     marker = tmp_path / "result_runs.txt"
     reg1 = bp.BackgroundProcessRegistry(session_id="s-win", records_dir=tmp_path)
-    # Hold completion write right after process exit until reg2 attempts reconcile.
-    entered_wait = threading.Event()
+    # Pause _watch_process right after process.wait() returns (child PID already dead)
+    # and BEFORE _watch_process acquires _record_lock to write finished_at.
+    exited_before_lock = threading.Event()
     allow_finish = threading.Event()
-    orig_read = bp._read_json_record
+    orig_popen = bp.subprocess.Popen
 
-    def delayed_read(path):
-        if threading.current_thread().name.endswith("_watcher") and not entered_wait.is_set():
-            entered_wait.set()
-            allow_finish.wait(timeout=5)
-        return orig_read(path)
+    def wrapped_popen(*args, **kwargs):
+        proc = orig_popen(*args, **kwargs)
+        orig_wait = proc.wait
 
-    monkeypatch.setattr(bp, "_read_json_record", delayed_read)
+        def delayed_wait(*wargs, **wkwargs):
+            rc = orig_wait(*wargs, **wkwargs)
+            if threading.current_thread().name.endswith("_watcher") and not exited_before_lock.is_set():
+                exited_before_lock.set()
+                allow_finish.wait(timeout=5)
+            return rc
+
+        proc.wait = delayed_wait
+        return proc
+
+    monkeypatch.setattr(bp.subprocess, "Popen", wrapped_popen)
     cmd = (
         f"{sys.executable} -m agentica.tools.job_watch --interval 0.05 "
         f"--done 'exit 0' --result '{sys.executable} -c \"open(\\\"{marker}\\\", \\\"a\\\").write(\\\"1\\\\n\\\")\"'"
     )
     item = reg1.start(cmd, cwd=str(tmp_path))
-    assert entered_wait.wait(timeout=10)
+    assert exited_before_lock.wait(timeout=10)
+    assert not bp.is_job_pid_alive(item.pid)
+    assert json.loads((tmp_path / f"{item.id}.json").read_text(encoding="utf-8"))["finished_at"] is None
 
-    # Same-process second registry AND separate OS process both attempt reconcile while
+    # Same-registry reconcile AND separate OS process both attempt reconcile while
     # the watch PID has already exited and finished_at is still None on disk.
-    reg2 = bp.BackgroundProcessRegistry(session_id="s-win", records_dir=tmp_path)
-    assert reg2.reconcile_watches() == 0
+    assert reg1.reconcile_watches() == 0
     sub = subprocess.run(
         [
             sys.executable,
