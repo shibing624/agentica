@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { fileURLToPath } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+
+const vite = await createServer({
+  root: fileURLToPath(new URL("../..", import.meta.url)),
+  configFile: false,
+  appType: "custom",
+  logLevel: "silent",
+  server: { middlewareMode: true },
+});
+const { CARD_MAX_ROWS, cardCounts, parseToolResultCard } = await vite.ssrLoadModule("/src/lib/toolResultCards.ts");
+const { ToolResultCardView } = await vite.ssrLoadModule("/src/components/ToolResultCardView.tsx");
+after(() => vite.close());
+
+// Real tool output, as `BuiltinFileTool` returns it.
+const READ = "     1\timport os\n     2\tprint('hello')\n     3\t# TODO fix";
+const READ_PAGED = "     2\tprint('hello')\n\n[Showing lines 2-2 of 3 total lines]";
+const GREP = "/repo/a.py:3:# TODO fix\n/repo/b.ts:1:// TODO later";
+const GREP_WINDOW = "/repo/a.py:12: col=40, line_len=900: ...the match...";
+const GREP_CAPPED = "/repo/a.py:3:x\n... (7 more results truncated)";
+const GREP_NONE = "No matches found for 'ZZZ_nope'";
+const GLOB = '[\n  "/repo/a.py",\n  "/repo/b.ts"\n]';
+
+const labels = {
+  showAll: (n) => `Show all ${n}`,
+  noMatches: "No matches",
+  truncated: (n) => `${n} more truncated`,
+};
+const render = (card, onOpenFile) =>
+  renderToStaticMarkup(React.createElement(ToolResultCardView, { card, labels, onOpenFile }));
+
+test("read_file card keeps the line numbers the tool printed", () => {
+  const card = parseToolResultCard("read_file", READ);
+  assert.deepEqual(card, {
+    kind: "read",
+    lines: [
+      { number: 1, text: "import os" },
+      { number: 2, text: "print('hello')" },
+      { number: 3, text: "# TODO fix" },
+    ],
+    note: "",
+  });
+  assert.deepEqual(cardCounts(card), { lines: 3, matches: 0, files: 0, paths: 0, truncated: 0 });
+});
+
+test("read_file card keeps the paging trailer as a note", () => {
+  const card = parseToolResultCard("read_file", READ_PAGED);
+  assert.equal(card.lines.length, 1);
+  assert.equal(card.note, "[Showing lines 2-2 of 3 total lines]");
+});
+
+test("grep card groups matches by file and counts them", () => {
+  const card = parseToolResultCard("grep", GREP);
+  assert.equal(card.total, 2);
+  assert.deepEqual(card.files.map((file) => [file.path, file.matches.length]), [["/repo/a.py", 1], ["/repo/b.ts", 1]]);
+  assert.deepEqual(card.files[0].matches[0], { lineNumber: 3, line: "# TODO fix" });
+  assert.deepEqual(cardCounts(card), { lines: 0, matches: 2, files: 2, paths: 0, truncated: 0 });
+});
+
+test("grep card drops the long-line window prefix and reads the truncation trailer", () => {
+  assert.equal(parseToolResultCard("grep", GREP_WINDOW).files[0].matches[0].line, "...the match...");
+  const capped = parseToolResultCard("grep", GREP_CAPPED);
+  assert.equal(capped.truncated, 7);
+  assert.equal(capped.total, 1);
+});
+
+test("grep card says so when nothing matched", () => {
+  const card = parseToolResultCard("grep", GREP_NONE);
+  assert.deepEqual(card, { kind: "grep", files: [], total: 0, truncated: 0 });
+  assert.match(render(card), /No matches/);
+});
+
+test("glob card reads the JSON list and salvages a truncated one", () => {
+  assert.deepEqual(parseToolResultCard("glob", GLOB), { kind: "glob", paths: ["/repo/a.py", "/repo/b.ts"] });
+  const cut = parseToolResultCard("glob", '[\n  "/repo/a.py",\n\n[Result truncated: too long]');
+  assert.deepEqual(cut.paths, ["/repo/a.py"]);
+});
+
+test("anything that is not one of the three results keeps the old row", () => {
+  assert.equal(parseToolResultCard("read_file", "Error: no such file"), null);
+  assert.equal(parseToolResultCard("grep", "Error: rg exploded"), null);
+  assert.equal(parseToolResultCard("glob", "not json at all"), null);
+  assert.equal(parseToolResultCard("execute", READ), null);
+  assert.equal(parseToolResultCard("read_file", ""), null);
+});
+
+test("a card shows eight rows and offers the rest", () => {
+  const lines = Array.from({ length: 12 }, (_, i) => `     ${i + 1}\tline ${i + 1}`).join("\n");
+  const html = render(parseToolResultCard("read_file", lines));
+  assert.equal(CARD_MAX_ROWS, 8);
+  assert.match(html, /line 8/);
+  assert.doesNotMatch(html, /line 9/);
+  assert.match(html, /Show all 12/);
+});
+
+test("grep card renders a header per file and the truncation note", () => {
+  const html = render(parseToolResultCard("grep", GREP + "\n... (7 more results truncated)"));
+  assert.match(html, /trc-file/);
+  assert.match(html, /\/repo\/a\.py/);
+  assert.match(html, /7 more truncated/);
+});
+
+test("glob paths open the file when the row can", () => {
+  const card = parseToolResultCard("glob", GLOB);
+  assert.match(render(card, () => {}), /<button[^>]*class="trc-link"/);
+  assert.doesNotMatch(render(card), /trc-link/);
+});

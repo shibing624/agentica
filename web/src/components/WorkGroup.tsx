@@ -12,6 +12,8 @@ import {
   parseTaskResult, parseTodos, runningTool,
   todoProgress, toolCategory, toolResultPreview, toolResultTone, type Category,
 } from "../lib/workActivity";
+import { cardCounts, parseToolResultCard, type ToolResultCard } from "../lib/toolResultCards";
+import { ToolResultCardView } from "./ToolResultCardView";
 import {
   IconBook, IconBrain, IconChevronDown, IconCopy, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
   IconExternal, IconSpinner, IconTerminal, IconUser, IconUsers,
@@ -261,6 +263,14 @@ function ThinkRow({ part, streaming, onOpenFile, fileContext, fileMentions }: {
 const HIDE_RESULT_TOOLS = new Set(["read_file", "glob", "grep"]);
 const OPEN_FILE_TOOLS = new Set(["read_file", "write_file", "edit_file", "multi_edit"]);
 
+/** The one-line result a settled read / grep / glob row shows after its arrow. */
+function cardPreview(card: ToolResultCard, S: ReturnType<typeof useStrings>): string {
+  const counts = cardCounts(card);
+  if (card.kind === "read") return S.chat.cardLines(counts.lines);
+  if (card.kind === "glob") return S.chat.cardPaths(counts.paths);
+  return card.total ? S.chat.cardMatches(counts.matches, counts.files) : S.chat.cardNoMatches;
+}
+
 function ToolRow({
   part,
   live,
@@ -304,6 +314,7 @@ function ToolRow({
     || bgJob?.status === "failed",
   );
   const rowFailed = isError || shellExitFailed;
+  const card = !running && !rowFailed && resultText ? parseToolResultCard(part.name, resultText) : null;
   const hasExplicitDesc = isShell && Boolean(firstLine(String(args.description ?? "")));
   // A failed call keeps its own description; the failure is the neutral badge
   // after it (dsh `ExitCodeBadge`), and the error text lives in the detail.
@@ -317,7 +328,9 @@ function ToolRow({
   const summaryTip = hasExplicitDesc && cmdPreview ? `${summary}\n$ ${cmdPreview}` : summary;
   const showSummary = Boolean(summary) && (!open || !isShell || hasExplicitDesc);
   const resultPreview = !open && !running && !rowFailed
-    ? (bgStart
+    ? (card
+      ? cardPreview(card, S)
+      : bgStart
       ? (bgRunning ? (bgJob?.progress || "") : "")
       : toolResultPreview(part.name, resultText, Boolean(stats), part.exitCode))
     : "";
@@ -430,6 +443,21 @@ function ToolDetail({
   onOpenFile?: (path: string) => void;
 }) {
   const S = useStrings();
+  const card = !running && !isError && resultText ? parseToolResultCard(part.name, resultText) : null;
+  if (card) {
+    return (
+      <div className="wr-body">
+        <ToolResultCardView
+          card={card}
+          labels={{ showAll: S.chat.cardShowAll, noMatches: S.chat.cardNoMatches, truncated: S.chat.cardTruncated }}
+          onOpenFile={onOpenFile ? (path) => {
+            const normalized = normalizeMentionedPath(path, sessionCwd() || null);
+            if (normalized) onOpenFile(normalized);
+          } : undefined}
+        />
+      </div>
+    );
+  }
   if (part.name === "task") {
     const result = parseTaskResult(resultText);
     return (
