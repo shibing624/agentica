@@ -54,3 +54,62 @@ export function applyFontSizesToRoot(root: HTMLElement, sizes: FontSizes): void 
   root.style.setProperty("--code-font-size", `${code}px`);
   root.style.setProperty("--terminal-font-size", `${terminal}px`);
 }
+
+/** Step every content-area font role (`text`, `code`, `terminal`) by `delta`,
+ *  or pass `0` to reset back to defaults. Mirrors dsh `adjustFontSizes`: UI
+ *  chrome and the sidebar stay fixed while conversation, code, and terminal
+ *  content scale cleanly. */
+export function stepFontSizes(current: FontSizes, delta: 1 | -1 | 0): FontSizes {
+  if (delta === 0) {
+    return {
+      text: FONT_SIZE_SPECS.text.default,
+      code: FONT_SIZE_SPECS.code.default,
+      terminal: FONT_SIZE_SPECS.terminal.default,
+    };
+  }
+  return {
+    text: normalizeFontSize("text", current.text + delta),
+    code: normalizeFontSize("code", current.code + delta),
+    terminal: normalizeFontSize("terminal", current.terminal + delta),
+  };
+}
+
+export type DesktopShortcutInput = {
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  inTerminal?: boolean;
+};
+
+export type DesktopShortcutAction =
+  | { kind: "block-reload" }
+  | { kind: "font-step"; delta: 1 | -1 | 0 };
+
+/** Desktop-app keyboard policy: never let Ctrl+R / Cmd+R / F5 reload the
+ *  window (except Ctrl+R inside xterm for shell reverse-i-search), and route
+ *  Ctrl/Cmd + +/-/0 to content font scaling instead of full-page zoom. */
+export function resolveDesktopShortcut(input: DesktopShortcutInput): DesktopShortcutAction | null {
+  const mod = input.ctrlKey || input.metaKey;
+  if (!input.altKey && input.key === "F5") {
+    return { kind: "block-reload" };
+  }
+  if (mod && !input.altKey && input.key.toLowerCase() === "r") {
+    if (input.inTerminal && input.ctrlKey && !input.metaKey) return null;
+    return { kind: "block-reload" };
+  }
+  if (!mod || input.altKey) return null;
+  const code = input.code || "";
+  if (input.key === "=" || input.key === "+" || code === "Equal" || code === "NumpadAdd") {
+    return { kind: "font-step", delta: 1 };
+  }
+  if (input.key === "-" || input.key === "_" || code === "Minus" || code === "NumpadSubtract") {
+    return { kind: "font-step", delta: -1 };
+  }
+  if (input.key === "0" || code === "Digit0" || code === "Numpad0") {
+    return { kind: "font-step", delta: 0 };
+  }
+  return null;
+}

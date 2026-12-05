@@ -200,6 +200,7 @@ export function extractTextWithMathFromDom(root: PasteHtmlNode): string | null {
     if (node.nodeType !== 1) return;
     const tag = node.nodeName.toLowerCase();
     if (SKIP_TAGS.has(tag)) return;
+    if (hasClass(node, "katex-html")) return;
 
     const math = matchMathNode(node);
     if (math) {

@@ -5,7 +5,7 @@ import { sessionStatsCache, type SessionStats } from "./lib/sessionCache";
 import { createViewStore } from "./lib/sessionView";
 import { readBusyEnter, type BusyEnterBehavior } from "./lib/composerSubmission";
 import {
-  FONT_SIZE_SPECS, applyFontSizesToRoot, normalizeFontSize, readStoredFontSizes, type FontRole,
+  FONT_SIZE_SPECS, applyFontSizesToRoot, normalizeFontSize, readStoredFontSizes, stepFontSizes, type FontRole,
 } from "./lib/fontSize";
 import { normalizeApprovalMode } from "./lib/approvalMode";
 import type { QuestionRequest } from "./lib/questionComposer";
@@ -664,6 +664,22 @@ export function setFontSize(role: FontRole, raw: number) {
       : role === "code" ? { codeFontSize: px }
         : { terminalFontSize: px };
   setState(patch);
+  applyFontSizes();
+  pushPrefs();
+}
+
+export function stepContentFontSizes(delta: 1 | -1 | 0) {
+  const current = {
+    text: state.fontSize,
+    code: state.codeFontSize,
+    terminal: state.terminalFontSize,
+  };
+  const next = stepFontSizes(current, delta);
+  if (next.text === current.text && next.code === current.code && next.terminal === current.terminal) return;
+  localStorage.setItem(FONT_SIZE_SPECS.text.storageKey, String(next.text));
+  localStorage.setItem(FONT_SIZE_SPECS.code.storageKey, String(next.code));
+  localStorage.setItem(FONT_SIZE_SPECS.terminal.storageKey, String(next.terminal));
+  setState({ fontSize: next.text, codeFontSize: next.code, terminalFontSize: next.terminal });
   applyFontSizes();
   pushPrefs();
 }

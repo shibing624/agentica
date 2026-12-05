@@ -3,6 +3,8 @@ import { CARD_MAX_ROWS, type ToolResultCard } from "../lib/toolResultCards";
 
 export type ToolResultCardLabels = {
   showAll: (n: number) => string;
+  showHidden?: (hidden: number, total: number) => string;
+  collapse?: string;
   noMatches: string;
   truncated: (n: number) => string;
   questionsTitle: string;
@@ -44,6 +46,40 @@ function cardRows(card: ToolResultCard, labels: ToolResultCardLabels): Row[] {
   ]);
 }
 
+function renderRows(rows: Row[], keyPrefix: string, onOpenFile?: (path: string) => void) {
+  return rows.map((row, index) => row.kind === "file" ? (
+    <div className="trc-file" key={`${keyPrefix}f${index}`}>
+      <span className="trc-path">{row.path}</span>
+      <span className="trc-count">{row.count}</span>
+    </div>
+  ) : row.kind === "section" ? (
+    <div className="trc-file" key={`${keyPrefix}s${index}`}><span className="trc-path">{row.label}</span></div>
+  ) : row.kind === "path" ? (
+    <div className="trc-row" key={`${keyPrefix}p${index}`}>
+      {onOpenFile ? (
+        <button type="button" className="trc-link" onClick={() => onOpenFile(row.path)}>{row.path}</button>
+      ) : <span className="trc-text">{row.path}</span>}
+    </div>
+  ) : row.kind === "url" ? (
+    <div className="trc-row" key={`${keyPrefix}u${index}`}>
+      <a className="trc-link" href={row.url} target="_blank" rel="noreferrer">{row.url}</a>
+    </div>
+  ) : row.kind === "text" ? (
+    <div className="trc-row" key={`${keyPrefix}t${index}`}><span className="trc-text">{row.text}</span></div>
+  ) : row.kind === "hit" ? (
+    <div className="trc-row" key={`${keyPrefix}h${index}`}>
+      {row.stamp && <span className="trc-num">{row.stamp}</span>}
+      {row.type && <span className="trc-tag">{row.auto ? `auto ${row.type}` : row.type}</span>}
+      <span className="trc-text">{row.snippet}</span>
+    </div>
+  ) : (
+    <div className="trc-row" key={`${keyPrefix}l${index}`}>
+      <span className="trc-num">{row.number}</span>
+      <span className="trc-text">{row.text}</span>
+    </div>
+  ));
+}
+
 /** What a read / grep / glob / fetch / search call actually returned, in place of the raw dump. */
 export function ToolResultCardView({ card, labels, onOpenFile }: {
   card: ToolResultCard;
@@ -52,42 +88,35 @@ export function ToolResultCardView({ card, labels, onOpenFile }: {
 }) {
   const [expanded, setExpanded] = useState(false);
   const all = cardRows(card, labels);
+  // File reads follow dsh's ReadBlock: show the first few lines and last few
+  // lines with the middle collapsed so both top imports and tail are visible.
+  const splitMiddle = card.kind === "read" && all.length > CARD_MAX_ROWS;
+  const headCount = Math.ceil(CARD_MAX_ROWS / 2);
+  const tailCount = CARD_MAX_ROWS - headCount;
+  const middleHidden = splitMiddle ? all.length - CARD_MAX_ROWS : 0;
+  if (splitMiddle) {
+    return (
+      <div className="trc">
+        {expanded
+          ? renderRows(all, "a", onOpenFile)
+          : renderRows(all.slice(0, headCount), "h", onOpenFile)}
+        <button type="button" className="trc-more trc-fold" aria-expanded={expanded}
+                onClick={() => setExpanded((v) => !v)}>
+          {expanded
+            ? (labels.collapse ?? labels.showAll(all.length))
+            : (labels.showHidden ? labels.showHidden(middleHidden, all.length) : labels.showAll(all.length))}
+        </button>
+        {!expanded && renderRows(all.slice(all.length - tailCount), "t", onOpenFile)}
+        {card.note && <div className="trc-note">{card.note}</div>}
+      </div>
+    );
+  }
   const shown = expanded ? all : all.slice(0, CARD_MAX_ROWS);
   const hidden = all.length - shown.length;
   return (
     <div className="trc">
       {card.kind === "grep" && card.total === 0 && <div className="trc-note">{labels.noMatches}</div>}
-      {shown.map((row, index) => row.kind === "file" ? (
-        <div className="trc-file" key={`f${index}`}>
-          <span className="trc-path">{row.path}</span>
-          <span className="trc-count">{row.count}</span>
-        </div>
-      ) : row.kind === "section" ? (
-        <div className="trc-file" key={`s${index}`}><span className="trc-path">{row.label}</span></div>
-      ) : row.kind === "path" ? (
-        <div className="trc-row" key={`p${index}`}>
-          {onOpenFile ? (
-            <button type="button" className="trc-link" onClick={() => onOpenFile(row.path)}>{row.path}</button>
-          ) : <span className="trc-text">{row.path}</span>}
-        </div>
-      ) : row.kind === "url" ? (
-        <div className="trc-row" key={`u${index}`}>
-          <a className="trc-link" href={row.url} target="_blank" rel="noreferrer">{row.url}</a>
-        </div>
-      ) : row.kind === "text" ? (
-        <div className="trc-row" key={`t${index}`}><span className="trc-text">{row.text}</span></div>
-      ) : row.kind === "hit" ? (
-        <div className="trc-row" key={`h${index}`}>
-          {row.stamp && <span className="trc-num">{row.stamp}</span>}
-          {row.type && <span className="trc-tag">{row.auto ? `auto ${row.type}` : row.type}</span>}
-          <span className="trc-text">{row.snippet}</span>
-        </div>
-      ) : (
-        <div className="trc-row" key={`l${index}`}>
-          <span className="trc-num">{row.number}</span>
-          <span className="trc-text">{row.text}</span>
-        </div>
-      ))}
+      {renderRows(shown, "r", onOpenFile)}
       {hidden > 0 && (
         <button type="button" className="trc-more" onClick={() => setExpanded(true)}>{labels.showAll(all.length)}</button>
       )}

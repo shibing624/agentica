@@ -476,6 +476,15 @@ test("app menu and help menu match expected Agentica layout in Chinese and Engli
   assert.equal(enTpl[0].submenu[0].label, "About Agentica");
   assert.equal(enTpl.find((m) => m.role === "help").label, "Help");
 
+  const viewMenu = zhTpl.find((m) => m.label === "视图");
+  assert.ok(viewMenu, "view menu should exist");
+  assert.equal(viewMenu.submenu.some((i) => i.role === "reload" || i.role === "forceReload"), false);
+  assert.equal(viewMenu.submenu.some((i) => i.role === "zoomIn" || i.role === "zoomOut" || i.role === "resetZoom"), false);
+  const devTpl = buildAppMenuTemplate({ platform: "darwin", lang: "zh-CN", packaged: false });
+  const devView = devTpl.find((m) => m.label === "视图");
+  const devReload = devView.submenu.find((i) => i.label === "重新加载");
+  assert.ok(devReload && !devReload.role && !devReload.accelerator);
+
   assert.equal(compareSemver("1.6.3", "v1.6.4"), -1);
   assert.equal(compareSemver("v1.6.3", "1.6.3"), 0);
   assert.equal(compareSemver("1.7.0", "1.6.9"), 1);

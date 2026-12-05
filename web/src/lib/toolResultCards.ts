@@ -32,6 +32,7 @@ export const CARD_MAX_ROWS = 8;
 // read_file: `f"{n:6d}\t{text}"` per line, plus a `[Showing lines …]` trailer.
 const READ_LINE = /^\s*(\d+)\t([\s\S]*)$/;
 const READ_NOTE = /^\[Showing lines .*\]$/;
+const READ_EMPTY = /^File is empty:\s*(.+)$/;
 // grep: `path:line:content`; a long line is a window, `path:line: col=N, line_len=M: …`.
 const GREP_LINE = /^(.+?):(\d+):([\s\S]*)$/;
 const GREP_WINDOW = /^ col=\d+, line_len=\d+: /;
@@ -59,7 +60,9 @@ function parseRead(text: string): ReadCard | null {
     const trimmed = raw.trim();
     if (READ_NOTE.test(trimmed)) note = trimmed;
   }
-  return lines.length ? { kind: "read", lines, note } : null;
+  if (lines.length) return { kind: "read", lines, note };
+  const empty = READ_EMPTY.exec(text.trim());
+  return empty ? { kind: "read", lines: [], note: empty[0] } : null;
 }
 
 function parseGrep(text: string): GrepCard | null {

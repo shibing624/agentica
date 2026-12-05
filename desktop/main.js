@@ -168,6 +168,7 @@ function createWindow() {
     lastTurnRunning = false;
     lastTurnSession = "";
     lastTurnTitle = "";
+    win.webContents.setZoomLevel(0);
     markFullScreen();
     void refreshDockMenu(true);
   });
@@ -416,14 +417,27 @@ function showAboutDialog() {
 function installMenu() {
   const lang = currentLang();
   lastMenuLang = lang;
+  const adjustContentFontSize = (delta) => {
+    if (!win || win.isDestroyed()) return;
+    void win.webContents
+      .executeJavaScript(`window.__agenticaAdjustFontSize?.(${delta})`)
+      .catch(() => {});
+  };
+
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildAppMenuTemplate({
     platform: process.platform,
     lang,
+    packaged: app.isPackaged,
     handlers: {
       onAbout: showAboutDialog,
       onCheckUpdates: () => void checkForUpdatesInteractive({ app, dialog, shell, lang: currentLang() }),
       onManageCli: () => void manageTerminalCommand(),
       onNewChat: () => openFromDock({ action: "new-chat" }),
+      onReload: () => { if (win && !win.isDestroyed()) win.webContents.reload(); },
+      onForceReload: () => { if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache(); },
+      onResetFontSize: () => adjustContentFontSize(0),
+      onIncreaseFontSize: () => adjustContentFontSize(1),
+      onDecreaseFontSize: () => adjustContentFontSize(-1),
       onOpenDocs: () => void shell.openExternal(URLS.docs),
       onDiagnostics: () => void showDiagnostics(),
       onResourceUsage: () => void showResourceUsage(),

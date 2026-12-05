@@ -259,8 +259,6 @@ function ThinkRow({ part, streaming, onOpenFile, fileContext, fileMentions }: {
 }
 
 
-/** Local file-read tools: the call line is enough. */
-const HIDE_RESULT_TOOLS = new Set(["read_file", "glob", "grep"]);
 const OPEN_FILE_TOOLS = new Set(["read_file", "write_file", "edit_file", "multi_edit"]);
 
 /** The one-line result a settled read / grep / glob row shows after its arrow. */
@@ -457,6 +455,8 @@ function ToolDetail({
           card={card}
           labels={{
             showAll: S.chat.cardShowAll,
+            showHidden: S.chat.cardShowHidden,
+            collapse: S.chat.cardCollapse,
             noMatches: S.chat.cardNoMatches,
             truncated: S.chat.cardTruncated,
             questionsTitle: S.chat.cardQuestionsTitle,
@@ -512,7 +512,7 @@ function ToolDetail({
   const showDiff = Boolean(diff) && !isError;
   // The call itself: full command / every argument, since the row only had room for one line.
   const call = layout.body.trim() ? layout.body : (layout.header.length > 60 || part.name === "execute" ? display : "");
-  const showResult = Boolean(resultText) && !showDiff && (isError || !HIDE_RESULT_TOOLS.has(part.name));
+  const showResult = Boolean(resultText) && !showDiff;
   const imageSrc = toolImageUrl(toolImageSource(part.name, args));
   return (
     <div className="wr-body">
@@ -524,7 +524,9 @@ function ToolDetail({
         </div>
       ) : null}
       {showResult ? <pre className={"step-pre out" + (isError ? " err" : "")}>{resultText}</pre> : null}
-      {!call && !showDiff && !showResult && !running && <pre className="step-pre">{part.argsStr || "{}"}</pre>}
+      {!call && !showDiff && !showResult && !running && (
+        <pre className="step-pre">{display && OPEN_FILE_TOOLS.has(part.name) ? display : (part.argsStr || "{}")}</pre>
+      )}
     </div>
   );
 }

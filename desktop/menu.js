@@ -91,6 +91,7 @@ function menuLabels(lang) {
 function buildAppMenuTemplate({
   platform = process.platform,
   lang = "zh",
+  packaged = true,
   handlers = {},
 } = {}) {
   const L = menuLabels(lang);
@@ -144,23 +145,32 @@ function buildAppMenuTemplate({
     ]),
   ];
 
+  const viewSubmenu = [
+    // Packaged desktop app never binds Ctrl+R / Cmd+R to page reload (dsh parity):
+    // reloading drops live UI buffers and terminal scrollback. Dev builds keep an
+    // accelerator-free click item in the menu.
+    ...(packaged ? [] : [
+      { label: L.reload, click: call("onReload") },
+      { label: L.forceReload, click: call("onForceReload") },
+      { type: "separator" },
+    ]),
+    ...(isMac ? [] : [{ label: L.devTools, role: "toggleDevTools" }, { type: "separator" }]),
+    // Scale conversation content fonts via CSS variables instead of Electron's
+    // full-window zoomIn/zoomOut (which blows up the sidebar and chrome).
+    { label: L.resetZoom, accelerator: "CmdOrCtrl+0", click: call("onResetFontSize") },
+    { label: L.zoomIn, accelerator: "CmdOrCtrl+=", click: call("onIncreaseFontSize") },
+    { label: L.zoomOut, accelerator: "CmdOrCtrl+-", click: call("onDecreaseFontSize") },
+    { type: "separator" },
+    { label: L.fullscreen, role: "togglefullscreen" },
+  ];
+
   return [
     ...appMenu,
     { label: L.file, submenu: fileSubmenu },
     { label: L.edit, role: "editMenu" },
     {
       label: L.view,
-      submenu: [
-        { label: L.reload, role: "reload" },
-        { label: L.forceReload, role: "forceReload" },
-        ...(isMac ? [] : [{ label: L.devTools, role: "toggleDevTools" }]),
-        { type: "separator" },
-        { label: L.resetZoom, role: "resetZoom" },
-        { label: L.zoomIn, role: "zoomIn" },
-        { label: L.zoomOut, role: "zoomOut" },
-        { type: "separator" },
-        { label: L.fullscreen, role: "togglefullscreen" },
-      ],
+      submenu: viewSubmenu,
     },
     { label: L.window, role: "windowMenu" },
     { label: L.help, role: "help", submenu: helpSubmenu },
