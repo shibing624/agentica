@@ -91,3 +91,47 @@ test("inline file mention resolver matches exact paths, aliases, and unique base
   assert.equal(resolver.resolve("missing.ts"), undefined);
   assert.equal(resolver.resolve("npm test"), undefined);
 });
+
+test("inline file mention resolver matches unique subpath suffixes and subdir-scoped candidates", () => {
+  const ws = "/Users/xuming/Documents/Codes/memhub/exp";
+  const steps = [
+    { type: "tool", name: "read_file", argsStr: JSON.stringify({ file_path: `${ws}/rsi_closed_loop/scripts/run_math_loop.py` }), result: "ok" },
+    { type: "tool", name: "read_file", argsStr: JSON.stringify({ file_path: `${ws}/rsi_closed_loop/scripts/launch_p0_realigned.sh` }), result: "ok" },
+  ];
+  const content = [
+    `整个 ${ws}/rsi_closed_loop/ 目录：`,
+    "- `scripts/analyze_retention.py`",
+    "- `scripts/prepare_math_splits.py` / `build_math_data.py` / `eval_math_suite.py` / `run_math_loop.py`",
+    "- `scripts/launch_p0_realigned.sh`",
+  ].join("\n");
+
+  const candidates = M.mentionedFileCandidates({ content, steps }, ws);
+  assert.ok(candidates.includes("rsi_closed_loop/scripts/analyze_retention.py"));
+  assert.ok(candidates.includes("rsi_closed_loop/scripts/prepare_math_splits.py"));
+  assert.ok(candidates.includes("rsi_closed_loop/scripts/build_math_data.py"));
+  assert.ok(candidates.includes("rsi_closed_loop/scripts/eval_math_suite.py"));
+  assert.ok(candidates.includes("rsi_closed_loop/scripts/launch_p0_realigned.sh"));
+
+  const resolver = M.createInlineFileMentionResolver({
+    edits: [],
+    steps,
+    mentioned: [
+      "rsi_closed_loop/scripts/analyze_retention.py",
+      "rsi_closed_loop/scripts/prepare_math_splits.py",
+      "rsi_closed_loop/scripts/build_math_data.py",
+      "rsi_closed_loop/scripts/eval_math_suite.py",
+      "rsi_closed_loop/scripts/run_math_loop.py",
+      "rsi_closed_loop/scripts/launch_p0_realigned.sh",
+      "a/scripts/dup.py",
+      "b/scripts/dup.py",
+    ],
+    workspace: ws,
+  });
+  assert.equal(resolver.resolve("scripts/analyze_retention.py")?.path, "rsi_closed_loop/scripts/analyze_retention.py");
+  assert.equal(resolver.resolve("./scripts/launch_p0_realigned.sh")?.path, "rsi_closed_loop/scripts/launch_p0_realigned.sh");
+  assert.equal(resolver.resolve("scripts/launch_p0_realigned.sh")?.path, "rsi_closed_loop/scripts/launch_p0_realigned.sh");
+  assert.equal(resolver.resolve("build_math_data.py")?.path, "rsi_closed_loop/scripts/build_math_data.py");
+  assert.equal(resolver.resolve("eval_math_suite.py")?.path, "rsi_closed_loop/scripts/eval_math_suite.py");
+  assert.equal(resolver.resolve("run_math_loop.py")?.path, "rsi_closed_loop/scripts/run_math_loop.py");
+  assert.equal(resolver.resolve("scripts/dup.py"), undefined, "ambiguous subpath suffix stays inert");
+});

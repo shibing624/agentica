@@ -1,7 +1,72 @@
 import { fileEditsOf, type FileEdit } from "./fileEdits";
 import {
-  extractFilePaths, extractToolPaths, isAbsOrHomePath, normalizeMentionedPath, toWorkspaceRelative,
+  extractFilePaths, extractToolPaths, isAbsOrHomePath, isFilePathLike, normalizeMentionedPath, toWorkspaceRelative,
 } from "./filePath";
+
+const MAX_DIR_PREFIXES = 12;
+
+function extractDirectoryPrefixes(
+  content: string,
+  steps: Array<Record<string, any>> | undefined,
+  edits: FileEdit[],
+  prosePaths: string[],
+  workspace: string | null,
+): { subprojectRoots: string[]; allDirs: string[] } {
+  const subprojectRoots: string[] = [];
+  const subprojectSeen = new Set<string>();
+  const allDirs: string[] = [];
+  const allSeen = new Set<string>();
+  const addDir = (list: string[], seen: Set<string>, val: string) => {
+    if (!val || seen.has(val) || list.length >= MAX_DIR_PREFIXES) return;
+    seen.add(val);
+    list.push(val);
+  };
+  const addAncestors = (dirRel: string, asRoot: boolean) => {
+    const parts = dirRel.split("/").filter(Boolean);
+    for (let i = parts.length; i >= 1; i--) {
+      const prefix = parts.slice(0, i).join("/");
+      addDir(allDirs, allSeen, prefix);
+      // Explicit directory mentions (or ancestor folders of >=2-level tool paths)
+      // act as sub-project roots for relative `dir/file` references in prose.
+      if (asRoot || i < parts.length) addDir(subprojectRoots, subprojectSeen, prefix);
+    }
+  };
+  const addFromRaw = (raw: string) => {
+    const clean = raw.trim().replace(/[),.;:!?，。；：！？]+$/, "");
+    const rel = toWorkspaceRelative(clean, workspace);
+    if (rel === null) return;
+    if (!isFilePathLike(clean.replace(/\/+$/, ""))) {
+      addAncestors(rel, true);
+    } else {
+      const slash = rel.lastIndexOf("/");
+      if (slash > 0) addAncestors(rel.slice(0, slash), false);
+    }
+  };
+
+  for (const e of edits) addFromRaw(e.path);
+  for (const raw of extractToolPaths(steps)) addFromRaw(raw);
+  for (const m of content.matchAll(/`([^`\n]+)`/g)) {
+    const tok = m[1]!.trim();
+    if (tok && !/\s/.test(tok)) addFromRaw(tok);
+  }
+  for (const m of content.matchAll(/(?:^|[\s(（"'“‘，。；：、])(~?\/[^\s/`"'”’<>()（），。；：！？、][^\s`"'”’<>()（），。；：！？、]*\/[^\s`"'”’<>()（），。；：！？、]*)/gm)) {
+    addFromRaw(m[1]!);
+  }
+
+  // Combine subproject roots (e.g. `rsi_closed_loop`) with relative subdirs
+  // mentioned in prose (e.g. `scripts/analyze_retention.py` -> `scripts`) so
+  // bare filenames (`build_math_data.py`) also resolve under `rsi_closed_loop/scripts/`.
+  for (const rel of prosePaths) {
+    if (isAbsOrHomePath(rel)) continue;
+    const slash = rel.lastIndexOf("/");
+    if (slash <= 0) continue;
+    const sub = rel.slice(0, slash);
+    for (const p of subprojectRoots) {
+      if (p !== sub && !p.endsWith("/" + sub)) addDir(allDirs, allSeen, `${p}/${sub}`);
+    }
+  }
+  return { subprojectRoots, allDirs };
+}
 
 /** Files the reply edited, workspace-relative, first edit of each path, deletions dropped. */
 export function messageEdits(steps: Array<Record<string, any>> | undefined, workspace: string | null): FileEdit[] {
@@ -96,8 +161,11 @@ export function createInlineFileMentionResolver({
       if (aliased) {
         for (const p of aliased) matches.add(p);
       }
+      const isSubpath = stripped.includes("/");
       for (const p of canonical) {
-        if (basenameOfPath(p) === token) matches.add(p);
+        if (isSubpath ? p.endsWith("/" + stripped) : basenameOfPath(p) === stripped) {
+          matches.add(p);
+        }
       }
       if (matches.size !== 1) return undefined;
       const path = matches.values().next().value!;
@@ -112,18 +180,38 @@ export function mentionedFileCandidates(
   workspace: string | null,
   edits = messageEdits(m.steps, workspace),
 ): string[] {
+  const content = m.content || "";
+  const proseRaw = extractFilePaths(content);
   const raw = [
-    ...extractFilePaths(m.content || ""),
+    ...proseRaw,
     ...extractToolPaths(m.steps),
     ...(m.files || []),
   ];
   const out: string[] = [];
-  const seen = new Set(edits.map((e) => e.path));
-  for (const item of raw) {
+  const editsSet = new Set(edits.map((e) => e.path));
+  const seen = new Set(editsSet);
+  const pushCandidate = (item: string) => {
     const rel = normalizeMentionedPath(item, workspace);
-    if (rel === null || seen.has(rel)) continue;
+    if (rel === null || seen.has(rel)) return;
     seen.add(rel);
     out.push(rel);
+  };
+  for (const item of raw) pushCandidate(item);
+
+  const proseRel: string[] = [];
+  for (const item of proseRaw) {
+    const rel = normalizeMentionedPath(item, workspace);
+    if (rel !== null && !editsSet.has(rel)) proseRel.push(rel);
+  }
+  const { subprojectRoots, allDirs } = extractDirectoryPrefixes(content, m.steps, edits, proseRel, workspace);
+  for (const rel of proseRel) {
+    if (isAbsOrHomePath(rel)) continue;
+    const prefixes = rel.includes("/") ? subprojectRoots : allDirs;
+    for (const prefix of prefixes) {
+      if (rel !== prefix && !rel.startsWith(prefix + "/")) {
+        pushCandidate(`${prefix}/${rel}`);
+      }
+    }
   }
   return out;
 }
