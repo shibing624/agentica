@@ -577,22 +577,29 @@ def _background_report_handler(agent_svc: AgentService):
     IM first (the user is on the phone and it is the only surface that can reach
     them away from the machine). Otherwise it runs as a live web turn any open
     page attaches to — unless ``background_report_mode: quiet`` asks for no turn
-    at all, in which case the report is only recorded as an automated entry: the
-    page renders it like any other completion notice, and the model reads it
-    from history on the next turn that somebody actually starts.
+    at all, or ``background_report_max_wakes`` has been spent on turns reports
+    opened in a row with nobody asking anything. Either way the report is only
+    recorded as an automated entry: the page renders it like any other
+    completion notice, and the model reads it from history on the next turn that
+    somebody actually starts.
     """
     from agentica.config.profiles import get_setting
+    from agentica.tools.background_processes import max_report_wakes
 
     quiet = str(get_setting("background_report_mode", "wakeup")).strip().lower() == "quiet"
+    # Validate at startup so a bad value fails loudly rather than silently at
+    # the first finished job.
+    max_report_wakes()
 
     async def deliver(session_id: str, owner: str, report: str) -> None:
         if deps.im_bot is not None and await deps.im_bot.deliver_background_report(owner, session_id, report):
             return
-        if quiet:
+        if quiet or not agent_svc.report_wake_allowed(session_id, owner):
             await asyncio.to_thread(_record_quiet_report, agent_svc, session_id, owner, report)
             return
         turn = chat.start_background_report_run(agent_svc, session_id, owner, report)
         await _wait_for_logged_report(agent_svc, turn)
+        agent_svc.note_report_wake(session_id, owner)
 
     return deliver
 

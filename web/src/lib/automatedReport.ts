@@ -1,0 +1,127 @@
+/** A finished background job's report, as `background_processes.py` renders it.
+ *
+ *  The report is one text block for the model: a bracketed header, `Command:`
+ *  and `Log:` lines, an optional watch note, an output tail, and a tagged
+ *  `<automatic_report>` paragraph that is guidance for the model alone. A
+ *  client shows the facts and drops that paragraph. Anything that does not
+ *  parse returns null and the caller keeps its plain first-line + fold look.
+ */
+
+export type AutomatedJob = {
+  num: string;
+  id: string;
+  status: string;
+  detail: string;
+  elapsed: string;
+  command: string;
+  log: string;
+  note: string;
+  tail: string;
+};
+
+export type AutomatedReport = { jobs: AutomatedJob[] };
+
+const GUIDANCE = /<automatic_report>\n([\s\S]*?)\n<\/automatic_report>/;
+const SINGLE = /^\[Background terminal #(\d+) \(([^)]+)\) (.+?): (.+?) after (.+)\]$/;
+const BATCH = /^\[(\d+) background terminals finished\]$/;
+const BATCH_JOB = /^- #(\d+) \(([^)]+)\) (.+?): (.+?) after (.+?) — (.*)$/;
+const TAIL = /^Output tail(?: \(last \d+ lines\))?:$/;
+const BATCH_TAIL = /^ {2}Output tail \(#(\d+)(?:, last \d+ lines)?\):$/;
+const BATCH_LOG = /^ {2}Log: (.*)$/;
+
+function emptyJob(): AutomatedJob {
+  return { num: "", id: "", status: "", detail: "", elapsed: "", command: "", log: "", note: "", tail: "" };
+}
+
+function parseSingle(lines: string[]): AutomatedJob | null {
+  const header = SINGLE.exec(lines[0] ?? "");
+  if (!header) return null;
+  const job: AutomatedJob = {
+    ...emptyJob(),
+    num: header[1],
+    id: header[2],
+    status: header[3],
+    detail: header[4],
+    elapsed: header[5],
+  };
+  const tail: string[] = [];
+  const note: string[] = [];
+  let inTail = false;
+  for (const raw of lines.slice(1)) {
+    if (TAIL.test(raw)) {
+      inTail = true;
+      continue;
+    }
+    if (inTail) {
+      tail.push(raw);
+      continue;
+    }
+    if (raw.startsWith("Command: ")) job.command = raw.slice("Command: ".length);
+    else if (raw.startsWith("Log: ")) job.log = raw.slice("Log: ".length);
+    else if (raw) note.push(raw);
+  }
+  job.tail = tail.join("\n").trim();
+  job.note = note.join("\n").trim();
+  return job;
+}
+
+function parseBatch(lines: string[]): AutomatedJob[] | null {
+  if (!BATCH.test(lines[0] ?? "")) return null;
+  const jobs: AutomatedJob[] = [];
+  let current: AutomatedJob | null = null;
+  let tail: string[] = [];
+  let inTail = false;
+  const flush = () => {
+    if (!current) return;
+    current.tail = tail.join("\n").trim();
+    jobs.push(current);
+    current = null;
+    tail = [];
+    inTail = false;
+  };
+  for (const raw of lines.slice(1)) {
+    const job = BATCH_JOB.exec(raw);
+    if (job) {
+      flush();
+      current = {
+        ...emptyJob(),
+        num: job[1],
+        id: job[2],
+        status: job[3],
+        detail: job[4],
+        elapsed: job[5],
+        command: job[6],
+      };
+      continue;
+    }
+    if (!current) continue;
+    const batchTail = BATCH_TAIL.exec(raw);
+    if (batchTail) {
+      inTail = true;
+      continue;
+    }
+    const log = BATCH_LOG.exec(raw);
+    if (log) {
+      current.log = log[1];
+      inTail = false;
+      continue;
+    }
+    if (inTail) {
+      // `read_log_tail` lines are not indented in `render_batch_report`; accept
+      // unindented lines as well as legacy two-space-indented ones.
+      tail.push(raw.startsWith("  ") ? raw.slice(2) : raw);
+    }
+  }
+  flush();
+  return jobs.length ? jobs : null;
+}
+
+export function parseAutomatedReport(text: string): AutomatedReport | null {
+  const body = text.replace(GUIDANCE, "").trim();
+  if (!body) return null;
+  const lines = body.split("\n");
+  const single = parseSingle(lines);
+  if (single) return { jobs: [single] };
+  const batch = parseBatch(lines);
+  return batch ? { jobs: batch } : null;
+}

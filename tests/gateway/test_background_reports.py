@@ -428,6 +428,118 @@ def test_main_runs_the_report_on_the_web_when_no_im_chat_takes_it(tmp_path, monk
     assert [(e["type"], e["automated"], e["content"]) for e in entries] == [("user", True, "r")]
 
 
+def test_a_spent_wake_budget_records_the_report_without_a_turn(tmp_path, monkeypatch):
+    """``background_report_max_wakes`` bounds how many turns reports may open in
+    a row while nobody is asking anything. Past it the report is only recorded,
+    so a loop of jobs that finish and wake each other cannot run unattended
+    forever; a person starting a turn ends the streak."""
+    from agentica.config import profiles
+    from agentica_gateway import deps, main
+    from agentica_gateway.routes import chat
+
+    real_setting = profiles.get_setting
+    monkeypatch.setattr(
+        profiles, "get_setting",
+        lambda key, default=None: 1 if key == "background_report_max_wakes" else real_setting(key, default),
+    )
+
+    svc = AgentService(workspace_path=str(tmp_path / "ws"))
+    started = []
+
+    def start(svc_arg, sid, owner, rep):
+        turn = live_turn.LiveTurn(sid, owner)
+        turn.automated_message = rep
+        started.append(rep)
+
+        async def run():
+            svc_arg.session_log_for(sid, owner=owner).append("user", rep, automated=True)
+            turn.user_logged.set()
+            turn.finish("completed")
+
+        turn.task = asyncio.create_task(run())
+        return turn
+
+    monkeypatch.setattr(chat, "start_background_report_run", start)
+
+    class Bot:
+        async def deliver_background_report(self, owner, sid, rep):
+            return False
+
+    monkeypatch.setattr(deps, "im_bot", Bot())
+    deliver = main._background_report_handler(svc)
+
+    _run(deliver("s1", "alice", "first"))
+    _run(deliver("s1", "alice", "second"))
+    assert started == ["first"]
+    entries = [json.loads(line) for line in svc.session_log_for("s1", owner="alice").path.read_text(encoding="utf-8").splitlines()]
+    assert [(e["type"], e["automated"], e["content"]) for e in entries] == [
+        ("user", True, "first"), ("user", True, "second"),
+    ]
+
+    # A person asking something ends the streak: reports may wake again.
+    async def fake_chat_stream_impl(*args, **kwargs):
+        return SimpleNamespace(content="ok", metrics={})
+
+    monkeypatch.setattr(svc, "_chat_stream_impl", fake_chat_stream_impl)
+    # Automated turns must NOT reset the streak.
+    _run(svc.chat_stream("auto", session_id="s1", owner="alice", automated=True))
+    _run(deliver("s1", "alice", "still-held"))
+    assert started == ["first"]
+
+    # A human turn through chat_stream resets the streak, so the next report wakes.
+    _run(svc.chat_stream("hi", session_id="s1", owner="alice", automated=False))
+    _run(deliver("s1", "alice", "third"))
+    assert started == ["first", "third"]
+
+
+def test_a_failed_report_run_does_not_spend_wake_budget(tmp_path, monkeypatch):
+    """If the report turn dies before persisting its entry, the sweep will
+    retry it — it must not have burned a wake slot."""
+    from agentica.config import profiles
+    from agentica_gateway import deps, main
+    from agentica_gateway.routes import chat
+
+    real_setting = profiles.get_setting
+    monkeypatch.setattr(
+        profiles, "get_setting",
+        lambda key, default=None: 1 if key == "background_report_max_wakes" else real_setting(key, default),
+    )
+
+    svc = AgentService(workspace_path=str(tmp_path / "ws"))
+    attempts = 0
+
+    def start(svc_arg, sid, owner, rep):
+        nonlocal attempts
+        attempts += 1
+        turn = live_turn.LiveTurn(sid, owner)
+
+        async def run():
+            if attempts == 1:
+                turn.finish("failed")
+                return
+            svc_arg.session_log_for(sid, owner=owner).append("user", rep, automated=True)
+            turn.user_logged.set()
+            turn.finish("completed")
+
+        turn.task = asyncio.create_task(run())
+        return turn
+
+    monkeypatch.setattr(chat, "start_background_report_run", start)
+
+    class Bot:
+        async def deliver_background_report(self, owner, sid, rep):
+            return False
+
+    monkeypatch.setattr(deps, "im_bot", Bot())
+    deliver = main._background_report_handler(svc)
+
+    with pytest.raises(RuntimeError):
+        _run(deliver("s1", "alice", "retry-me"))
+    # Budget=1 is still unspent, so the retry still wakes a turn.
+    _run(deliver("s1", "alice", "retry-me"))
+    assert attempts == 2
+
+
 def test_the_web_report_is_waited_for_in_the_log_and_not_forever(tmp_path, monkeypatch):
     """The record is marked delivered when the handler returns. It must not
     return before the user entry is logged, it does not wait for the model's

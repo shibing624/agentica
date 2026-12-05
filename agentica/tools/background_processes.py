@@ -1104,10 +1104,20 @@ def exit_detail(returncode: int) -> str:
     return f"exit {returncode}"
 
 
+#: How much of a finished job's log a report carries.
+_REPORT_TAIL_LINES = 20
+_BATCH_TAIL_LINES = 15
+#: The model-facing notice is tagged so a client can drop it: it is guidance
+#: for the model ("no reply is needed"), which reads as noise to a person. The
+#: tag is agentica's own convention, like ``<external_content>``.
+_AUTOMATIC_REPORT_OPEN = "<automatic_report>"
+_AUTOMATIC_REPORT_CLOSE = "</automatic_report>"
+
+
 def background_result_for_agent(event: BackgroundProcessCompleted) -> str:
     """Render a finished background command as a report for the agent."""
     status = exit_status(event.returncode)
-    tail = read_log_tail(event.log_path, max_lines=20, max_chars=4000)
+    tail = read_log_tail(event.log_path, max_lines=_REPORT_TAIL_LINES, max_chars=4000)
     outcome = _watch_outcome(event.kind, event.returncode, event.watch_outcome)
     watch_note = ""
     header_status = status
@@ -1122,7 +1132,7 @@ def background_result_for_agent(event: BackgroundProcessCompleted) -> str:
     if watch_note:
         lines.extend(["", watch_note])
     if tail:
-        lines.extend(["", "Output tail:", tail])
+        lines.extend(["", f"Output tail (last {_REPORT_TAIL_LINES} lines):", tail])
     lines.extend(
         [
             "",
@@ -1133,9 +1143,11 @@ def background_result_for_agent(event: BackgroundProcessCompleted) -> str:
             # had already been shown. A finished job is information; the model
             # acts on it when it has a reason to, and `wait` collected results
             # arrive as tool output rather than here.
+            _AUTOMATIC_REPORT_OPEN,
             "Automatic report: a command you started in the background has finished. "
             "No reply is needed unless the work depends on this. Continue what you "
             "were doing; if nothing was in flight, stop here.",
+            _AUTOMATIC_REPORT_CLOSE,
         ]
     )
     return "\n".join(lines)
@@ -1157,31 +1169,67 @@ def render_batch_report(events: Sequence[BackgroundProcessCompleted]) -> str:
     if len(events) == 1:
         return background_result_for_agent(events[0])
     lines = [f"[{len(events)} background terminals finished]"]
+    statuses = []
     for event in events:
         outcome = _watch_outcome(event.kind, event.returncode, event.watch_outcome)
         status = outcome[1] if outcome is not None else exit_status(event.returncode)
+        statuses.append(status)
         lines.append(
             f"- #{event.num} ({event.id}) {status}: "
             f"{exit_detail(event.returncode)} after {event.elapsed} — {event.command}"
         )
         if status != "finished":
-            tail = read_log_tail(event.log_path, max_lines=15, max_chars=2000)
+            tail = read_log_tail(event.log_path, max_lines=_BATCH_TAIL_LINES, max_chars=2000)
             if tail:
-                lines.extend(["", f"  Output tail (#{event.num}):", tail])
+                lines.extend(["", f"  Output tail (#{event.num}, last {_BATCH_TAIL_LINES} lines):", tail])
         lines.append(f"  Log: {event.log_path}")
-    failures = [e for e in events if exit_status(e.returncode) != "finished"]
+    failures = [s for s in statuses if s != "finished"]
     lines.extend(
         [
             "",
             # Same contract as the single report: names the records, asks for
             # nothing.
+            _AUTOMATIC_REPORT_OPEN,
             f"Automatic report: {len(events)} command(s) you started in the background "
             f"have finished ({len(events) - len(failures)} clean, {len(failures)} not). "
             "No reply is needed unless the work depends on these. Continue what you "
             "were doing; if nothing was in flight, stop here.",
+            _AUTOMATIC_REPORT_CLOSE,
         ]
     )
     return "\n".join(lines)
+
+
+def max_report_wakes() -> Optional[int]:
+    """How many turns finished-job reports may open in a row on an idle session.
+
+    ``background_report_max_wakes`` in config.yaml's ``settings`` block. Unset
+    (the default) means no limit, which is what an agent that keeps starting
+    background work needs: each report is a legitimate reason to continue.
+    A set value bounds the streak — once it is spent, reports stop waking an
+    idle session and wait for the next turn a person starts, exactly as
+    ``background_report_mode: quiet`` would, and any person starting a turn
+    ends the streak. The bound is what keeps a loop of jobs that finish and
+    wake each other from running on its own for as long as the jobs do.
+
+    A value that is not a whole number >= 1 raises here, where the CLI and the
+    gateway read it at startup, rather than quietly meaning "no limit".
+    """
+    from agentica.config.profiles import get_setting
+
+    raw = get_setting("background_report_max_wakes", None)
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise ValueError(
+            f"background_report_max_wakes must be a whole number >= 1, got {raw!r}"
+        )
+    return raw
+
+
+def report_wake_allowed(wakes_spent: int, max_wakes: Optional[int]) -> bool:
+    """Whether a finished-job report may still open a turn on an idle session."""
+    return max_wakes is None or wakes_spent < max_wakes
 
 
 def background_job_view_from_process(item: BackgroundProcess) -> Dict[str, Any]:

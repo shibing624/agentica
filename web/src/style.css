@@ -2085,6 +2085,20 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .auto-notice-chev svg{width:11px;height:11px}
 .auto-notice.open .auto-notice-chev{transform:rotate(180deg)}
 .auto-notice-body{margin:4px 0 2px;padding:8px 10px;max-height:320px;overflow:auto;border-radius:8px;background:var(--bg2);font-family:var(--mono);font-size:11.5px;line-height:1.5;color:var(--fg2);white-space:pre-wrap;word-break:break-word}
+.auto-job{margin:4px 0 2px;padding:6px 8px;border-radius:8px;background:var(--bg2);display:flex;flex-direction:column;gap:3px}
+.auto-job-head{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;color:var(--fg2)}
+.auto-job-status{flex-shrink:0;padding:0 6px;border-radius:999px;font-size:10.5px;font-weight:600;line-height:1.6;background:var(--bg3);color:var(--fg2)}
+.auto-job-status.ok{color:#16a34a;background:rgba(34,197,94,.12)}
+.auto-job-status.bad{color:#dc2626;background:rgba(220,38,38,.1)}
+.auto-job-status.warn{color:#d97706;background:rgba(217,119,6,.12)}
+.auto-job-name{flex-shrink:0;font-family:var(--mono);font-size:11.5px;color:var(--fg3)}
+.auto-job-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11.5px;color:var(--fg3)}
+.auto-job-row{display:flex;gap:8px;min-width:0;font-size:11.5px}
+.auto-job-key{flex-shrink:0;min-width:52px;color:var(--fg3)}
+.auto-job-val{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);color:var(--fg2)}
+.auto-job-note{font-size:11.5px;color:var(--fg3)}
+.auto-job-toggle{align-self:flex-start;border:none;background:none;padding:0;color:var(--fg3);font:inherit;font-size:11.5px;cursor:pointer}
+.auto-job-toggle:hover{color:var(--fg)}
 /* Review tab: commit / commit+push (Codex app style split button + dialog). */
 .git-split{position:relative;display:inline-flex;flex:none;align-items:stretch;height:24px;margin-right:4px;border-radius:6px;background:var(--fg);color:var(--bg)}
 .git-split-main,.git-split-arrow{display:inline-flex;align-items:center;border:none;background:transparent;color:inherit;font:inherit;font-size:12px;font-weight:500;cursor:pointer}

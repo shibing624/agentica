@@ -39,11 +39,13 @@ from agentica.tools.background_processes import (
     delivery_owner,
     load_session_job_views,
     mark_job_delivered,
+    max_report_wakes,
     note_job_delivery_failure,
     read_log_tail,
     record_file_is_settled,
     release_job_claim,
     render_batch_report,
+    report_wake_allowed,
     stop_all_session_jobs,
     stop_session_job,
     scan_orphaned_watch_records,
@@ -238,6 +240,7 @@ class AgentSessionsMixin:
             ).start()
         self._session_locks.pop(key, None)
         self._stale_agents.discard(key)
+        self._report_wakes.pop(key, None)
         log_existed = False
         try:
             log = SessionLog(session_id=session_id, base_dir=base_dir)
@@ -357,6 +360,25 @@ class AgentSessionsMixin:
             _log_report_failure(future)
 
         return _cb
+
+    def report_wake_allowed(self, session_id: str, owner: Optional[str] = None) -> bool:
+        """Whether a finished-job report may still open a turn on this session.
+
+        ``background_report_max_wakes`` bounds how many turns reports may open
+        in a row while nobody is asking anything; unset means no limit.
+        """
+        return report_wake_allowed(
+            self._report_wakes.get(self._sk(session_id, owner), 0), max_report_wakes()
+        )
+
+    def note_report_wake(self, session_id: str, owner: Optional[str] = None) -> None:
+        """Count one turn a finished-job report opened on this session."""
+        key = self._sk(session_id, owner)
+        self._report_wakes[key] = self._report_wakes.get(key, 0) + 1
+
+    def reset_report_wakes(self, session_id: str, owner: Optional[str] = None) -> None:
+        """A person starting a turn ends the streak: reports may wake again."""
+        self._report_wakes.pop(self._sk(session_id, owner), None)
 
     def _background_registry_is_current(
         self, session_id: str, owner: Optional[str], registry: BackgroundProcessRegistry,

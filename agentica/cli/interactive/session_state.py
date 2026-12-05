@@ -126,6 +126,10 @@ class SessionState:
     # the user still sees each completion block, and the model still learns what
     # finished — just not by being woken up for it.
     pending_background_reports: List[str] = field(default_factory=list)
+    # Turns that finished-job reports have opened in a row on this idle session.
+    # `background_report_max_wakes` bounds the streak; a person starting a turn
+    # ends it, so the bound limits a runaway run of reports, not a session.
+    background_report_wakes: int = 0
     # Reports dropped from that list by its size cap, so the transcript can say
     # so instead of presenting a truncated history as complete.
     pending_background_reports_dropped: int = 0

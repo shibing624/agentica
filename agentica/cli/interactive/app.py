@@ -268,6 +268,39 @@ def should_steer_report(agent_running: bool, quiet: bool) -> bool:
     return agent_running or not quiet
 
 
+def route_background_report(
+    state,
+    report: str,
+    *,
+    quiet: bool,
+    max_wakes: Optional[int],
+    hand_to_agent,
+    max_pending: int = MAX_PENDING_BACKGROUND_REPORTS,
+) -> None:
+    """Deliver a finished-job report to the agent, or hold it for the next turn.
+
+    A running agent is steered regardless of ``quiet`` or ``max_wakes``. An idle
+    session wakes unless ``quiet`` is set or the consecutive wake budget is
+    spent; held reports ride in front of the next user-authored turn, bounded
+    so an unattended session cannot accumulate strings forever.
+    """
+    from agentica.tools.background_processes import report_wake_allowed
+
+    running = state.agent_running
+    if should_steer_report(running, quiet) and (
+        running or report_wake_allowed(state.background_report_wakes, max_wakes)
+    ):
+        if not running:
+            state.background_report_wakes += 1
+        hand_to_agent(report, automated=True)
+        return
+    state.pending_background_reports.append(report)
+    overflow = len(state.pending_background_reports) - max_pending
+    if overflow > 0:
+        del state.pending_background_reports[:overflow]
+        state.pending_background_reports_dropped += overflow
+
+
 def _apply_interactive_command_result(
     state,
     agent_config: dict,
@@ -337,6 +370,11 @@ def _apply_interactive_command_result(
         _sync_goal_budget_tui(tui_state, state.goal_manager)
     transition = result.get("session_transition")
     if transition is not None:
+        # Switching or clearing a session must not carry an earlier session's
+        # held background reports or spent wake streak into the new one.
+        state.pending_background_reports.clear()
+        state.pending_background_reports_dropped = 0
+        state.background_report_wakes = 0
         if previous_agent is not None:
             emit_session_ended(previous_agent, reason=transition["reason"])
         emit_session_started(
@@ -563,6 +601,12 @@ def run_interactive(
     # turn, but never wake an idle session — the report rides in front of the
     # next thing the user asks for. Same trade as dsh's completionDelivery.
     quiet_mode = str(get_setting("background_report_mode", "wakeup")).strip().lower() == "quiet"
+    # How many turns reports may open in a row on an idle session before they
+    # stop waking it; unset = no limit. Read here so a bad value fails at
+    # startup rather than at the first finished job.
+    from agentica.tools.background_processes import max_report_wakes
+
+    max_report_wakes_setting = max_report_wakes()
     cli_approve = build_interactive_approve(state, _ui_holder)
     # Publish this terminal in the peer directory before the first agent exists:
     # the messaging tools are built from this object, and the identity must
@@ -1114,6 +1158,10 @@ def run_interactive(
 
             # Run agent
             state.local_user_turn = not (already_shown or queued.is_automated)
+            # A person asking something ends any streak of report-woken turns:
+            # `background_report_max_wakes` bounds a run of them, not a session.
+            if not queued.is_automated:
+                state.background_report_wakes = 0
             state.agent_running = True
             # Publish what this terminal is working on so another session's
             # agent can pick it as a message target without guessing.
@@ -1330,33 +1378,14 @@ def run_interactive(
         return record_file_is_settled(getattr(event, "record_path", ""))
 
     def _hand_report_to_agent(report: str) -> None:
-        """Give a finished-job report to the agent, or hold it for the next turn.
-
-        A running agent is steered: the report lands at its next tool boundary,
-        which is what makes a watcher's result useful mid-task and costs nothing
-        extra. An idle agent is the case this setting is about — waking it buys a
-        model turn nobody asked for, and the user gets a summary of a report
-        already printed above. ``background_report_mode: quiet`` holds the text
-        instead; it is prepended to the next turn a person actually starts, so
-        the model still sees it and nothing is dropped.
-        """
-        if should_steer_report(state.agent_running, quiet_mode):
-            _hand_to_agent(report, automated=True)
-            return
-        # Bounded: a quiet session that is never asked anything would otherwise
-        # accumulate one string per finished job forever. The oldest go first —
-        # the newest completions are the ones a returning user still cares about,
-        # and "N more finished earlier" keeps the count honest.
-        # Bounded: a quiet session that is never asked anything would otherwise
-        # accumulate one string per finished job for as long as it lives. The
-        # oldest go first — a returning user cares about what just finished — and
-        # the drop is stated rather than silent, so the model is not told this is
-        # the whole story.
-        state.pending_background_reports.append(report)
-        overflow = len(state.pending_background_reports) - MAX_PENDING_BACKGROUND_REPORTS
-        if overflow > 0:
-            del state.pending_background_reports[:overflow]
-            state.pending_background_reports_dropped += overflow
+        """Give a finished-job report to the agent, or hold it for the next turn."""
+        route_background_report(
+            state,
+            report,
+            quiet=quiet_mode,
+            max_wakes=max_report_wakes_setting,
+            hand_to_agent=_hand_to_agent,
+        )
 
     def _deliver_finished_jobs() -> int:
         """Deliver every finished job this session owes a report for, once.

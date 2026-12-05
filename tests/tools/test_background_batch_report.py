@@ -75,3 +75,19 @@ class TestBatchReport:
 
         assert "/tmp/a.log" in text
         assert "/tmp/b.log" in text
+
+    def test_watch_anomaly_is_counted_as_not_clean_and_keeps_tail(self, tmp_path):
+        log = tmp_path / "watch.log"
+        log.write_text("heartbeat timed out\n", encoding="utf-8")
+        now = time.time()
+        lost = BackgroundProcessCompleted(
+            id="term_2", num=2, pid=4002, command="agentica watch", cwd="/repo",
+            log_path=str(log), started_at=now - 60, completed_at=now,
+            returncode=0, kind="watch", label="", stop_requested=False,
+            watch_outcome="lost",
+        )
+        text = render_batch_report([_ev(1), lost])
+
+        assert "#2 (term_2) lost contact:" in text
+        assert "1 clean, 1 not" in text
+        assert "Output tail (#2, last 15 lines):\nheartbeat timed out" in text

@@ -305,6 +305,10 @@ class AgentExecutionMixin:
     ) -> ChatResult:
         """Send a message and stream the response via callbacks."""
         await self._ensure_initialized()
+        if not automated:
+            # A person asking something ends any streak of report-woken turns:
+            # `background_report_max_wakes` bounds a run of them, not a session.
+            self.reset_report_wakes(session_id, owner)
         async with self._session_lock_guard(session_id, owner):
             return await self._chat_stream_impl(
                 message, session_id, user_id,
