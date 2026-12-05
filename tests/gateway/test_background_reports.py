@@ -623,20 +623,21 @@ def test_gateway_reconciles_suspended_watch_after_restart_and_delivers_result(tm
             item = reg1.start(watch_cmd, cwd=str(tmp_path), label="gpu-watch")
             rec_path = Path(item.record_path)
 
-            # Wait until `agentica watch` self-registers `watch_spec` on disk.
+            # Wait until `agentica watch` self-registers `watch_spec` in its handoff file.
             deadline = time.monotonic() + 5.0
+            spec_path = Path(item.watch_spec_path)
             while time.monotonic() < deadline:
-                rec = json.loads(rec_path.read_text(encoding="utf-8"))
-                if isinstance(rec.get("watch_spec"), dict):
+                if spec_path.is_file():
                     break
                 await asyncio.sleep(0.05)
-            assert isinstance(json.loads(rec_path.read_text(encoding="utf-8")).get("watch_spec"), dict)
+            assert spec_path.is_file()
 
             # Clean Gateway shutdown stops the local watch child without closing the job record.
             await asyncio.to_thread(svc1.stop_all_background_jobs)
             rec_after_stop = json.loads(rec_path.read_text(encoding="utf-8"))
             assert rec_after_stop["finished_at"] is None
             assert rec_after_stop["stop_requested"] is False
+            assert isinstance(rec_after_stop.get("watch_spec"), dict)
 
             # 2. Gateway #2 starts up and reconciles orphaned watches.
             got = []
@@ -690,13 +691,13 @@ def test_user_stopped_watch_is_not_resurrected_by_reconcile(tmp_path, monkeypatc
             watch_cmd = f"{sys.executable} -m agentica.tools.job_watch --interval 0.1 --done 'exit 1'"
             item = reg.start(watch_cmd, cwd=str(tmp_path), label="stopped-watch")
             rec_path = Path(item.record_path)
+            spec_path = Path(item.watch_spec_path)
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
-                rec = json.loads(rec_path.read_text(encoding="utf-8"))
-                if isinstance(rec.get("watch_spec"), dict):
+                if spec_path.is_file():
                     break
                 await asyncio.sleep(0.05)
-            assert isinstance(json.loads(rec_path.read_text(encoding="utf-8")).get("watch_spec"), dict)
+            assert spec_path.is_file()
             await asyncio.to_thread(reg.stop, item.id)
             assert json.loads(rec_path.read_text(encoding="utf-8"))["stop_requested"] is True
             # Verify with a brand-new AgentService (not cached registry).

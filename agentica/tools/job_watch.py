@@ -202,21 +202,19 @@ def _write_json_atomic(path: str, payload: dict) -> None:
 
 
 def _register_watch_record(spec: dict) -> None:
-    """Persist ``watch_spec`` onto our background record so a restarted host can re-attach."""
+    """Persist ``watch_spec`` to the child handoff file (or fallback record if standalone)."""
     clean_spec = {
         key: spec[key]
         for key in _SPEC_KEYS
         if key in spec
     }
-    wrote_any = False
-    last_err: Optional[Exception] = None
     spec_path = os.environ.get(AGENTICA_BG_WATCH_SPEC_ENV, "").strip()
     if spec_path:
         try:
             _write_json_atomic(spec_path, clean_spec)
-            wrote_any = True
         except (OSError, TypeError, ValueError) as exc:
-            last_err = exc
+            sys.stderr.write(f"[watch] warning: failed to register watch metadata: {exc}\n")
+        return
     record_path = os.environ.get(AGENTICA_BG_RECORD_ENV, "").strip()
     if record_path:
         try:
@@ -226,17 +224,15 @@ def _register_watch_record(spec: dict) -> None:
                 rec["kind"] = "watch"
                 rec["watch_spec"] = clean_spec
                 _write_json_atomic(record_path, rec)
-                wrote_any = True
         except (OSError, ValueError, TypeError) as exc:
-            last_err = exc
-    if (spec_path or record_path) and not wrote_any and last_err is not None:
-        sys.stderr.write(f"[watch] warning: failed to register watch metadata: {last_err}\n")
+            sys.stderr.write(f"[watch] warning: failed to register watch metadata: {exc}\n")
 
 
-def _record_watch_outcome(outcome: str) -> None:
-    """Persist structured watch outcome separately from the process exit code."""
+def _record_watch_outcome(outcome: str, returncode: int) -> None:
+    """Persist structured outcome + exit code to the child handoff file."""
     if outcome not in _VALID_WATCH_OUTCOMES:
         return
+    finished_at = time.time()
     spec_path = os.environ.get(AGENTICA_BG_WATCH_SPEC_ENV, "").strip()
     if spec_path:
         try:
@@ -248,9 +244,12 @@ def _record_watch_outcome(outcome: str) -> None:
             except (OSError, ValueError):
                 data = {}
             data["watch_outcome"] = outcome
+            data["returncode"] = int(returncode)
+            data["finished_at"] = finished_at
             _write_json_atomic(spec_path, data)
         except (OSError, TypeError, ValueError):
             pass
+        return
     record_path = os.environ.get(AGENTICA_BG_RECORD_ENV, "").strip()
     if record_path:
         try:
@@ -258,6 +257,8 @@ def _record_watch_outcome(outcome: str) -> None:
                 rec = json.load(fh)
             if isinstance(rec, dict):
                 rec["watch_outcome"] = outcome
+                rec["returncode"] = int(returncode)
+                rec["finished_at"] = finished_at
                 _write_json_atomic(record_path, rec)
         except (OSError, ValueError, TypeError):
             pass
@@ -288,7 +289,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     signal.signal(signal.SIGTERM, _stopped)
     signal.signal(signal.SIGINT, _stopped)
     rc, outcome = _watch_with_outcome(spec)
-    _record_watch_outcome(outcome)
+    _record_watch_outcome(outcome, rc)
     return rc
 
 

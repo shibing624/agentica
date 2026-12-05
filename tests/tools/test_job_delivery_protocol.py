@@ -758,9 +758,10 @@ def test_watch_exit_before_record_write_does_not_duplicate_result_on_reconcile(t
     assert not bp.is_job_pid_alive(item.pid)
     assert json.loads((tmp_path / f"{item.id}.json").read_text(encoding="utf-8"))["finished_at"] is None
 
-    # Same-registry reconcile AND separate OS process both attempt reconcile while
+    # Same-process second registry AND separate OS process both attempt reconcile while
     # the watch PID has already exited and finished_at is still None on disk.
-    assert reg1.reconcile_watches() == 0
+    reg2 = bp.BackgroundProcessRegistry(session_id="s-win", records_dir=tmp_path)
+    assert reg2.reconcile_watches() == 0
     sub = subprocess.run(
         [
             sys.executable,
@@ -845,3 +846,129 @@ def test_stop_and_reconcile_share_record_lock_preventing_stale_overwrite(tmp_pat
     final_rec = json.loads(rec_path.read_text(encoding="utf-8"))
     assert final_rec["stop_requested"] is True
     reg.stop("all")
+
+
+def test_reconcile_child_registration_cannot_revert_parent_pid_or_owner_pid(tmp_path):
+    """Child job_watch only writes watch_spec_path, never clobbering host pid/owner_pid."""
+    import sys
+    from agentica.tools.background_processes import BackgroundProcessRegistry
+
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+    rec_path = tmp_path / "term_1.json"
+    spec_path = tmp_path / "handoff.json"
+    rec_path.write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": 0,
+        "owner_pid": 0,
+        "session_id": "s-single-writer",
+        "kind": "watch",
+        "label": "single-writer",
+        "command": "agentica watch --done 'exit 1'",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 5,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "sandbox_policy": None,
+        "watch_spec_path": str(spec_path),
+        "watch_spec": {"done": "exit 1", "interval": 0.2},
+    }), encoding="utf-8")
+
+    reg = BackgroundProcessRegistry(session_id="s-single-writer", records_dir=tmp_path)
+    assert reg.reconcile_watches() == 1
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not spec_path.is_file():
+            time.sleep(0.02)
+        assert spec_path.is_file()
+        rec = json.loads(rec_path.read_text(encoding="utf-8"))
+        item = reg.get("term_1")
+        assert item is not None
+        assert rec["pid"] == item.pid
+        assert rec["owner_pid"] == os.getpid()
+    finally:
+        reg.stop("all")
+
+
+def test_host_crash_after_watch_result_settles_record_without_rerunning_result(tmp_path):
+    """If child wrote outcome/returncode/finished_at to handoff before host crashed, reconcile settles without re-spawning."""
+    import subprocess
+    import sys
+    from agentica.tools.background_processes import (
+        BackgroundProcessRegistry,
+        deliver_undelivered_jobs,
+    )
+    from agentica.tools.job_watch import AGENTICA_BG_WATCH_SPEC_ENV
+
+    marker = tmp_path / "result_runs.txt"
+    spec_path = tmp_path / "handoff.json"
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+
+    # Run real job_watch subprocess directly (simulating child running under crashed host).
+    env = dict(os.environ)
+    env[AGENTICA_BG_WATCH_SPEC_ENV] = str(spec_path)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentica.tools.job_watch",
+            "--interval",
+            "0.05",
+            "--done",
+            "exit 0",
+            "--result",
+            f"{sys.executable} -c \"open({str(marker)!r}, 'a').write('1\\n'); raise SystemExit(75)\"",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 75
+    assert marker.read_text(encoding="utf-8").splitlines() == ["1"]
+    assert spec_path.is_file()
+
+    # Host record never got finished_at written before crash.
+    rec_path = tmp_path / "term_1.json"
+    rec_path.write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": proc.args and 999_999,
+        "owner_pid": 999_998,
+        "session_id": "s-crash-after-result",
+        "kind": "watch",
+        "label": "crash-after-result",
+        "command": "agentica watch --done 'exit 0' --result '...'",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 5,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "delivery_owner": None,
+        "delivery_attempts": 0,
+        "sandbox_policy": None,
+        "watch_spec_path": str(spec_path),
+        "watch_spec": {"done": "exit 0", "result": "should not rerun", "interval": 0.05},
+    }), encoding="utf-8")
+
+    reg = BackgroundProcessRegistry(session_id="s-crash-after-result", records_dir=tmp_path)
+    assert reg.reconcile_watches() == 0
+    # --result must NOT have been re-run.
+    assert marker.read_text(encoding="utf-8").splitlines() == ["1"]
+    assert not spec_path.exists()
+
+    settled = json.loads(rec_path.read_text(encoding="utf-8"))
+    assert settled["finished_at"] is not None
+    assert settled["returncode"] == 75
+    assert settled["watch_outcome"] == "finished"
+
+    delivered = []
+    assert deliver_undelivered_jobs(tmp_path, deliver=lambda rec, rep: delivered.append((rec, rep))) == 1
+    assert "failed: exit 75" in delivered[0][1]
+    assert "lost contact" not in delivered[0][1]

@@ -44,6 +44,19 @@ _SAFE_JS_STAMP_MOD = 4_000_000_000_000_000
 _INTERNAL_COMMAND_ENV = "AGENTICA_COMMAND"
 _RUN_COMMAND_FROM_ENV = f'eval "unset {_INTERNAL_COMMAND_ENV}; ${_INTERNAL_COMMAND_ENV}"'
 
+_ACTIVE_WATCHERS_LOCK = threading.Lock()
+_ACTIVE_WATCHERS: set[str] = set()
+
+
+def _active_watch_key(record_path: Optional[str | Path]) -> Optional[str]:
+    if not record_path:
+        return None
+    try:
+        return os.path.realpath(str(record_path))
+    except OSError:
+        return str(record_path)
+
+
 def _projects_root() -> Path:
     home = os.path.expanduser(os.getenv("AGENTICA_HOME", "~/.agentica"))
     projects_dir = os.path.expanduser(os.getenv("AGENTICA_PROJECTS_DIR", os.path.join(home, "projects")))
@@ -523,8 +536,6 @@ class BackgroundProcessRegistry:
             child_env = dict(os.environ)
             if env:
                 child_env.update(env)
-            if record_path is not None:
-                child_env[AGENTICA_BG_RECORD_ENV] = record_path
             if watch_spec_path is not None:
                 child_env[AGENTICA_BG_WATCH_SPEC_ENV] = watch_spec_path
             process = subprocess.Popen(
@@ -569,79 +580,98 @@ class BackgroundProcessRegistry:
         if record_path is not None:
             _write_json_atomic(Path(record_path), self._record_payload(item, session_id, user_id))
         self._notify_change()
-        threading.Thread(
-            target=self._watch_process,
-            args=(item, session_id),
-            daemon=True,
-            name=f"{proc_id}_watcher",
-        ).start()
+        self._spawn_watcher(item, session_id)
         return item
 
+    def _spawn_watcher(self, item: BackgroundProcess, session_id: Optional[str]) -> None:
+        rec_key = _active_watch_key(item.record_path)
+        if rec_key is not None:
+            with _ACTIVE_WATCHERS_LOCK:
+                _ACTIVE_WATCHERS.add(rec_key)
+        try:
+            threading.Thread(
+                target=self._watch_process,
+                args=(item, session_id),
+                daemon=True,
+                name=f"{item.id}_watcher",
+            ).start()
+        except Exception:
+            if rec_key is not None:
+                with _ACTIVE_WATCHERS_LOCK:
+                    _ACTIVE_WATCHERS.discard(rec_key)
+            raise
+
     def _watch_process(self, item: BackgroundProcess, session_id: Optional[str] = None) -> None:
-        returncode = item.process.wait()
-        completed_at = time.time()
-        rec_path = Path(item.record_path) if item.record_path else None
-        lock_ctx = _record_lock(rec_path) if rec_path is not None else contextlib.nullcontext()
-        with lock_ctx:
-            prior = _read_json_record(rec_path) or {} if rec_path is not None else {}
-            if item.watch_spec_path:
-                if not prior.get("watch_spec_path"):
-                    prior["watch_spec_path"] = item.watch_spec_path
-                _sync_watch_spec_from_handoff(prior, None, mutate=False)
-            raw_outcome = prior.get("watch_outcome")
-            watch_outcome = raw_outcome if isinstance(raw_outcome, str) and raw_outcome in _VALID_WATCH_OUTCOMES else ""
-            with self._lock:
-                suspended = item.suspend_on_shutdown
-            killed_by_shutdown = (
-                returncode < 0 and -returncode in (signal.SIGTERM, signal.SIGKILL)
-                if os.name != "nt"
-                else (not watch_outcome and returncode != 0)
-            )
-            if suspended and killed_by_shutdown:
-                # Gateway is shutting down and killed this watch cleanly: leave
-                # ``finished_at`` unset on disk so the next startup re-attaches it.
-                if rec_path is not None and prior.get("id") and not prior.get("stop_requested"):
-                    prior["owner_pid"] = 0
-                    _write_json_atomic(rec_path, prior)
-                item.finished.set()
-                return
-            with self._lock:
-                if prior.get("stop_requested"):
-                    item.stop_requested = True
-                if prior.get("kind") == "watch":
-                    item.kind = "watch"
-                item.watch_outcome = watch_outcome
-                item.finished_at = completed_at
-                event = BackgroundProcessCompleted(
-                    id=item.id,
-                    num=item.num,
-                    pid=item.pid,
-                    command=item.command,
-                    cwd=item.cwd,
-                    log_path=item.log_path,
-                    started_at=item.started_at,
-                    completed_at=completed_at,
-                    returncode=int(returncode),
-                    kind=item.kind,
-                    label=item.label,
-                    stop_requested=item.stop_requested,
-                    record_path=item.record_path or "",
-                    watch_outcome=watch_outcome,
+        rec_key = _active_watch_key(item.record_path)
+        try:
+            returncode = item.process.wait()
+            completed_at = time.time()
+            rec_path = Path(item.record_path) if item.record_path else None
+            lock_ctx = _record_lock(rec_path) if rec_path is not None else contextlib.nullcontext()
+            with lock_ctx:
+                prior = _read_json_record(rec_path) or {} if rec_path is not None else {}
+                if item.watch_spec_path:
+                    if not prior.get("watch_spec_path"):
+                        prior["watch_spec_path"] = item.watch_spec_path
+                    _sync_watch_spec_from_handoff(prior, None, mutate=False)
+                raw_outcome = prior.get("watch_outcome")
+                watch_outcome = raw_outcome if isinstance(raw_outcome, str) and raw_outcome in _VALID_WATCH_OUTCOMES else ""
+                with self._lock:
+                    suspended = item.suspend_on_shutdown
+                killed_by_shutdown = (
+                    returncode < 0 and -returncode in (signal.SIGTERM, signal.SIGKILL)
+                    if os.name != "nt"
+                    else (not watch_outcome and returncode != 0)
                 )
-                payload = self._record_payload(item, session_id, self._user_id) if rec_path is not None else None
-            if rec_path is not None and payload is not None:
-                payload["returncode"] = int(returncode)
-                payload["finished_at"] = completed_at
-                _preserve_record_fields(payload, prior)
-                _write_json_atomic(rec_path, payload)
-        if item.watch_spec_path:
-            Path(item.watch_spec_path).unlink(missing_ok=True)
-        # Only after the completion record is on disk: ``wait`` marks that
-        # record delivered as soon as it sees ``finished``, and a mark written
-        # between the read of ``prior`` above and this write would be lost.
-        item.finished.set()
-        self._completed.put(event)
-        self._notify_change()
+                if suspended and killed_by_shutdown:
+                    # Gateway is shutting down and killed this watch cleanly: leave
+                    # ``finished_at`` unset on disk so the next startup re-attaches it.
+                    if rec_path is not None and prior.get("id") and not prior.get("stop_requested"):
+                        prior["owner_pid"] = 0
+                        _write_json_atomic(rec_path, prior)
+                    item.finished.set()
+                    return
+                with self._lock:
+                    if prior.get("stop_requested"):
+                        item.stop_requested = True
+                    if prior.get("kind") == "watch":
+                        item.kind = "watch"
+                    item.watch_outcome = watch_outcome
+                    item.finished_at = completed_at
+                    event = BackgroundProcessCompleted(
+                        id=item.id,
+                        num=item.num,
+                        pid=item.pid,
+                        command=item.command,
+                        cwd=item.cwd,
+                        log_path=item.log_path,
+                        started_at=item.started_at,
+                        completed_at=completed_at,
+                        returncode=int(returncode),
+                        kind=item.kind,
+                        label=item.label,
+                        stop_requested=item.stop_requested,
+                        record_path=item.record_path or "",
+                        watch_outcome=watch_outcome,
+                    )
+                    payload = self._record_payload(item, session_id, self._user_id) if rec_path is not None else None
+                if rec_path is not None and payload is not None:
+                    payload["returncode"] = int(returncode)
+                    payload["finished_at"] = completed_at
+                    _preserve_record_fields(payload, prior)
+                    _write_json_atomic(rec_path, payload)
+                if item.watch_spec_path:
+                    Path(item.watch_spec_path).unlink(missing_ok=True)
+            # Only after the completion record is on disk: ``wait`` marks that
+            # record delivered as soon as it sees ``finished``, and a mark written
+            # between the read of ``prior`` above and this write would be lost.
+            item.finished.set()
+            self._completed.put(event)
+            self._notify_change()
+        finally:
+            if rec_key is not None:
+                with _ACTIVE_WATCHERS_LOCK:
+                    _ACTIVE_WATCHERS.discard(rec_key)
 
     def wait_completed(self, timeout: Optional[float] = None) -> BackgroundProcessCompleted:
         """Wait for the next completed command emitted by a watcher."""
@@ -767,12 +797,16 @@ class BackgroundProcessRegistry:
         if rdir is None or not rdir.is_dir():
             return 0
         reattached = 0
+        settled_any = False
         for path in sorted(rdir.glob("*.json")):
             with _record_lock(path):
                 rec = _read_json_record(path)
                 if rec is None or rec.get("finished_at") is not None or rec.get("stop_requested"):
                     continue
                 spec = _sync_watch_spec_from_handoff(rec, path, mutate=True)
+                if rec.get("finished_at") is not None:
+                    settled_any = True
+                    continue
                 if not isinstance(spec, dict) or not spec.get("done"):
                     continue
                 # Refuse to auto-reattach legacy records without an explicit
@@ -792,6 +826,11 @@ class BackgroundProcessRegistry:
                     existing = self._items.get(jid)
                     if existing is not None and (existing.running or not existing.finished.is_set()):
                         continue
+                rec_key = _active_watch_key(path)
+                if rec_key is not None:
+                    with _ACTIVE_WATCHERS_LOCK:
+                        if rec_key in _ACTIVE_WATCHERS:
+                            continue
                 pid = int(rec.get("pid") or 0)
                 owner_pid = int(rec.get("owner_pid") or 0)
                 if owner_pid > 0 and owner_pid != os.getpid() and _pid_exists(owner_pid):
@@ -823,7 +862,6 @@ class BackgroundProcessRegistry:
                     for k, v in saved_env.items():
                         if isinstance(k, str) and v is not None:
                             child_env[k] = str(v)
-                child_env[AGENTICA_BG_RECORD_ENV] = str(path)
                 child_env[AGENTICA_BG_WATCH_SPEC_ENV] = watch_spec_path
                 spawn_argv = argv
                 if isinstance(sandbox_raw, dict):
@@ -884,13 +922,8 @@ class BackgroundProcessRegistry:
                 rec.pop("watch_outcome", None)
                 _write_json_atomic(path, rec)
                 reattached += 1
-                threading.Thread(
-                    target=self._watch_process,
-                    args=(item, session_id),
-                    daemon=True,
-                    name=f"{jid}_watcher",
-                ).start()
-        if reattached:
+                self._spawn_watcher(item, session_id)
+        if reattached or settled_any:
             self._notify_change()
         return reattached
 
@@ -937,10 +970,24 @@ def _sync_watch_spec_from_handoff(
         if isinstance(outcome, str) and outcome in _VALID_WATCH_OUTCOMES and rec.get("watch_outcome") != outcome:
             rec["watch_outcome"] = outcome
             changed = True
+        if rec.get("finished_at") is None and loaded.get("finished_at") is not None:
+            try:
+                rec["finished_at"] = float(loaded["finished_at"])
+                changed = True
+            except (TypeError, ValueError):
+                pass
+        if rec.get("returncode") is None and loaded.get("returncode") is not None:
+            try:
+                rec["returncode"] = int(loaded["returncode"])
+                changed = True
+            except (TypeError, ValueError):
+                pass
     spec = rec.get("watch_spec")
     if isinstance(spec, dict) and spec.get("done"):
         if changed and mutate and record_path is not None:
             _write_json_atomic(record_path, rec)
+            if rec.get("finished_at") is not None and handoff:
+                Path(handoff).unlink(missing_ok=True)
         return spec
     if loaded and loaded.get("done"):
         clean_spec = {k: loaded[k] for k in _WATCH_SPEC_KEYS if k in loaded}
@@ -948,6 +995,8 @@ def _sync_watch_spec_from_handoff(
         rec["watch_spec"] = clean_spec
         if mutate and record_path is not None:
             _write_json_atomic(record_path, rec)
+            if rec.get("finished_at") is not None and handoff:
+                Path(handoff).unlink(missing_ok=True)
         return clean_spec
     return None
 
@@ -1397,6 +1446,7 @@ def stop_session_job(
             rec = _read_json_record(path)
             if rec is None or not _matches_record_target(rec, clean):
                 continue
+            _sync_watch_spec_from_handoff(rec, path, mutate=True)
             jid = str(rec.get("id") or path.stem)
             live_item = registry.get(jid) if registry is not None else None
             if live_item is not None and live_item.running:
@@ -1443,6 +1493,7 @@ def stop_all_session_jobs(
                 rec = _read_json_record(path)
                 if rec is None:
                     continue
+                _sync_watch_spec_from_handoff(rec, path, mutate=True)
                 jid = str(rec.get("id") or path.stem)
                 if jid in seen or rec.get("finished_at") is not None:
                     continue
@@ -1920,6 +1971,11 @@ def scan_orphaned_watch_records(
         spec = _sync_watch_spec_from_handoff(rec, path, mutate=False)
         if not isinstance(spec, dict) or not spec.get("done"):
             continue
+        rec_key = _active_watch_key(path)
+        if rec_key is not None:
+            with _ACTIVE_WATCHERS_LOCK:
+                if rec_key in _ACTIVE_WATCHERS:
+                    continue
         pid = int(rec.get("pid") or 0)
         owner_pid = int(rec.get("owner_pid") or 0)
         if owner_pid > 0 and owner_pid != os.getpid() and _pid_exists(owner_pid):
