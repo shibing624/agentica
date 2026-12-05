@@ -78,3 +78,17 @@ test("a job's report turn and a steer do not start a new request scope", () => {
   const j = job("a", "completed", 150, 300);
   assert.deepEqual(B.settledInRequest([j], undefined), [j]);
 });
+
+test("unwatched jobs are treated as live alongside running, while watch alert states are settled", () => {
+  assert.equal(B.isLiveJob(job("r", "running", 10)), true);
+  assert.equal(B.isLiveJob(job("u", "unwatched", 10)), true);
+  for (const s of ["completed", "failed", "stopped", "lost", "stalled", "unknown"]) {
+    assert.equal(B.isLiveJob(job(s, s, 10, 20)), false);
+  }
+  const ordered = B.orderJobs([
+    job("l1", "lost", 10, 40),
+    job("u1", "unwatched", 30),
+    job("r1", "running", 20),
+  ]);
+  assert.deepEqual(ordered.map((j) => j.id), ["r1", "u1", "l1"]);
+});

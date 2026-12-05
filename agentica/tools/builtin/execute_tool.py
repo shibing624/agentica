@@ -17,6 +17,8 @@ from uuid import uuid4
 
 from agentica.tools.base import Tool
 from agentica.tools.background_processes import (
+    _INTERNAL_COMMAND_ENV as _COMMAND_ENV,
+    _RUN_COMMAND_FROM_ENV,
     BackgroundProcessRegistry,
     delivery_owner,
     mark_job_delivered,
@@ -56,13 +58,6 @@ _PIPE_CHUNK = 65536
 # After a cap-triggered SIGKILL the pipes hit EOF on their own; this bounds
 # the wait for a grandchild that outlived the group and still holds one.
 _POST_KILL_DRAIN_SECONDS = 5
-# The command reaches /bin/sh through its environment, not its argv. As
-# ``sh -c <command>`` the command text is the shell's own cmdline, so a
-# ``pkill -f <pattern>`` inside it matches the shell running it and SIGTERMs
-# it: whatever follows the pkill never runs and the call reports exit -15.
-# Every exit -15 in two long production sessions (18 of 18) was this.
-_COMMAND_ENV = "AGENTICA_COMMAND"
-_RUN_COMMAND_FROM_ENV = f'eval "unset {_COMMAND_ENV}; ${_COMMAND_ENV}"'
 
 
 def _spool_size_and_lines(spool) -> tuple[int, int]:

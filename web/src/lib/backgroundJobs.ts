@@ -1,6 +1,7 @@
 import type { BackgroundJob } from "../api";
 
-export const isLiveJob = (job: BackgroundJob) => job.status === "running";
+export const isLiveJob = (job: BackgroundJob) =>
+  job.status === "running" || job.status === "unwatched";
 
 /** Live jobs oldest-first, then finished ones newest-first (tie-broken by start). */
 export function orderJobs(jobs: BackgroundJob[]): BackgroundJob[] {

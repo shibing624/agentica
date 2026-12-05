@@ -123,7 +123,7 @@ export type BackgroundJob = {
   cwd?: string;
   log_path?: string;
   progress?: string;
-  status: "running" | "completed" | "failed" | "stopped";
+  status: "running" | "unwatched" | "completed" | "failed" | "stopped" | "lost" | "stalled" | "unknown";
   exit_code: number | null;
   started_at_ms: number;
   finished_at_ms: number | null;

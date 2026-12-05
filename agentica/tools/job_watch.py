@@ -44,6 +44,8 @@ DEFAULT_PROBE_TIMEOUT = 120.0
 # The probe in flight, so a stop can take it down too: it runs in its own
 # process group, out of reach of the signal the registry sends this one.
 _current_probe: Optional[subprocess.Popen] = None
+_SPEC_KEYS = ("done", "progress", "result", "interval", "max_failures", "probe_timeout", "stall_seconds")
+_VALID_WATCH_OUTCOMES = ("finished", "lost", "stalled", "unknown")
 
 
 def _run(command: str, timeout: float) -> Tuple[Optional[int], str]:
@@ -110,7 +112,7 @@ def _stopped(signum, _frame) -> None:
     os.kill(os.getpid(), signum)
 
 
-def watch(spec: dict) -> int:
+def _watch_with_outcome(spec: dict) -> Tuple[int, str]:
     done = spec["done"]
     progress = spec.get("progress") or ""
     result = spec.get("result") or ""
@@ -132,21 +134,30 @@ def watch(spec: dict) -> int:
             failures = 0
             if progress:
                 prc, pout = _run(progress, probe_timeout)
-                had_fresh = False
+                progress_state = "probe_failed"
                 if prc == 0:
                     lines = [line for line in pout.splitlines() if line.strip()]
                     fresh = new_lines(shown, lines)
                     if fresh:
                         _emit("\n".join(fresh))
                         last_progress_at = time.monotonic()
-                        had_fresh = True
+                        progress_state = "fresh"
+                    else:
+                        progress_state = "unchanged"
                     shown = lines
-                if not had_fresh and stall_seconds > 0 and (time.monotonic() - last_progress_at) >= stall_seconds:
-                    _emit(
-                        f"[stall alert: no new progress for {int(stall_seconds)}s; "
-                        "the job itself was not stopped]"
-                    )
-                    return STALL_ALERT_EXIT
+                if progress_state != "fresh" and stall_seconds > 0 and (time.monotonic() - last_progress_at) >= stall_seconds:
+                    if progress_state == "probe_failed":
+                        why = "timed out" if prc is None else f"exit {prc}"
+                        _emit(
+                            f"[stall alert: progress probe failed ({why}) and no new progress for "
+                            f"{int(stall_seconds)}s; the job itself was not stopped]"
+                        )
+                    else:
+                        _emit(
+                            f"[stall alert: no new progress for {int(stall_seconds)}s; "
+                            "the job itself was not stopped]"
+                        )
+                    return STALL_ALERT_EXIT, "stalled"
         else:
             failures += 1
             why = "timed out" if rc is None else f"exit {rc}"
@@ -160,20 +171,25 @@ def watch(spec: dict) -> int:
                     f"[lost contact: the done probe failed {failures} times in a row. "
                     "The job may still be running; fix the connection and watch it again.]"
                 )
-                return LOST_CONTACT_EXIT
+                return LOST_CONTACT_EXIT, "lost"
         time.sleep(interval)
 
     if not result:
         _emit("[job finished]")
-        return 0
+        return 0, "finished"
     rc, out = _run(result, probe_timeout)
     if out.strip():
         _emit("[result]")
         _emit(out.rstrip("\n"))
     if rc is None:
         _emit("[job finished, but the result probe timed out; its exit code is unknown]")
-        return RESULT_UNKNOWN_EXIT
+        return RESULT_UNKNOWN_EXIT, "unknown"
     _emit(f"[job finished: exit {rc}]")
+    return rc, "finished"
+
+
+def watch(spec: dict) -> int:
+    rc, _ = _watch_with_outcome(spec)
     return rc
 
 
@@ -189,7 +205,7 @@ def _register_watch_record(spec: dict) -> None:
     """Persist ``watch_spec`` onto our background record so a restarted host can re-attach."""
     clean_spec = {
         key: spec[key]
-        for key in ("done", "progress", "result", "interval", "max_failures", "probe_timeout", "stall_seconds")
+        for key in _SPEC_KEYS
         if key in spec
     }
     wrote_any = False
@@ -217,6 +233,36 @@ def _register_watch_record(spec: dict) -> None:
         sys.stderr.write(f"[watch] warning: failed to register watch metadata: {last_err}\n")
 
 
+def _record_watch_outcome(outcome: str) -> None:
+    """Persist structured watch outcome separately from the process exit code."""
+    if outcome not in _VALID_WATCH_OUTCOMES:
+        return
+    spec_path = os.environ.get(AGENTICA_BG_WATCH_SPEC_ENV, "").strip()
+    if spec_path:
+        try:
+            try:
+                with open(spec_path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError):
+                data = {}
+            data["watch_outcome"] = outcome
+            _write_json_atomic(spec_path, data)
+        except (OSError, TypeError, ValueError):
+            pass
+    record_path = os.environ.get(AGENTICA_BG_RECORD_ENV, "").strip()
+    if record_path:
+        try:
+            with open(record_path, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+            if isinstance(rec, dict):
+                rec["watch_outcome"] = outcome
+                _write_json_atomic(record_path, rec)
+        except (OSError, ValueError, TypeError):
+            pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agentica watch",
@@ -241,7 +287,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     _register_watch_record(spec)
     signal.signal(signal.SIGTERM, _stopped)
     signal.signal(signal.SIGINT, _stopped)
-    return watch(spec)
+    rc, outcome = _watch_with_outcome(spec)
+    _record_watch_outcome(outcome)
+    return rc
 
 
 if __name__ == "__main__":

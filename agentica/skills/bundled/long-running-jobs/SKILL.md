@@ -47,6 +47,10 @@ Each option is a shell command, judged by exit code only:
   its exit code is unknown — that is not lost contact, and not the job's code.
 - `--stall-seconds`: optional; if `--progress` prints no new lines for N
   seconds while still running, exit 76 (stalled) so the session wakes up early.
+  When `--done` recovers after temporary probe failures, the stall timer is not
+  reset until `--progress` emits new lines — so a probe outage longer than
+  `--stall-seconds` can trigger exit 76 on the first recovered tick if no new
+  output arrived meanwhile.
 
 ## Launch so the end is checkable
 
@@ -86,6 +90,9 @@ watch it the same way. With no exit-code marker, leave out `--result`.
   `ssh gpu 'kill -- -<pgid>'`).
 - Exit 76 means `--progress` produced no new lines for `--stall-seconds`; the
   job itself was not stopped. Check the remote process/logs and re-attach.
+- If `--result` runs and the remote command itself exits `75`, `76`, or `124`,
+  structured `watch_outcome` keeps it reported as the job's real exit code
+  rather than a watch alert.
 - Gateway restarts automatically reconcile and re-attach saved `agentica watch`
   jobs; in standalone CLI, inspect persisted jobs anytime via `agentica jobs`
   (or `agentica jobs --json`).

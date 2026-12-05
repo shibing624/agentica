@@ -226,7 +226,7 @@ export function BackgroundJobs({
       if (!cancelled && ok && data) setOutput(data.output);
     };
     void load();
-    if (expandedStatus !== "running") return () => { cancelled = true; };
+    if (expandedStatus !== "running" && expandedStatus !== "unwatched") return () => { cancelled = true; };
     const timer = window.setInterval(() => void load(), OUTPUT_POLL_MS);
     return () => {
       cancelled = true;
@@ -320,6 +320,9 @@ export function BackgroundJobs({
                 </span>
                 <span className="bg-secondary">
                   <span className="bg-kind">{kindText}</span>
+                  {job.status === "unwatched" && (
+                    <span className="bg-status unwatched">{S.chat.bgStatus.unwatched}</span>
+                  )}
                   {job.progress ? (
                     <span className="bg-progress" title={job.progress}>{job.progress}</span>
                   ) : null}

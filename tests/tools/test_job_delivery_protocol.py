@@ -485,6 +485,7 @@ def test_load_session_job_views_does_not_mutate_unfinished_watch_record(tmp_path
         "returncode": None,
         "stop_requested": False,
         "delivered_at": None,
+        "sandbox_policy": None,
         "watch_spec": {"done": "exit 0", "interval": 0.1},
     }), encoding="utf-8")
 
@@ -537,6 +538,7 @@ def test_hard_crash_alive_watch_with_dead_owner_is_reconciled(tmp_path):
             "returncode": None,
             "stop_requested": False,
             "delivered_at": None,
+            "sandbox_policy": None,
             "watch_spec": {"done": "exit 1", "interval": 0.2},
         }), encoding="utf-8")
 
@@ -580,6 +582,7 @@ def test_concurrent_reconcile_watches_across_two_registries_spawns_once(tmp_path
         "returncode": None,
         "stop_requested": False,
         "delivered_at": None,
+        "sandbox_policy": None,
         "watch_spec": {"done": "exit 1", "interval": 0.5},
     }), encoding="utf-8")
 
@@ -666,3 +669,169 @@ def test_real_os_sandbox_watch_registers_spec_via_temp_handoff(tmp_path):
     assert rec["returncode"] == 0
     if item.watch_spec_path:
         assert not Path(item.watch_spec_path).exists()
+
+
+def test_legacy_watch_record_without_sandbox_policy_key_is_not_reattached(tmp_path):
+    """Legacy records missing ``sandbox_policy`` must not auto-reattach unsandboxed."""
+    from agentica.tools.background_processes import (
+        BackgroundProcessRegistry,
+        load_session_job_views,
+        scan_orphaned_watch_records,
+    )
+
+    proj_root = tmp_path / "projects"
+    bg_dir = proj_root / "default" / "proj" / "s-legacy" / "background"
+    bg_dir.mkdir(parents=True)
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+    (bg_dir / "term_1.json").write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": 999_999,
+        "owner_pid": 999_998,
+        "user_id": "default",
+        "session_id": "s-legacy",
+        "kind": "watch",
+        "label": "legacy-watch",
+        "command": "agentica watch --done 'exit 0'",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 10,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "watch_spec": {"done": "exit 0", "interval": 0.1},
+    }), encoding="utf-8")
+
+    assert scan_orphaned_watch_records(root=proj_root, user_id="default") == []
+    reg = BackgroundProcessRegistry(session_id="s-legacy", records_dir=bg_dir)
+    assert reg.reconcile_watches() == 0
+    views = load_session_job_views(bg_dir)
+    assert views[0]["status"] == "unwatched"
+
+    # New explicit unsandboxed starts record ``"sandbox_policy": None`` explicitly.
+    import sys
+    item = reg.start(f"{sys.executable} -c 'pass'", cwd=str(tmp_path))
+    assert item.finished.wait(timeout=5)
+    rec = json.loads((bg_dir / f"{item.id}.json").read_text(encoding="utf-8"))
+    assert "sandbox_policy" in rec
+    assert rec["sandbox_policy"] is None
+
+
+def test_watch_exit_before_record_write_does_not_duplicate_result_on_reconcile(tmp_path, monkeypatch):
+    """Second reconciler must not re-run --result while owner is finalizing completion."""
+    import subprocess
+    import sys
+    import threading
+    from agentica.tools import background_processes as bp
+
+    marker = tmp_path / "result_runs.txt"
+    reg1 = bp.BackgroundProcessRegistry(session_id="s-win", records_dir=tmp_path)
+    # Hold completion write right after process exit until reg2 attempts reconcile.
+    entered_wait = threading.Event()
+    allow_finish = threading.Event()
+    orig_read = bp._read_json_record
+
+    def delayed_read(path):
+        if threading.current_thread().name.endswith("_watcher") and not entered_wait.is_set():
+            entered_wait.set()
+            allow_finish.wait(timeout=5)
+        return orig_read(path)
+
+    monkeypatch.setattr(bp, "_read_json_record", delayed_read)
+    cmd = (
+        f"{sys.executable} -m agentica.tools.job_watch --interval 0.05 "
+        f"--done 'exit 0' --result '{sys.executable} -c \"open(\\\"{marker}\\\", \\\"a\\\").write(\\\"1\\\\n\\\")\"'"
+    )
+    item = reg1.start(cmd, cwd=str(tmp_path))
+    assert entered_wait.wait(timeout=10)
+
+    # Same-process second registry AND separate OS process both attempt reconcile while
+    # the watch PID has already exited and finished_at is still None on disk.
+    reg2 = bp.BackgroundProcessRegistry(session_id="s-win", records_dir=tmp_path)
+    assert reg2.reconcile_watches() == 0
+    sub = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from pathlib import Path; "
+                "from agentica.tools.background_processes import BackgroundProcessRegistry; "
+                f"r = BackgroundProcessRegistry(session_id='s-win', records_dir=Path({str(tmp_path)!r})); "
+                "print(r.reconcile_watches())"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert sub.stdout.strip() == "0"
+
+    allow_finish.set()
+    assert item.finished.wait(timeout=10)
+    assert marker.read_text(encoding="utf-8").splitlines() == ["1"]
+
+
+def test_stop_and_reconcile_share_record_lock_preventing_stale_overwrite(tmp_path, monkeypatch):
+    """Concurrent reconcile holding lock cannot let stale snapshot overwrite stop_requested."""
+    import threading
+    from agentica.tools import background_processes as bp
+
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+    rec_path = tmp_path / "term_1.json"
+    rec_path.write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": 999_999,
+        "owner_pid": 999_998,
+        "session_id": "s-stop-race",
+        "kind": "watch",
+        "label": "stop-race",
+        "command": "agentica watch --done 'exit 1'",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 5,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "sandbox_policy": None,
+        "watch_spec": {"done": "exit 1", "interval": 1.0},
+    }), encoding="utf-8")
+
+    in_popen = threading.Event()
+    release_popen = threading.Event()
+    orig_popen = bp.subprocess.Popen
+
+    def blocking_popen(*args, **kwargs):
+        in_popen.set()
+        release_popen.wait(timeout=5)
+        return orig_popen(*args, **kwargs)
+
+    monkeypatch.setattr(bp.subprocess, "Popen", blocking_popen)
+    reg = bp.BackgroundProcessRegistry(session_id="s-stop-race", records_dir=tmp_path)
+    reconcile_done = threading.Event()
+    t = threading.Thread(target=lambda: (reg.reconcile_watches(), reconcile_done.set()))
+    t.start()
+    assert in_popen.wait(timeout=5)
+
+    stop_result = []
+    stop_thread = threading.Thread(
+        target=lambda: stop_result.append(bp.stop_session_job(tmp_path, "term_1", reg))
+    )
+    stop_thread.start()
+    # stop_session_job must wait for reconcile's _record_lock rather than racing ahead.
+    time.sleep(0.1)
+    assert not reconcile_done.is_set()
+    assert stop_result == []
+
+    release_popen.set()
+    t.join(timeout=10)
+    stop_thread.join(timeout=10)
+    assert len(stop_result) == 1
+    assert stop_result[0]["status"] == "stopped"
+    final_rec = json.loads(rec_path.read_text(encoding="utf-8"))
+    assert final_rec["stop_requested"] is True
+    reg.stop("all")

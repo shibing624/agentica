@@ -185,7 +185,9 @@ def test_stall_seconds_fires_when_progress_probe_keeps_failing_or_timing_out(mon
     })
 
     assert watch(_spec(stall_seconds=10)) == STALL_ALERT_EXIT
-    assert "stall alert" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "stall alert" in out
+    assert "progress probe failed" in out
     assert "result" not in calls
 
 
@@ -241,3 +243,38 @@ def test_watch_main_writes_handoff_spec_even_when_record_path_unwritable(tmp_pat
     saved = json.loads(spec_path.read_text(encoding="utf-8"))
     assert saved["done"] == "done"
     assert saved["interval"] == 5.0
+
+
+def test_remote_result_exit_codes_75_76_124_not_confused_with_watch_alerts(tmp_path):
+    """Real --result exit 75/76/124 must report as failed with that exit code, not lost/stalled/unknown."""
+    import json
+    import sys
+    from agentica.tools.background_processes import (
+        BackgroundProcessRegistry,
+        background_result_for_agent,
+        completed_from_record,
+        load_session_job_views,
+        render_batch_report,
+    )
+
+    for code in (LOST_CONTACT_EXIT, STALL_ALERT_EXIT, RESULT_UNKNOWN_EXIT):
+        sub_dir = tmp_path / f"case_{code}"
+        sub_dir.mkdir()
+        reg = BackgroundProcessRegistry(session_id=f"s-{code}", records_dir=sub_dir)
+        cmd = f"{sys.executable} -m agentica.tools.job_watch --interval 0.05 --done 'exit 0' --result 'exit {code}'"
+        item = reg.start(cmd, cwd=str(sub_dir))
+        assert item.finished.wait(timeout=10)
+        views = load_session_job_views(sub_dir, reg)
+        assert views[0]["status"] == "failed"
+        assert views[0]["exit_code"] == code
+        rec = json.loads((sub_dir / f"{item.id}.json").read_text(encoding="utf-8"))
+        assert rec["watch_outcome"] == "finished"
+        ev = completed_from_record(rec)
+        assert ev is not None
+        report = background_result_for_agent(ev)
+        assert f"failed: exit {code}" in report
+        assert "lost contact" not in report
+        assert "stalled:" not in report
+        assert "result unknown" not in report
+        batch = render_batch_report([ev, ev])
+        assert f"failed: exit {code}" in batch

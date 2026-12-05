@@ -296,7 +296,7 @@ function ToolRow({
   const bgJob = bgStart && sessionId
     ? getState().bgJobsBySession[sessionId]?.find((j) => j.id === bgStart.id)
     : undefined;
-  const bgRunning = bgJob?.status === "running";
+  const bgRunning = bgJob ? (bgJob.status === "running" || bgJob.status === "unwatched") : false;
   const shellParsed = isShell && !running && part.result != null ? parseShellOutput(resultText, isError, part.exitCode) : null;
   const tone = toolResultTone(isError, shellParsed?.exitCode ?? null);
   const shellExitFailed = Boolean(
@@ -328,7 +328,9 @@ function ToolRow({
         ? S.chat.bgInChatDone(jobDuration(bgJob, Date.now()))
         : bgJob.status === "stopped"
           ? S.chat.bgInChatStopped
-          : S.chat.bgInChatFailed(bgJob.exit_code))
+          : bgJob.status === "failed"
+            ? S.chat.bgInChatFailed(bgJob.exit_code)
+            : S.chat.bgStatus[bgJob.status])
     : "";
   const rawFilePath = OPEN_FILE_TOOLS.has(part.name) ? String(args.file_path ?? args.path ?? "").trim() : "";
   const openablePath = !running && !rowFailed && onOpenFile && rawFilePath
