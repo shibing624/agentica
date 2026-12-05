@@ -460,3 +460,209 @@ def test_list_all_job_views_and_jobs_main_are_read_only_and_show_unwatched(tmp_p
     parsed = json.loads(capsys.readouterr().out)
     assert parsed[0]["id"] == "term_1"
     assert parsed[0]["status"] == "unwatched"
+    assert parsed[0]["progress"] == "epoch 4/10"
+
+
+def test_load_session_job_views_does_not_mutate_unfinished_watch_record(tmp_path):
+    from agentica.tools.background_processes import BackgroundProcessRegistry, load_session_job_views
+
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n\nepoch 2/10\n", encoding="utf-8")
+    rec_path = tmp_path / "term_1.json"
+    rec_path.write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": 999_999,
+        "owner_pid": 999_998,
+        "session_id": "s1",
+        "kind": "watch",
+        "label": "train",
+        "command": "agentica watch --done 'exit 0'",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 20,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "watch_spec": {"done": "exit 0", "interval": 0.1},
+    }), encoding="utf-8")
+
+    views = load_session_job_views(tmp_path)
+    assert len(views) == 1
+    assert views[0]["status"] == "unwatched"
+    assert views[0]["progress"] == "epoch 2/10"
+    assert json.loads(rec_path.read_text(encoding="utf-8"))["finished_at"] is None
+
+    reg = BackgroundProcessRegistry(session_id="s1", records_dir=tmp_path)
+    assert reg.reconcile_watches() == 1
+    reg.stop("all")
+
+
+def test_hard_crash_alive_watch_with_dead_owner_is_reconciled(tmp_path):
+    import subprocess
+    import sys
+    from agentica.tools.background_processes import (
+        BackgroundProcessRegistry,
+        is_job_pid_alive,
+        load_session_job_views,
+        scan_orphaned_watch_records,
+    )
+
+    proj_root = tmp_path / "projects"
+    bg_dir = proj_root / "default" / "proj" / "s-crash" / "background"
+    bg_dir.mkdir(parents=True)
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n\nepoch 7\n", encoding="utf-8")
+    old_proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+    )
+    try:
+        rec_path = bg_dir / "term_1.json"
+        rec_path.write_text(json.dumps({
+            "id": "term_1",
+            "num": 1,
+            "pid": old_proc.pid,
+            "owner_pid": 999_999,  # Dead previous host
+            "user_id": "default",
+            "session_id": "s-crash",
+            "kind": "watch",
+            "label": "crash-watch",
+            "command": "agentica watch --done 'exit 1'",
+            "cwd": str(tmp_path),
+            "log_path": str(watch_log),
+            "started_at": time.time() - 20,
+            "finished_at": None,
+            "returncode": None,
+            "stop_requested": False,
+            "delivered_at": None,
+            "watch_spec": {"done": "exit 1", "interval": 0.2},
+        }), encoding="utf-8")
+
+        assert len(scan_orphaned_watch_records(root=proj_root, user_id="default")) == 1
+        views = load_session_job_views(bg_dir)
+        assert views[0]["status"] == "unwatched"
+
+        reg = BackgroundProcessRegistry(session_id="s-crash", records_dir=bg_dir)
+        assert reg.reconcile_watches() == 1
+        old_proc.wait(timeout=5)
+        assert not is_job_pid_alive(old_proc.pid)
+        new_rec = json.loads(rec_path.read_text(encoding="utf-8"))
+        assert new_rec["pid"] != old_proc.pid
+        assert new_rec["owner_pid"] == os.getpid()
+        reg.stop("all")
+    finally:
+        if old_proc.poll() is None:
+            old_proc.kill()
+            old_proc.wait()
+
+
+def test_concurrent_reconcile_watches_across_two_registries_spawns_once(tmp_path):
+    import threading
+    from agentica.tools.background_processes import BackgroundProcessRegistry
+
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+    (tmp_path / "term_1.json").write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": 999_999,
+        "owner_pid": 999_998,
+        "session_id": "s-race",
+        "kind": "watch",
+        "label": "race",
+        "command": "agentica watch --done 'exit 1'",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 5,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "watch_spec": {"done": "exit 1", "interval": 0.5},
+    }), encoding="utf-8")
+
+    reg1 = BackgroundProcessRegistry(session_id="s-race", records_dir=tmp_path)
+    reg2 = BackgroundProcessRegistry(session_id="s-race", records_dir=tmp_path)
+    barrier = threading.Barrier(2)
+    counts: list[int] = []
+
+    def _worker(reg):
+        barrier.wait(timeout=5)
+        counts.append(reg.reconcile_watches())
+
+    t1 = threading.Thread(target=_worker, args=(reg1,))
+    t2 = threading.Thread(target=_worker, args=(reg2,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    try:
+        assert sorted(counts) == [0, 1]
+    finally:
+        reg1.stop("all")
+        reg2.stop("all")
+
+
+def test_immediate_shutdown_on_watch_start_and_natural_exit_not_swallowed(tmp_path):
+    import sys
+    from pathlib import Path
+    from agentica.tools.background_processes import BackgroundProcessRegistry
+
+    reg1 = BackgroundProcessRegistry(session_id="s-imm", records_dir=tmp_path)
+    item1 = reg1.start(
+        f"{sys.executable} -m agentica.tools.job_watch --interval 1 --done 'exit 1'",
+        cwd=str(tmp_path),
+    )
+    assert item1.kind == "watch"
+    # Immediate shutdown before child finishes importing must not mark stop_requested=True.
+    reg1.stop_on_shutdown()
+    rec1 = json.loads(Path(item1.record_path).read_text(encoding="utf-8"))
+    assert rec1["stop_requested"] is False
+    assert rec1["finished_at"] is None
+
+    # Natural 0 exit even if suspend_on_shutdown raced must NOT be swallowed.
+    reg2 = BackgroundProcessRegistry(session_id="s-nat", records_dir=tmp_path)
+    item2 = reg2.start(f"{sys.executable} -c 'import time; time.sleep(0.15)'", cwd=str(tmp_path))
+    item2.suspend_on_shutdown = True
+    assert item2.finished.wait(timeout=5)
+    rec2 = json.loads(Path(item2.record_path).read_text(encoding="utf-8"))
+    assert rec2["finished_at"] is not None
+    assert rec2["returncode"] == 0
+
+
+def test_real_os_sandbox_watch_registers_spec_via_temp_handoff(tmp_path):
+    import sys
+    from pathlib import Path
+    import pytest
+    from agentica.tools.background_processes import BackgroundProcessRegistry
+    from agentica.tools.os_sandbox import SandboxPolicy, unsupported_reason, wrap_command, writable_temp_roots
+
+    if unsupported_reason() is not None:
+        pytest.skip("OS sandbox unavailable in this environment")
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    records_dir = tmp_path / "records_outside_sandbox"
+    records_dir.mkdir()
+
+    policy = SandboxPolicy(
+        writable_roots=(str(proj.resolve()), *writable_temp_roots()),
+        read_only_paths=(),
+        blocked_components=(".ssh",),
+        network_access=False,
+    )
+    cmd = f"{sys.executable} -m agentica.tools.job_watch --interval 0.05 --done 'exit 0'"
+    argv = wrap_command('eval "unset AGENTICA_COMMAND; $AGENTICA_COMMAND"', policy)
+    reg = BackgroundProcessRegistry(session_id="s-sbx-real", records_dir=records_dir)
+    item = reg.start(cmd, cwd=str(proj), argv=argv, env={"AGENTICA_COMMAND": cmd})
+    assert item.finished.wait(timeout=10)
+    rec = json.loads(Path(item.record_path).read_text(encoding="utf-8"))
+    # Watch ran inside OS sandbox without direct write access to records_dir, yet
+    # `_watch_process` synced `watch_spec` from the temp handoff file and cleaned it up.
+    assert rec["kind"] == "watch"
+    assert rec["watch_spec"]["done"] == "exit 0"
+    assert rec["returncode"] == 0
+    if item.watch_spec_path:
+        assert not Path(item.watch_spec_path).exists()

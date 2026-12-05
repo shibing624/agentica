@@ -206,7 +206,15 @@ async def lifespan(app: FastAPI):
         user_id_provider=_home_account,
     )
     logger.info("IM bot controller started (/menu, /session, /project, /new, /cancel, /c/<token>)")
-    reconcile_task = asyncio.create_task(agent_svc.reconcile_background_watches())
+
+    def _on_reconcile_done(task: asyncio.Task) -> None:
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.warning(f"Background watch reconciliation failed: {exc}")
+
+    reconcile_task = asyncio.create_task(agent_svc.reconcile_background_watches(owner=_home_account()))
+    reconcile_task.add_done_callback(_on_reconcile_done)
 
     # Publish how to reach this process (port + token) so a desktop shell or a
     # second terminal can find it.

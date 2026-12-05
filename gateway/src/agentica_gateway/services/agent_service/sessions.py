@@ -45,8 +45,8 @@ from agentica.tools.background_processes import (
     release_job_claim,
     render_batch_report,
     stop_all_session_jobs,
-    scan_orphaned_watch_records,
     stop_session_job,
+    scan_orphaned_watch_records,
     undelivered_job_records,
 )
 from agentica.utils.log import logger
@@ -262,10 +262,16 @@ class AgentSessionsMixin:
         base_dir, _ = self._locate_session(session_id, owner)
         return Path(base_dir) / session_id / "background"
 
-    def _background_registry(self, session_id: str, owner: Optional[str]) -> BackgroundProcessRegistry:
+    def _background_registry(
+        self,
+        session_id: str,
+        owner: Optional[str],
+        *,
+        records_dir: Optional[Path] = None,
+    ) -> BackgroundProcessRegistry:
         key = self._sk(session_id, owner)
         uid = self._owner(owner)
-        records_dir = self._session_bg_records_dir(session_id, owner)
+        records_dir = records_dir if records_dir is not None else self._session_bg_records_dir(session_id, owner)
         registry = self._session_background.get(key)
         if registry is None:
             registry = BackgroundProcessRegistry(
@@ -284,10 +290,6 @@ class AgentSessionsMixin:
             ).start()
         else:
             registry.bind_session(session_id=session_id, records_dir=records_dir)
-        try:
-            registry.reconcile_watches()
-        except Exception as exc:
-            logger.warning(f"Failed to reconcile background watches for {session_id}: {exc}")
         return registry
 
     def _deliver_background_reports(
@@ -507,10 +509,10 @@ class AgentSessionsMixin:
         for registry in list(self._session_background.values()):
             registry.stop_on_shutdown()
 
-    async def reconcile_background_watches(self) -> int:
+    async def reconcile_background_watches(self, owner: Optional[str] = None) -> int:
         """Re-attach orphaned ``agentica watch`` monitors after Gateway startup."""
-        orphans = await asyncio.to_thread(scan_orphaned_watch_records)
-        seen_sessions: set[tuple[str, str]] = set()
+        orphans = await asyncio.to_thread(scan_orphaned_watch_records, user_id=owner)
+        seen_dirs: set[tuple[str, str, Path]] = set()
         reattached = 0
         for path, rec in orphans:
             sid = str(rec.get("session_id") or path.parent.parent.name)
@@ -518,12 +520,13 @@ class AgentSessionsMixin:
                 continue
             # Parent layout: <projects_root>/<user_seg>/<proj_seg>/<session_id>/background/<id>.json
             user_seg = str(rec.get("user_id") or path.parent.parent.parent.parent.name) or self._owner(None)
-            pair = (user_seg, sid)
-            if pair in seen_sessions:
+            records_dir = path.parent
+            item_key = (user_seg, sid, records_dir)
+            if item_key in seen_dirs:
                 continue
-            seen_sessions.add(pair)
-            registry = self._background_registry(sid, user_seg)
-            reattached += sum(1 for item in registry.list(include_finished=False) if item.kind == "watch")
+            seen_dirs.add(item_key)
+            registry = self._background_registry(sid, user_seg, records_dir=records_dir)
+            reattached += await asyncio.to_thread(registry.reconcile_watches)
         return reattached
 
     def active_background_job_count(self) -> int:

@@ -5,8 +5,6 @@ The contract is exit codes and streamed progress, and the loop implementing it
 is pure bookkeeping. The previous suite launched real shell jobs and waited
 seconds per scenario; the probe runner is the seam that matters.
 """
-import pytest
-
 from agentica.tools import job_watch
 from agentica.tools.job_watch import (
     LOST_CONTACT_EXIT,
@@ -170,7 +168,76 @@ def test_background_report_formats_stall_exit_without_calling_job_failed(tmp_pat
         started_at=100.0,
         completed_at=700.0,
         returncode=STALL_ALERT_EXIT,
+        kind="watch",
     )
     report = background_result_for_agent(event)
     assert "stalled:" in report
     assert "job itself was not stopped" in report
+
+
+def test_stall_seconds_fires_when_progress_probe_keeps_failing_or_timing_out(monkeypatch, capsys):
+    clock = iter([0.0, 5.0, 12.0])
+    monkeypatch.setattr(job_watch.time, "monotonic", lambda: next(clock, 12.0))
+    calls = _probes(monkeypatch, {
+        "done": [(1, ""), (1, ""), (1, "")],
+        "progress": [(1, "file missing\n"), (None, "")],
+        "result": [(0, "should not run")],
+    })
+
+    assert watch(_spec(stall_seconds=10)) == STALL_ALERT_EXIT
+    assert "stall alert" in capsys.readouterr().out
+    assert "result" not in calls
+
+
+def test_watch_outcome_parity_across_view_single_batch_and_no_stdout_false_positive(tmp_path):
+    from agentica.tools.background_processes import render_batch_report
+
+    log = tmp_path / "cmd.log"
+    log.write_text("$ echo\n\n[stall alert: fake text]\n", encoding="utf-8")
+
+    # Normal command exiting 0 whose stdout prints "[stall alert:" must NOT be labeled stalled.
+    normal_ev = BackgroundProcessCompleted(
+        id="term_1",
+        num=1,
+        pid=100,
+        command="echo '[stall alert: fake text]'",
+        cwd=str(tmp_path),
+        log_path=str(log),
+        started_at=10.0,
+        completed_at=12.0,
+        returncode=0,
+        kind="command",
+    )
+    assert "finished:" in background_result_for_agent(normal_ev)
+    assert "stalled:" not in background_result_for_agent(normal_ev)
+
+    # Batch report agrees with single report for watch exit 76.
+    watch_ev = BackgroundProcessCompleted(
+        id="term_2",
+        num=2,
+        pid=101,
+        command="agentica watch --done ...",
+        cwd=str(tmp_path),
+        log_path=str(log),
+        started_at=10.0,
+        completed_at=70.0,
+        returncode=STALL_ALERT_EXIT,
+        kind="watch",
+    )
+    batch = render_batch_report([normal_ev, watch_ev])
+    assert "#1 (term_1) finished:" in batch
+    assert "#2 (term_2) stalled:" in batch
+
+
+def test_watch_main_writes_handoff_spec_even_when_record_path_unwritable(tmp_path, monkeypatch):
+    import json
+
+    spec_path = tmp_path / "handoff.json"
+    monkeypatch.setenv(job_watch.AGENTICA_BG_WATCH_SPEC_ENV, str(spec_path))
+    monkeypatch.setenv(job_watch.AGENTICA_BG_RECORD_ENV, str(tmp_path / "missing_dir" / "term_1.json"))
+    _probes(monkeypatch, {"done": [(0, "")]})
+
+    assert job_watch.main(["--done", "done", "--interval", "5"]) == 0
+    saved = json.loads(spec_path.read_text(encoding="utf-8"))
+    assert saved["done"] == "done"
+    assert saved["interval"] == 5.0

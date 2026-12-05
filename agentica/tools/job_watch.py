@@ -23,8 +23,8 @@ Stopping the watch (Stop in the UI, the session ending) ends only the watch.
 """
 
 import argparse
-import os
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -37,6 +37,7 @@ STALL_ALERT_EXIT = 76
 # Distinct from ``LOST_CONTACT_EXIT``: that one means the job's state is unknown.
 RESULT_UNKNOWN_EXIT = 124
 AGENTICA_BG_RECORD_ENV = "AGENTICA_BG_RECORD_PATH"
+AGENTICA_BG_WATCH_SPEC_ENV = "AGENTICA_BG_WATCH_SPEC_PATH"
 DEFAULT_MAX_FAILURES = 10
 DEFAULT_PROBE_TIMEOUT = 120.0
 
@@ -131,19 +132,21 @@ def watch(spec: dict) -> int:
             failures = 0
             if progress:
                 prc, pout = _run(progress, probe_timeout)
+                had_fresh = False
                 if prc == 0:
                     lines = [line for line in pout.splitlines() if line.strip()]
                     fresh = new_lines(shown, lines)
                     if fresh:
                         _emit("\n".join(fresh))
                         last_progress_at = time.monotonic()
+                        had_fresh = True
                     shown = lines
-                    if not fresh and stall_seconds > 0 and (time.monotonic() - last_progress_at) >= stall_seconds:
-                        _emit(
-                            f"[stall alert: no new progress for {int(stall_seconds)}s; "
-                            "the job itself was not stopped]"
-                        )
-                        return STALL_ALERT_EXIT
+                if not had_fresh and stall_seconds > 0 and (time.monotonic() - last_progress_at) >= stall_seconds:
+                    _emit(
+                        f"[stall alert: no new progress for {int(stall_seconds)}s; "
+                        "the job itself was not stopped]"
+                    )
+                    return STALL_ALERT_EXIT
         else:
             failures += 1
             why = "timed out" if rc is None else f"exit {rc}"
@@ -174,29 +177,44 @@ def watch(spec: dict) -> int:
     return rc
 
 
+def _write_json_atomic(path: str, payload: dict) -> None:
+    tmp = f"{path}.{os.getpid()}.watch.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
 def _register_watch_record(spec: dict) -> None:
     """Persist ``watch_spec`` onto our background record so a restarted host can re-attach."""
+    clean_spec = {
+        key: spec[key]
+        for key in ("done", "progress", "result", "interval", "max_failures", "probe_timeout", "stall_seconds")
+        if key in spec
+    }
+    wrote_any = False
+    last_err: Optional[Exception] = None
+    spec_path = os.environ.get(AGENTICA_BG_WATCH_SPEC_ENV, "").strip()
+    if spec_path:
+        try:
+            _write_json_atomic(spec_path, clean_spec)
+            wrote_any = True
+        except (OSError, TypeError, ValueError) as exc:
+            last_err = exc
     record_path = os.environ.get(AGENTICA_BG_RECORD_ENV, "").strip()
-    if not record_path:
-        return
-    try:
-        with open(record_path, "r", encoding="utf-8") as fh:
-            rec = json.load(fh)
-        if not isinstance(rec, dict):
-            return
-        rec["kind"] = "watch"
-        rec["watch_spec"] = {
-            key: spec[key]
-            for key in ("done", "progress", "result", "interval", "max_failures", "probe_timeout", "stall_seconds")
-            if key in spec
-        }
-        tmp = f"{record_path}.{os.getpid()}.watch.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(rec, fh, ensure_ascii=False)
-        os.replace(tmp, record_path)
-    except OSError:
-        pass
+    if record_path:
+        try:
+            with open(record_path, "r", encoding="utf-8") as fh:
+                rec = json.load(fh)
+            if isinstance(rec, dict):
+                rec["kind"] = "watch"
+                rec["watch_spec"] = clean_spec
+                _write_json_atomic(record_path, rec)
+                wrote_any = True
+        except (OSError, ValueError, TypeError) as exc:
+            last_err = exc
+    if (spec_path or record_path) and not wrote_any and last_err is not None:
+        sys.stderr.write(f"[watch] warning: failed to register watch metadata: {last_err}\n")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

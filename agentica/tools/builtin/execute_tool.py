@@ -727,10 +727,17 @@ class BuiltinExecuteTool(Tool):
         cwd = self._call_cwd(work_dir)
         self_detaching = bool(_SELF_DETACHING_COMMAND.search(command))
         policy: Optional[SandboxPolicy] = None
+        sandbox_dict = None
         argv = None
         if self._os_sandbox and not escalate:
             policy = await self._sandbox_policy()
             argv = wrap_command(_RUN_COMMAND_FROM_ENV, policy)
+            sandbox_dict = {
+                "writable_roots": list(policy.writable_roots),
+                "read_only_paths": list(policy.read_only_paths),
+                "blocked_components": list(policy.blocked_components),
+                "network_access": bool(policy.network_access),
+            }
         elif os.name != "nt":
             argv = ["/bin/sh", "-c", _RUN_COMMAND_FROM_ENV]
         env = {_COMMAND_ENV: command} if argv is not None else None
@@ -749,7 +756,7 @@ class BuiltinExecuteTool(Tool):
                     "while the command is still running. Pass the plain command."
                 )
             item = self._background_process_registry.start(
-                command, cwd=cwd, argv=argv, env=env, label=clean_desc,
+                command, cwd=cwd, argv=argv, env=env, label=clean_desc, sandbox_policy=sandbox_dict,
             )
             return (
                 f"Started background command #{item.num} "

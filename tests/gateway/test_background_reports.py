@@ -600,7 +600,6 @@ def test_gateway_reconciles_suspended_watch_after_restart_and_delivers_result(tm
     import shutil
     import tempfile
     from pathlib import Path
-    from agentica.tools.background_processes import BackgroundProcessRegistry
 
     short_root = tempfile.mkdtemp(prefix="ag-watch-")
     try:
@@ -649,21 +648,26 @@ def test_gateway_reconciles_suspended_watch_after_restart_and_delivers_result(tm
 
             svc2 = _svc(tmp_path, handler2)
             await svc2._ensure_initialized()
-            reattached = await svc2.reconcile_background_watches()
+            # Owner filter isolates accounts; matching owner reconciles directly.
+            assert await svc2.reconcile_background_watches(owner="bob") == 0
+            reattached = await svc2.reconcile_background_watches(owner="alice")
             assert reattached == 1
+            # Calling again while already attached returns 0.
+            assert await svc2.reconcile_background_watches(owner="alice") == 0
 
             # Now the remote job writes its exit marker while Gateway #2 is watching.
             marker.write_text("0", encoding="utf-8")
             await asyncio.wait_for(done.wait(), timeout=15)
             await asyncio.to_thread(svc2.stop_all_background_jobs)
-            return got
+            return got, Path(rec_after_stop["log_path"]).read_text(encoding="utf-8")
 
-        got = _run(scenario())
+        got, log_text = _run(scenario())
         assert len(got) == 1
         sid, owner, report = got[0]
         assert (sid, owner) == ("s-reattach", "alice")
         assert "eval_acc=0.95" in report
-        assert "watch reattached after host restart" in report or "finished:" in report
+        assert "[watch reattached after host restart]" in log_text
+        assert "finished: exit 0" in report
     finally:
         shutil.rmtree(short_root, ignore_errors=True)
 
@@ -688,12 +692,86 @@ def test_user_stopped_watch_is_not_resurrected_by_reconcile(tmp_path, monkeypatc
             rec_path = Path(item.record_path)
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
-                if isinstance(json.loads(rec_path.read_text(encoding="utf-8")).get("watch_spec"), dict):
+                rec = json.loads(rec_path.read_text(encoding="utf-8"))
+                if isinstance(rec.get("watch_spec"), dict):
                     break
                 await asyncio.sleep(0.05)
+            assert isinstance(json.loads(rec_path.read_text(encoding="utf-8")).get("watch_spec"), dict)
             await asyncio.to_thread(reg.stop, item.id)
-            assert await svc.reconcile_background_watches() == 0
+            assert json.loads(rec_path.read_text(encoding="utf-8"))["stop_requested"] is True
+            # Verify with a brand-new AgentService (not cached registry).
+            svc_fresh = _svc(tmp_path, lambda *args: asyncio.sleep(0))
+            await svc_fresh._ensure_initialized()
+            assert await svc_fresh.reconcile_background_watches(owner="alice") == 0
 
         _run(scenario())
+    finally:
+        shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_reconcile_background_watches_preserves_sandbox_policy_and_env(tmp_path, monkeypatch):
+    """Direct disk orphan with sandbox_policy + env is re-attached with wrap_command and env."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+    from agentica.tools import os_sandbox
+
+    short_root = tempfile.mkdtemp(prefix="ag-watch-sbx-")
+    try:
+        projects_dir = Path(short_root) / "projects"
+        monkeypatch.setenv("AGENTICA_HOME", short_root)
+        monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(projects_dir))
+        bg_dir = projects_dir / "alice" / "unknown-proj" / "s-sbx" / "background"
+        bg_dir.mkdir(parents=True)
+        watch_log = Path(short_root) / "watch.log"
+        watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+        (bg_dir / "term_1.json").write_text(json.dumps({
+            "id": "term_1",
+            "num": 1,
+            "pid": 999_999,
+            "owner_pid": 999_998,
+            "user_id": "alice",
+            "session_id": "s-sbx",
+            "kind": "watch",
+            "label": "sbx-watch",
+            "command": "agentica watch --done 'exit 1'",
+            "cwd": str(tmp_path),
+            "log_path": str(watch_log),
+            "started_at": time.time() - 10,
+            "finished_at": None,
+            "returncode": None,
+            "stop_requested": False,
+            "delivered_at": None,
+            "watch_spec": {"done": "exit 1", "interval": 0.5},
+            "env": {"CUSTOM_WATCH_ENV": "keep-me"},
+            "sandbox_policy": {
+                "writable_roots": [str(tmp_path)],
+                "read_only_paths": [],
+                "blocked_components": [".ssh"],
+                "network_access": False,
+            },
+        }), encoding="utf-8")
+
+        wrapped = []
+        monkeypatch.setattr(os_sandbox, "wrap_command", lambda cmd, pol: wrapped.append((cmd, pol)) or [
+            sys.executable, "-c", "import os, time; print('ENV=' + os.environ.get('CUSTOM_WATCH_ENV', ''), flush=True); time.sleep(10)"
+        ])
+
+        async def scenario():
+            svc = _svc(tmp_path, lambda *args: asyncio.sleep(0))
+            await svc._ensure_initialized()
+            assert await svc.reconcile_background_watches(owner="alice") == 1
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if "ENV=keep-me" in watch_log.read_text(encoding="utf-8"):
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.to_thread(svc.stop_all_background_jobs)
+
+        _run(scenario())
+        assert len(wrapped) == 1
+        assert wrapped[0][1].network_access is False
+        assert wrapped[0][1].blocked_components == (".ssh",)
+        assert "ENV=keep-me" in watch_log.read_text(encoding="utf-8")
     finally:
         shutil.rmtree(short_root, ignore_errors=True)
