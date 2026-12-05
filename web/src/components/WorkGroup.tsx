@@ -268,6 +268,12 @@ function cardPreview(card: ToolResultCard, S: ReturnType<typeof useStrings>): st
   const counts = cardCounts(card);
   if (card.kind === "read") return S.chat.cardLines(counts.lines);
   if (card.kind === "glob") return S.chat.cardPaths(counts.paths);
+  if (card.kind === "fetch") return S.chat.cardLines(counts.lines);
+  if (card.kind === "sessionSearch") {
+    return counts.questions
+      ? `${S.chat.cardHits(counts.hits)} · ${S.chat.cardQuestions(counts.questions)}`
+      : S.chat.cardHits(counts.hits);
+  }
   return card.total ? S.chat.cardMatches(counts.matches, counts.files) : S.chat.cardNoMatches;
 }
 
@@ -449,7 +455,13 @@ function ToolDetail({
       <div className="wr-body">
         <ToolResultCardView
           card={card}
-          labels={{ showAll: S.chat.cardShowAll, noMatches: S.chat.cardNoMatches, truncated: S.chat.cardTruncated }}
+          labels={{
+            showAll: S.chat.cardShowAll,
+            noMatches: S.chat.cardNoMatches,
+            truncated: S.chat.cardTruncated,
+            questionsTitle: S.chat.cardQuestionsTitle,
+            savedTo: S.chat.cardSavedTo,
+          }}
           onOpenFile={onOpenFile ? (path) => {
             const normalized = normalizeMentionedPath(path, sessionCwd() || null);
             if (normalized) onOpenFile(normalized);

@@ -29,6 +29,8 @@ const labels = {
   showAll: (n) => `Show all ${n}`,
   noMatches: "No matches",
   truncated: (n) => `${n} more truncated`,
+  questionsTitle: "Recent user questions",
+  savedTo: (path) => `Saved to ${path}`,
 };
 const render = (card, onOpenFile) =>
   renderToStaticMarkup(React.createElement(ToolResultCardView, { card, labels, onOpenFile }));
@@ -44,7 +46,7 @@ test("read_file card keeps the line numbers the tool printed", () => {
     ],
     note: "",
   });
-  assert.deepEqual(cardCounts(card), { lines: 3, matches: 0, files: 0, paths: 0, truncated: 0 });
+  assert.deepEqual(cardCounts(card), { lines: 3, matches: 0, files: 0, paths: 0, truncated: 0, hits: 0, questions: 0 });
 });
 
 test("read_file card keeps the paging trailer as a note", () => {
@@ -58,7 +60,7 @@ test("grep card groups matches by file and counts them", () => {
   assert.equal(card.total, 2);
   assert.deepEqual(card.files.map((file) => [file.path, file.matches.length]), [["/repo/a.py", 1], ["/repo/b.ts", 1]]);
   assert.deepEqual(card.files[0].matches[0], { lineNumber: 3, line: "# TODO fix" });
-  assert.deepEqual(cardCounts(card), { lines: 0, matches: 2, files: 2, paths: 0, truncated: 0 });
+  assert.deepEqual(cardCounts(card), { lines: 0, matches: 2, files: 2, paths: 0, truncated: 0, hits: 0, questions: 0 });
 });
 
 test("grep card drops the long-line window prefix and reads the truncation trailer", () => {
@@ -108,4 +110,60 @@ test("glob paths open the file when the row can", () => {
   const card = parseToolResultCard("glob", GLOB);
   assert.match(render(card, () => {}), /<button[^>]*class="trc-link"/);
   assert.doesNotMatch(render(card), /trc-link/);
+});
+
+// fetch_url: `UrlCrawlerTool.url_crawl` JSON inside the external-content wrapper.
+const FETCH = '<external_content source="fetch_url" url="https://example.com/a">\n'
+  + '{"url": "https://example.com/a", "content": "Title\\nBody line", "save_path": "/tmp/a.txt"}\n'
+  + "</external_content>";
+
+test("fetch_url card reads the crawler JSON through the external-content wrapper", () => {
+  const card = parseToolResultCard("fetch_url", FETCH);
+  assert.deepEqual(card, {
+    kind: "fetch",
+    url: "https://example.com/a",
+    lines: ["Title", "Body line"],
+    savePath: "/tmp/a.txt",
+  });
+  const html = render(card);
+  assert.match(html, /<a[^>]*href="https:\/\/example\.com\/a"/);
+  assert.match(html, /Saved to \/tmp\/a\.txt/);
+  assert.equal(parseToolResultCard("fetch_url", "Error: connection refused"), null);
+});
+
+// search_session, as `context_tool.py` prints it.
+const SEARCH = "2 hit(s) for 'timeout':\n"
+  + "- 12-05 22:31 [1a2b3c4d] user: why does the timeout fire\n"
+  + "- 12-05 22:33 [5e6f7a8b] (auto) assistant: the watchdog died\n"
+  + "- notes: the same watchdog\n"
+  + "\n"
+  + "Recent user questions (newest first, 1):\n"
+  + "- 12-05 22:40 [9c0d1e2f] and now?";
+
+test("search_session card keeps hits, notes and the questions block apart", () => {
+  const card = parseToolResultCard("search_session", SEARCH);
+  assert.equal(card.hits.length, 2);
+  assert.deepEqual(card.hits[0], {
+    stamp: "12-05 22:31",
+    uuid: "1a2b3c4d",
+    auto: false,
+    type: "user",
+    snippet: "why does the timeout fire",
+  });
+  assert.equal(card.hits[1].auto, true);
+  assert.equal(card.notes, "the same watchdog");
+  assert.equal(card.questions.length, 1);
+  assert.deepEqual(cardCounts(card).hits, 2);
+  const html = render(card);
+  assert.match(html, /Recent user questions/);
+  assert.match(html, /auto assistant/);
+});
+
+test("a search_session result that is not a hit list keeps the old row", () => {
+  assert.equal(parseToolResultCard("search_session", "No session-log matches for 'x'."), null);
+  assert.equal(parseToolResultCard("search_session", "scope must be session, project or all."), null);
+});
+
+test("web_search has no card: every backend returns its own JSON", () => {
+  assert.equal(parseToolResultCard("web_search", '[{"title": "a", "url": "b"}]'), null);
 });

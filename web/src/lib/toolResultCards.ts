@@ -1,9 +1,13 @@
-/** Result cards for the three read-only file tools (read_file / grep / glob).
+/** Result cards for the read-only tools whose result is worth reading in place.
  *
  *  dsh derives its read / grep / glob cards from structured metadata the tool
  *  attaches to the result. Ours return plain text, so the card is parsed from
  *  that text here — which also gives every transcript already on disk a card.
  *  Anything that does not parse returns null and the row keeps its old look.
+ *
+ *  ``web_search`` is deliberately absent: its result shape is whatever the
+ *  configured backend returns (baidu / duckduckgo / exa / bocha / serper /
+ *  zhipu / mcp each have their own JSON), so a card here would be guessing.
  */
 
 export type ReadCardLine = { number: number; text: string };
@@ -12,7 +16,15 @@ export type GrepMatch = { lineNumber: number; line: string };
 export type GrepFile = { path: string; matches: GrepMatch[] };
 export type GrepCard = { kind: "grep"; files: GrepFile[]; total: number; truncated: number };
 export type GlobCard = { kind: "glob"; paths: string[] };
-export type ToolResultCard = ReadCard | GrepCard | GlobCard;
+export type FetchCard = { kind: "fetch"; url: string; lines: string[]; savePath: string };
+export type SessionHit = { stamp: string; uuid: string; type: string; auto: boolean; snippet: string };
+export type SessionSearchCard = {
+  kind: "sessionSearch";
+  hits: SessionHit[];
+  notes: string;
+  questions: SessionHit[];
+};
+export type ToolResultCard = ReadCard | GrepCard | GlobCard | FetchCard | SessionSearchCard;
 
 /** Rows a card shows before its "show all" toggle. dsh's chat rows use 8. */
 export const CARD_MAX_ROWS = 8;
@@ -26,6 +38,14 @@ const GREP_WINDOW = /^ col=\d+, line_len=\d+: /;
 const GREP_TRUNCATED = /^\.\.\. \((\d+) more results truncated\)$/;
 const GREP_NONE = /^No matches found for /;
 const GLOB_STRING = /"([^"\n]+)"/g;
+// fetch_url / web_search wrap their payload in `<external_content …>…</external_content>`.
+const EXTERNAL_BLOCK = /^<external_content[^>]*>\n([\s\S]*)\n<\/external_content>$/;
+// search_session, as `context_tool.py` prints it.
+const HITS_HEADER = /^\d+ hit\(s\) for /;
+const QUESTIONS_HEADER = /^Recent user questions \(newest first, \d+\):$/;
+const HIT_LINE = /^- (?:(.*?) )?\[([0-9a-f]{8})\] ([\s\S]*)$/;
+const HIT_BODY = /^(?:\(auto\) )?(?:([a-z_]+): )?([\s\S]*)$/;
+const NOTES_LINE = /^- notes: ([\s\S]*)$/;
 
 function parseRead(text: string): ReadCard | null {
   const lines: ReadCardLine[] = [];
@@ -85,18 +105,81 @@ function parseGlob(text: string): GlobCard | null {
   }
 }
 
+/** `UrlCrawlerTool.url_crawl` returns `{url, content, save_path}` as JSON. */
+function parseFetch(text: string): FetchCard | null {
+  const block = EXTERNAL_BLOCK.exec(text.trim());
+  let data: unknown;
+  try {
+    data = JSON.parse(block ? block[1] : text);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const record = data as Record<string, unknown>;
+  if (typeof record.content !== "string") return null;
+  return {
+    kind: "fetch",
+    url: typeof record.url === "string" ? record.url : "",
+    lines: record.content.split("\n"),
+    savePath: typeof record.save_path === "string" ? record.save_path : "",
+  };
+}
+
+function parseHit(line: string): SessionHit | null {
+  const match = HIT_LINE.exec(line);
+  if (!match) return null;
+  const body = HIT_BODY.exec(match[3]);
+  return {
+    stamp: match[1] ?? "",
+    uuid: match[2],
+    auto: match[3].startsWith("(auto) "),
+    type: body?.[1] ?? "",
+    snippet: body?.[2] ?? match[3],
+  };
+}
+
+function parseSessionSearch(text: string): SessionSearchCard | null {
+  const lines = text.split("\n");
+  if (!HITS_HEADER.test(lines[0] ?? "")) return null;
+  const hits: SessionHit[] = [];
+  const questions: SessionHit[] = [];
+  let notes = "";
+  let inQuestions = false;
+  for (const raw of lines) {
+    if (!raw) continue;
+    if (QUESTIONS_HEADER.test(raw)) {
+      inQuestions = true;
+      continue;
+    }
+    const note = NOTES_LINE.exec(raw);
+    if (note && !inQuestions) {
+      notes = note[1];
+      continue;
+    }
+    const hit = parseHit(raw);
+    if (!hit) continue;
+    (inQuestions ? questions : hits).push(hit);
+  }
+  return hits.length || questions.length ? { kind: "sessionSearch", hits, notes, questions } : null;
+}
+
 export function parseToolResultCard(name: string, resultText: string): ToolResultCard | null {
   if (!resultText) return null;
   if (name === "read_file") return parseRead(resultText);
   if (name === "grep") return parseGrep(resultText);
   if (name === "glob") return parseGlob(resultText);
+  if (name === "fetch_url") return parseFetch(resultText);
+  if (name === "search_session") return parseSessionSearch(resultText);
   return null;
 }
 
 export function cardCounts(card: ToolResultCard) {
-  if (card.kind === "read") return { lines: card.lines.length, matches: 0, files: 0, paths: 0, truncated: 0 };
+  const empty = { lines: 0, matches: 0, files: 0, paths: 0, truncated: 0, hits: 0, questions: 0 };
+  if (card.kind === "read") return { ...empty, lines: card.lines.length };
   if (card.kind === "grep") {
-    return { lines: 0, matches: card.total, files: card.files.length, paths: 0, truncated: card.truncated };
+    return { ...empty, matches: card.total, files: card.files.length, truncated: card.truncated };
   }
-  return { lines: 0, matches: 0, files: 0, paths: card.paths.length, truncated: 0 };
+  if (card.kind === "glob") return { ...empty, paths: card.paths.length };
+  if (card.kind === "fetch") return { ...empty, lines: card.lines.length };
+  return { ...empty, hits: card.hits.length, questions: card.questions.length };
 }
