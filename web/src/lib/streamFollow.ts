@@ -60,7 +60,8 @@ export function createStreamFollow(): StreamFollow {
         return;
       }
       const sameHeight = prevHeight === null || m.scrollHeight === prevHeight;
-      if (sameHeight && m.scrollTop < prev && dist > 1) {
+      const notShrunk = prevHeight === null || m.scrollHeight >= prevHeight;
+      if (notShrunk && m.scrollTop < prev && dist > 1) {
         stick = false;
         return;
       }
@@ -71,7 +72,11 @@ export function createStreamFollow(): StreamFollow {
       lastTop = null;
       lastHeight = null;
     },
-    leave() { stick = false; },
+    leave() {
+      stick = false;
+      lastTop = null;
+      lastHeight = null;
+    },
   };
 }
 
@@ -89,4 +94,29 @@ export function stickToBottom(el: ScrollContainer, follow: StreamFollow): void {
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,
   });
+}
+
+/** Only a brand-new run started in this view pulls a scrolled-up reader back
+ *  to the bottom; re-attaching to a background/external run keeps their place. */
+export function shouldFollowNewStream(
+  switched: boolean,
+  wasStreaming: boolean,
+  isStreaming: boolean,
+  attached: boolean,
+): boolean {
+  return !switched && !wasStreaming && isStreaming && !attached;
+}
+
+/** Restore a saved historical position (`fromBottom` px above the bottom) and
+ *  return the landed `scrollTop` so a delayed browser `scroll` event is not
+ *  misread as the user scrolling within 80px of a still-settling container. */
+export function restoreScrollFromBottom(
+  el: ScrollContainer,
+  follow: StreamFollow,
+  fromBottom: number,
+): number {
+  const target = Math.max(0, el.scrollHeight - el.clientHeight - fromBottom);
+  el.scrollTop = target;
+  follow.leave();
+  return el.scrollTop;
 }

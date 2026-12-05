@@ -220,6 +220,9 @@ export type AppState = {
     preparing?: boolean;
     cancelling?: boolean;
     reconnecting?: boolean;
+    /** True when attached to an already-running turn (session switch / reload)
+     *  rather than started by the user here; must not hijack a non-stick scroll. */
+    attached?: boolean;
     runId?: string;
     lastSeq?: number;
     afterTool?: string;

@@ -10,7 +10,12 @@ const vite = await createServer({
   logLevel: "silent",
   server: { middlewareMode: true },
 });
-const { createStreamFollow, stickToBottom } = await vite.ssrLoadModule("/src/lib/streamFollow.ts");
+const {
+  createStreamFollow,
+  restoreScrollFromBottom,
+  shouldFollowNewStream,
+  stickToBottom,
+} = await vite.ssrLoadModule("/src/lib/streamFollow.ts");
 after(() => vite.close());
 
 test("switching from a long session to a shorter one keeps stick true on stickToBottom", () => {
@@ -58,4 +63,32 @@ test("content height changes that clamp scrollTop do not unstick, while same-hei
   // User scrolls back within 80px of the bottom: re-stick.
   follow.scrolled({ scrollTop: 4150, scrollHeight: 5000, clientHeight: 800 });
   assert.equal(follow.stick, true);
+});
+
+test("attaching to an existing background/external stream does not resume stick-to-bottom", () => {
+  assert.equal(shouldFollowNewStream(false, false, true, true), false);
+  assert.equal(shouldFollowNewStream(false, false, true, false), true);
+  assert.equal(shouldFollowNewStream(true, false, true, false), false);
+  assert.equal(shouldFollowNewStream(false, true, true, false), false);
+});
+
+test("restoring fromBottom leaves follow mode even if clamped near bottom while layout grows", () => {
+  const follow = createStreamFollow();
+  // Simulate a prior session stuck at bottom, then switching back to a session
+  // whose saved middle offset exceeds its transient initial height.
+  const el = { scrollTop: 5000, scrollHeight: 840, clientHeight: 800 };
+  stickToBottom(el, follow);
+  assert.equal(follow.stick, true);
+
+  const landed = restoreScrollFromBottom(el, follow, 1500);
+  assert.equal(landed, 0);
+  assert.equal(follow.stick, false);
+});
+
+test("dragging scrollbar up while live content grows still unsticks", () => {
+  const follow = createStreamFollow();
+  follow.scrolled({ scrollTop: 4200, scrollHeight: 5000, clientHeight: 800 });
+  assert.equal(follow.stick, true);
+  follow.scrolled({ scrollTop: 3800, scrollHeight: 5120, clientHeight: 800 });
+  assert.equal(follow.stick, false);
 });

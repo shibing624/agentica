@@ -47,7 +47,9 @@ import {
   unfinishedToolCallId, workSummary,
 } from "../lib/msgParts";
 import { approvalKeyAction } from "../lib/approvalKeys";
-import { createStreamFollow, stickToBottom } from "../lib/streamFollow";
+import {
+  createStreamFollow, restoreScrollFromBottom, shouldFollowNewStream, stickToBottom,
+} from "../lib/streamFollow";
 import { resolveSubmitMode, type SubmitGesture } from "../lib/composerSubmission";
 import { applyChatSearchHighlights } from "../lib/sessionRows";
 import { BackgroundJobs } from "../components/BackgroundJobs";
@@ -56,6 +58,7 @@ import { FilesPanel } from "../workspace/FilesPanel";
 import { MessageFilesCard } from "../workspace/MessageFilesCard";
 import { createInlineFileMentionResolver, mentionedFileCandidates, messageEdits } from "../lib/messageFiles";
 import { cachedExisting, statWorkspaceFilesBatched } from "../lib/workspaceStat";
+import { insertIntoTextarea, pasteTextFromHtml } from "../lib/pasteMath";
 import { WorktreePanel } from "../components/WorktreePanel";
 import type { FileEdits } from "../lib/fileDiff";
 import { useFilesPanel } from "../workspace/useFilesPanel";
@@ -68,6 +71,8 @@ const ChatMarkdown = lazy(() => import("../components/ChatMarkdown").then((m) =>
 const OLDER_PREFETCH_PX = 800;
 /** How long a spliced-in page may keep growing before the reader's position is let go. */
 const PAGING_HOLD_MS = 1500;
+/** How long a restored non-stick position holds across initial lazy layout settle. */
+const RESTORE_HOLD_MS = 400;
 /** Progressive window for long transcripts in DOM: keep recent messages fast. */
 const MSG_WINDOW_SIZE = 40;
 const MSG_WINDOW_STEP = 40;
@@ -107,9 +112,26 @@ export function ChatPage() {
   // moment (lazy markdown, round stats). `.chat` has overflow-anchor:none, so hold
   // the reader's message in place until that settles or they scroll themselves.
   const pagingHoldRef = useRef<{ node: HTMLElement; top: number; until: number } | null>(null);
+  // Same settle guard for restoring a non-stick scroll position across session
+  // switches (lazy markdown, per-session tail expansion, async scroll events).
+  const restoreTargetRef = useRef<{ id: string; fromBottom: number; until: number } | null>(null);
+  const programmaticScrollRef = useRef<{ id: string; top: number } | null>(null);
   const olderFailedRef = useRef(new Set<string>());
+  const sessionTailsRef = useRef(new Map<string, number>());
   const [showJump, setShowJump] = useState(false);
-  const [visibleTail, setVisibleTail] = useState(MSG_WINDOW_SIZE);
+  const [tailState, setTailState] = useState<{ id: string | null; count: number }>({
+    id: null, count: MSG_WINDOW_SIZE,
+  });
+  const visibleTail = (s.curSess && tailState.id === s.curSess)
+    ? tailState.count
+    : ((s.curSess && sessionTailsRef.current.get(s.curSess)) || MSG_WINDOW_SIZE);
+  const setVisibleTailFor = (id: string | null, next: number | ((prev: number) => number)) => {
+    if (!id) return;
+    const prevCount = sessionTailsRef.current.get(id) ?? MSG_WINDOW_SIZE;
+    const resolved = typeof next === "function" ? next(prevCount) : next;
+    sessionTailsRef.current.set(id, resolved);
+    setTailState({ id, count: resolved });
+  };
   const [slashActive, setSlashActive] = useState(0);
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusActive, setPlusActive] = useState(0);
@@ -140,7 +162,8 @@ export function ChatPage() {
     }
   }, [goalBudgetOpen]);
 
-  const streaming = !!s.streams[s.curSess || ""];
+  const liveStream = s.curSess ? s.streams[s.curSess] : undefined;
+  const streaming = !!liveStream;
   const goalRun = s.curSess ? s.goalRuns[s.curSess] : undefined;
   const compacting = !!(s.curSess && s.commandRuns[s.curSess]);
   const busy = streaming || !!goalRun || compacting;
@@ -163,12 +186,12 @@ export function ChatPage() {
     if (totalMsgs <= visibleTail) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
-        setVisibleTail(totalMsgs);
+        setVisibleTailFor(s.curSess, totalMsgs);
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [totalMsgs, visibleTail]);
+  }, [s.curSess, totalMsgs, visibleTail]);
   const sliceStart = cur && cur.msgs.length > visibleTail ? Math.max(0, cur.msgs.length - visibleTail) : 0;
   const visibleMsgs = cur ? (sliceStart > 0 ? cur.msgs.slice(sliceStart) : cur.msgs) : [];
   const queued = s.messageQueue.filter((q) => q.sessionId === s.curSess);
@@ -341,7 +364,7 @@ export function ChatPage() {
     const sess = id ? getState().sessions[id] : undefined;
     if (!el || !id || !sess || !sess.msgs.length) return;
     if (sess.msgs.length > visibleTail && el.scrollTop <= OLDER_PREFETCH_PX) {
-      setVisibleTail((n) => Math.max(n, Math.min(sess.msgs.length, n + MSG_WINDOW_STEP)));
+      setVisibleTailFor(id, (n) => Math.max(n, Math.min(sess.msgs.length, n + MSG_WINDOW_STEP)));
       return;
     }
     if (!sess.hasOlder || sess.loadingOlder) return;
@@ -372,21 +395,29 @@ export function ChatPage() {
     const prev = activeSessRef.current;
     const switched = prev.id !== s.curSess;
     const justHydrated = !switched && !prev.hasMsgs && hasMsgs;
-    const startedStreaming = !switched && !prevStreamingRef.current && streaming;
+    const startedStreaming = shouldFollowNewStream(
+      switched, prevStreamingRef.current, streaming, !!liveStream?.attached,
+    );
     activeSessRef.current = { id: s.curSess, hasMsgs };
     prevStreamingRef.current = streaming;
 
     if (switched) {
       pagingAnchorRef.current = null;
-      setVisibleTail(MSG_WINDOW_SIZE);
+      pagingHoldRef.current = null;
+      restoreTargetRef.current = null;
+      programmaticScrollRef.current = null;
     }
     if (startedStreaming) {
+      restoreTargetRef.current = null;
+      programmaticScrollRef.current = null;
       followRef.current.resume();
     }
 
     if (switched || justHydrated) {
       const saved = s.curSess ? sessionViews.get(s.curSess)?.chat : undefined;
       if (!saved || saved.stick) {
+        restoreTargetRef.current = null;
+        programmaticScrollRef.current = null;
         followRef.current.resume();
         if (el) stickToBottom(el, followRef.current);
         if (hasMsgs) saveCurrentSessionScroll();
@@ -394,15 +425,15 @@ export function ChatPage() {
         queueMicrotask(maybeLoadOlder);
         return;
       }
-      if (el && hasMsgs) {
-        el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - saved.fromBottom);
-        followRef.current.scrolled({
-          scrollTop: el.scrollTop,
-          scrollHeight: el.scrollHeight,
-          clientHeight: el.clientHeight,
-        });
+      if (el && hasMsgs && s.curSess) {
+        const landed = restoreScrollFromBottom(el, followRef.current, saved.fromBottom);
+        programmaticScrollRef.current = { id: s.curSess, top: landed };
+        restoreTargetRef.current = {
+          id: s.curSess, fromBottom: saved.fromBottom, until: Date.now() + RESTORE_HOLD_MS,
+        };
+      } else {
+        followRef.current.leave();
       }
-      followRef.current.leave();
       syncJump();
       queueMicrotask(maybeLoadOlder);
       return;
@@ -418,6 +449,17 @@ export function ChatPage() {
       syncJump();
       queueMicrotask(maybeLoadOlder);
       return;
+    }
+    const restore = restoreTargetRef.current;
+    if (restore && restore.id === s.curSess && !followRef.current.stick) {
+      if (Date.now() < restore.until && el && hasMsgs) {
+        const landed = restoreScrollFromBottom(el, followRef.current, restore.fromBottom);
+        programmaticScrollRef.current = { id: s.curSess, top: landed };
+        syncJump();
+        queueMicrotask(maybeLoadOlder);
+        return;
+      }
+      restoreTargetRef.current = null;
     }
     if (!el || !followRef.current.stick) {
       queueMicrotask(maybeLoadOlder);
@@ -442,6 +484,16 @@ export function ChatPage() {
           return;
         }
         pagingHoldRef.current = null;
+      }
+      const restore = restoreTargetRef.current;
+      if (restore && restore.id === activeSessRef.current.id && !followRef.current.stick) {
+        if (Date.now() < restore.until) {
+          const landed = restoreScrollFromBottom(el, followRef.current, restore.fromBottom);
+          programmaticScrollRef.current = { id: restore.id, top: landed };
+          syncJump();
+          return;
+        }
+        restoreTargetRef.current = null;
       }
       if (pagingAnchorRef.current || !followRef.current.stick) return;
       stickToBottom(el, followRef.current);
@@ -570,16 +622,28 @@ export function ChatPage() {
             sessionId={s.curSess}
             msgCount={cur?.msgs.length || 0}
             areaRef={msgsRef}
-            onLeaveFollow={() => { followRef.current.leave(); saveCurrentSessionScroll(); }}
+            onLeaveFollow={() => { restoreTargetRef.current = null; programmaticScrollRef.current = null; followRef.current.leave(); saveCurrentSessionScroll(); }}
           />
           <div className="chat" id="chatArea" ref={msgsRef}
-            onWheel={(e) => { pagingHoldRef.current = null; followRef.current.wheel(e.deltaY); saveCurrentSessionScroll(); syncJump(); }}
-            onTouchStart={(e) => { pagingHoldRef.current = null; followRef.current.touchStart(e.touches[0]?.clientY ?? 0); }}
+            onWheel={(e) => { pagingHoldRef.current = null; restoreTargetRef.current = null; programmaticScrollRef.current = null; followRef.current.wheel(e.deltaY); saveCurrentSessionScroll(); syncJump(); }}
+            onTouchStart={(e) => { pagingHoldRef.current = null; restoreTargetRef.current = null; programmaticScrollRef.current = null; followRef.current.touchStart(e.touches[0]?.clientY ?? 0); }}
+            onMouseDown={() => { restoreTargetRef.current = null; }}
+            onKeyDown={() => { restoreTargetRef.current = null; }}
             onTouchMove={(e) => { followRef.current.touchMove(e.touches[0]?.clientY ?? 0); saveCurrentSessionScroll(); syncJump(); }}
             onTouchEnd={() => followRef.current.touchEnd()}
             onScroll={() => {
               const el = msgsRef.current;
               if (!el || activeSessRef.current.id !== s.curSess) return;
+              const prog = programmaticScrollRef.current;
+              if (prog && prog.id === s.curSess && Math.abs(el.scrollTop - prog.top) <= 2) {
+                programmaticScrollRef.current = null;
+                followRef.current.leave();
+                syncJump();
+                maybeLoadOlder(true);
+                return;
+              }
+              programmaticScrollRef.current = null;
+              restoreTargetRef.current = null;
               followRef.current.scrolled({
                 scrollTop: el.scrollTop,
                 scrollHeight: el.scrollHeight,
@@ -607,7 +671,7 @@ export function ChatPage() {
                   )}
                   {sliceStart > 0 && (
                     <div className="chat-older">
-                      <button type="button" className="chat-older-btn" onClick={() => setVisibleTail((n) => n + MSG_WINDOW_STEP)}>
+                      <button type="button" className="chat-older-btn" onClick={() => setVisibleTailFor(s.curSess, (n) => n + MSG_WINDOW_STEP)}>
                         {S.chat.showMore(sliceStart)}
                       </button>
                     </div>
@@ -636,16 +700,18 @@ export function ChatPage() {
           <ChatNav
             msgs={cur?.msgs || []}
             areaRef={msgsRef}
-            onLeaveFollow={() => { followRef.current.leave(); saveCurrentSessionScroll(); }}
+            onLeaveFollow={() => { restoreTargetRef.current = null; programmaticScrollRef.current = null; followRef.current.leave(); saveCurrentSessionScroll(); }}
             onRevealIdx={(idx) => {
               const need = totalMsgs - idx;
-              if (need > visibleTail) setVisibleTail(need);
+              if (need > visibleTail) setVisibleTailFor(s.curSess, need);
             }}
           />
           {showJump && (
             <button type="button" className="scroll-bottom-btn visible has-hint hint-end" data-hint={S.chat.jumpLatest} aria-label={S.chat.jumpLatest}
                     onClick={() => {
                       const el = msgsRef.current;
+                      restoreTargetRef.current = null;
+                      programmaticScrollRef.current = null;
                       followRef.current.resume();
                       if (el) stickToBottom(el, followRef.current);
                       saveCurrentSessionScroll();
@@ -689,9 +755,17 @@ export function ChatPage() {
           <div hidden={!pendingReq && !!pendingQuestion} className={"input-box" + (composerLocked ? " approval-locked" : "")} onPaste={(e) => {
             if (composerLocked) return;
             const files = imageFilesFromClipboard(e.clipboardData);
-            if (!files.length) return;
+            if (files.length) {
+              e.preventDefault();
+              setState({ pendingFiles: [...getState().pendingFiles, ...files] });
+              return;
+            }
+            if (e.target !== taRef.current || !taRef.current) return;
+            const html = e.clipboardData?.getData("text/html");
+            const converted = html ? pasteTextFromHtml(html) : null;
+            if (converted == null) return;
             e.preventDefault();
-            setState({ pendingFiles: [...getState().pendingFiles, ...files] });
+            insertIntoTextarea(taRef.current, converted, (inputText) => setState({ inputText }));
           }} onDragOver={(e) => {
             if (composerLocked) return;
             e.preventDefault();
@@ -2460,6 +2534,7 @@ async function attachLiveStream(sessId: string) {
   getState().streams[sessId] = {
     abortCtrl,
     aiMsg,
+    attached: true,
     runId: run.run_id,
     lastSeq: 0,
     ...(afterTool ? { afterTool } : {}),
