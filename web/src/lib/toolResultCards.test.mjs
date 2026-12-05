@@ -90,13 +90,33 @@ test("anything that is not one of the three results keeps the old row", () => {
   assert.equal(parseToolResultCard("read_file", ""), null);
 });
 
-test("a card shows eight rows and offers the rest", () => {
+test("read_file card shows head and tail lines around a collapsed middle", () => {
   const lines = Array.from({ length: 12 }, (_, i) => `     ${i + 1}\tline ${i + 1}`).join("\n");
   const html = render(parseToolResultCard("read_file", lines));
   assert.equal(CARD_MAX_ROWS, 8);
-  assert.match(html, /line 8/);
-  assert.doesNotMatch(html, /line 9/);
+  assert.match(html, /line 1/);
+  assert.match(html, /line 4/);
+  assert.doesNotMatch(html, /line 5/);
+  assert.doesNotMatch(html, /line 8/);
+  assert.match(html, /line 9/);
+  assert.match(html, /line 12/);
   assert.match(html, /Show all 12/);
+});
+
+test("read_file card keeps empty-file notice instead of falling back to raw JSON", () => {
+  const card = parseToolResultCard("read_file", "File is empty: /repo/empty.py");
+  assert.deepEqual(card, { kind: "read", lines: [], note: "File is empty: /repo/empty.py" });
+  const html = render(card);
+  assert.match(html, /File is empty: \/repo\/empty\.py/);
+});
+
+test("grep card keeps the top eight rows behind show-all", () => {
+  const lines = Array.from({ length: 10 }, (_, i) => `/repo/a.py:${i + 1}:match ${i + 1}`).join("\n");
+  const html = render(parseToolResultCard("grep", lines));
+  // File header occupies row 1 of the 8-row cap, leaving lines 1..7 visible.
+  assert.match(html, /match 7/);
+  assert.doesNotMatch(html, /match 8/);
+  assert.match(html, /Show all 11/);
 });
 
 test("grep card renders a header per file and the truncation note", () => {

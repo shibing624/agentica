@@ -134,3 +134,10 @@ test("HTML without recoverable math returns null so regular plain-text paste is 
   assert.equal(extractTextWithMathFromDom(parseHtml("<math><msup><mi>y</mi><mo>*</mo></msup></math>")), null);
   assert.equal(pasteTextFromHtml(""), null);
 });
+
+test("split selection leaving sibling .katex-mathml and .katex-html restores once without duplicating visual text", () => {
+  const yStar = katex.renderToString("y^*", { displayMode: false });
+  const strippedOuter = yStar.replace(/^<span class="katex">/, "").replace(/<\/span>$/, "");
+  const result = extractTextWithMathFromDom(parseHtml(`<p>Code ${strippedOuter} ok</p>`));
+  assert.equal(result, "Code $y^*$ ok");
+});

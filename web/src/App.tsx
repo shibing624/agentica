@@ -11,7 +11,8 @@ import { PageFind } from "./components/PageFind";
 import { ConfirmDialog, Toast } from "./components/Feedback";
 import { applyLang } from "./i18n";
 import { primeSettings } from "./lib/settingsModal";
-import { applyFontSizes, applyTheme, getState } from "./store";
+import { resolveDesktopShortcut } from "./lib/fontSize";
+import { applyFontSizes, applyTheme, getState, stepContentFontSizes } from "./store";
 
 /** Legacy standalone routes (`/assistant`, `/plugins`) open their
  *  matching tab inside the unified Settings modal over the chat workspace. */
@@ -44,6 +45,38 @@ export function App() {
     applyTheme(getState().theme);
     applyLang(getState().lang);
     applyFontSizes();
+    const win = window as Window & { __agenticaAdjustFontSize?: (delta: 1 | -1 | 0) => void };
+    win.__agenticaAdjustFontSize = (delta) => stepContentFontSizes(delta);
+    const inDesktop = typeof navigator !== "undefined" && navigator.userAgent.includes("AgenticaDesktop/");
+    const onKeyDown = (e: KeyboardEvent) => {
+      const inTerminal = e.target instanceof Element && Boolean(e.target.closest(".xterm"));
+      const action = resolveDesktopShortcut({
+        key: e.key,
+        code: e.code,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        inTerminal,
+      });
+      if (!action) return;
+      if (action.kind === "block-reload") {
+        if (inDesktop) e.preventDefault();
+        return;
+      }
+      if (inDesktop || (e.ctrlKey && !e.metaKey)) {
+        // In Desktop, scale only conversation content (never sidebar/chrome);
+        // on the web, leave Cmd++ / Cmd+- to the browser on macOS while letting
+        // Ctrl++ / Ctrl+- adjust content font cleanly.
+        e.preventDefault();
+        stepContentFontSizes(action.delta);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      delete win.__agenticaAdjustFontSize;
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
   }, []);
   return (
     <BrowserRouter>
