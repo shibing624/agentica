@@ -203,7 +203,8 @@ def read_last_log_line(log_path: str, max_chars: int = 200) -> str:
     return (last[: max_chars - 1] + "…") if len(last) > max_chars else last
 
 
-def _write_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
+def _write_json_atomic(path: Path, payload: Dict[str, Any]) -> bool:
+    tmp: Optional[Path] = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
@@ -211,8 +212,14 @@ def _write_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False)
         os.replace(tmp, path)
+        return True
     except OSError:
-        pass
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
 
 
 def _read_json_record(path: Path) -> Optional[Dict[str, Any]]:
@@ -655,12 +662,13 @@ class BackgroundProcessRegistry:
                         watch_outcome=watch_outcome,
                     )
                     payload = self._record_payload(item, session_id, self._user_id) if rec_path is not None else None
+                wrote_settled = True
                 if rec_path is not None and payload is not None:
                     payload["returncode"] = int(returncode)
                     payload["finished_at"] = completed_at
                     _preserve_record_fields(payload, prior)
-                    _write_json_atomic(rec_path, payload)
-                if item.watch_spec_path:
+                    wrote_settled = bool(_write_json_atomic(rec_path, payload))
+                if item.watch_spec_path and wrote_settled:
                     Path(item.watch_spec_path).unlink(missing_ok=True)
             # Only after the completion record is on disk: ``wait`` marks that
             # record delivered as soon as it sees ``finished``, and a mark written
@@ -985,8 +993,7 @@ def _sync_watch_spec_from_handoff(
     spec = rec.get("watch_spec")
     if isinstance(spec, dict) and spec.get("done"):
         if changed and mutate and record_path is not None:
-            _write_json_atomic(record_path, rec)
-            if rec.get("finished_at") is not None and handoff:
+            if _write_json_atomic(record_path, rec) and rec.get("finished_at") is not None and handoff:
                 Path(handoff).unlink(missing_ok=True)
         return spec
     if loaded and loaded.get("done"):
@@ -994,8 +1001,7 @@ def _sync_watch_spec_from_handoff(
         rec["kind"] = "watch"
         rec["watch_spec"] = clean_spec
         if mutate and record_path is not None:
-            _write_json_atomic(record_path, rec)
-            if rec.get("finished_at") is not None and handoff:
+            if _write_json_atomic(record_path, rec) and rec.get("finished_at") is not None and handoff:
                 Path(handoff).unlink(missing_ok=True)
         return clean_spec
     return None
@@ -1236,6 +1242,11 @@ def _infer_settled_ts(log_path: str, record_path: Path, started_at: float) -> fl
 
 
 def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bool = True) -> Dict[str, Any]:
+    # Task views must never mutate or settle watch records on disk (nor unlink
+    # child handoff files) without holding ``_record_lock``; read handoff into the
+    # local ``rec`` dict only and leave disk settlement to locked reconcile/stop.
+    rec = dict(rec)
+    _sync_watch_spec_from_handoff(rec, None, mutate=False)
     started_at = float(rec.get("started_at") or 0.0)
     finished_at = rec.get("finished_at")
     pid = int(rec.get("pid") or 0)
@@ -1243,7 +1254,6 @@ def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bo
     log_path = str(rec.get("log_path") or "")
     stop_requested = bool(rec.get("stop_requested"))
     returncode = rec.get("returncode")
-    _sync_watch_spec_from_handoff(rec, record_path if mutate else None, mutate=mutate)
     is_watch = _is_watch_record(rec)
     watch_outcome = str(rec.get("watch_outcome") or "")
 

@@ -394,11 +394,11 @@ class AgentSessionsMixin:
         period cannot expire the claim and let a second process take the same
         record. The claim itself then covers only the hand-off, which is short.
         """
-        records_dir = self._session_bg_records_dir(session_id, owner)
-        if not undelivered_job_records(records_dir):
-            return
         registry = self._session_background.get(self._sk(session_id, owner))
         if registry is None:
+            return
+        records_dir = registry.records_dir or self._session_bg_records_dir(session_id, owner)
+        if not undelivered_job_records(records_dir):
             return
         while self._background_registry_is_current(session_id, owner, registry) and (
             self.is_session_active(session_id, owner) or _pkg().live_turn.active(session_id, self._owner(owner))

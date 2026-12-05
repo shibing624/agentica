@@ -972,3 +972,168 @@ def test_host_crash_after_watch_result_settles_record_without_rerunning_result(t
     assert deliver_undelivered_jobs(tmp_path, deliver=lambda rec, rep: delivered.append((rec, rep))) == 1
     assert "failed: exit 75" in delivered[0][1]
     assert "lost contact" not in delivered[0][1]
+
+
+def test_write_failure_preserves_watch_handoff_and_retry_settles_without_rerunning_result(tmp_path, monkeypatch):
+    """If settling the ledger fails (e.g. ENOSPC), keep handoff intact so a retry settles without re-running --result."""
+    import errno
+    import subprocess
+    import sys
+    from agentica.tools import background_processes as bp
+    from agentica.tools.job_watch import AGENTICA_BG_WATCH_SPEC_ENV
+
+    marker = tmp_path / "result_runs.txt"
+    spec_path = tmp_path / "handoff.json"
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+
+    env = dict(os.environ)
+    env[AGENTICA_BG_WATCH_SPEC_ENV] = str(spec_path)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentica.tools.job_watch",
+            "--interval",
+            "0.05",
+            "--done",
+            "exit 0",
+            "--result",
+            f"{sys.executable} -c \"open({str(marker)!r}, 'a').write('1\\n'); raise SystemExit(76)\"",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 76
+    assert marker.read_text(encoding="utf-8").splitlines() == ["1"]
+    assert spec_path.is_file()
+
+    rec_path = tmp_path / "term_1.json"
+    rec_path.write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": 999_999,
+        "owner_pid": 999_998,
+        "session_id": "s-enospc",
+        "kind": "watch",
+        "label": "enospc-retry",
+        "command": "agentica watch --done 'exit 0' --result '...'",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 5,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "delivery_owner": None,
+        "delivery_attempts": 0,
+        "sandbox_policy": None,
+        "watch_spec_path": str(spec_path),
+        "watch_spec": {"done": "exit 0", "result": "should not rerun", "interval": 0.05},
+    }), encoding="utf-8")
+
+    orig_replace = bp.os.replace
+    fail_write = True
+
+    def failing_replace(src, dst):
+        if fail_write and str(dst) == str(rec_path):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return orig_replace(src, dst)
+
+    monkeypatch.setattr(bp.os, "replace", failing_replace)
+    reg = bp.BackgroundProcessRegistry(session_id="s-enospc", records_dir=tmp_path)
+    assert reg.reconcile_watches() == 0
+    # Ledger write failed, so finished_at is still None AND handoff MUST still exist.
+    assert json.loads(rec_path.read_text(encoding="utf-8"))["finished_at"] is None
+    assert spec_path.is_file()
+    assert marker.read_text(encoding="utf-8").splitlines() == ["1"]
+
+    # Once disk space recovers, retry settles from preserved handoff without re-running --result.
+    fail_write = False
+    assert reg.reconcile_watches() == 0
+    assert not spec_path.exists()
+    settled = json.loads(rec_path.read_text(encoding="utf-8"))
+    assert settled["finished_at"] is not None
+    assert settled["returncode"] == 76
+    assert settled["watch_outcome"] == "finished"
+    assert marker.read_text(encoding="utf-8").splitlines() == ["1"]
+
+
+def test_viewing_jobs_before_reconcile_does_not_suppress_settlement_or_delivery(tmp_path):
+    """load_session_job_views is read-only for watches: it shows settled status without mutating disk or hiding from scan."""
+    import subprocess
+    import sys
+    from agentica.tools.background_processes import (
+        BackgroundProcessRegistry,
+        load_session_job_views,
+        scan_orphaned_watch_records,
+    )
+    from agentica.tools.job_watch import AGENTICA_BG_WATCH_SPEC_ENV
+
+    proj_root = tmp_path / "projects"
+    bg_dir = proj_root / "default" / "proj" / "s-view-first" / "background"
+    bg_dir.mkdir(parents=True)
+    spec_path = tmp_path / "handoff.json"
+    watch_log = tmp_path / "watch.log"
+    watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+
+    env = dict(os.environ)
+    env[AGENTICA_BG_WATCH_SPEC_ENV] = str(spec_path)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentica.tools.job_watch",
+            "--interval",
+            "0.05",
+            "--done",
+            "exit 0",
+            "--result",
+            "exit 75",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 75
+
+    rec_path = bg_dir / "term_1.json"
+    rec_path.write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "pid": 999_999,
+        "owner_pid": 999_998,
+        "user_id": "default",
+        "session_id": "s-view-first",
+        "kind": "watch",
+        "label": "view-first",
+        "command": "agentica watch --done 'exit 0' --result 'exit 75'",
+        "cwd": str(tmp_path),
+        "log_path": str(watch_log),
+        "started_at": time.time() - 5,
+        "finished_at": None,
+        "returncode": None,
+        "stop_requested": False,
+        "delivered_at": None,
+        "delivery_owner": None,
+        "delivery_attempts": 0,
+        "sandbox_policy": None,
+        "watch_spec_path": str(spec_path),
+        "watch_spec": {"done": "exit 0", "result": "exit 75", "interval": 0.05},
+    }), encoding="utf-8")
+
+    # Reading job views first must report the true settled status ("failed", exit 75),
+    # NOT "unwatched", and must leave disk record & handoff untouched for reconcile.
+    views = load_session_job_views(bg_dir)
+    assert len(views) == 1
+    assert views[0]["status"] == "failed"
+    assert views[0]["exit_code"] == 75
+    assert json.loads(rec_path.read_text(encoding="utf-8"))["finished_at"] is None
+    assert spec_path.is_file()
+    assert len(scan_orphaned_watch_records(root=proj_root, user_id="default")) == 1
+
+    reg = BackgroundProcessRegistry(session_id="s-view-first", records_dir=bg_dir)
+    assert reg.reconcile_watches() == 0
+    assert json.loads(rec_path.read_text(encoding="utf-8"))["finished_at"] is not None
+    assert not spec_path.exists()

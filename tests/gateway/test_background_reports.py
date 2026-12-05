@@ -776,3 +776,97 @@ def test_reconcile_background_watches_preserves_sandbox_policy_and_env(tmp_path,
         assert "ENV=keep-me" in watch_log.read_text(encoding="utf-8")
     finally:
         shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_gateway_still_delivers_crashed_watch_report_after_job_list_viewed_first(tmp_path, monkeypatch):
+    """Viewing job list before Gateway startup must not swallow Gateway reconcile + report delivery."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from agentica.tools.background_processes import load_session_job_views
+    from agentica.tools.job_watch import AGENTICA_BG_WATCH_SPEC_ENV
+
+    short_root = tempfile.mkdtemp(prefix="ag-view-deliver-")
+    try:
+        projects_dir = Path(short_root) / "projects"
+        monkeypatch.setenv("AGENTICA_HOME", short_root)
+        monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(projects_dir))
+        bg_dir = projects_dir / "alice" / "unknown-proj" / "s-view-gw" / "background"
+        bg_dir.mkdir(parents=True)
+        spec_path = Path(short_root) / "handoff.json"
+        watch_log = Path(short_root) / "watch.log"
+        watch_log.write_text("$ agentica watch\n", encoding="utf-8")
+
+        env = dict(os.environ)
+        env[AGENTICA_BG_WATCH_SPEC_ENV] = str(spec_path)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "agentica.tools.job_watch",
+                "--interval",
+                "0.05",
+                "--done",
+                "exit 0",
+                "--result",
+                "echo 'remote done'; exit 75",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 75
+
+        (bg_dir / "term_1.json").write_text(json.dumps({
+            "id": "term_1",
+            "num": 1,
+            "pid": 999_999,
+            "owner_pid": 999_998,
+            "user_id": "alice",
+            "session_id": "s-view-gw",
+            "kind": "watch",
+            "label": "view-gw",
+            "command": "agentica watch --done 'exit 0' --result '...'",
+            "cwd": str(tmp_path),
+            "log_path": str(watch_log),
+            "started_at": time.time() - 5,
+            "finished_at": None,
+            "returncode": None,
+            "stop_requested": False,
+            "delivered_at": None,
+            "delivery_owner": None,
+            "delivery_attempts": 0,
+            "sandbox_policy": None,
+            "watch_spec_path": str(spec_path),
+            "watch_spec": {"done": "exit 0", "result": "echo 'remote done'; exit 75", "interval": 0.05},
+        }), encoding="utf-8")
+
+        # 1. Inspect job views BEFORE Gateway starts.
+        views = load_session_job_views(bg_dir)
+        assert views[0]["status"] == "failed"
+        assert views[0]["exit_code"] == 75
+
+        # 2. Gateway starts up and reconciles; report MUST still be delivered.
+        got = []
+        delivered = asyncio.Event()
+
+        async def handler(session_id, owner, report):
+            got.append((session_id, owner, report))
+            delivered.set()
+
+        async def scenario():
+            svc = _svc(tmp_path, handler)
+            await svc._ensure_initialized()
+            assert await svc.reconcile_background_watches(owner="alice") == 0
+            await asyncio.wait_for(delivered.wait(), timeout=15)
+            await asyncio.to_thread(svc.stop_all_background_jobs)
+
+        _run(scenario())
+        assert len(got) == 1
+        assert got[0][0] == "s-view-gw"
+        assert "failed: exit 75" in got[0][2]
+        assert "lost contact" not in got[0][2]
+    finally:
+        shutil.rmtree(short_root, ignore_errors=True)
