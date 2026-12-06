@@ -431,8 +431,9 @@ const en = {
     autoReportLabel: "Background task report",
     autoCommand: "Command",
     autoLog: "Log",
-    autoShowOutput: (n: number) => `Show output (${n} lines)`,
-    autoHideOutput: "Hide output",
+    autoNote: "Note",
+    autoOutput: "Output",
+    autoJobCount: (n: number) => `${n} jobs`,
     autoStatus: {
       finished: "finished", failed: "failed", stopped: "stopped",
       "lost contact": "lost contact", stalled: "stalled", "result unknown": "result unknown",
@@ -1518,8 +1519,9 @@ const zh: Strings = {
     autoReportLabel: "后台任务回报",
     autoCommand: "命令",
     autoLog: "日志",
-    autoShowOutput: (n: number) => `查看输出（${n} 行）`,
-    autoHideOutput: "收起输出",
+    autoNote: "说明",
+    autoOutput: "输出",
+    autoJobCount: (n: number) => `${n} 个任务`,
     autoStatus: {
       finished: "已完成", failed: "失败", stopped: "已停止",
       "lost contact": "失联", stalled: "停滞", "result unknown": "结果未知",

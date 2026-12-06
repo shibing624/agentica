@@ -9,42 +9,70 @@ const STATUS_TONE: Record<string, string> = {
   finished: "ok",
   failed: "bad",
   stopped: "warn",
+  "lost contact": "warn",
+  stalled: "warn",
+  "result unknown": "warn",
 };
 
-function AutomatedJobRow({ job }: { job: AutomatedJob }) {
+function batchSummaryStatus(jobs: AutomatedJob[]): string {
+  if (jobs.some((j) => j.status === "failed")) return "failed";
+  const nonOk = jobs.find((j) => j.status !== "finished");
+  return nonOk ? nonOk.status : "finished";
+}
+
+function AutomatedJobDetail({
+  job,
+  showHeader,
+  onOpenFile,
+}: {
+  job: AutomatedJob;
+  showHeader: boolean;
+  onOpenFile?: (path: string) => void;
+}) {
   const S = useStrings();
-  const [open, setOpen] = useState(false);
   return (
-    <div className="auto-job">
-      <div className="auto-job-head">
-        <span className={`auto-job-status ${STATUS_TONE[job.status] ?? "warn"}`}>
-          {S.chat.autoStatus[job.status] ?? job.status}
-        </span>
-        <span className="auto-job-name">#{job.num} · {job.id}</span>
-        <span className="auto-job-detail">{job.detail} · {job.elapsed}</span>
+    <div className="auto-report-job">
+      {showHeader && (
+        <div className="auto-report-subhead">
+          <span className={`auto-job-status ${STATUS_TONE[job.status] ?? "warn"}`}>
+            {S.chat.autoStatus[job.status] ?? job.status}
+          </span>
+          <span className="auto-job-name">#{job.num} · {job.id}</span>
+          <span className="auto-job-detail">{job.detail} · {job.elapsed}</span>
+        </div>
+      )}
+      <div className="auto-report-grid">
+        {job.command && (
+          <>
+            <span className="auto-report-key">{S.chat.autoCommand}</span>
+            <pre className="auto-report-code">{job.command}</pre>
+          </>
+        )}
+        {job.log && (
+          <>
+            <span className="auto-report-key">{S.chat.autoLog}</span>
+            {onOpenFile ? (
+              <button type="button" className="auto-report-link" onClick={() => onOpenFile(job.log)}>
+                {job.log}
+              </button>
+            ) : (
+              <code className="auto-report-path">{job.log}</code>
+            )}
+          </>
+        )}
+        {job.note && (
+          <>
+            <span className="auto-report-key">{S.chat.autoNote}</span>
+            <div className="auto-report-note">{job.note}</div>
+          </>
+        )}
+        {job.tail && (
+          <>
+            <span className="auto-report-key">{S.chat.autoOutput}</span>
+            <pre className="auto-report-output">{job.tail}</pre>
+          </>
+        )}
       </div>
-      {job.command && (
-        <div className="auto-job-row">
-          <span className="auto-job-key">{S.chat.autoCommand}</span>
-          <code className="auto-job-val" title={job.command}>{job.command}</code>
-        </div>
-      )}
-      {job.log && (
-        <div className="auto-job-row">
-          <span className="auto-job-key">{S.chat.autoLog}</span>
-          <code className="auto-job-val" title={job.log}>{job.log}</code>
-        </div>
-      )}
-      {job.note && <div className="auto-job-note">{job.note}</div>}
-      {job.tail && (
-        <>
-          <button type="button" className="auto-job-toggle" aria-expanded={open}
-                  onClick={() => setOpen((v) => !v)}>
-            {open ? S.chat.autoHideOutput : S.chat.autoShowOutput(job.tail.split("\n").length)}
-          </button>
-          {open && <pre className="auto-notice-body">{job.tail}</pre>}
-        </>
-      )}
     </div>
   );
 }
@@ -54,26 +82,60 @@ function AutomatedJobRow({ job }: { job: AutomatedJob }) {
  *  the user's bubble. The user's queries are the one thing a reader scans for;
  *  a report the agent got is context for the reply under it.
  *
- *  A background report renders as its facts (status, command, log) with the
- *  output tail folded, named for what it is ("Background task report"); the
- *  model's own `<automatic_report>` guidance is not shown. Anything else keeps
- *  the first-line + fold look under the generic automated-message label.
+ *  A background report renders inside a single collapsible card: its header
+ *  combines label, timestamp, status pill, job id, exit status, and elapsed
+ *  time; expanding reveals the full untruncated command, log path, note, and
+ *  output tail while dropping the model-only `<automatic_report>` guidance.
  */
-export function AutomatedNotice({ text, ts }: { text: string; ts?: number }) {
+export function AutomatedNotice({
+  text,
+  ts,
+  onOpenFile,
+}: {
+  text: string;
+  ts?: number;
+  onOpenFile?: (path: string) => void;
+}) {
   const S = useStrings();
   const [open, setOpen] = useState(false);
   const report = useMemo(() => parseAutomatedReport(text), [text]);
   if (report) {
+    const single = report.jobs.length === 1 ? report.jobs[0] : null;
+    const headStatus = single ? single.status : batchSummaryStatus(report.jobs);
     return (
-      <div className="auto-notice">
-        <div className="auto-notice-head">
-          <span className="auto-notice-icon"><IconTerminal /></span>
-          <span className="auto-notice-label">{S.chat.autoReportLabel}</span>
-          {ts != null && <span className="auto-notice-ts">{S.chat.msgStamp(ts)}</span>}
-        </div>
-        {report.jobs.map((job, idx) => (
-          <AutomatedJobRow key={`${job.id}-${job.num}-${idx}`} job={job} />
-        ))}
+      <div className={"auto-report-card" + (open ? " open" : "")}>
+        <button type="button" className="auto-report-head" aria-expanded={open}
+                onClick={() => setOpen((v) => !v)}>
+          <span className="auto-report-title">
+            <span className="auto-report-icon"><IconTerminal /></span>
+            <span>{S.chat.autoReportLabel}</span>
+          </span>
+          {ts != null && <span className="auto-report-ts">{S.chat.msgStamp(ts)}</span>}
+          <span className={`auto-job-status ${STATUS_TONE[headStatus] ?? "warn"}`}>
+            {S.chat.autoStatus[headStatus] ?? headStatus}
+          </span>
+          {single ? (
+            <>
+              <span className="auto-job-name">#{single.num} · {single.id}</span>
+              <span className="auto-job-detail">{single.detail} · {single.elapsed}</span>
+            </>
+          ) : (
+            <span className="auto-job-detail">{S.chat.autoJobCount(report.jobs.length)}</span>
+          )}
+          <span className="auto-report-chev"><IconChevronDown /></span>
+        </button>
+        {open && (
+          <div className="auto-report-body">
+            {report.jobs.map((job, idx) => (
+              <AutomatedJobDetail
+                key={`${job.id}-${job.num}-${idx}`}
+                job={job}
+                showHeader={!single}
+                onOpenFile={onOpenFile}
+              />
+            ))}
+          </div>
+        )}
       </div>
     );
   }

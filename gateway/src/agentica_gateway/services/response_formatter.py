@@ -33,9 +33,10 @@ def extract_metrics(agent: Optional[Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-# Local file-read tools: the call line is enough. Writes, search, memory,
-# execute, task, and everything else send the body. Errors still pass through.
-_HIDE_RESULT_TOOLS = frozenset({"read_file", "glob", "grep"})
+# Local file-read/search tools clip non-path arguments in the call header;
+# their results still stream in full (clipped at _MAX_TOOL_RESULT_CHARS) so
+# live tool rows render the same preview cards as hydrated session history.
+_SHORT_ARGS_TOOLS = frozenset({"read_file", "glob", "grep"})
 # Only runaway payloads are clipped; execute / wait / peers stay intact below this.
 _MAX_TOOL_RESULT_CHARS = 100_000
 # Arguments the Web turns back into a filesystem operation (the row's
@@ -68,7 +69,7 @@ def format_tool_call_args(tool_name: str, tool_args: dict) -> dict:
     together.
     """
     raw = dict(tool_args or {})
-    if tool_name in _HIDE_RESULT_TOOLS:
+    if tool_name in _SHORT_ARGS_TOOLS:
         display_args: dict = {}
         for k, v in raw.items():
             if isinstance(v, str) and len(v) > 100 and k not in _PATH_ARG_KEYS:
@@ -143,12 +144,11 @@ def _browser_preview_url(value: object) -> str | None:
 def format_tool_result(tool_call: ToolCallInfo) -> tuple[str, str, dict]:
     """Format a tool result for frontend display.
 
-    ``read_file`` / ``glob`` / ``grep`` send an empty body (the call line
-    is enough). ``task`` is expanded into the inner tool list plus the
-    subagent's full answer. ``write_file`` / ``apply_patch`` also send a
-    unified ``diff`` in the extra dict when ``tool_display_meta.files``
-    is present. Everything else is sent in full; only payloads past
-    ``_MAX_TOOL_RESULT_CHARS`` are clipped.
+    ``task`` is expanded into the inner tool list plus the subagent's full
+    answer. ``write_file`` / ``apply_patch`` also send a unified ``diff`` in
+    the extra dict when ``tool_display_meta.files`` is present. Everything else
+    (including ``read_file`` / ``glob`` / ``grep``) is sent in full; only
+    payloads past ``_MAX_TOOL_RESULT_CHARS`` are clipped.
 
     Returns:
         ``(tool_name, result_string, extra)``. ``extra`` may contain
@@ -194,9 +194,6 @@ def format_tool_result(tool_call: ToolCallInfo) -> tuple[str, str, dict]:
             t_content = _format_task_result(str(t_content))
         except (ValueError, TypeError):
             pass
-
-    if t_name in _HIDE_RESULT_TOOLS and not is_error:
-        return t_name, "", extra
 
     if t_content:
         raw = str(t_content)

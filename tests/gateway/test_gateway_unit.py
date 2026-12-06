@@ -390,9 +390,9 @@ class TestAgentServiceStreamToolDispatch:
     def test_each_result_belongs_to_its_own_tool(self, tmp_path):
         _, results, _ = self._run(tmp_path)
         assert results == [
-            ("read_file", ""),
+            ("read_file", "ALPHA"),
             ("execute", "BETA"),
-            ("grep", ""),
+            ("grep", "GAMMA"),
         ]
 
     def test_streamed_turn_passes_the_im_channel_down(self, tmp_path):
@@ -1463,15 +1463,20 @@ class TestResponseFormatter:
         assert result["command"] == cmd
         assert result["timeout"] == 300
 
-    def test_format_tool_result_hides_read_file(self):
+    def test_format_tool_result_keeps_read_glob_grep(self):
         from agentica_gateway.services.response_formatter import format_tool_result
         from agentica.run.response import ToolCallInfo
-        name, result_str, extra = format_tool_result(
-            ToolCallInfo(tool_name="read_file", content="file contents here")
-        )
-        assert name == "read_file"
-        assert result_str == ""
-        assert extra == {}
+        for tool_name, body in (
+            ("read_file", "     1\tline one\n     2\tline two"),
+            ("glob", '["a.py", "b.py"]'),
+            ("grep", "a.py:1:match"),
+        ):
+            name, result_str, extra = format_tool_result(
+                ToolCallInfo(tool_name=tool_name, content=body)
+            )
+            assert name == tool_name
+            assert result_str == body
+            assert extra == {}
 
     def test_format_tool_result_includes_tool_call_id(self):
         from agentica_gateway.services.response_formatter import format_tool_result

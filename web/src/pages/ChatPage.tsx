@@ -992,6 +992,7 @@ export function ChatPage() {
                 <div className="approval-wrap" ref={approvalWrapRef}>
                   <button className="foot-btn approval-btn has-hint hint-start"
                           data-hint={s.approvalMenuOpen ? undefined : S.chat.permHint(approvalMode)}
+                          aria-label={S.chat.permLabel(approvalMode)}
                           onClick={() => {
                             setState({ approvalMenuOpen: !s.approvalMenuOpen, modelDDOpen: false, composerPicker: null });
                           }}>
@@ -1328,7 +1329,7 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
       <div id={"msg-" + idx} className="m m-a m-auto">
         {m.cronJob
           ? <ScheduledRunCard job={m.cronJob} text={m.content} ts={m.ts} />
-          : <AutomatedNotice text={m.content} ts={m.ts} />}
+          : <AutomatedNotice text={m.content} ts={m.ts} onOpenFile={onOpenFile} />}
       </div>
     );
   }
