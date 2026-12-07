@@ -132,6 +132,7 @@ Never modify files, dependencies, Git state, or external systems.
 | `denied_tools` | 省略 | 显式禁用工具，优先于 `allowed_tools` |
 | `execute_policy` | `inherit` | `inherit` 或 `read_only`；仅在 `execute` 已被允许时生效 |
 | `model_tier` | `auxiliary` | `auxiliary` 使用 task 辅助模型，`main` 使用父 Agent 主模型 |
+| `profile` | 省略 | 固定使用 `config.yaml` 中某个 profile 的模型（写 profile 名）。设置后忽略 `model_tier` 和调用时的 `model_tier` 参数；profile 不存在时直接报错，不回退 |
 | `tool_call_limit` | 无限制 | 工具调用总上限，必须为正整数 |
 | `max_turns` | `100` | 最大模型循环轮数，必须为正整数 |
 | `timeout` | `1800` | 超时秒数；`0` 表示不设超时 |

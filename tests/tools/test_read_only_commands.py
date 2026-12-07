@@ -190,7 +190,12 @@ class TestSubagentExecutePolicy(unittest.TestCase):
         self.assertIn("rg", execute_fn.description)
 
     def test_builtin_subagents_expose_read_only_execute(self):
-        configs = get_subagent_configs()
+        # Shipped definitions only; a user/project agent may opt out of read-only.
+        configs = {
+            agent_id: config
+            for agent_id, config in get_subagent_configs().items()
+            if config.source == "package"
+        }
         self.assertEqual(set(configs), {"explore", "research", "code"})
         for agent_id, config in configs.items():
             self.assertEqual(config.execute_policy, "read_only", agent_id)

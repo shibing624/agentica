@@ -76,6 +76,19 @@ def wrap_up_delay(timeout: float) -> float:
     return timeout - min(_WRAP_UP_LEAD_SECONDS, timeout * _WRAP_UP_LEAD_FRACTION)
 
 
+_PROFILE_MODELS: Dict[str, Optional["Model"]] = {}
+
+
+def profile_model(profile: str) -> Optional["Model"]:
+    """The model built from a ``config.yaml`` profile, cached per process."""
+    if profile not in _PROFILE_MODELS:
+        from agentica.model.defaults import create_profile_model_bundle
+
+        bundle = create_profile_model_bundle(profile)
+        _PROFILE_MODELS[profile] = bundle["model"] if bundle else None
+    return _PROFILE_MODELS[profile]
+
+
 @dataclass
 class SubagentConfig:
     """Runtime configuration loaded from an agent definition."""
@@ -125,6 +138,13 @@ class SubagentConfig:
     #   "main" — the parent agent's own model for definitions that explicitly
     #     require the primary model rather than the auxiliary model.
     model_tier: Literal["auxiliary", "main"] = "auxiliary"
+
+    # Name of a ``config.yaml`` profile this definition is pinned to. When set,
+    # the subagent always runs that profile's model, whatever the parent session
+    # runs on and whatever ``model_tier`` says — for work that suits one specific
+    # model regardless of the session (e.g. a reviewer best run on a given
+    # model). An unknown profile is an error, never a silent fallback.
+    profile: Optional[str] = None
 
     # --- Permission isolation ---
     # Whether the subagent inherits the parent agent's workspace memory
@@ -897,7 +917,9 @@ class SubagentRegistry:
                     max_turns_override if max_turns_override is not None
                     else config.max_turns
                 ),
-                model_tier=tier_val,
+                # A pinned profile is the definition's own choice of model, so a
+                # per-call tier hint does not apply to it.
+                model_tier=tier_val if not config.profile else config.model_tier,
             )
 
         # Resume support: pull the previous run's partial output and stitch it
@@ -949,6 +971,18 @@ class SubagentRegistry:
         # Model tier is part of the definition; an explicit override still wins.
         if model_override is not None:
             source_model = model_override
+        elif config.profile:
+            source_model = profile_model(config.profile)
+            if source_model is None:
+                return {
+                    "status": "error",
+                    "error": (
+                        f"Subagent {config.type!r} pins profile {config.profile!r}, "
+                        "which is not a usable profile in config.yaml"
+                    ),
+                    "agent_type": config.type,
+                    "content": "",
+                }
         elif config.model_tier == "main":
             source_model = parent_agent.model
         else:
@@ -979,9 +1013,10 @@ class SubagentRegistry:
         self.register(run)
 
         _parent_label = parent_agent.name or parent_agent.agent_id
+        _model_note = f"profile {config.profile}" if config.profile else f"{config.model_tier} model"
         logger.chat(
             f"[spawn] {_parent_label} -> {config.type} subagent "
-            f"({config.model_tier} model {source_model.id}): "
+            f"({_model_note} {source_model.id}): "
             f"{task[:120]}{'...' if len(task) > 120 else ''}"
         )
 
@@ -1449,6 +1484,7 @@ def register_custom_subagent(
     tool_call_limit: Optional[int] = None,
     max_turns: int = 100,
     model_tier: Literal["auxiliary", "main"] = "auxiliary",
+    profile: Optional[str] = None,
     execute_policy: Literal["inherit", "read_only"] = "inherit",
     timeout: int = 60 * 60,
     can_spawn_subagents: bool = False,
@@ -1471,6 +1507,8 @@ def register_custom_subagent(
         tool_call_limit: Optional total tool-call cap (None = unlimited)
         max_turns: Maximum ReAct turns (primary budget)
         model_tier: ``"auxiliary"`` (default) or ``"main"``.
+        profile: Name of a ``config.yaml`` profile to pin this subagent to.
+            Overrides ``model_tier``: the profile's own model always runs.
         execute_policy: ``"inherit"`` (default, ``execute`` runs unrestricted)
             or ``"read_only"`` (``execute`` refuses state-changing commands, so
             the subagent can inspect with ``git diff`` but cannot commit)
@@ -1503,6 +1541,7 @@ def register_custom_subagent(
         max_turns=max_turns,
         can_spawn_subagents=can_spawn_subagents,
         model_tier=model_tier,
+        profile=profile,
         execute_policy=execute_policy,
         timeout=timeout,
         inherit_workspace=inherit_workspace,
@@ -1559,6 +1598,7 @@ def get_available_subagent_types() -> List[Dict[str, Any]]:
             "name": config.name,
             "description": config.description,
             "model_tier": config.model_tier,
+            "profile": config.profile,
             "timeout": config.timeout,
             "source": config.source,
             "path": config.path,

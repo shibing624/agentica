@@ -104,6 +104,30 @@ class TestParseValidFrontmatter(_LoaderTestCase):
         self.assertTrue(descriptor["inherit_context"])
         self.assertTrue(descriptor["inherit_workspace"])
 
+    def test_profile_is_parsed(self):
+        path = self._write(
+            "reviewer",
+            "---\n"
+            "description: Reviews diffs\n"
+            "profile: venus-minimax-m4\n"
+            "---\n"
+            "Review.\n",
+        )
+
+        descriptor = loader._parse_agent_file(path, source="project")
+
+        self.assertEqual(descriptor["profile"], "venus-minimax-m4")
+
+    def test_invalid_profile_falls_back_to_none(self):
+        path = self._write(
+            "reviewer",
+            "---\ndescription: Reviews diffs\nprofile: 7\n---\nReview.\n",
+        )
+
+        descriptor = loader._parse_agent_file(path, source="project")
+
+        self.assertIsNone(descriptor["profile"])
+
     def test_empty_allowed_tools_means_no_tools(self):
         path = self._write(
             "isolated",
@@ -311,6 +335,36 @@ class TestCreateAgentFile(_LoaderTestCase):
         self.assertTrue(config.can_spawn_subagents)
         self.assertTrue(config.inherit_context)
         self.assertTrue(config.inherit_workspace)
+
+    def test_create_agent_file_writes_profile(self):
+        with patch(
+            "agentica.subagents.loader._resolve_target_dir",
+            return_value=self.agents_dir,
+        ):
+            loader.create_agent_file(
+                name="reviewer",
+                description="Reviews diffs",
+                system_prompt="Review.",
+                profile="venus-minimax-m4",
+            )
+
+        config = get_custom_subagent_configs()["reviewer"]
+        self.assertEqual(config.profile, "venus-minimax-m4")
+
+    def test_create_agent_file_rejects_blank_profile(self):
+        with patch(
+            "agentica.subagents.loader._resolve_target_dir",
+            return_value=self.agents_dir,
+        ):
+            with self.assertRaisesRegex(ValueError, "profile"):
+                loader.create_agent_file(
+                    name="invalid",
+                    description="d",
+                    system_prompt="p",
+                    profile="   ",
+                )
+
+        self.assertFalse((self.agents_dir / "invalid.md").exists())
 
     def test_create_agent_file_validates_runtime_fields_before_writing(self):
         with patch(

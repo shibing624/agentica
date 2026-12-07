@@ -1255,7 +1255,11 @@ def test_partial_payload_carries_next_action_hint_and_run_id():
 def test_builtin_subagent_configs_are_read_only():
     """Built-in subagents deny write/edit tools and restrict execute to reads."""
     forbidden = {"write_file", "apply_patch"}
-    configs = get_subagent_configs()
+    # Only the shipped definitions: a user/project agent may legitimately be
+    # writable, and this test is about what the package guarantees.
+    configs = {
+        name: cfg for name, cfg in get_subagent_configs().items() if cfg.source == "package"
+    }
     assert set(configs) == {"explore", "research", "code"}
     for cfg in configs.values():
         denied = set(cfg.denied_tools or [])
@@ -1455,6 +1459,59 @@ def test_explicit_model_override_wins_over_tier():
             parent, agent_type, model_override=_FakeModel("chosen-model")
         )
         assert child_model.id == "chosen-model"
+
+
+def test_pinned_profile_wins_over_tier_and_tier_override():
+    """A definition pinned to a profile runs that profile's model, always."""
+    parent = _make_parent_agent(auxiliary_model=_FakeModel("fake-aux-model"))
+    _RUNTIME_SUBAGENT_CONFIGS["reviewer"] = SubagentConfig(
+        type="reviewer",
+        name="reviewer",
+        description="reviewer",
+        system_prompt="s",
+        profile="venus-minimax-m4",
+    )
+
+    with patch(
+        "agentica.subagents.runtime.profile_model",
+        return_value=_FakeModel("minimax-m4-external"),
+    ):
+        assert _spawn_and_get_child_model(parent, "reviewer").id == "minimax-m4-external"
+        # A per-call tier hint must not move a pinned definition off its profile.
+        assert _spawn_and_get_child_model(
+            parent, "reviewer", model_tier_override="main"
+        ).id == "minimax-m4-external"
+        # An SDK caller naming a model explicitly still wins.
+        assert _spawn_and_get_child_model(
+            parent, "reviewer", model_override=_FakeModel("chosen-model")
+        ).id == "chosen-model"
+
+
+def test_unknown_pinned_profile_is_an_error_not_a_fallback():
+    parent = _make_parent_agent(auxiliary_model=_FakeModel("fake-aux-model"))
+    _RUNTIME_SUBAGENT_CONFIGS["reviewer"] = SubagentConfig(
+        type="reviewer",
+        name="reviewer",
+        description="reviewer",
+        system_prompt="s",
+        profile="no-such-profile",
+    )
+    registry = SubagentRegistry()
+
+    with patch("agentica.subagents.runtime.profile_model", return_value=None):
+        result = asyncio.run(
+            registry.spawn(parent_agent=parent, task="t", agent_type="reviewer")
+        )
+
+    assert result["status"] == "error"
+    assert "no-such-profile" in result["error"]
+    assert RecordingAgent.last_init_kwargs is None
+
+
+def test_profile_model_is_none_for_an_unknown_profile():
+    from agentica.subagents.runtime import profile_model
+
+    assert profile_model("no-such-profile-xyz") is None
 
 
 def test_package_configs_are_auxiliary_tier():

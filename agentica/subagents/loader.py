@@ -182,6 +182,11 @@ def _parse_agent_file(
         _field_default(path, f"invalid model_tier {model_tier!r}", strict)
         model_tier = "auxiliary"
 
+    profile = frontmatter.get("profile")
+    if profile is not None and (not isinstance(profile, str) or not profile.strip()):
+        _field_default(path, "invalid profile", strict)
+        profile = None
+
     execute_policy = frontmatter.get("execute_policy", "inherit")
     if execute_policy not in ("inherit", "read_only"):
         _field_default(path, f"invalid execute_policy {execute_policy!r}", strict)
@@ -198,6 +203,7 @@ def _parse_agent_file(
         "max_turns": as_int("max_turns", 100, 1),
         "timeout": as_int("timeout", 60 * 60, 0),
         "model_tier": model_tier,
+        "profile": profile.strip() if profile else None,
         "execute_policy": execute_policy,
         "can_spawn_subagents": as_bool("can_spawn_subagents", False),
         "inherit_workspace": as_bool("inherit_workspace", False),
@@ -221,6 +227,7 @@ def _descriptor_to_config(descriptor: Dict[str, Any]) -> SubagentConfig:
         max_turns=descriptor["max_turns"],
         timeout=descriptor["timeout"],
         model_tier=descriptor["model_tier"],
+        profile=descriptor["profile"],
         execute_policy=descriptor["execute_policy"],
         can_spawn_subagents=descriptor["can_spawn_subagents"],
         inherit_workspace=descriptor["inherit_workspace"],
@@ -299,6 +306,7 @@ def create_agent_file(
     *,
     display_name: Optional[str] = None,
     model_tier: Literal["auxiliary", "main"] = "auxiliary",
+    profile: Optional[str] = None,
     execute_policy: Literal["inherit", "read_only"] = "inherit",
     max_turns: int = 100,
     timeout: int = 60 * 60,
@@ -328,6 +336,8 @@ def create_agent_file(
             raise ValueError(f"{field} must be a list of strings or None")
     if model_tier not in ("auxiliary", "main"):
         raise ValueError("model_tier must be 'auxiliary' or 'main'")
+    if profile is not None and (not isinstance(profile, str) or not profile.strip()):
+        raise ValueError("profile must be a non-empty string when provided")
     if execute_policy not in ("inherit", "read_only"):
         raise ValueError("execute_policy must be 'inherit' or 'read_only'")
     if isinstance(tool_call_limit, bool) or (
@@ -364,6 +374,8 @@ def create_agent_file(
     }
     if display_name is not None:
         frontmatter["name"] = display_name.strip()
+    if profile is not None:
+        frontmatter["profile"] = profile.strip()
     if allowed_tools is not None:
         frontmatter["allowed_tools"] = list(allowed_tools)
     if denied_tools is not None:

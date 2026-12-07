@@ -135,8 +135,9 @@ class BuiltinTaskTool(Tool):
             desc_first_line = st["description"].split("\n")[0]
             desc = desc_first_line[:60] + ("..." if len(desc_first_line) > 60 else "")
             timeout = f"{st['timeout']}s" if st["timeout"] else "none"
+            model = f"profile: {st['profile']}" if st.get("profile") else st["model_tier"]
             lines.append(
-                f"| `{st['type']}` | {st['name']} | {st['model_tier']} | {timeout} | {desc} |"
+                f"| `{st['type']}` | {st['name']} | {model} | {timeout} | {desc} |"
             )
         return "\n".join(lines)
 
@@ -241,6 +242,10 @@ class BuiltinTaskTool(Tool):
         args = tool_args or {}
         agent_type = str(args.get("subagent_type") or "explore").strip().lower()
         config = get_subagent_config(agent_type)
+        if config is not None and config.profile:
+            from agentica.subagents.runtime import profile_model
+
+            return model_display_label(profile_model(config.profile)) or f"profile: {config.profile}"
         # An unknown type is refused by spawn() anyway; label the tier it would
         # have resolved to so the call line does not go blank with the error.
         explicit_tier = str(args.get("model_tier") or "").strip().lower()
