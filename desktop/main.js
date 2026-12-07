@@ -48,7 +48,7 @@ const { canSelfUpdate, checkForUpdatesInteractive, startUpdates } = require("./u
 const { keepVisiblePosition, readWindowState, writeWindowState } = require("./window-state");
 const { desktopStatePaths, waitForChat } = require("./smoke");
 const {
-  BROWSER_PARTITION, HEALTHY_AFTER_MS, MAX_GATEWAY_RESTARTS, formatTurnNotification, hardenWebview, iconPath, isAppUrl, isBrowsableUrl, restartDelayMs,
+  BROWSER_PARTITION, HEALTHY_AFTER_MS, MAX_GATEWAY_RESTARTS, collectFinishedCronNotifications, formatCronNotification, formatTurnNotification, hardenWebview, iconPath, isAppUrl, isBrowsableUrl, restartDelayMs,
 } = require("./util");
 
 const log = (msg) => console.log(`[desktop] ${msg}`);
@@ -364,6 +364,7 @@ async function boot() {
   }
   if (splash && !splash.isDestroyed()) splash.close();
   startUpdates(app, log);
+  startCronNotificationPoll();
   // Lets the packaging and notification checks drive one banner without a
   // session: `AGENTICA_DESKTOP_NOTIFY_TEST=1` shows it once the window is up.
   if (process.env.AGENTICA_DESKTOP_NOTIFY_TEST === "1") {
@@ -664,6 +665,10 @@ let lastTurnRunning = false;
 let lastTurnSession = "";
 let lastTurnTitle = "";
 let titleCheckSeq = 0;
+const recentTurnNotifiedAt = new Map();
+const cronRunState = { initialized: false, lastRunById: new Map() };
+let cronPollTimer = null;
+let cronPollInFlight = false;
 
 /** A system banner, the way every other desktop app announces a finished job.
  *  macOS asks for permission the first time one is shown; before that the app
@@ -705,7 +710,88 @@ async function onTitleChanged() {
     sessionTitle,
     lang: state.lang || lastRendererLang || app.getLocale() || "zh",
   });
+  if (state.id) recentTurnNotifiedAt.set(state.id, Date.now());
   notifyUser(title, body, state.id);
+}
+
+async function gatewayAuthHeaders() {
+  const headers = {};
+  if (!origin) return headers;
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: origin, name: "agentica_session" });
+    if (cookies && cookies.length && cookies[0].value) {
+      headers.cookie = `agentica_session=${cookies[0].value}`;
+    }
+  } catch {
+    /* ignore cookie lookup errors */
+  }
+  if (!headers.cookie && gateway && gateway.record && gateway.record.token) {
+    headers.authorization = `Bearer ${gateway.record.token}`;
+  }
+  return headers;
+}
+
+async function pollCronNotifications() {
+  if (quitting || smoke || !origin || cronPollInFlight) return;
+  cronPollInFlight = true;
+  try {
+    const headers = await gatewayAuthHeaders();
+    const resp = await fetch(`${origin}/api/scheduler/jobs`, {
+      headers,
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const finished = collectFinishedCronNotifications(data && data.jobs, cronRunState);
+    if (!finished.length || quitting) return;
+    const current = await readRendererSession();
+    const lang = (current && current.lang) || lastRendererLang || app.getLocale() || "zh";
+    for (const item of finished) {
+      if (quitting) break;
+      let targetSessionId = item.sessionId;
+      let preview = "";
+      try {
+        const runsResp = await fetch(
+          `${origin}/api/scheduler/jobs/${encodeURIComponent(item.jobId)}/runs?limit=1`,
+          { headers, signal: AbortSignal.timeout(2000) },
+        );
+        if (runsResp.ok) {
+          const runsData = await runsResp.json();
+          const latest = runsData && Array.isArray(runsData.runs) ? runsData.runs[0] : null;
+          if (latest) {
+            if (!targetSessionId && latest.session_id) targetSessionId = String(latest.session_id);
+            preview = String(latest.result_preview || latest.error || "");
+          }
+        }
+      } catch {
+        /* best-effort enrichment; fall back to job metadata */
+      }
+      const viewingThis = Boolean(
+        win && !win.isDestroyed() && win.isFocused() && current && targetSessionId && current.id === targetSessionId,
+      );
+      if (viewingThis) continue;
+      const turnAt = targetSessionId ? (recentTurnNotifiedAt.get(targetSessionId) || 0) : 0;
+      if (turnAt && Date.now() - turnAt < 20_000) continue;
+      const { title, body } = formatCronNotification({
+        jobName: item.jobName,
+        status: item.status,
+        preview,
+        lang,
+      });
+      notifyUser(title, body, targetSessionId);
+    }
+  } catch {
+    /* gateway busy or restarting; retry on next tick */
+  } finally {
+    cronPollInFlight = false;
+  }
+}
+
+function startCronNotificationPoll() {
+  if (smoke || cronPollTimer) return;
+  void pollCronNotifications();
+  cronPollTimer = setInterval(() => { void pollCronNotifications(); }, 15_000);
+  if (typeof cronPollTimer.unref === "function") cronPollTimer.unref();
 }
 
 function focusOrCreateWindow(targetUrl = null) {
@@ -764,18 +850,7 @@ async function readRendererSession() {
 async function fetchRecentSessions(force = false) {
   if (!origin) return cachedRecentSessions;
   if (!force && Date.now() - lastDockFetchAt < 3000) return cachedRecentSessions;
-  const headers = {};
-  try {
-    const cookies = await session.defaultSession.cookies.get({ url: origin, name: "agentica_session" });
-    if (cookies && cookies.length && cookies[0].value) {
-      headers.cookie = `agentica_session=${cookies[0].value}`;
-    }
-  } catch {
-    /* ignore cookie lookup errors */
-  }
-  if (!headers.cookie && gateway && gateway.record && gateway.record.token) {
-    headers.authorization = `Bearer ${gateway.record.token}`;
-  }
+  const headers = await gatewayAuthHeaders();
   try {
     const resp = await fetch(`${origin}/api/sessions?scope=recent`, {
       headers,
@@ -887,6 +962,10 @@ if (!app.requestSingleInstanceLock()) {
   });
   const finishQuit = () => {
     quitting = true;
+    if (cronPollTimer) {
+      clearInterval(cronPollTimer);
+      cronPollTimer = null;
+    }
     quitConfirmation.dispose();
     if (gateway && gateway.running && stopping === null) {
       stopping = gateway.stop().finally(() => app.quit());

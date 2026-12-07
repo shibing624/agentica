@@ -436,6 +436,38 @@ test("turn-finished notification puts status in title and clips the session titl
   assert.ok(clipped.body.endsWith("…"));
 });
 
+test("cron notifications format status + summary and emit only after baseline", () => {
+  const { collectFinishedCronNotifications, formatCronNotification } = require("./util");
+  assert.deepEqual(
+    formatCronNotification({ jobName: "每日 CI 巡检", status: "ok", preview: "全部通过\n详情略", lang: "zh-CN" }),
+    { title: "定时任务已完成", body: "每日 CI 巡检 · 全部通过 详情略" },
+  );
+  assert.deepEqual(
+    formatCronNotification({ jobName: "Daily CI", status: "error", preview: "workflow failed", lang: "en-US" }),
+    { title: "Scheduled task failed", body: "Daily CI · workflow failed" },
+  );
+
+  const state = { initialized: false, lastRunById: new Map() };
+  const initial = [
+    { id: "j1", name: "CI", last_run_at_ms: 1000, last_status: "ok", session_id: "s1" },
+    { id: "j2", name: "Papers", last_run_at_ms: 2000, last_status: "ok", session_id: "s2" },
+  ];
+  assert.deepEqual(collectFinishedCronNotifications(initial, state), []);
+  assert.equal(state.initialized, true);
+
+  // No change -> empty; j1 advances -> emitted; j2 deleted -> pruned from state.
+  assert.deepEqual(collectFinishedCronNotifications(initial, state), []);
+  const next = [
+    { id: "j1", name: "CI", last_run_at_ms: 1500, last_status: "error", session_id: "s1" },
+    { id: "j3", name: "New job", last_run_at_ms: 3000, last_status: "ok", session_id: "" },
+  ];
+  assert.deepEqual(collectFinishedCronNotifications(next, state), [
+    { jobId: "j1", jobName: "CI", status: "error", sessionId: "s1" },
+    { jobId: "j3", jobName: "New job", status: "ok", sessionId: "" },
+  ]);
+  assert.equal(state.lastRunById.has("j2"), false);
+});
+
 test("app menu and help menu match expected Agentica layout in Chinese and English", () => {
   const { buildAppMenuTemplate, compareSemver, formatDiagnosticsReport, formatResourceUsageReport } = require("./menu");
   const zhTpl = buildAppMenuTemplate({ platform: "darwin", lang: "zh-CN" });

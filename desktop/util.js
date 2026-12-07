@@ -103,6 +103,66 @@ function formatTurnNotification({ sessionTitle = "", lang = "zh", isTest = false
 }
 
 /**
+ * Format a scheduled-task completion desktop banner sent natively by Agentica
+ * Desktop (instead of relying on external `osascript` calls that macOS attributes
+ * to Script Editor).
+ */
+function formatCronNotification({ jobName = "", status = "ok", preview = "", lang = "zh" } = {}) {
+  const zh = /^zh/i.test(String(lang || ""));
+  const ok = String(status || "ok").toLowerCase() === "ok";
+  const title = ok
+    ? (zh ? "定时任务已完成" : "Scheduled task finished")
+    : (zh ? "定时任务执行失败" : "Scheduled task failed");
+  const name = String(jobName || "").replace(/\s+/g, " ").trim()
+    || (zh ? "定时任务" : "Scheduled task");
+  const summary = String(preview || "").replace(/\s+/g, " ").trim();
+  const combined = summary ? `${name} · ${summary}` : name;
+  const chars = Array.from(combined);
+  const body = chars.length <= 100 ? combined : chars.slice(0, 99).join("") + "…";
+  return { title, body };
+}
+
+/**
+ * Track `last_run_at_ms` per scheduled job across gateway polls and return
+ * newly completed runs. The initial poll seeds the baseline without notifying so
+ * opening the desktop app never replays old runs.
+ */
+function collectFinishedCronNotifications(jobs, state) {
+  if (!Array.isArray(jobs) || !state || !(state.lastRunById instanceof Map)) return [];
+  const liveIds = new Set();
+  if (!state.initialized) {
+    for (const job of jobs) {
+      if (!job || !job.id) continue;
+      state.lastRunById.set(job.id, Number(job.last_run_at_ms || 0));
+    }
+    state.initialized = true;
+    return [];
+  }
+  const finished = [];
+  for (const job of jobs) {
+    if (!job || !job.id) continue;
+    liveIds.add(job.id);
+    const runAt = Number(job.last_run_at_ms || 0);
+    const prev = state.lastRunById.get(job.id) ?? 0;
+    if (runAt > prev) {
+      state.lastRunById.set(job.id, runAt);
+      finished.push({
+        jobId: String(job.id),
+        jobName: String(job.name || ""),
+        status: String(job.last_status || "ok"),
+        sessionId: String(job.session_id || ""),
+      });
+    } else if (!state.lastRunById.has(job.id)) {
+      state.lastRunById.set(job.id, runAt);
+    }
+  }
+  for (const knownId of Array.from(state.lastRunById.keys())) {
+    if (!liveIds.has(knownId)) state.lastRunById.delete(knownId);
+  }
+  return finished;
+}
+
+/**
  * Decide whether a `<webview>` the page asked for may attach, and strip it of
  * everything that is not a plain web page: no preload, no Node, sandboxed.
  * Returns false to refuse the attach. The storage partition is the page's own
@@ -125,6 +185,8 @@ function hardenWebview(webPreferences, params) {
 
 module.exports = {
   BROWSER_PARTITION,
+  collectFinishedCronNotifications,
+  formatCronNotification,
   formatTurnNotification,
   hardenWebview,
   isBrowsableUrl,

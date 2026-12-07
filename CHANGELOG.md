@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Agentica Desktop 新增定时任务原生系统通知**：此前 Desktop 仅在当前打开会话由运行变为空闲时弹系统通知，后台定时任务（cron）执行完毕不会由 Agentica Desktop 触发原生通知（部分巡检脚本因此改用 `osascript -e 'display notification'`，导致通知被 macOS 归属到「脚本编辑器」）。现于 `desktop/main.js` 与 `desktop/util.js` 轮询 `/api/scheduler/jobs` 检测新完成的定时任务运行，直接通过 Electron `Notification` 以 `Agentica` 身份弹出完成/失败通知，点击通知直接打开对应任务会话；测试 `desktop/runtime.test.js`。
+
 - **Web 窄宽度下自动将底部权限切换按钮收起为图标模式**：为 `.input-box` 启用 CSS 容器查询（`container-type: inline-size; container-name: composer`），当主页面或输入区宽度收窄至 `560px` 以下（包括缩窄窗口或展开右侧栏挤压主区域）时，隐藏 `.approval-btn .approval-label` 文本、仅保留权限图标与下拉箭头（悬停提示与下拉菜单内文字保持完整，并补齐 `aria-label`），同时适当收紧 `.composer-dir-btn` 最大宽度，防止底部工具栏拥挤换行（`web/src/style.css`、`web/src/pages/ChatPage.tsx`）。
 
 - **优化 Web `后台任务回报` 卡片为单卡折叠展示并在展开后显示完整命令、日志路径与输出**：合并原本外层标题行与内层卡片的分层结构，将「后台任务回报 · 时间 · 状态 · 编号 · 退出码/耗时」收入同一张圆角卡片头部（`web/src/components/AutomatedNotice.tsx`、`web/src/style.css`、`web/src/i18n.ts`）；默认收起为单行摘要，点开后在同一视图内以对齐网格完整展示未截断的命令、日志路径（接入 `ChatPage.tsx` 的 `onOpenFile` 支持点击预览）、说明与输出尾部（多任务批量回报支持汇总状态并在展开后逐项完整展示）。
