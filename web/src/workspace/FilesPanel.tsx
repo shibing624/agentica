@@ -11,11 +11,10 @@ import { baseName, closeTabShortcut, isCloseTabKey, tabsToClose, type PanelTab }
 import { BrowserView } from "./BrowserView";
 import { DiffView } from "./DiffView";
 import { SkillPane } from "./SkillPane";
+import { TerminalView } from "./TerminalView";
 import { clampWidth, resolveTreeLayout } from "./panelWidth";
 import type { FilesPanelState } from "./useFilesPanel";
 
-// xterm.js is ~300 kB; nobody who never opens a terminal downloads it.
-const TerminalView = lazy(() => import("./TerminalView").then((m) => ({ default: m.TerminalView })));
 // The browser renders Markdown with raw HTML and KaTeX (~600 kB with their
 // parsers). Importing it statically made every page load fetch that before the
 // panel was ever opened, which defeated the lazy ChatMarkdown in the chat.
@@ -280,10 +279,8 @@ export function FilesPanel({
                                onDismiss={() => panel.dismissBrowser(tab.key)} />
                 )}
                 {tab.kind === "terminal" && (
-                  <Suspense fallback={<p className="ws-muted">{S.common.loading}</p>}>
-                    <TerminalView id={tab.id} visible={shown && active}
-                                  onGone={() => panel.terminalGone(tab.id)} />
-                  </Suspense>
+                  <TerminalView id={tab.id} visible={shown && active}
+                                onGone={() => panel.terminalGone(tab.id)} />
                 )}
               </div>
             );

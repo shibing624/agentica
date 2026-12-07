@@ -10,6 +10,7 @@ globalThis.localStorage = {
   setItem: () => {},
   removeItem: () => {},
 };
+if (!globalThis.self) globalThis.self = globalThis;
 
 const vite = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),

@@ -4,9 +4,14 @@
  * unmounting this only detaches; the next mount replays the screen.
  */
 import { useEffect, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
+import xtermPkg from "@xterm/xterm";
+import fitPkg from "@xterm/addon-fit";
+import type { Terminal as XtermTerminal } from "@xterm/xterm";
+import type { FitAddon as XtermFitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+
+const { Terminal } = xtermPkg;
+const { FitAddon } = fitPkg;
 import { useStrings } from "../i18n";
 import { getState, useAppState } from "../store";
 
@@ -37,8 +42,8 @@ export function TerminalView({
   const S = useStrings();
   const { terminalFontSize } = useAppState();
   const host = useRef<HTMLDivElement>(null);
-  const term = useRef<Terminal | null>(null);
-  const fit = useRef<FitAddon | null>(null);
+  const term = useRef<XtermTerminal | null>(null);
+  const fit = useRef<XtermFitAddon | null>(null);
   const sock = useRef<WebSocket | null>(null);
   const [status, setStatus] = useState<"connecting" | "live" | "lost" | "exited">("connecting");
   const [attempt, setAttempt] = useState(0);
