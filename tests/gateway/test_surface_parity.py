@@ -7,6 +7,7 @@ schemas, every move is a cold prefix-cache start. This builds both agents for
 the same project and compares the cached part of the request byte for byte.
 """
 import asyncio
+import importlib.util
 import json
 import os
 
@@ -50,8 +51,12 @@ def pair(tmp_path_factory):
     # No MCP servers. ``MCPConfig`` otherwise falls back to the developer's own
     # ``~/.agentica/mcp.json``, and a server that answers late — or not at all —
     # changes the tool list between two builds of the same agent, which is
-    # exactly what these tests compare.
-    mp.setattr("agentica.mcp.config.MCPConfig._find_config_file", lambda self: "")
+    # exactly what these tests compare. Without the ``[mcp]`` extra there is
+    # nothing to neutralise — the agent build cannot import MCP config, so it
+    # loads no servers whatever the files on disk say — and patching the method
+    # would import a module the bare install does not have.
+    if importlib.util.find_spec("mcp") is not None:
+        mp.setattr("agentica.mcp.config.MCPConfig._find_config_file", lambda self: "")
     (tmp_path / "home").mkdir()
     work = tmp_path / "proj"
     work.mkdir()
