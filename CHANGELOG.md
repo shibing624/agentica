@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-08
+
 - **修复 Web 与 Desktop 首次在右侧栏打开新终端时触发整页刷新的问题**：此前 `TerminalView`（含 `@xterm/xterm` 及样式）在 `web/src/workspace/FilesPanel.tsx` 中以 `React.lazy` 独立分包加载；当 `web/dist` 在页面/桌面端已打开期间重建或网关升级（`emptyOutDir: true` 清掉旧哈希 chunk），用户首次点开终端会请求已失效的 `TerminalView-*.js/.css` 触发 `ErrorBoundary` 的 `window.location.reload()`（在 Vite 开发模式下首次动态发现 `@xterm/xterm` 同样会触发 dev server 整页重载）。现将 `TerminalView` 改为随主包静态导入并移除多余的 `<Suspense>` 包装，点击新终端直接秒开，不再触发整页刷新。
 
 - **Agentica Desktop 新增定时任务原生系统通知**：此前 Desktop 仅在当前打开会话由运行变为空闲时弹系统通知，后台定时任务（cron）执行完毕不会由 Agentica Desktop 触发原生通知（部分巡检脚本因此改用 `osascript -e 'display notification'`，导致通知被 macOS 归属到「脚本编辑器」）。现于 `desktop/main.js` 与 `desktop/util.js` 轮询 `/api/scheduler/jobs` 检测新完成的定时任务运行，直接通过 Electron `Notification` 以 `Agentica` 身份弹出完成/失败通知，点击通知直接打开对应任务会话；测试 `desktop/runtime.test.js`。
