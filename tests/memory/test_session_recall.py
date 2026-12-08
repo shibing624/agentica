@@ -267,6 +267,20 @@ class TestSessionRecall(_Base):
 
 
 class TestAgentWiring(unittest.TestCase):
+    def test_intent_track_hooks_wired_without_long_term_memory(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as proj:
+            cfg = WorkspaceMemoryConfig(recall_sessions=True, track_intents=True, intent_every_n_turns=1)
+            a = Agent(
+                model=_model(),
+                session_id="sess-no-ltm",
+                session_base_dir=home,
+                work_dir=proj,
+                user_id="u1",
+                long_term_memory_config=cfg,
+                enable_long_term_memory=False,
+            )
+            self.assertTrue(any(isinstance(h, IntentTrackHooks) for h in a._default_run_hooks._hooks_list))
+
     def test_second_session_first_turn_gets_open_item_and_tool_reads_evidence(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as proj:
             cfg = WorkspaceMemoryConfig(recall_sessions=True, track_intents=True, intent_every_n_turns=1,

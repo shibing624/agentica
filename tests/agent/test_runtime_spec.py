@@ -8,6 +8,7 @@ from agentica.agent.runtime_spec import (
     build_fallback_models,
     build_product_agent_configs,
     build_sibling_model,
+    resolve_builtin_memory,
     resolve_compact_token_limit,
     resolve_compression_flags,
     resolve_sandbox_settings,
@@ -49,6 +50,32 @@ def test_build_product_agent_configs_matches_shared_defaults():
     assert ecfg.judge_every_n_turns == 10
     assert ecfg.skill_upgrade is not None
     assert ecfg.skill_upgrade.mode == "draft"
+
+
+def test_resolve_builtin_memory_precedence_and_defaults():
+    assert resolve_builtin_memory({}, get_setting_fn=lambda k, d=None: d) is True
+    assert resolve_builtin_memory({}, get_setting_fn=lambda k, d=None: None) is True
+    assert resolve_builtin_memory({}, get_setting_fn=lambda k, d=None: False) is False
+    assert resolve_builtin_memory({"builtin_memory": True}, get_setting_fn=lambda k, d=None: False) is True
+    assert resolve_builtin_memory({"enable_long_term_memory": False}, get_setting_fn=lambda k, d=None: True) is False
+
+
+def test_build_product_agent_configs_disables_builtin_memory_without_dropping_session_recall():
+    _tcfg, mcfg, _ecfg = build_product_agent_configs(
+        permission_mode="auto",
+        enable_evict=True,
+        enable_auto_compact=True,
+        compact_token_limit=None,
+        auto_extract_memory=True,
+        builtin_memory=False,
+    )
+    assert mcfg.auto_archive is False
+    assert mcfg.auto_extract_memory is False
+    assert mcfg.load_workspace_memory is False
+    assert mcfg.recall_memories is False
+    assert mcfg.load_workspace_context is True
+    assert mcfg.recall_sessions is True
+    assert mcfg.track_intents is True
 
 
 def test_build_sibling_and_fallback_models():

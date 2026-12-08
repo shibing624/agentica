@@ -91,6 +91,23 @@ def resolve_sandbox_settings(
     return mode, bool(get_setting_fn("sandbox_network_access", False))
 
 
+def resolve_builtin_memory(
+    agent_config: Optional[Mapping[str, Any]] = None,
+    *,
+    get_setting_fn: Callable[[str, Any], Any] = get_setting,
+) -> bool:
+    """Return whether built-in workspace memory (tools, MEMORY.md, recall/extract) is enabled."""
+    cfg = agent_config or {}
+    val = cfg.get("builtin_memory")
+    if val is None:
+        val = cfg.get("enable_long_term_memory")
+    if val is None:
+        val = get_setting_fn("builtin_memory", True)
+    if val is None:
+        return True
+    return bool(val)
+
+
 def build_product_agent_configs(
     *,
     permission_mode: str,
@@ -98,6 +115,7 @@ def build_product_agent_configs(
     enable_auto_compact: bool,
     compact_token_limit: Optional[int],
     auto_extract_memory: bool = True,
+    builtin_memory: bool = True,
     enable_skill_upgrade: bool = False,
     skill_upgrade_mode: str = "shadow",
 ) -> tuple[ToolConfig, WorkspaceMemoryConfig, ExperienceConfig]:
@@ -110,13 +128,13 @@ def build_product_agent_configs(
         compact_token_limit=compact_token_limit,
     )
     memory_config = WorkspaceMemoryConfig(
-        auto_archive=True,
-        auto_extract_memory=auto_extract_memory,
+        auto_archive=bool(builtin_memory),
+        auto_extract_memory=bool(builtin_memory and auto_extract_memory),
         extract_every_n_turns=10,
         extract_min_seconds_between=60,
         load_workspace_context=True,
-        load_workspace_memory=True,
-        recall_memories=True,
+        load_workspace_memory=bool(builtin_memory),
+        recall_memories=bool(builtin_memory),
         recall_sessions=True,
         track_intents=True,
         max_memory_entries=5,

@@ -841,6 +841,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
 
         # Auto-archive: inject ConversationArchiveHooks when long-term memory is enabled and auto_archive=True (zero cost)
         # Auto-extract: inject MemoryExtractHooks when long-term memory is enabled and auto_extract_memory=True (LLM cost)
+        # Intent-track: inject IntentTrackHooks when track_intents=True and a session log exists (independent of workspace memory)
         # Auto-experience: inject ExperienceCaptureHooks when experience capture is enabled (zero LLM cost)
         auto_hooks: list = []
         if self.enable_long_term_memory and self.workspace is not None:
@@ -855,13 +856,13 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
                         timeout=self.long_term_memory_config.extract_timeout,
                     )
                 )
-            if self.long_term_memory_config.track_intents and self._session_log is not None:
-                auto_hooks.append(
-                    IntentTrackHooks(
-                        every_n_turns=self.long_term_memory_config.intent_every_n_turns,
-                        timeout=self.long_term_memory_config.extract_timeout,
-                    )
+        if self.long_term_memory_config.track_intents and self._session_log is not None:
+            auto_hooks.append(
+                IntentTrackHooks(
+                    every_n_turns=self.long_term_memory_config.intent_every_n_turns,
+                    timeout=self.long_term_memory_config.extract_timeout,
                 )
+            )
         if self.enable_experience_capture and self.workspace is not None:
             auto_hooks.append(ExperienceCaptureHooks(self.experience_config))
         if auto_hooks:

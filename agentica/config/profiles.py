@@ -676,6 +676,9 @@ env: {}
 # caller passes the equivalent constructor argument explicitly.
 settings:
 #  cli_markdown: auto        # off|auto|on — Markdown the assistant reply; complete blocks stream live
+#  builtin_memory: true      # false disables built-in save/search/forget_memory, MEMORY.md,
+#                            # and auto-extract (e.g. when using an external MCP memory hub);
+#                            # AGENTS.md and search_session/session_recall stay enabled.
 #  num_history_turns:        # cap on replayed turns; unset = whole context window
 #  enable_evict: true        # Layer 1: prune old tool results at the compaction line
 #  enable_auto_compact: true # Layer 2: open an empty window when full

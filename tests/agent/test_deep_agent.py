@@ -130,6 +130,48 @@ class TestDeepAgentDefaults(unittest.TestCase):
 
         self.assertIs(agent.auxiliary_model, custom_auxiliary)
 
+    def test_deep_agent_disable_long_term_memory_keeps_session_recall_and_agents_md(self):
+        import asyncio
+        from agentica.agent.deep import DeepAgent
+        from agentica.agent.hooks import IntentTrackHooks
+        from agentica.model.openai import OpenAIChat
+        from agentica.workspace import Workspace
+
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as proj, patch(
+            "agentica.agent.base.Agent._load_mcp_tools"
+        ):
+            ws = Workspace(tmpdir, user_id="u1")
+            ws.initialize()
+            ws.write_user_agents_md("Always reply in Chinese.")
+            asyncio.run(ws.write_memory_entry(title="fact", content="Secret workspace fact", memory_type="project"))
+            agent = DeepAgent(
+                model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+                workspace=ws,
+                work_dir=proj,
+                session_id="deep-mem-off",
+                session_base_dir=tmpdir,
+                include_skills=False,
+                enable_long_term_memory=False,
+            )
+            agent.update_model()
+            sys_msg = asyncio.run(agent.get_system_message())
+
+        self.assertNotIn("save_memory", agent.model.functions)
+        self.assertNotIn("search_memory", agent.model.functions)
+        self.assertNotIn("forget_memory", agent.model.functions)
+        self.assertIn("search_session", agent.model.functions)
+        self.assertFalse(agent.long_term_memory_config.auto_archive)
+        self.assertFalse(agent.long_term_memory_config.auto_extract_memory)
+        self.assertFalse(agent.long_term_memory_config.load_workspace_memory)
+        self.assertFalse(agent.long_term_memory_config.recall_memories)
+        self.assertTrue(agent.long_term_memory_config.load_workspace_context)
+        self.assertTrue(agent.long_term_memory_config.recall_sessions)
+        self.assertTrue(agent.long_term_memory_config.track_intents)
+        self.assertTrue(any(isinstance(h, IntentTrackHooks) for h in agent._default_run_hooks._hooks_list))
+        self.assertIn("Always reply in Chinese.", sys_msg.content)
+        self.assertNotIn("Secret workspace fact", sys_msg.content)
+        self.assertNotIn("save_memory", sys_msg.content)
+
 
 class TestDeepAgentSignature(unittest.TestCase):
     """DeepAgent forwards to Agent by name, not through **kwargs."""

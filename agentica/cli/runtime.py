@@ -21,6 +21,7 @@ from agentica.agent.runtime_spec import (
     build_fallback_models as _shared_build_fallback_models,
     build_product_agent_configs,
     build_sibling_model as _shared_build_sibling_model,
+    resolve_builtin_memory as _shared_resolve_builtin_memory,
     resolve_compact_token_limit as _shared_resolve_compact_token_limit,
     resolve_compression_flags as _shared_resolve_compression_flags,
     resolve_sandbox_settings as _shared_resolve_sandbox_settings,
@@ -453,6 +454,7 @@ def create_agent(
     enable_evict, enable_auto_compact = _resolve_compression_flags(agent_config)
     compact_token_limit = _resolve_compact_token_limit(agent_config)
     sandbox_mode, sandbox_network_access = _resolve_sandbox(agent_config)
+    builtin_memory = _shared_resolve_builtin_memory(agent_config, get_setting_fn=get_setting)
     load_system_skills()
     model = get_model(
         model_provider=agent_config["model_provider"],
@@ -499,6 +501,7 @@ def create_agent(
         enable_auto_compact=enable_auto_compact,
         compact_token_limit=compact_token_limit,
         auto_extract_memory=True,
+        builtin_memory=builtin_memory,
         enable_skill_upgrade=bool(agent_config.get("enable_skill_upgrade")),
         skill_upgrade_mode=agent_config.get("skill_upgrade_mode") or "shadow",
     )
@@ -616,6 +619,7 @@ def create_agent(
         session_base_dir=session_base_dir,
         enable_session_log=enable_session_log,
         debug=agent_config["debug"],
+        enable_long_term_memory=builtin_memory,
         enable_experience_capture=agent_config.get("enable_experience_capture", True),
         experience_config=experience_config,
         long_term_memory_config=long_term_memory_config,

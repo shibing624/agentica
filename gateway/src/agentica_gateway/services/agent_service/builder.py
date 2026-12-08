@@ -26,6 +26,7 @@ from agentica.agent.permissions import (
 )
 from agentica.agent.runtime_spec import (
     build_product_agent_configs,
+    resolve_builtin_memory,
     resolve_compact_token_limit,
     resolve_compression_flags,
     resolve_sandbox_settings,
@@ -258,6 +259,7 @@ class AgentBuilderMixin:
         enable_evict, enable_auto_compact = resolve_compression_flags(get_setting_fn=get_setting)
         profile = pkg.get_profile(self.session_profile_name(session_id, owner) or pkg.get_active_profile_name()) or {}
         compact_token_limit = resolve_compact_token_limit(profile=profile, get_setting_fn=get_setting)
+        builtin_memory = resolve_builtin_memory(get_setting_fn=get_setting)
         auto_extract = self._auto_extract_for(owner)
         tool_config, long_term_memory_config, experience_config = build_product_agent_configs(
             permission_mode=permission_mode,
@@ -265,6 +267,7 @@ class AgentBuilderMixin:
             enable_auto_compact=enable_auto_compact,
             compact_token_limit=compact_token_limit,
             auto_extract_memory=auto_extract,
+            builtin_memory=builtin_memory,
         )
         load_system_skills()
         agent = pkg.DeepAgent(
@@ -285,6 +288,7 @@ class AgentBuilderMixin:
             num_history_turns=settings.num_history_turns,
             instructions=instructions,
             debug=settings.debug,
+            enable_long_term_memory=builtin_memory,
             # memory, skills, experience capture, workspace memory all on by
             # DeepAgent default. ask_user_question is the builtin one, mounted
             # where the CLI mounts it (same tool order); its callback answers

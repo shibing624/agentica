@@ -320,8 +320,8 @@ class DeepAgent(Agent):
 
         if long_term_memory_config is None:
             long_term_memory_config = WorkspaceMemoryConfig(
-                auto_archive=True,
-                auto_extract_memory=True,
+                auto_archive=bool(enable_long_term_memory),
+                auto_extract_memory=bool(enable_long_term_memory),
                 # Boundary-triggered (every 10 turns or on_pre_compact) instead
                 # of per-turn — keeps token cost bounded and removes the post-
                 # response blocking that used to make the user wait several
@@ -329,8 +329,8 @@ class DeepAgent(Agent):
                 extract_every_n_turns=10,
                 extract_min_seconds_between=60,
                 load_workspace_context=True,
-                load_workspace_memory=True,
-                recall_memories=True,
+                load_workspace_memory=bool(enable_long_term_memory),
+                recall_memories=bool(enable_long_term_memory),
                 recall_sessions=True,
                 track_intents=True,
                 max_memory_entries=5,

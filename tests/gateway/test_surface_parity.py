@@ -130,3 +130,38 @@ def test_im_command_list_in_the_prompt_matches_the_im_help():
     im_line = PRODUCT_INSTRUCTIONS.split("- IM channels:")[1].split("\n\n")[0]
     listed = {cmd.strip("`,. \n") for cmd in im_line.split() if cmd.startswith("`/")}
     assert listed == {cmd for cmd, *_ in IM_COMMANDS}
+
+
+def test_builtin_memory_false_disables_memory_tools_and_keeps_parity(tmp_path, monkeypatch):
+    from agentica.agent.hooks import IntentTrackHooks
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("settings:\n  builtin_memory: false\n", encoding="utf-8")
+    monkeypatch.setenv("AGENTICA_HOME", str(home))
+    monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+    if importlib.util.find_spec("mcp") is not None:
+        monkeypatch.setattr("agentica.mcp.config.MCPConfig._find_config_file", lambda self: "")
+
+    work = tmp_path / "proj"
+    work.mkdir()
+    svc = AgentService(workspace_path=str(tmp_path / "ws"))
+    asyncio.run(svc._ensure_initialized())
+    svc._workspace.write_user_agents_md("User rule stays.")
+    asyncio.run(svc._workspace.write_memory_entry(title="old", content="Builtin fact.", memory_type="project"))
+    svc.set_session_work_dir("s1", str(work))
+
+    gateway = svc._build_agent("s1")
+    cli = _build_cli(svc, gateway, work)
+
+    assert _stable_prefix(cli) == _stable_prefix(gateway)
+    assert _tool_schemas(cli) == _tool_schemas(gateway)
+    for ag in (cli, gateway):
+        names = {t["function"]["name"] for t in json.loads(_tool_schemas(ag))}
+        assert {"save_memory", "search_memory", "forget_memory"}.isdisjoint(names)
+        assert "search_session" in names
+        prefix = _stable_prefix(ag)
+        assert "User rule stays." in prefix
+        assert "Builtin fact." not in prefix
+        assert "save_memory" not in prefix
+        assert any(isinstance(h, IntentTrackHooks) for h in ag._default_run_hooks._hooks_list)
