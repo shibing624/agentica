@@ -258,7 +258,11 @@ def _record_lock(record_path: Path):
 
 def _format_elapsed(seconds: float) -> str:
     """Duration, not a clock: ``5m13s``, ``5m3s``, ``3m18s``. No leading zeros."""
+    from agentica.utils.timer import format_long_duration
+
     total = max(0, int(seconds))
+    if total >= 86_400:
+        return format_long_duration(total)
     minutes, secs = divmod(total, 60)
     hours, minutes = divmod(minutes, 60)
     if hours:

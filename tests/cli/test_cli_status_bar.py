@@ -143,6 +143,8 @@ class TestCLIStatusBar(unittest.TestCase):
         self.assertEqual(_format_tokens_short(128000), "128K")
         self.assertEqual(_format_tokens_short(1000000), "1M")
         self.assertEqual(_format_tokens_short(1500000), "1.5M")
+        self.assertEqual(_format_tokens_short(1_000_000_000), "1B")
+        self.assertEqual(_format_tokens_short(4_161_200_000), "4.2B")
 
 
     def test_context_percentage_keeps_the_normal_status_style(self):
@@ -350,6 +352,9 @@ class TestCLIStatusBar(unittest.TestCase):
         self.assertEqual(format_turn_clock(3600), "1h")
         self.assertEqual(format_turn_clock(3603), "1h3s")
         self.assertEqual(format_turn_clock(3723), "1h2m3s")
+        self.assertEqual(format_turn_clock(26 * 3600), "1d2h")
+        self.assertEqual(format_turn_clock(45 * 86_400), "1mo15d")
+        self.assertEqual(format_turn_clock(425 * 86_400), "1y2mo")
 
     def test_session_total_does_not_zero_pad(self):
         from agentica.cli.display.status_bar import format_duration_compact
@@ -359,6 +364,9 @@ class TestCLIStatusBar(unittest.TestCase):
         self.assertEqual(format_duration_compact(300), "5m")
         self.assertEqual(format_duration_compact(3900), "1h5m")
         self.assertEqual(format_duration_compact(3600), "1h")
+        self.assertEqual(format_duration_compact(26 * 3600), "1d2h")
+        self.assertEqual(format_duration_compact(45 * 86_400), "1mo15d")
+        self.assertEqual(format_duration_compact(425 * 86_400), "1y2mo")
 
 
     def test_build_status_bar_fragments_cost_in_medium(self):

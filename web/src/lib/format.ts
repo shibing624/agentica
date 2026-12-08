@@ -4,6 +4,7 @@ export function uid() {
 
 export function fmtN(n: number) {
   if (!n) return "0";
+  if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(1) + "B";
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
   if (n >= 1_000) return (n / 1_000).toFixed(1) + "K";
   return String(Math.round(n));
@@ -12,13 +13,14 @@ export function fmtN(n: number) {
 /** ``-1`` = unlimited, same as CLI ``/goal --tokens -1`` and penguin-harness. */
 export const UNLIMITED_TOKEN_BUDGET = -1;
 
-/** Parse the goal chip: empty → unlimited; ``500k`` / ``2m`` / a positive int. Invalid → null. */
+/** Parse the goal chip: empty → unlimited; ``500k`` / ``2m`` / ``1b`` / a positive int. Invalid → null. */
 export function parseTokenBudget(text: string): number | null {
   const trimmed = text.trim();
   if (trimmed === "") return UNLIMITED_TOKEN_BUDGET;
-  const m = /^(\d+(?:\.\d+)?)([km])?$/i.exec(trimmed);
+  const m = /^(\d+(?:\.\d+)?)([kmb])?$/i.exec(trimmed);
   if (!m) return null;
-  const scale = m[2]?.toLowerCase() === "m" ? 1_000_000 : m[2]?.toLowerCase() === "k" ? 1_000 : 1;
+  const suffix = m[2]?.toLowerCase();
+  const scale = suffix === "b" ? 1_000_000_000 : suffix === "m" ? 1_000_000 : suffix === "k" ? 1_000 : 1;
   const value = Math.round(Number(m[1]) * scale);
   return value > 0 ? value : null;
 }
@@ -72,10 +74,20 @@ export function fmtDurationMs(ms: number) {
 
 /**
  * dsh `formatRunDuration`: whole-second elapsed time without leading zeros,
- * e.g. `7分31秒` / `7m 31s` / `1小时2分5秒`. Sub-second runs clamp to 1s.
+ * e.g. `7分31秒` / `7m 31s` / `1小时2分5秒`, scaling to `d`/`mo`/`y` when >= 1d.
+ * Sub-second runs clamp to 1s.
  */
-export function fmtRunDuration(ms: number, units: { h: string; m: string; s: string }): string {
+export function fmtRunDuration(
+  ms: number,
+  units: { y?: string; mo?: string; d?: string; h: string; m: string; s: string },
+): string {
   const total = Math.max(1, Math.floor(ms / 1000));
+  if (total >= 86_400 && units.d) {
+    return spanParts(total)
+      .map(([u, n]) => `${n}${units[u] ?? COMPACT[u]}`)
+      .join("")
+      .trim();
+  }
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor(total / 60) % 60;
   const seconds = total % 60;

@@ -1458,6 +1458,9 @@ def last_completed_round(entries: Iterable[Dict[str, Any]]) -> Optional[Dict[str
 
 
 def _fmt_tokens(n: int) -> str:
+    if n >= 1_000_000_000:
+        v = n / 1_000_000_000
+        return f"{int(v)}B" if v == int(v) else f"{v:.1f}B"
     if n >= 1_000_000:
         v = n / 1_000_000
         return f"{int(v)}M" if v == int(v) else f"{v:.1f}M"
@@ -1468,12 +1471,16 @@ def _fmt_tokens(n: int) -> str:
 
 
 def _fmt_ms(ms: int) -> str:
+    from agentica.utils.timer import format_long_duration
+
     if ms < 1000:
         return f"{ms}ms"
     seconds = ms / 1000
     if seconds < 60:
         return f"{seconds:.1f}s"
     total = int(seconds)
+    if total >= 86_400:
+        return format_long_duration(total)
     minutes, secs = divmod(total, 60)
     hours, minutes = divmod(minutes, 60)
     if hours:

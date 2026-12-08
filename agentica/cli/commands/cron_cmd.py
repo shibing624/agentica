@@ -32,13 +32,27 @@ def _fmt_ms(ms) -> str:
 
 
 def _fmt_duration(ms: int) -> str:
+    from agentica.utils.timer import format_long_duration
+
     if not ms:
         return "-"
-    return f"{ms / 1000:.1f}s" if ms < 60_000 else f"{ms / 60_000:.1f}m"
+    if ms < 60_000:
+        return f"{ms / 1000:.1f}s"
+    if ms < 3_600_000:
+        return f"{ms / 60_000:.1f}m"
+    if ms < 86_400_000:
+        return f"{ms / 3_600_000:.1f}h"
+    return format_long_duration(int(ms // 1000))
 
 
 def _fmt_tokens(n: int) -> str:
-    return f"{n / 1000:.1f}K" if n >= 1000 else str(n)
+    if n >= 1_000_000_000:
+        return f"{n / 1_000_000_000:.1f}B"
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}K"
+    return str(n)
 
 
 def _fmt_run_usage(usage) -> str:

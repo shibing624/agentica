@@ -39,6 +39,29 @@ class Timer:
             self.elapsed_time = self.end_time - self.start_time
 
 
+_LONG_DURATION_STEPS = (
+    ("y", 365 * 86_400),
+    ("mo", 30 * 86_400),
+    ("d", 86_400),
+    ("h", 3_600),
+)
+
+
+def format_long_duration(total_seconds: int) -> str:
+    """Format spans >= 1 day into top two non-zero units (``1d2h``, ``1mo15d``, ``1y2mo``)."""
+    for idx, (unit, size) in enumerate(_LONG_DURATION_STEPS):
+        if total_seconds >= size:
+            major = total_seconds // size
+            out = f"{major}{unit}"
+            if idx + 1 < len(_LONG_DURATION_STEPS):
+                next_unit, next_size = _LONG_DURATION_STEPS[idx + 1]
+                minor = (total_seconds - major * size) // next_size
+                if minor:
+                    out += f"{minor}{next_unit}"
+            return out
+    return f"{total_seconds}s"
+
+
 def format_turn_clock(seconds: float) -> str:
     """Last-turn clock on the status bar.
 
@@ -51,6 +74,8 @@ def format_turn_clock(seconds: float) -> str:
     if seconds < 60:
         return f"{seconds:.1f}s"
     total = max(0, int(seconds + 0.5))
+    if total >= 86_400:
+        return format_long_duration(total)
     hours, rem = divmod(total, 3600)
     minutes, secs = divmod(rem, 60)
     if hours:

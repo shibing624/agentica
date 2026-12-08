@@ -113,7 +113,10 @@ class ProviderUsageSummary:
 
 
 def format_tokens_short(n: int) -> str:
-    """Format token count with K/M suffix for compact CLI use."""
+    """Format token count with K/M/B suffix for compact CLI use."""
+    if n >= 1_000_000_000:
+        v = n / 1_000_000_000
+        return f"{int(v)}B" if v == int(v) else f"{v:.1f}B"
     if n >= 1_000_000:
         v = n / 1_000_000
         return f"{int(v)}M" if v == int(v) else f"{v:.1f}M"

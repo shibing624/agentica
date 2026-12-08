@@ -15,7 +15,7 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const {
-  agoStr, fmtDurationMs, fmtRunDuration, fmtSpan, lastQueryTs,
+  agoStr, fmtDurationMs, fmtN, fmtRunDuration, fmtSpan, lastQueryTs, parseTokenBudget,
   sessionSideStatus, updateQueuedMessageText,
 } = await vite.ssrLoadModule("/src/lib/format.ts");
 const { setState } = await vite.ssrLoadModule("/src/store.ts");
@@ -112,13 +112,18 @@ test("fmtSpan rolls over into hours, days, months and years", () => {
 });
 
 test("fmtRunDuration formats whole-second turn elapsed time like dsh (7分31秒 / 7m 31s)", () => {
-  const zhUnits = { h: "小时", m: "分", s: "秒" };
-  const enUnits = { h: "h ", m: "m ", s: "s" };
+  const zhUnits = { y: "年", mo: "个月", d: "天", h: "小时", m: "分", s: "秒" };
+  const enUnits = { y: "y ", mo: "mo ", d: "d ", h: "h ", m: "m ", s: "s" };
   assert.equal(fmtRunDuration(1, zhUnits), "1秒");
   assert.equal(fmtRunDuration((7 * 60 + 31) * 1000, zhUnits), "7分31秒");
   assert.equal(fmtRunDuration((7 * 60 + 31) * 1000, enUnits), "7m 31s");
   assert.equal(fmtRunDuration((3600 + 2 * 60 + 5) * 1000, zhUnits), "1小时2分5秒");
   assert.equal(fmtRunDuration((3600 + 2 * 60 + 5) * 1000, enUnits), "1h 2m 5s");
+  assert.equal(fmtRunDuration((26 * 3600) * 1000, zhUnits), "1天2小时");
+  assert.equal(fmtRunDuration((26 * 3600) * 1000, enUnits), "1d 2h");
+  assert.equal(fmtRunDuration((45 * 86_400) * 1000, zhUnits), "1个月15天");
+  assert.equal(fmtRunDuration((425 * 86_400) * 1000, zhUnits), "1年2个月");
+  assert.equal(fmtRunDuration((425 * 86_400) * 1000, enUnits), "1y 2mo");
 });
 
 test("updateQueuedMessageText edits a queued item in place and preserves queue order", () => {
@@ -136,4 +141,15 @@ test("updateQueuedMessageText edits a queued item in place and preserves queue o
       ["q3", "third query"],
     ],
   );
+});
+
+test("fmtN scales token counts up to B for billions", () => {
+  assert.equal(fmtN(0), "0");
+  assert.equal(fmtN(420), "420");
+  assert.equal(fmtN(1_500), "1.5K");
+  assert.equal(fmtN(16_700_000), "16.7M");
+  assert.equal(fmtN(1_000_000_000), "1.0B");
+  assert.equal(fmtN(4_061_400_000), "4.1B");
+  assert.equal(fmtN(4_161_200_000), "4.2B");
+  assert.equal(parseTokenBudget("1.5b"), 1_500_000_000);
 });

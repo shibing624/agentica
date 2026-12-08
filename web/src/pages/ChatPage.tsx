@@ -217,7 +217,7 @@ export function ChatPage() {
   const goalBudgetSummary =
     goalBudgetParsed === null || goalBudgetParsed === UNLIMITED_TOKEN_BUDGET
       ? S.chat.goalBudgetUnlimited
-      : S.chat.goalBudgetValue(/[km]$/i.test(goalBudgetText.trim()) ? goalBudgetText.trim() : fmtN(goalBudgetParsed));
+      : S.chat.goalBudgetValue(/[kmb]$/i.test(goalBudgetText.trim()) ? goalBudgetText.trim() : fmtN(goalBudgetParsed));
   const openGoalBudget = () => {
     goalBudgetSnapshot.current = goalBudgetText;
     setGoalBudgetOpen(true);

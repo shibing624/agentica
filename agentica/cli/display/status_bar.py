@@ -12,7 +12,10 @@ from typing import Optional
 from agentica.model.usage_summary import format_cost_usd
 
 def _format_tokens_short(n: int) -> str:
-    """Format token count with K/M suffix for compact display."""
+    """Format token count with K/M/B suffix for compact display."""
+    if n >= 1_000_000_000:
+        v = n / 1_000_000_000
+        return f"{int(v)}B" if v == int(v) else f"{v:.1f}B"
     if n >= 1_000_000:
         v = n / 1_000_000
         return f"{int(v)}M" if v == int(v) else f"{v:.1f}M"
@@ -94,9 +97,13 @@ def format_duration_compact(seconds: float) -> str:
     No leading zeros: ``5m13s``, ``5m3s``, ``5m``, ``1h5m``. A zero-padded
     ``5m03s`` reads like a clock field, not a duration.
     """
+    from agentica.utils.timer import format_long_duration
+
     if seconds < 60:
         return f"{seconds:.0f}s"
     total = max(0, int(seconds))
+    if total >= 86_400:
+        return format_long_duration(total)
     minutes, secs = divmod(total, 60)
     hours, minutes = divmod(minutes, 60)
     if hours:

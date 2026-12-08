@@ -378,7 +378,7 @@ const en = {
     turnProcessRunningFor: (duration: string) => `Worked for ${duration}`,
     turnProcessFailed: "Failed",
     turnProcessStopped: "Stopped",
-    runDurationUnits: { h: "h ", m: "m ", s: "s" },
+    runDurationUnits: { y: "y ", mo: "mo ", d: "d ", h: "h ", m: "m ", s: "s" },
     workRunning: "Running",
     actRunning: {
       thinking: "Thinking", read: "Reading files", search: "Searching code", edit: "Editing files",
@@ -1467,7 +1467,7 @@ const zh: Strings = {
     turnProcessRunningFor: (duration: string) => `已处理 ${duration}`,
     turnProcessFailed: "处理失败",
     turnProcessStopped: "已停止",
-    runDurationUnits: { h: "小时", m: "分", s: "秒" },
+    runDurationUnits: { y: "年", mo: "个月", d: "天", h: "小时", m: "分", s: "秒" },
     workRunning: "运行中",
     actRunning: {
       thinking: "正在思考", read: "正在读取文件", search: "正在搜索代码", edit: "正在编辑文件",
