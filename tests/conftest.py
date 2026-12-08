@@ -76,6 +76,7 @@ def _isolate_default_project_dir(monkeypatch):
     into this repo's real projects tree.
     """
     monkeypatch.setenv("AGENTICA_PROJECTS_DIR", _fresh_test_dir("projects-"))
+    monkeypatch.setenv("AGENTICA_HOME", _fresh_test_dir("home-"))
     yield
 
 

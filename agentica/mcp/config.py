@@ -59,8 +59,9 @@ class MCPConfig:
         # credentials) the operator dropped in ~/.agentica/. Pass an
         # explicit ``config_path`` (per workspace or per request) to opt
         # out; the WARN below makes the unsafe path observable.
+        agentica_home = os.path.expanduser(os.getenv("AGENTICA_HOME", AGENTICA_HOME))
         for config_file in config_files:
-            config_path = os.path.join(AGENTICA_HOME, config_file)
+            config_path = os.path.join(agentica_home, config_file)
             if os.path.exists(config_path):
                 logger.debug(
                     "MCP config falling back to user-global %s — all agents "

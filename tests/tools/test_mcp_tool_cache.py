@@ -185,6 +185,51 @@ class TestBackgroundRefresh(unittest.TestCase):
             # The running agent's tools are untouched; the change is for next time.
             self.assertEqual(sorted(live.functions), ["a_search"])
 
+    def test_refresh_exits_immediately_when_shutdown_set_without_calling_from_config(self):
+        import threading
+
+        shutdown = threading.Event()
+        shutdown.set()
+        built = []
+        with tempfile.TemporaryDirectory() as home, \
+                patch.dict(os.environ, {"AGENTICA_HOME": home}), \
+                patch.object(m, "MCP_REFRESH_DELAY_S", 5.0), \
+                patch.object(m, "_refresh_shutdown", shutdown), \
+                patch.object(m, "_refresh_started", set()), \
+                patch.object(McpTool, "from_config", side_effect=lambda **kw: built.append(kw)):
+            live = _server("alpha")
+            t0 = time.monotonic()
+            m._refresh_in_background([live])
+            for th in threading.enumerate():
+                if th.name == "agentica-mcp-refresh":
+                    th.join(timeout=2)
+            self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertEqual(built, [])
+
+    def test_background_refresh_logs_created_at_debug_not_info(self):
+        with tempfile.TemporaryDirectory() as home, \
+                patch.dict(os.environ, {"AGENTICA_HOME": home}), \
+                patch.object(m, "MCP_REFRESH_DELAY_S", 0), \
+                patch.object(m, "_refresh_started", set()):
+            cfg_path = os.path.join(home, "mcp.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"mcpServers": {"alpha": {"command": "python", "args": ["-m", "fake"]}}}, f)
+
+            info_msgs = []
+            debug_msgs = []
+            with patch.object(m.logger, "info", side_effect=info_msgs.append), \
+                    patch.object(m.logger, "debug", side_effect=debug_msgs.append), \
+                    _FakeConnect(delay=0).install():
+                live = _server("alpha")
+                live._config_path = cfg_path
+                live._register_tool_specs(LISTS["alpha"])
+                m._refresh_in_background([live])
+                for th in list(__import__("threading").enumerate()):
+                    if th.name == "agentica-mcp-refresh":
+                        th.join(timeout=5)
+            self.assertFalse(any("Created 1 MCP tools" in msg for msg in info_msgs), info_msgs)
+            self.assertTrue(any("Created 1 MCP tools" in msg for msg in debug_msgs), debug_msgs)
+
 
 class TestNoMcpImportOnTheCachedPath(unittest.TestCase):
     def test_import_agentica_and_mcp_tool_do_not_load_the_mcp_sdk(self):

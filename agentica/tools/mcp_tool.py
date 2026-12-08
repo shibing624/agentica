@@ -1341,7 +1341,11 @@ class McpTool(Tool):
             tool._config_path = config.config_path
             tools.append(tool)
 
-        logger.info(f"Created {len(tools)} MCP tools({server_names}) from configuration: {config.config_path}")
+        msg = f"Created {len(tools)} MCP tools({server_names}) from configuration: {config.config_path}"
+        if _bg_refresh_local.active:
+            logger.debug(msg)
+        else:
+            logger.info(msg)
 
         if len(tools) == 1:
             return tools[0]
@@ -1455,6 +1459,15 @@ MCP_DISCOVERY_TIMEOUT_S = 30.0
 MCP_REFRESH_DELAY_S = 5.0
 _refresh_started: set[str] = set()
 _refresh_lock = threading.Lock()
+_refresh_shutdown = threading.Event()
+atexit.register(_refresh_shutdown.set)
+
+
+class _RefreshLocal(threading.local):
+    active = False
+
+
+_bg_refresh_local = _RefreshLocal()
 
 
 def _tools_cache_enabled() -> bool:
@@ -1542,14 +1555,23 @@ def _refresh_in_background(tools: list[McpTool]) -> None:
         return
 
     def _work():
-        time.sleep(MCP_REFRESH_DELAY_S)
+        if _refresh_shutdown.wait(MCP_REFRESH_DELAY_S):
+            return
         pairs = []
-        for tool in todo:
-            try:
-                pairs.append((tool, McpTool.from_config(server_names=tool._config_server_name,
-                                                        config_path=tool._config_path)))
-            except Exception as e:
-                logger.debug(f"MCP refresh skipped for '{tool._config_server_name}': {e}")
+        _bg_refresh_local.active = True
+        try:
+            for tool in todo:
+                if _refresh_shutdown.is_set():
+                    return
+                try:
+                    pairs.append((tool, McpTool.from_config(server_names=tool._config_server_name,
+                                                            config_path=tool._config_path)))
+                except Exception as e:
+                    logger.debug(f"MCP refresh skipped for '{tool._config_server_name}': {e}")
+        finally:
+            _bg_refresh_local.active = False
+        if _refresh_shutdown.is_set() or not pairs:
+            return
 
         async def _all():
             return await asyncio.gather(*(_discover(fresh, MCP_DISCOVERY_TIMEOUT_S) for _, fresh in pairs))
@@ -1558,6 +1580,8 @@ def _refresh_in_background(tools: list[McpTool]) -> None:
             results = asyncio.run(_all())
         except Exception as e:
             logger.debug(f"MCP background refresh failed: {e!r}")
+            return
+        if _refresh_shutdown.is_set():
             return
         for (old, _), new in zip(pairs, results):
             if new is not None and new._tool_specs != old._tool_specs:
