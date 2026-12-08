@@ -195,10 +195,20 @@ def _do_self_manage(
                 "needs a CLI restart afterwards).",
                 current_version=current, latest_version=latest,
             )
-        code, output = sm.run_pip_upgrade("agentica")
+        code, output, installed, new_latest = sm.upgrade_with_verification("agentica")
+        installed_ver = installed.get("agentica")
+        target_ver = new_latest or latest
+        if code == 0 and target_ver and installed_ver and sm.is_upgrade_available(installed_ver, target_ver):
+            return tool_error(
+                f"pip exited 0, but installed agentica is still {installed_ver} (PyPI latest is {target_ver}).",
+                installed_version=installed_ver,
+                latest_version=target_ver,
+                output=output.strip()[-2000:],
+            )
         return tool_result(
             success=(code == 0),
             exit_code=code,
+            installed_version=installed_ver,
             output=output.strip()[-2000:],  # surface real pip signal, capped
             note=restart_hint if code == 0 else "pip failed; see output.",
         )

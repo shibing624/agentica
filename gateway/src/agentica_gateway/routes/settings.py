@@ -153,8 +153,8 @@ async def apply_update():
         raise HTTPException(status_code=409, detail="Update already in progress")
     async with _update_lock:
         current = self_manage.get_current_version()
-        code, output = await asyncio.to_thread(
-            self_manage.run_pip_upgrade, ("agentica", "agentica-gateway")
+        code, output, installed, latest = await asyncio.to_thread(
+            self_manage.upgrade_with_verification, ("agentica", "agentica-gateway")
         )
         if code != 0:
             tail = "\n".join((output or "").strip().splitlines()[-12:])
@@ -162,8 +162,22 @@ async def apply_update():
                 status_code=500,
                 detail=tail or f"pip exited with code {code}",
             )
-        latest = await asyncio.to_thread(self_manage.get_latest_version)
-        _update_cache["latest"] = latest or current
+        inst_sdk = installed.get("agentica") or current
+        inst_gw = installed.get("agentica-gateway") or inst_sdk
+        if latest and (
+            self_manage.is_upgrade_available(inst_sdk, latest)
+            or self_manage.is_upgrade_available(inst_gw, latest)
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Packages on disk remained at agentica {inst_sdk} / "
+                    f"agentica-gateway {inst_gw} (PyPI latest is {latest}; "
+                    "configured pip index may be out of sync)."
+                ),
+            )
+        actual_version = inst_gw or inst_sdk or current
+        _update_cache["latest"] = latest or actual_version
         _update_cache["checked_at"] = time.monotonic()
         from .. import main as gw_main
         restarting = gw_main._server is not None
@@ -172,7 +186,7 @@ async def apply_update():
         return {
             "status": "ok",
             "previous_version": current,
-            "version": latest or current,
+            "version": actual_version,
             "restarting": restarting,
             "output": (output or "").strip(),
         }

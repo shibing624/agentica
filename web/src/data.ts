@@ -63,12 +63,19 @@ export async function triggerUpdateOrCheck() {
   if (data.restarting) {
     showToast(S.nav.updateRestarting(data.version), 6000);
     await new Promise((r) => setTimeout(r, 900));
+    let seenDown = false;
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
       const h = await api.fetchHealth();
       if (h.ok) {
-        window.location.reload();
-        return;
+        const newVer = h.data?.version;
+        const versionChanged = Boolean(data.version && newVer && newVer === data.version && data.version !== data.previous_version);
+        if (seenDown || versionChanged) {
+          window.location.reload();
+          return;
+        }
+      } else {
+        seenDown = true;
       }
       await new Promise((r) => setTimeout(r, 800));
     }

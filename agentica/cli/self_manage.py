@@ -109,7 +109,9 @@ def _find_uv_binary() -> Optional[str]:
 
 
 def run_pip_upgrade(
-    target: Union[str, Sequence[str]] = "agentica", pre: bool = False
+    target: Union[str, Sequence[str]] = "agentica",
+    pre: bool = False,
+    index_url: Optional[str] = None,
 ) -> Tuple[int, str]:
     """Run ``pip install -U`` for the target package(s) in the current interpreter.
 
@@ -124,6 +126,8 @@ def run_pip_upgrade(
     cmd = [sys.executable, "-m", "pip", "install", "-U", *targets]
     if pre:
         cmd.append("--pre")
+    if index_url:
+        cmd.extend(["--index-url", index_url])
     proc = subprocess.run(cmd, capture_output=True, text=True)
     output = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0 and "No module named pip" in output:
@@ -132,9 +136,79 @@ def run_pip_upgrade(
             uv_cmd = [uv, "pip", "install", "--python", sys.executable, "-U", *targets]
             if pre:
                 uv_cmd.append("--prerelease=allow")
+            if index_url:
+                uv_cmd.extend(["--index-url", index_url])
             proc = subprocess.run(uv_cmd, capture_output=True, text=True)
             output = (proc.stdout or "") + (proc.stderr or "")
     return proc.returncode, output
+
+
+def get_installed_versions(
+    packages: Sequence[str] = ("agentica", "agentica-gateway"),
+) -> Dict[str, Optional[str]]:
+    """Read the distribution versions currently installed on disk for ``sys.executable``.
+
+    Spawns a short subprocess rather than reading in-process ``importlib.metadata``
+    or ``__version__``, so newly installed wheels are observed accurately after
+    ``run_pip_upgrade`` runs inside a long-lived gateway process.
+    """
+    names = [str(p) for p in packages]
+    script = (
+        "import importlib.metadata as m, json, sys;"
+        "out={};"
+        "[out.__setitem__(n, (lambda: m.version(n))()) for n in sys.argv[1:] "
+        "if any(d.metadata.get('Name','').lower().replace('_','-')==n.lower().replace('_','-') for d in m.distributions())];"
+        "print(json.dumps(out))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, *names],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        return {n: None for n in names}
+    try:
+        parsed = json.loads(proc.stdout.strip() or "{}")
+    except ValueError:
+        return {n: None for n in names}
+    return {n: parsed.get(n) for n in names}
+
+
+def upgrade_with_verification(
+    target: Union[str, Sequence[str]] = ("agentica", "agentica-gateway"),
+    pre: bool = False,
+) -> Tuple[int, str, Dict[str, Optional[str]], Optional[str]]:
+    """Upgrade ``target`` and verify the installed on-disk versions match PyPI.
+
+    When the environment's default pip mirror lags behind PyPI, ``pip install -U``
+    can exit 0 with ``Requirement already satisfied`` on an old version. If the
+    on-disk version stays older than PyPI's ``latest``, retry once directly
+    against ``https://pypi.org/simple`` so mirror lag does not masquerade as a
+    completed upgrade.
+    """
+    targets = (target,) if isinstance(target, str) else tuple(str(t) for t in target)
+    code, output = run_pip_upgrade(targets, pre=pre)
+    if code != 0:
+        return code, output, get_installed_versions(targets), None
+    latest = get_latest_version()
+    installed = get_installed_versions(targets)
+    needs_official = bool(
+        latest
+        and any(
+            installed.get(pkg) and is_upgrade_available(str(installed[pkg]), latest)
+            for pkg in targets
+        )
+    )
+    if needs_official:
+        retry_code, retry_out = run_pip_upgrade(
+            targets, pre=pre, index_url="https://pypi.org/simple",
+        )
+        output = f"{output.rstrip()}\n[fallback --index-url https://pypi.org/simple]\n{retry_out}".strip()
+        if retry_code != 0:
+            return retry_code, output, get_installed_versions(targets), latest
+        installed = get_installed_versions(targets)
+    return 0, output, installed, latest
 
 
 # ==================== config.yaml editing ====================

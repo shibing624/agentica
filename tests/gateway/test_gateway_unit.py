@@ -2024,15 +2024,20 @@ class TestGatewayUpdateRoutes:
         from agentica_gateway import main as gw_main
         from agentica_gateway.main import app
 
-        upgraded_targets: list[tuple] = []
+        calls: list[tuple[tuple, str | None]] = []
         monkeypatch.setattr(self_manage, "get_current_version", lambda: "1.5.0")
         monkeypatch.setattr(self_manage, "get_latest_version", lambda: "1.5.2")
 
-        def fake_pip(target="agentica", pre=False):
-            upgraded_targets.append(tuple(target) if not isinstance(target, str) else (target,))
+        def fake_pip(target="agentica", pre=False, index_url=None):
+            calls.append((tuple(target) if not isinstance(target, str) else (target,), index_url))
             return 0, "Successfully installed agentica-1.5.2 agentica-gateway-1.5.2"
 
         monkeypatch.setattr(self_manage, "run_pip_upgrade", fake_pip)
+        monkeypatch.setattr(
+            self_manage,
+            "get_installed_versions",
+            lambda packages=("agentica", "agentica-gateway"): {"agentica": "1.5.2", "agentica-gateway": "1.5.2"},
+        )
         fake_server = MagicMock()
         fake_server.should_exit = False
         monkeypatch.setattr(gw_main, "_server", fake_server)
@@ -2046,11 +2051,74 @@ class TestGatewayUpdateRoutes:
             assert body["previous_version"] == "1.5.0"
             assert body["version"] == "1.5.2"
             assert body["restarting"] is True
-            assert upgraded_targets == [("agentica", "agentica-gateway")]
+            assert calls == [(("agentica", "agentica-gateway"), None)]
 
         assert gw_main.request_restart() is True
         assert gw_main._restart_requested is True
         assert fake_server.should_exit is True
+
+    def test_apply_update_falls_back_to_official_pypi_when_mirror_lags(self, monkeypatch):
+        from fastapi.testclient import TestClient
+        from agentica.cli import self_manage
+        from agentica_gateway import main as gw_main
+        from agentica_gateway.main import app
+
+        calls: list[str | None] = []
+        monkeypatch.setattr(self_manage, "get_current_version", lambda: "1.6.3")
+        monkeypatch.setattr(self_manage, "get_latest_version", lambda: "1.6.4")
+
+        def fake_pip(target="agentica", pre=False, index_url=None):
+            calls.append(index_url)
+            return 0, "ok"
+
+        monkeypatch.setattr(self_manage, "run_pip_upgrade", fake_pip)
+        monkeypatch.setattr(
+            self_manage,
+            "get_installed_versions",
+            lambda packages=("agentica", "agentica-gateway"): (
+                {"agentica": "1.6.3", "agentica-gateway": "1.6.3"}
+                if len(calls) == 1
+                else {"agentica": "1.6.4", "agentica-gateway": "1.6.4"}
+            ),
+        )
+        fake_server = MagicMock()
+        fake_server.should_exit = False
+        monkeypatch.setattr(gw_main, "_server", fake_server)
+        monkeypatch.setattr(gw_main, "_restart_requested", False)
+
+        with TestClient(app) as client:
+            resp = client.post("/api/update/apply")
+            assert resp.status_code == 200
+            assert resp.json()["version"] == "1.6.4"
+            assert calls == [None, "https://pypi.org/simple"]
+
+    def test_apply_update_refuses_fake_success_when_disk_stays_old(self, monkeypatch):
+        from fastapi.testclient import TestClient
+        from agentica.cli import self_manage
+        from agentica_gateway import main as gw_main
+        from agentica_gateway.main import app
+
+        monkeypatch.setattr(self_manage, "get_current_version", lambda: "1.6.3")
+        monkeypatch.setattr(self_manage, "get_latest_version", lambda: "1.6.4")
+        monkeypatch.setattr(self_manage, "run_pip_upgrade", lambda target="agentica", pre=False, index_url=None: (0, "Requirement already satisfied"))
+        monkeypatch.setattr(
+            self_manage,
+            "get_installed_versions",
+            lambda packages=("agentica", "agentica-gateway"): {"agentica": "1.6.3", "agentica-gateway": "1.6.3"},
+        )
+        fake_server = MagicMock()
+        fake_server.should_exit = False
+        monkeypatch.setattr(gw_main, "_server", fake_server)
+        monkeypatch.setattr(gw_main, "_restart_requested", False)
+
+        with TestClient(app) as client:
+            resp = client.post("/api/update/apply")
+            assert resp.status_code == 502
+            assert "1.6.3" in resp.json()["detail"]
+            assert "1.6.4" in resp.json()["detail"]
+
+        assert gw_main._restart_requested is False
+        assert fake_server.should_exit is False
 
     def test_apply_update_surfaces_pip_failure(self, monkeypatch):
         from fastapi.testclient import TestClient
@@ -2058,7 +2126,7 @@ class TestGatewayUpdateRoutes:
         from agentica_gateway.main import app
 
         monkeypatch.setattr(
-            self_manage, "run_pip_upgrade", lambda target="agentica", pre=False: (1, "ERROR: network unreachable")
+            self_manage, "run_pip_upgrade", lambda target="agentica", pre=False, index_url=None: (1, "ERROR: network unreachable")
         )
         with TestClient(app) as client:
             resp = client.post("/api/update/apply")

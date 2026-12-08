@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **修复 Web/Desktop 一键升级在 pip 镜像源滞后时假装升级成功的问题**：此前当本机 pip 默认源（如国内镜像）尚未同步最新版时，`pip install -U agentica agentica-gateway` 会打印 `Requirement already satisfied` 并以 0 退出，但 `apply_update` 未核对磁盘实际安装版本就直接返回 PyPI 最新版本号并重启旧进程，导致升级后侧边栏仍提示升级且界面停留在旧版前端（`agentica/cli/self_manage.py`、`agentica/tools/self_manage_tool.py`、`gateway/src/agentica_gateway/routes/settings.py`、`web/src/data.ts`）。现于升级后校验 `agentica` 与 `agentica-gateway` 的实际磁盘版本，若低于 PyPI 最新版则自动回退直连 `https://pypi.org/simple` 重试；若仍未到位则拒绝假重启并明确报错；同时前端等待重启时避免命中尚在退出的旧进程 `/api/health`。测试 `tests/gateway/test_gateway_unit.py`。
+
+- **统一将前后端 Token 用量扩展至 `B`（十亿）并将单轮/后台耗时扩展至天/月/年（`d`/`mo`/`y`）**：1）`web/src/lib/format.ts` 的 `fmtN`、`parseTokenBudget`（`ChatPage.tsx` 预算输入同步支持 `b`）及 Python 侧 `format_tokens_short` / `_fmt_tokens`（`agentica/model/usage_summary.py`、`agentica/cli/display/status_bar.py`、`agentica/session/trace.py`、`agentica/cli/commands/{model_config,cron_cmd}.py`）均在 `>= 1_000_000_000` 时换算为 `B`；2）Web 单轮耗时 `fmtRunDuration`（`web/src/lib/format.ts`、`web/src/i18n.ts`）以及 Python 侧 `format_turn_clock`、`format_duration_compact`、`_fmt_ms`、`_format_elapsed`、`_fmt_duration`（共享 `agentica/utils/timer.py` 的 `format_long_duration`）统一在满 1 天后向上进位到 `d` / `mo` / `y`。补充 `web/src/lib/format.test.mjs` 与 `tests/cli/test_cli_status_bar.py` 用例。
+
 ## [1.6.4] - 2026-12-08
 
 - **修复 Web 与 Desktop 首次在右侧栏打开新终端时触发整页刷新的问题**：此前 `TerminalView`（含 `@xterm/xterm` 及样式）在 `web/src/workspace/FilesPanel.tsx` 中以 `React.lazy` 独立分包加载；当 `web/dist` 在页面/桌面端已打开期间重建或网关升级（`emptyOutDir: true` 清掉旧哈希 chunk），用户首次点开终端会请求已失效的 `TerminalView-*.js/.css` 触发 `ErrorBoundary` 的 `window.location.reload()`（在 Vite 开发模式下首次动态发现 `@xterm/xterm` 同样会触发 dev server 整页重载）。现将 `TerminalView` 改为随主包静态导入并移除多余的 `<Suspense>` 包装，点击新终端直接秒开，不再触发整页刷新。
