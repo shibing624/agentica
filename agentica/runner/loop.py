@@ -250,6 +250,27 @@ class LoopMixin:
         )
 
     @staticmethod
+    def _has_visible_output(message: Message) -> bool:
+        """True when the turn left something the user or the loop can act on.
+
+        Reasoning is not that: it is never replayed as an answer, so a turn that
+        is all reasoning is indistinguishable from no turn at all for the user.
+        """
+        return bool(
+            _text_from_content_blocks(message.content).strip()
+            or message.tool_calls
+            or message.audio
+        )
+
+    @staticmethod
+    def _reasoning_text(message: Message) -> str:
+        """The turn's reasoning, whichever field the provider put it in."""
+        for value in (message.reasoning_content, message.thinking, message.redacted_thinking):
+            if isinstance(value, str) and value:
+                return value
+        return ""
+
+    @staticmethod
     def _last_visible_continuation(messages: List[Message]) -> Optional[str]:
         """Latest non-empty text in the max_tokens continuation chain that ended the run.
 
@@ -295,7 +316,13 @@ class LoopMixin:
             return
         agent.run_response.break_reason = RunBreakReason.EMPTY_RESPONSE.value
         n = loop_state.empty_response_retry_limit + 1
-        agent.run_response.break_message = f"No reply {n} times. Type continue or 继续."
+        if loop_state.silent_reply:
+            agent.run_response.break_message = (
+                f"No visible reply {n} times (the model thought and then stopped "
+                "without any text or tool call). Type continue or 继续."
+            )
+        else:
+            agent.run_response.break_message = f"No reply {n} times. Type continue or 继续."
         logger.warning(f"Agent '{agent.identifier}': {agent.run_response.break_message}")
 
     @staticmethod
@@ -456,7 +483,7 @@ class LoopMixin:
         """
         reply = LoopMixin._get_last_assistant_message(messages)
         empty_reply = reply is not None and LoopMixin._is_empty_reply(reply)
-        if not empty_reply:
+        if reply is None or LoopMixin._has_visible_output(reply):
             loop_state.empty_response_retry_count = 0
 
         if not had_tool_calls:
@@ -508,23 +535,53 @@ class LoopMixin:
                 return True  # continue
             if _finish == "length":
                 loop_state.output_truncated = True
-            elif empty_reply:
-                # HTTP 200 with nothing in it (seen from an LLM proxy after a
-                # long idle: 5 of 494 requests in one session, no exception, no
-                # error status). No retry layer fires on a clean empty stream,
-                # and ending here looks exactly like the model deciding it was
-                # done. Re-send the same request. The empty turn stays in the
-                # history (it holds the call's usage) and is skipped on the
-                # wire, so the retry sends what the failed call sent.
+            elif reply is not None and not LoopMixin._has_visible_output(reply):
+                # Nothing the user can read came back, and no tool call either.
+                # Two shapes with one meaning: this turn is not an answer.
+                #   - truly empty: HTTP 200 with nothing in it (seen from an LLM
+                #     proxy after a long idle: 5 of 494 requests in one session,
+                #     no exception, no error status). No retry layer fires on a
+                #     clean empty stream, and ending here looks exactly like the
+                #     model deciding it was done. Re-send the same request; the
+                #     empty turn stays in the history (it holds the call's usage)
+                #     and is skipped on the wire, so the retry sends what the
+                #     failed call sent.
+                #   - thinking only: the provider streamed reasoning and then
+                #     stopped with no text and no tool call (one measured turn:
+                #     12835 output tokens, 94s, zero text; the run ended as
+                #     "<no reply>" and the turn left no trace in the log).
+                #     Reasoning is never replayed as an answer, so a naked re-send
+                #     asks for the same analysis again and can spend another full
+                #     turn on it; ask for the next step instead.
                 if loop_state.empty_response_retry_count < loop_state.empty_response_retry_limit:
                     loop_state.empty_response_retry_count += 1
-                    logger.warning(
-                        f"[loop] empty response from provider (no content, no tool call, "
-                        f"finish_reason={_finish!r}); retry "
-                        f"{loop_state.empty_response_retry_count}/{loop_state.empty_response_retry_limit}"
-                    )
+                    if empty_reply:
+                        logger.warning(
+                            f"[loop] empty response from provider (no content, no tool call, "
+                            f"finish_reason={_finish!r}); retry "
+                            f"{loop_state.empty_response_retry_count}/{loop_state.empty_response_retry_limit}"
+                        )
+                    else:
+                        nudge = Message(role="user", content=(
+                            "Your previous response ended without any text and without a "
+                            "tool call, so nothing of it reached me. Do not start the "
+                            "analysis over. Take the next concrete step now: call a tool, "
+                            "or write the answer."
+                        ))
+                        nudge._injected = True
+                        nudge._runtime_notice = True
+                        messages.append(nudge)
+                        logger.warning(
+                            f"[loop] provider returned a reply with no visible output "
+                            f"(no text, no tool call, "
+                            f"{len(LoopMixin._reasoning_text(reply))} reasoning chars, "
+                            f"finish_reason={_finish!r}); asked for the next step "
+                            f"{loop_state.empty_response_retry_count}/"
+                            f"{loop_state.empty_response_retry_limit}"
+                        )
                     return True  # continue
                 loop_state.empty_response = True
+                loop_state.silent_reply = not empty_reply
             logger.debug(f"[loop] exit: no tool_calls, finish_reason={_finish!r}, turn={loop_state.turn_count}")
             return False  # break
 
@@ -2142,6 +2199,17 @@ class LoopMixin:
                         _model_meta["partial_content"] = ""
                         _model_meta["error"] = _break_msg
                         _model_meta["break_reason"] = _break_reason
+                        # Keep what the model actually produced on a turn that
+                        # ended with nothing visible: without it the log shows an
+                        # empty row and the reason the turn died is unknowable
+                        # afterwards (a 12835-token thinking-only reply left no
+                        # trace at all).
+                        _marker_reasoning = (
+                            LoopMixin._reasoning_text(_final_assistant)
+                            if _final_assistant is not None else ""
+                        )
+                        if _marker_reasoning:
+                            _model_meta["reasoning_content"] = _marker_reasoning
                         agent._session_log.append("assistant", _break_marker, **_model_meta)
 
                     # 4. Invariant: the entries just written must project back to

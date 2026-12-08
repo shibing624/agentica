@@ -49,6 +49,11 @@ class LoopState:
     empty_response_retry_base_delay: float = 1.5
     # The loop ended on an empty reply after every retry came back empty too.
     empty_response: bool = False
+    # The reply that ended the run carried reasoning but no text and no tool
+    # call: the turn spent itself thinking and stopped without an answer.
+    # Shares the empty-response retry budget (same failure, same escalation),
+    # and only changes what the give-up message tells the user.
+    silent_reply: bool = False
 
     # API call attempts per model in Runner-level retry/fallback handling.
     # 1 means no same-model retry; fallback can still switch models immediately.

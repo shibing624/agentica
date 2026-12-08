@@ -39,8 +39,10 @@ def _completion(text, finish, tool_calls=None):
     )
 
 
-async def _stream(text, finish, tool_calls=None):
+async def _stream(text, finish, tool_calls=None, reasoning=None):
     chunks = []
+    if reasoning:
+        chunks.append({"index": 0, "delta": {"role": "assistant", "reasoning_content": reasoning}, "finish_reason": None})
     if text:
         chunks.append({"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None})
     if tool_calls:
@@ -218,6 +220,43 @@ class TestEmptyResponseEndToEnd(unittest.TestCase):
                     self.assertEqual(len(sent), 1)
                     self.assertTrue(r.is_complete)
 
+    def test_thinking_only_turn_is_retried_with_a_next_step_request(self):
+        """The turn streamed 12835 tokens of thinking and stopped with no answer."""
+        nudge = "next concrete step"
+        r, sent = _run(
+            [lambda _kw: _stream(None, "stop", reasoning="thought it through"), ("done.", "stop")],
+            stream=True,
+        )
+        self.assertTrue(r.is_complete)
+        self.assertEqual(r.content, "done.")
+        self.assertEqual(len(sent), 2)
+        # The silent turn carries no visible output, so the chat wire drops it;
+        # what the retry adds is the ask for the next step.
+        self.assertEqual(len(sent[1]), len(sent[0]) + 1)
+        self.assertIn(nudge, sent[1][-1]["content"])
+        self.assertEqual(sent[1][:-1], sent[0])
+
+    def test_thinking_only_every_time_reports_and_keeps_the_thinking_in_the_log(self):
+        limit = LoopState().empty_response_retry_limit
+        with tempfile.TemporaryDirectory() as tmp:
+            slog = SessionLog(session_id="s-thinking", work_dir=tmp)
+            r, sent = _run(
+                [lambda _kw: _stream(None, "stop", reasoning="楔" * 40)] * (limit + 1),
+                stream=True,
+                session_log=slog,
+            )
+            self.assertEqual(len(sent), limit + 1)
+            self.assertFalse(r.is_complete)
+            self.assertEqual(r.break_reason, RunBreakReason.EMPTY_RESPONSE.value)
+            self.assertIn("No visible reply", r.break_message)
+
+            rows = [e for e in slog.iter_raw_entries() if e.get("type") == "assistant"]
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
+            self.assertIn("[Run stopped (empty_response):", row["content"])
+            # Without this the turn is an empty row and the cause is unknowable.
+            self.assertEqual(row.get("reasoning_content"), "楔" * 40)
+
     def test_whitespace_only_reply_counts_as_empty(self):
         """The chat wire drops it too, so it carries nothing to the user or the model."""
         r, sent = _run([(" \n", "stop"), ("done.", "stop")], stream=False)
@@ -345,17 +384,62 @@ class TestEmptyReplyPredicate(unittest.TestCase):
         state = state or LoopState()
         return Runner._loop_post_response([Message(role="user", content="q"), reply], model, state, False), state
 
-    def test_reasoning_or_thinking_only_is_a_reply(self):
+    def test_reasoning_or_thinking_only_asks_for_the_next_step(self):
+        """A turn that only thought never reached the user, so it is not an answer.
+
+        Measured on venus/gemini-4-hydrogen: 12835 output tokens streamed into
+        reasoning and the turn ended with no text and no tool call. The run
+        stopped as ``<no reply>`` and the turn was not even persisted.
+        """
         for reply in (
             Message(role="assistant", reasoning_content="thought it through"),
             Message(role="assistant", thinking="thought it through"),
             Message(role="assistant", redacted_thinking="opaque"),
         ):
             with self.subTest(reply=reply):
-                cont, state = self._post(reply)
-                self.assertFalse(cont)
-                self.assertEqual(state.empty_response_retry_count, 0)
+                messages = [Message(role="user", content="q"), reply]
+                model = OpenAIChat(id="gpt-4o-mini", api_key="k")
+                model.last_finish_reason = "stop"
+                state = LoopState()
+                self.assertTrue(Runner._loop_post_response(messages, model, state, False))
+                self.assertEqual(state.empty_response_retry_count, 1)
                 self.assertFalse(state.empty_response)
+                # A next-step prompt, not "continue": there is no visible text to
+                # continue, and naming thinking draws content_filter on a gateway.
+                prompt = messages[-1].content
+                self.assertEqual(messages[-1].role, "user")
+                self.assertIn("next concrete step", prompt)
+                self.assertNotIn("reasoning", prompt.lower())
+
+    def test_thinking_only_every_time_is_reported_with_its_own_wording(self):
+        limit = LoopState().empty_response_retry_limit
+        state = LoopState()
+        for _ in range(limit):
+            cont, state = self._post(Message(role="assistant", reasoning_content="thought"), state=state)
+            self.assertTrue(cont)
+        cont, state = self._post(
+            Message(role="assistant", reasoning_content="thought"), state=state
+        )
+        self.assertFalse(cont)
+        self.assertTrue(state.empty_response)
+        self.assertTrue(state.silent_reply)
+
+    def test_visible_reply_resets_the_consecutive_silent_turns(self):
+        limit = LoopState().empty_response_retry_limit
+        state = LoopState()
+        for _ in range(limit):
+            _, state = self._post(Message(role="assistant", reasoning_content="thought"), state=state)
+        self.assertEqual(state.empty_response_retry_count, limit)
+        cont, state = self._post(
+            Message(role="assistant", content="here is the answer"), state=state
+        )
+        self.assertFalse(cont)
+        self.assertEqual(state.empty_response_retry_count, 0)
+        # The budget is available again for the next silent turn.
+        cont, state = self._post(
+            Message(role="assistant", reasoning_content="thought again"), state=state
+        )
+        self.assertTrue(cont)
 
     def test_length_finish_keeps_its_own_recovery(self):
         cont, state = self._post(Message(role="assistant", content=None), finish="length")
