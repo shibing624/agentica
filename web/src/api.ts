@@ -460,6 +460,7 @@ export type MemoryEntry = {
 };
 
 export type MemoryIndexDoc = {
+  builtin_memory?: boolean;
   auto_extract: boolean;
   index_path: string;
   entries: MemoryEntry[];

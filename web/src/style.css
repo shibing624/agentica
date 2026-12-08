@@ -1147,6 +1147,7 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .mem-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .mem-hint{margin:0;font-size:12px;line-height:1.5;color:var(--fg2)}
 .mem-switch{position:relative;width:40px;height:22px;border:none;border-radius:11px;background:var(--bg3);cursor:pointer;flex-shrink:0;padding:0}
+.mem-switch:disabled{opacity:.45;cursor:not-allowed}
 .mem-switch i{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s;pointer-events:none}
 .mem-switch.on{background:var(--accent)}
 .mem-switch.on i{left:20px}

@@ -454,7 +454,7 @@ def create_agent(
     enable_evict, enable_auto_compact = _resolve_compression_flags(agent_config)
     compact_token_limit = _resolve_compact_token_limit(agent_config)
     sandbox_mode, sandbox_network_access = _resolve_sandbox(agent_config)
-    builtin_memory = _shared_resolve_builtin_memory(agent_config, get_setting_fn=get_setting)
+    builtin_memory = _shared_resolve_builtin_memory(get_setting_fn=get_setting)
     load_system_skills()
     model = get_model(
         model_provider=agent_config["model_provider"],

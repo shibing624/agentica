@@ -52,12 +52,15 @@ def test_build_product_agent_configs_matches_shared_defaults():
     assert ecfg.skill_upgrade.mode == "draft"
 
 
-def test_resolve_builtin_memory_precedence_and_defaults():
-    assert resolve_builtin_memory({}, get_setting_fn=lambda k, d=None: d) is True
-    assert resolve_builtin_memory({}, get_setting_fn=lambda k, d=None: None) is True
-    assert resolve_builtin_memory({}, get_setting_fn=lambda k, d=None: False) is False
-    assert resolve_builtin_memory({"builtin_memory": True}, get_setting_fn=lambda k, d=None: False) is True
-    assert resolve_builtin_memory({"enable_long_term_memory": False}, get_setting_fn=lambda k, d=None: True) is False
+def test_resolve_builtin_memory_defaults_and_string_coercion():
+    assert resolve_builtin_memory(get_setting_fn=lambda k, d=None: d) is True
+    assert resolve_builtin_memory(get_setting_fn=lambda k, d=None: None) is True
+    assert resolve_builtin_memory(get_setting_fn=lambda k, d=None: False) is False
+    for raw in ("false", "FALSE", "0", "no", "off", "  Off ", ""):
+        assert resolve_builtin_memory(get_setting_fn=lambda k, d=None, v=raw: v) is False
+    for raw in ("true", "TRUE", "1", "yes", "on"):
+        assert resolve_builtin_memory(get_setting_fn=lambda k, d=None, v=raw: v) is True
+    assert resolve_builtin_memory(get_setting_fn=lambda k, d=None: "bogus") is True
 
 
 def test_build_product_agent_configs_disables_builtin_memory_without_dropping_session_recall():

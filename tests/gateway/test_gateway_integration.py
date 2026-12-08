@@ -657,6 +657,20 @@ class TestWebPrefs:
         mock_svc._invalidate_cache.assert_awaited()
         assert client.get("/api/prefs").json()["auto_extract_memory"] is False
 
+    def test_auto_extract_memory_pref_skips_cache_invalidation_when_builtin_memory_off(
+        self, mock_app, tmp_path, monkeypatch
+    ):
+        client, mock_svc = mock_app
+        import agentica_gateway.routes.settings as settings_routes
+
+        (tmp_path / "config.yaml").write_text("settings:\n  builtin_memory: false\n", encoding="utf-8")
+        monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+        monkeypatch.setattr(settings_routes, "AGENTICA_HOME", str(tmp_path))
+        mock_svc._invalidate_cache.reset_mock()
+        saved = client.put("/api/prefs", json={"auto_extract_memory": False})
+        assert saved.status_code == 200
+        mock_svc._invalidate_cache.assert_not_awaited()
+
     def test_font_size_prefs_roundtrip_and_bounds(self, mock_app, tmp_path, monkeypatch):
         client, _ = mock_app
         import agentica_gateway.routes.settings as settings_routes

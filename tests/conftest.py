@@ -73,7 +73,9 @@ def _isolate_default_project_dir(monkeypatch):
     SessionLog, tool-result spill, peers, and project.json all resolve paths
     via ``project_store`` (live ``AGENTICA_PROJECTS_DIR`` env). Patch the env
     for every test so accidental Agent/SessionLog construction cannot write
-    into this repo's real projects tree.
+    into this repo's real projects tree. ``AGENTICA_HOME`` isolates callers
+    that read ``os.getenv("AGENTICA_HOME")`` dynamically (e.g. ``MCPConfig``,
+    ``project_store``, ``profiles``); import-time constants are not altered.
     """
     monkeypatch.setenv("AGENTICA_PROJECTS_DIR", _fresh_test_dir("projects-"))
     monkeypatch.setenv("AGENTICA_HOME", _fresh_test_dir("home-"))

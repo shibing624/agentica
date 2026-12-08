@@ -164,6 +164,19 @@ class TestEmptyResponseEndToEnd(unittest.TestCase):
                 self.assertEqual(used_models, ["m", "fallback"])
                 self.assertEqual(len(sent), 2)
 
+    def test_content_filter_silent_reply_does_not_retry(self):
+        from agentica.model.loop_state import LoopState
+        from agentica.model.message import Message
+        from agentica.runner.loop import LoopMixin
+
+        model = OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key")
+        model.last_finish_reason = "content_filter"
+        state = LoopState()
+        msgs = [Message(role="user", content="hi"), Message(role="assistant", content=None, reasoning_content="x")]
+        cont = LoopMixin._loop_post_response(msgs, model, state, had_tool_calls=False)
+        self.assertFalse(cont)
+        self.assertEqual(state.empty_response_retry_count, 0)
+
     def test_partial_content_filter_is_not_accepted_as_complete(self):
         for stream in (False, True):
             with self.subTest(stream=stream):

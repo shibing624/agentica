@@ -290,6 +290,7 @@ function MemoryTab() {
   const [draft, setDraft] = useState("");
   const [path, setPath] = useState("");
   const [emptyTemplate, setEmptyTemplate] = useState(true);
+  const [builtinMemory, setBuiltinMemory] = useState(true);
   const [autoExtract, setAutoExtract] = useState(true);
   const [entries, setEntries] = useState<api.MemoryEntry[]>([]);
   const [indexPath, setIndexPath] = useState("");
@@ -305,6 +306,7 @@ function MemoryTab() {
   };
 
   const applyIndex = (data: api.MemoryIndexDoc) => {
+    setBuiltinMemory(data.builtin_memory !== false);
     setAutoExtract(data.auto_extract !== false);
     setEntries(Array.isArray(data.entries) ? data.entries : []);
     setIndexPath(data.index_path || "");
@@ -340,6 +342,7 @@ function MemoryTab() {
   };
 
   const toggleExtract = async () => {
+    if (!builtinMemory) return;
     const next = !autoExtract;
     setAutoExtract(next);
     const { ok } = await api.savePrefsApi({ auto_extract_memory: next });
@@ -423,10 +426,12 @@ function MemoryTab() {
         <div className="mem-section-head">
           <div className="settings-block-title" style={{ marginBottom: 0 }}>{M.extractTitle}</div>
           <button type="button" className={"mem-switch" + (autoExtract ? " on" : "")}
-                  role="switch" aria-checked={autoExtract} onClick={() => void toggleExtract()}>
+                  role="switch" aria-checked={autoExtract} disabled={!builtinMemory}
+                  onClick={() => void toggleExtract()}>
             <i />
           </button>
         </div>
+        {!builtinMemory && <p className="mem-hint">{M.builtinDisabledHint}</p>}
         <p className="mem-hint">{M.extractHint}</p>
         <p className="mem-hint">{M.entriesHint}</p>
         {entries.length === 0 ? (

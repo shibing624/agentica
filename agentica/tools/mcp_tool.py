@@ -1543,6 +1543,8 @@ def _run_blocking(coro, timeout: float):
 
 def _refresh_in_background(tools: list[McpTool]) -> None:
     """Re-list cached servers off the startup path; the result applies to the next build."""
+    if _refresh_shutdown.is_set():
+        return
     todo = []
     with _refresh_lock:
         for tool in tools:

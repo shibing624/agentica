@@ -91,21 +91,51 @@ def resolve_sandbox_settings(
     return mode, bool(get_setting_fn("sandbox_network_access", False))
 
 
+_FALSE_STRINGS = frozenset({"", "0", "false", "no", "off"})
+_TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
+
+
 def resolve_builtin_memory(
-    agent_config: Optional[Mapping[str, Any]] = None,
     *,
     get_setting_fn: Callable[[str, Any], Any] = get_setting,
 ) -> bool:
     """Return whether built-in workspace memory (tools, MEMORY.md, recall/extract) is enabled."""
-    cfg = agent_config or {}
-    val = cfg.get("builtin_memory")
-    if val is None:
-        val = cfg.get("enable_long_term_memory")
-    if val is None:
-        val = get_setting_fn("builtin_memory", True)
+    val = get_setting_fn("builtin_memory", True)
     if val is None:
         return True
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        norm = val.strip().lower()
+        if norm in _FALSE_STRINGS:
+            return False
+        if norm in _TRUE_STRINGS:
+            return True
+        logger.warning("settings.builtin_memory=%r is invalid; using True", val)
+        return True
     return bool(val)
+
+
+def build_workspace_memory_config(
+    *,
+    builtin_memory: bool = True,
+    auto_extract_memory: bool = True,
+) -> WorkspaceMemoryConfig:
+    """Shared WorkspaceMemoryConfig for DeepAgent, CLI, and Gateway."""
+    return WorkspaceMemoryConfig(
+        auto_archive=bool(builtin_memory),
+        auto_extract_memory=bool(builtin_memory and auto_extract_memory),
+        # Boundary-triggered (every 10 turns or on_pre_compact) instead of
+        # per-turn — keeps token cost bounded and removes post-response waits.
+        extract_every_n_turns=10,
+        extract_min_seconds_between=60,
+        load_workspace_context=True,
+        load_workspace_memory=bool(builtin_memory),
+        recall_memories=bool(builtin_memory),
+        recall_sessions=True,
+        track_intents=True,
+        max_memory_entries=5,
+    )
 
 
 def build_product_agent_configs(
@@ -127,17 +157,9 @@ def build_product_agent_configs(
         enable_auto_compact=bool(enable_auto_compact),
         compact_token_limit=compact_token_limit,
     )
-    memory_config = WorkspaceMemoryConfig(
-        auto_archive=bool(builtin_memory),
-        auto_extract_memory=bool(builtin_memory and auto_extract_memory),
-        extract_every_n_turns=10,
-        extract_min_seconds_between=60,
-        load_workspace_context=True,
-        load_workspace_memory=bool(builtin_memory),
-        recall_memories=bool(builtin_memory),
-        recall_sessions=True,
-        track_intents=True,
-        max_memory_entries=5,
+    memory_config = build_workspace_memory_config(
+        builtin_memory=builtin_memory,
+        auto_extract_memory=auto_extract_memory,
     )
     skill_upgrade = SkillUpgradeConfig(mode=skill_upgrade_mode or "shadow") if enable_skill_upgrade else None
     experience_config = ExperienceConfig(

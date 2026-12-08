@@ -146,11 +146,15 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
 
     async def read_memory_index(self, owner: str) -> dict:
         """Return this account's MEMORY.md index entries for the settings page."""
+        from agentica.agent.runtime_spec import resolve_builtin_memory
+
         await self._ensure_initialized()
         ws = await asyncio.to_thread(self._switch_workspace_user, owner)
         entries = await ws.list_memory_index_entries()
+        builtin_enabled = resolve_builtin_memory()
         return {
-            "auto_extract": self._auto_extract_for(owner),
+            "builtin_memory": builtin_enabled,
+            "auto_extract": builtin_enabled and self._auto_extract_for(owner),
             "index_path": str(ws.memory_index_path()),
             "entries": entries,
             "user_id": self._owner(owner),

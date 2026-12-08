@@ -535,7 +535,7 @@ class LoopMixin:
                 return True  # continue
             if _finish == "length":
                 loop_state.output_truncated = True
-            elif reply is not None and not LoopMixin._has_visible_output(reply):
+            elif reply is not None and not LoopMixin._has_visible_output(reply) and _finish != "content_filter":
                 # Nothing the user can read came back, and no tool call either.
                 # Two shapes with one meaning: this turn is not an answer.
                 #   - truly empty: HTTP 200 with nothing in it (seen from an LLM

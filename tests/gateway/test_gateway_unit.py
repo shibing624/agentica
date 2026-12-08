@@ -2315,3 +2315,16 @@ class TestGatewayEmptyResponseSurfacing:
         state = bot.state_for(_msg("hello"))
         asyncio.run(bot._run_gateway_turn(state, str(tmp_path), "s-im", "hello", []))
         assert any(break_msg in text for _, text in ch.sent)
+
+    def test_read_memory_index_reflects_builtin_memory_disabled(self, tmp_path, monkeypatch):
+        from agentica_gateway.services.agent_service import AgentService
+
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.yaml").write_text("settings:\n  builtin_memory: 'false'\n", encoding="utf-8")
+        monkeypatch.setenv("AGENTICA_HOME", str(home))
+
+        svc = AgentService(workspace_path=str(tmp_path / "ws"))
+        doc = asyncio.run(svc.read_memory_index("default"))
+        assert doc["builtin_memory"] is False
+        assert doc["auto_extract"] is False

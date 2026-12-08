@@ -77,6 +77,7 @@ from agentica.agent.config import (
     ToolConfig,
     WorkspaceMemoryConfig,
 )
+from agentica.agent.runtime_spec import build_workspace_memory_config
 from agentica.agent.history_filter import HistoryFilter
 from agentica.agent.hooks import AgentHooks
 from agentica.memory import WorkingMemory
@@ -319,21 +320,9 @@ class DeepAgent(Agent):
             tool_config.permission_mode = permission_mode
 
         if long_term_memory_config is None:
-            long_term_memory_config = WorkspaceMemoryConfig(
-                auto_archive=bool(enable_long_term_memory),
+            long_term_memory_config = build_workspace_memory_config(
+                builtin_memory=bool(enable_long_term_memory),
                 auto_extract_memory=bool(enable_long_term_memory),
-                # Boundary-triggered (every 10 turns or on_pre_compact) instead
-                # of per-turn — keeps token cost bounded and removes the post-
-                # response blocking that used to make the user wait several
-                # seconds before the next prompt.
-                extract_every_n_turns=10,
-                extract_min_seconds_between=60,
-                load_workspace_context=True,
-                load_workspace_memory=bool(enable_long_term_memory),
-                recall_memories=bool(enable_long_term_memory),
-                recall_sessions=True,
-                track_intents=True,
-                max_memory_entries=5,
             )
 
         # DeepAgent is the product preset: capture errors + corrections only.

@@ -280,6 +280,18 @@ class TestAgentWiring(unittest.TestCase):
                 enable_long_term_memory=False,
             )
             self.assertTrue(any(isinstance(h, IntentTrackHooks) for h in a._default_run_hooks._hooks_list))
+            tracker = json.dumps({
+                "new": [{"ask": "check intent without ltm", "outcome": "done", "status": "open",
+                         "next_step": "verify", "turns": [1]}],
+                "update": [],
+            })
+            replies = [ModelResponse(content="ok"), ModelResponse(content=tracker)]
+            with patch.object(OpenAIChat, "response", new=AsyncMock(side_effect=replies)):
+                a.run_sync("run intent check")
+                asyncio.run(a.flush_pending())
+            intents = a._session_log.search_index.open_intents(a._session_log.cwd, 0, 5)
+            self.assertEqual(len(intents), 1)
+            self.assertEqual(intents[0]["ask"], "check intent without ltm")
 
     def test_second_session_first_turn_gets_open_item_and_tool_reads_evidence(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as proj:

@@ -191,11 +191,12 @@ class TestBackgroundRefresh(unittest.TestCase):
         shutdown = threading.Event()
         shutdown.set()
         built = []
+        started = set()
         with tempfile.TemporaryDirectory() as home, \
                 patch.dict(os.environ, {"AGENTICA_HOME": home}), \
                 patch.object(m, "MCP_REFRESH_DELAY_S", 5.0), \
                 patch.object(m, "_refresh_shutdown", shutdown), \
-                patch.object(m, "_refresh_started", set()), \
+                patch.object(m, "_refresh_started", started), \
                 patch.object(McpTool, "from_config", side_effect=lambda **kw: built.append(kw)):
             live = _server("alpha")
             t0 = time.monotonic()
@@ -205,6 +206,7 @@ class TestBackgroundRefresh(unittest.TestCase):
                     th.join(timeout=2)
             self.assertLess(time.monotonic() - t0, 1.0)
         self.assertEqual(built, [])
+        self.assertEqual(started, set())
 
     def test_background_refresh_logs_created_at_debug_not_info(self):
         with tempfile.TemporaryDirectory() as home, \

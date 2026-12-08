@@ -403,9 +403,11 @@ async def put_prefs(request: Request):
     # ``approval_mode`` here is only the tier a new chat starts on: each chat
     # keeps its own (POST /api/sessions/{id}/approval_mode), so picking one in
     # this chat must not reach into the others that are running.
+    from agentica.agent.runtime_spec import resolve_builtin_memory
+
     old_extract = previous.get("auto_extract_memory", True)
     new_extract = merged.get("auto_extract_memory", True)
-    if bool(old_extract) != bool(new_extract) and deps.agent_service is not None:
+    if bool(old_extract) != bool(new_extract) and resolve_builtin_memory() and deps.agent_service is not None:
         await deps.agent_service._invalidate_cache()
     return merged
 
