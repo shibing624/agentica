@@ -35,22 +35,16 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 
 | 产品 | 适合谁 | 立即开始 |
 |---|---|---|
-| **🖥️ Desktop App（桌面端）** | 想要独立窗口应用，零环境配置、打开即用 | [下载桌面版](https://shibing624.github.io/agentica/desktop/)（macOS 优先 Homebrew） |
+| **🖥️ Desktop App（桌面端）** | 想要独立窗口应用，零环境配置、打开即用 | [下载桌面版](https://shibing624.github.io/agentica/desktop/) |
 | **⌨️ CLI 终端** | 在终端里写代码、查 Bug、开多个窗口并行干活 | [CLI 安装与终端指南](https://shibing624.github.io/agentica/getting-started/terminal) |
 | **🌐 本地 Web** | 浏览器里管多工作区、多账号 | [Web 与桌面端](https://shibing624.github.io/agentica/advanced/gateway) |
 | **📱 手机微信 / IM** | 用微信、飞书、企微、Telegram 远程指挥本机 | [微信与 IM](https://shibing624.github.io/agentica/advanced/im) |
 | **🐍 Python SDK & 📦 npm SDK** | 把 Agent 嵌入你自己的 Python 服务或 Node / TypeScript 应用 | [Python 5 分钟上手](https://shibing624.github.io/agentica/getting-started/quickstart) · [TypeScript SDK (`@agentica-ai/sdk`)](https://shibing624.github.io/agentica/advanced/gateway) |
 
-macOS Homebrew 一键安装（推荐，自动清理隔离属性、免手动 `xattr`）：
-
-```bash
-brew install --cask shibing624/tap/agentica
-```
-
-模型 API Key 配置、免费模型起步与 Docker 部署，请看 **[安装与配置文档](https://shibing624.github.io/agentica/getting-started/installation)**。
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/agentica-web.png" width="820" alt="Agentica Desktop & Web UI" />
+  <a href="https://shibing624.github.io/agentica/desktop/">
+    <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/agentica-web.png" width="820" alt="Agentica Desktop & Web UI" />
+  </a>
 </p>
 
 <p align="center">
@@ -69,23 +63,19 @@ brew install --cask shibing624/tap/agentica
   <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png" width="880" alt="Benchmark: Agentica vs Claude Code & OpenAI Codex" />
 </p>
 
-**编程题（Polyglot）全对、数据分析（DABench）准确率更高——耗时少一半、输入 token 省三分之二；在真实开放任务 [AgentIF-OneDay](https://arxiv.org/abs/2601.20613)（104 题，固定 `deepseek-v4-flash`）取得 `67.1` 分（0 crash、93.0% cache hit、实测 `$0.033`/题），超过同底模下的 Claude Code（`66.9`）、JIT-Agent（`63.8`）与 Codex（`58.5`）。** 详见 [评测报告](https://shibing624.github.io/agentica/guides/benchmark)。
+详见 [评测报告](https://shibing624.github.io/agentica/guides/benchmark)。
 
-### 2. 🤝 多窗口组队，一个人指挥一支队伍
+### 2. 🤝 多任务并行，不卡住你的主对话
 
-一个窗口不够用时，Agent 可以派生只读子任务查代码查资料；`task` 返回 `run_id` / `child_session_id` / `transcript_path` 和工具输出定位符，后续用 `get_task_result(run_id)` 或 `read_file(output_path)` 按需取回，不会把整段轨迹塞回主上下文；长命令用 `execute(background=True)` 在后台跑，并用 `/ps`、`wait` 查看或等待结果；多个终端同时改同一个仓库时用 `/worktree` 自动隔离分支。详见 [Subagent](https://shibing624.github.io/agentica/multi-agent/subagent)。
+复杂调研可以分派子任务并行推进，长命令放到后台跑并自动汇报结果，多窗口同时改同一个仓库还能自动隔离分支，互不干扰。详见 [Subagent](https://shibing624.github.io/agentica/multi-agent/subagent)。
 
-### 3. 🧬 越用越懂你和你的项目
+### 3. 🧬 越用越懂你，聊再久也不忘事
 
-你的习惯与项目背景会自动记进长期记忆；踩过的坑和跑通的流程能沉淀为可复用的技能（Skill）。下次遇到同类任务直接按老规矩办，不用每次从头交代。详见 [记忆系统](https://shibing624.github.io/agentica/concepts/memory) 与 [Skills](https://shibing624.github.io/agentica/advanced/skills)。
+你的习惯、项目背景和踩过的坑会自动沉淀为长期记忆与可复用技能（Skill）；长对话与超长输出也会自动交接和检索，换窗不丢进度。详见 [记忆系统](https://shibing624.github.io/agentica/concepts/memory) · [Skills](https://shibing624.github.io/agentica/advanced/skills) · [上下文管理](https://shibing624.github.io/agentica/advanced/compression)。
 
-### 4. 🧠 长任务不掉链子，聊再久也不忘事
+### 4. 📱 人离开电脑，手机微信接着管
 
-命令输出太长会自动存盘按需读取；到 `min(compact_token_limit, 窗口 × 95%)` 这条换窗线时，先把旧工具结果修剪为头尾，能降到工作窗口 50% 以下才保留当前窗口，否则直接做进度交接并开新窗口。完整历史随时可查回。详见 [上下文管理](https://shibing624.github.io/agentica/advanced/compression)。
-
-### 5. 📱 人离开电脑，手机微信接着管
-
-个人微信扫码即连（也支持飞书、企业微信、Telegram、QQ、钉钉、Slack），不需要公网 IP。出门在外可以直接在手机上查看电脑里哪几个任务还在跑、发话指挥它们，或者让助理帮你汇总进度。详见 [微信与 IM](https://shibing624.github.io/agentica/advanced/im)。
+个人微信扫码即连（也支持飞书、企业微信、Telegram、QQ、钉钉、Slack），出门在外也能用手机查看任务进展并远程指挥本机。详见 [微信与 IM](https://shibing624.github.io/agentica/advanced/im)。
 
 ---
 

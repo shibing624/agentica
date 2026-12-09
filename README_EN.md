@@ -35,22 +35,16 @@ Every surface shares the same local memory, skills, and session history on your 
 
 | Product | Best for | Get started |
 |---|---|---|
-| **🖥️ Desktop App** | Standalone native window, zero environment setup | [Download the Desktop App](https://shibing624.github.io/agentica/desktop/) (Homebrew recommended on macOS) |
+| **🖥️ Desktop App** | Standalone native window, zero environment setup | [Download the Desktop App](https://shibing624.github.io/agentica/desktop/) |
 | **⌨️ CLI Terminal** | Coding, debugging, and running parallel sessions in the terminal | [CLI installation & terminal guide](https://shibing624.github.io/agentica/getting-started/terminal) |
 | **🌐 Local Web** | Browser workspaces and multiple accounts | [Web & Desktop](https://shibing624.github.io/agentica/advanced/gateway) |
 | **📱 WeChat / IM** | Control this machine from WeChat, Feishu, WeCom, or Telegram | [WeChat & IM](https://shibing624.github.io/agentica/advanced/im) |
 | **🐍 Python SDK & 📦 npm SDK** | Embedding agents in Python services or calling the gateway from Node / TypeScript | [Python Quickstart](https://shibing624.github.io/agentica/getting-started/quickstart) · [TypeScript SDK (`@agentica-ai/sdk`)](https://shibing624.github.io/agentica/advanced/gateway) |
 
-macOS Homebrew one-line install (recommended — automatically clears quarantine, no manual `xattr` needed):
-
-```bash
-brew install --cask shibing624/tap/agentica
-```
-
-For model API keys, free starter models, and Docker self-hosting, see the **[Installation & Configuration Guide](https://shibing624.github.io/agentica/getting-started/installation)**.
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/agentica-web.png" width="820" alt="Agentica Desktop & Web UI" />
+  <a href="https://shibing624.github.io/agentica/desktop/">
+    <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/agentica-web.png" width="820" alt="Agentica Desktop & Web UI" />
+  </a>
 </p>
 
 <p align="center">
@@ -69,23 +63,19 @@ Deeply tuned for open and frontier models alike — DeepSeek, OpenAI, Claude, Zh
   <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png" width="880" alt="Benchmark: Agentica vs Claude Code & OpenAI Codex" />
 </p>
 
-**A clean sweep on coding (Polyglot) and higher accuracy on data analysis (DABench) — in roughly half the wall-clock time and a third of the input tokens; on open-ended real-world tasks ([AgentIF-OneDay](https://arxiv.org/abs/2601.20613), 104 tasks, same `deepseek-v4-flash` backbone), Agentica scores `67.1` (0 crashes, 93.0% cache hit, `$0.033`/task), ahead of Claude Code (`66.9`), JIT-Agent (`63.8`), and Codex (`58.5`).** See the [Benchmark Report](https://shibing624.github.io/agentica/guides/benchmark).
+See the [Benchmark Report](https://shibing624.github.io/agentica/guides/benchmark).
 
-### 2. 🤝 Coordinate multiple agents like a team
+### 2. 🤝 Parallel work that stays out of your way
 
-An agent can spin up fast read-only subagents to search code. `task` returns `run_id`, `child_session_id`, `transcript_path` and tool-output locators; use `get_task_result(run_id)` or `read_file(output_path)` later instead of stuffing the whole child transcript back into the main context. Long commands run with `execute(background=True)` and are inspected or awaited with `/ps` and `wait`. `/worktree` isolates branches when several terminals edit the same repository — with nothing extra to deploy. See [Subagent](https://shibing624.github.io/agentica/multi-agent/subagent).
+Delegate research into parallel subtasks, run long commands in the background with automatic progress reports, and isolate branches when working across multiple windows on the same repo. See [Subagent](https://shibing624.github.io/agentica/multi-agent/subagent).
 
-### 3. 🧬 Learns your habits and your codebase
+### 3. 🧬 Learns your habits, never loses the plot
 
-Your preferences and project facts are saved to long-term memory, and proven workflows are compiled into reusable `SKILL.md` playbooks so you never have to repeat the same instructions. See [Memory](https://shibing624.github.io/agentica/concepts/memory) and [Skills](https://shibing624.github.io/agentica/advanced/skills).
+Your preferences, project context, and hard-won workflows are saved into long-term memory and reusable skills, while long tasks automatically summarize and hand over across context windows without losing progress. See [Memory](https://shibing624.github.io/agentica/concepts/memory) · [Skills](https://shibing624.github.io/agentica/advanced/skills) · [Context Management](https://shibing624.github.io/agentica/advanced/compression).
 
-### 4. 🧠 Built for long sessions that never lose the plot
+### 4. 📱 Keep directing from your phone away from your desk
 
-Large outputs automatically spill to disk. At the single trigger line `min(compact_token_limit, window × 95%)`, old tool results are pruned to head and tail; the current window is kept only if that drops usage below 50%, otherwise Agentica writes handover notes and opens a clean window. The full history stays searchable. See [Context Management](https://shibing624.github.io/agentica/advanced/compression).
-
-### 5. 📱 Step away from your desk and keep directing from your phone
-
-Link WeChat (scan a QR code), Feishu, WeCom, Telegram, QQ, DingTalk, or Slack with no public IP required. Check running terminal sessions, send instructions into any window, or ask your assistant to coordinate them for you. See the [Gateway & IM Guide](https://shibing624.github.io/agentica/advanced/gateway).
+Link WeChat with a QR code (plus Feishu, WeCom, Telegram, QQ, DingTalk, and Slack) to check running tasks and message your local machine from anywhere. See [WeChat & IM](https://shibing624.github.io/agentica/advanced/im).
 
 ---
 
