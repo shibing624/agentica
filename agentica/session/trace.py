@@ -29,6 +29,46 @@ from agentica.utils.tokens import count_text_tokens
 
 _CHAT_ENTRY_TYPES = frozenset({"user", "assistant", "tool", "tool_audit", "compact_boundary"})
 
+
+def _is_model_switch_event(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("type") == "event" and entry.get("name") == "model_switch"
+
+
+def _is_chat_log_entry(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    return entry.get("type") in _CHAT_ENTRY_TYPES or _is_model_switch_event(entry)
+
+
+def _switch_endpoint(raw: Any) -> Dict[str, str]:
+    if not isinstance(raw, dict):
+        return {"profile": "", "provider": "", "model": "", "effort": ""}
+    return {
+        "profile": str(raw.get("profile") or ""),
+        "provider": str(raw.get("provider") or ""),
+        "model": str(raw.get("model") or ""),
+        "effort": str(raw.get("effort") or ""),
+    }
+
+
+def _collapse_model_switches(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge back-to-back model_switch markers that have no conversation turn between them."""
+    out: List[Dict[str, Any]] = []
+    for entry in entries:
+        if _is_model_switch_event(entry) and out and _is_model_switch_event(out[-1]):
+            prev = out[-1]
+            merged_from = _switch_endpoint(prev.get("from"))
+            merged_to = _switch_endpoint(entry.get("to"))
+            if merged_from == merged_to:
+                out.pop()
+            else:
+                out[-1] = {**entry, "from": prev.get("from"), "to": entry.get("to")}
+            continue
+        if _is_model_switch_event(entry) and _switch_endpoint(entry.get("from")) == _switch_endpoint(entry.get("to")):
+            continue
+        out.append(entry)
+    return out
+
 # One expandable body is a display payload, not an archive: the file keeps the
 # full row either way and the SPA holds every round of the session at once.
 DETAIL_CHAR_CAP = 40000
@@ -685,15 +725,15 @@ def chat_turn_page(
     jumping to an old turn (a search hit) gets it in one read instead of paging
     back ``turns`` at a time, each page costing a scan of the whole file.
     """
-    chat_entries = [
+    chat_entries = _collapse_model_switches([
         e for e in mark_window_replays([
             e for e in entries
-            if isinstance(e, dict) and e.get("type") in _CHAT_ENTRY_TYPES
+            if _is_chat_log_entry(e)
         ])
         # A replayed assistant/tool row is a copy of one above the boundary;
         # the replayed user row stays: it carries the new window's preamble.
         if e.get("type") == "user" or not is_window_replay(e)
-    ]
+    ])
     total = len(chat_entries)
     end = min(total, max(0, before)) if before is not None else total
     turn_starts = [
@@ -713,6 +753,7 @@ def chat_turn_page(
         older_turns = len(turn_starts) - keep
         while start > 0 and (
             chat_entries[start - 1].get("type") == "compact_boundary"
+            or _is_model_switch_event(chat_entries[start - 1])
             or (
                 chat_entries[start - 1].get("type") == "user"
                 and classify_user(chat_entries[start - 1]).is_pure_window

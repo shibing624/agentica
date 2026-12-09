@@ -720,3 +720,50 @@ test("an empty-response break row hydrates with its user-visible error and blank
   assert.equal(msgs[1].content, "");
   assert.equal(msgs[1].error, breakMsg);
 });
+
+test("model_switch events hydrate into centered markers and coalesce consecutive switches", () => {
+  const msgs = eventsToChatMsgs([
+    { type: "user", content: "hi" },
+    { type: "assistant", content: "hello" },
+    {
+      type: "event",
+      name: "model_switch",
+      timestamp: "2026-12-09T10:00:00.000Z",
+      from: { profile: "ds", provider: "deepseek", model: "deepseek-v4-flash" },
+      to: { profile: "mid", provider: "anthropic", model: "claude-sonnet-4-5" },
+    },
+    {
+      type: "event",
+      name: "model_switch",
+      timestamp: "2026-12-09T10:00:01.000Z",
+      from: { profile: "mid", provider: "anthropic", model: "claude-sonnet-4-5" },
+      to: { profile: "hy4", provider: "openai", model: "hy4" },
+    },
+    { type: "user", content: "next" },
+  ]);
+  assert.equal(msgs.length, 4);
+  assert.deepEqual(msgs[2].modelSwitch, {
+    from: { profile: "ds", provider: "deepseek", model: "deepseek-v4-flash" },
+    to: { profile: "hy4", provider: "openai", model: "hy4" },
+  });
+});
+
+test("switching back to the original model drops the redundant model_switch marker", () => {
+  const msgs = eventsToChatMsgs([
+    { type: "user", content: "hi" },
+    { type: "assistant", content: "hello" },
+    {
+      type: "event",
+      name: "model_switch",
+      from: { profile: "ds", provider: "deepseek", model: "deepseek-v4-flash" },
+      to: { profile: "hy4", provider: "openai", model: "hy4" },
+    },
+    {
+      type: "event",
+      name: "model_switch",
+      from: { profile: "hy4", provider: "openai", model: "hy4" },
+      to: { profile: "ds", provider: "deepseek", model: "deepseek-v4-flash" },
+    },
+  ]);
+  assert.equal(msgs.length, 2);
+});

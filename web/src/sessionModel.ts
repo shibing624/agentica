@@ -6,9 +6,50 @@
  */
 import * as api from "./api";
 import { getStrings } from "./i18n";
-import { getState, setState, showToast } from "./store";
+import { bump, getState, saveSessions, setState, showToast, type ModelSwitchEndpoint } from "./store";
 
 type View = NonNullable<ReturnType<typeof getState>["sessionModel"]>;
+
+function toEndpoint(v: Pick<View, "profile" | "provider" | "model" | "effort" | "effortOverride">): ModelSwitchEndpoint {
+  const effort = v.effortOverride || v.effort || "";
+  return {
+    profile: v.profile || "",
+    provider: v.provider || "",
+    model: v.model || "",
+    ...(effort ? { effort } : {}),
+  };
+}
+
+function sameEndpoint(a: ModelSwitchEndpoint, b: ModelSwitchEndpoint): boolean {
+  return a.profile === b.profile && a.provider === b.provider && a.model === b.model && (a.effort || "") === (b.effort || "");
+}
+
+function recordLiveModelSwitch(id: string, prev: View | null | undefined, next: View) {
+  const sess = getState().sessions[id];
+  if (!sess || !prev || prev.id !== id) return;
+  if (!sess.msgs.length && !(sess.sizeBytes || 0)) return;
+  const from = toEndpoint(prev);
+  const to = toEndpoint(next);
+  if (sameEndpoint(from, to)) return;
+  const tail = sess.msgs[sess.msgs.length - 1];
+  if (tail?.modelSwitch) {
+    if (sameEndpoint(tail.modelSwitch.from, to)) {
+      sess.msgs.pop();
+    } else {
+      tail.modelSwitch = { from: tail.modelSwitch.from, to };
+      tail.ts = Date.now();
+    }
+  } else {
+    sess.msgs.push({
+      role: "assistant",
+      content: "",
+      ts: Date.now(),
+      modelSwitch: { from, to },
+    });
+  }
+  saveSessions();
+  bump();
+}
 
 function view(id: string, m: api.SessionModel): View {
   return {
@@ -70,17 +111,20 @@ export async function pickSessionModel(profile: string) {
   const id = st.curSess;
   if (!id) { setState({ pendingModel: profile }); return; }
   if (st.sessionModel?.id === id && st.sessionModel.source === "session" && st.sessionModel.profile === profile) return;
+  const prev = (st.sessionModel?.id === id ? st.sessionModel : null) ?? known.get(id);
   const nonce = ++seq;
   const { ok, data } = await api.setSessionModelApi(id, profile, workDirOf(id));
   if (!ok || !data) { showToast((data as any)?.detail || S.settings.switchFailed, 3000); return; }
   const picked = remember(id, data);
   if (nonce === seq && getState().curSess === id) setState({ sessionModel: picked });
+  recordLiveModelSwitch(id, prev, picked);
   showToast(S.settings.switchedTo(profile));
 }
 
 export async function pickSessionEffort(id: string, profile: string, effort: string | null) {
   if (effortWrite || getState().curSess !== id) return;
   const S = getStrings();
+  const prev = (getState().sessionModel?.id === id ? getState().sessionModel : null) ?? known.get(id);
   ++seq;
   setState({ sessionModelSaving: id });
   const request = api.setSessionModelApi(id, profile, workDirOf(id), effort);
@@ -95,6 +139,7 @@ export async function pickSessionEffort(id: string, profile: string, effort: str
     }
     const picked = remember(id, data);
     if (getState().curSess === id) setState({ sessionModel: picked });
+    recordLiveModelSwitch(id, prev, picked);
   } finally {
     effortWrite = null;
     setState({ sessionModelSaving: null });

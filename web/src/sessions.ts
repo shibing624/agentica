@@ -104,6 +104,8 @@ export function loadSessions(
         archived: edit && edit.archived !== undefined ? edit.archived : !!sv.archived,
         pinned: !!sv.pinned,
         gitBranch: sv.git_branch || mem?.gitBranch || "",
+        forkedFrom: sv.forked_from || mem?.forkedFrom || "",
+        forkedAtUuid: sv.forked_at_uuid || mem?.forkedAtUuid || "",
         running: sessionIsLive(id) || !!sv.running,
         pendingApproval: sv.pending_approval || "",
         pendingQuestion: sv.pending_question || "",
@@ -590,7 +592,7 @@ export async function syncSessionRoundStats(id: string) {
     changed = true;
   }
   for (const m of sess.msgs) {
-    if (m.role !== "assistant" || m.compact || !m.uuid) continue;
+    if (m.role !== "assistant" || m.compact || m.modelSwitch || !m.uuid) continue;
     const rd = byReply.get(m.uuid);
     if (!rd) continue;
     const nextSub = normalizeSubagentUsage(rd.subagentUsage);

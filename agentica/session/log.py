@@ -924,6 +924,44 @@ class SessionLog:
         self._append(entry)
         return entry_uuid
 
+    def append_model_switch(
+        self,
+        *,
+        from_profile: str = "",
+        from_provider: str = "",
+        from_model: str = "",
+        from_effort: Optional[str] = None,
+        to_profile: str = "",
+        to_provider: str = "",
+        to_model: str = "",
+        to_effort: Optional[str] = None,
+    ) -> str:
+        """Record a mid-session model or reasoning-effort switch for chat timelines."""
+        return self.append_event(
+            "model_switch",
+            **{
+                "from": {
+                    "profile": str(from_profile or ""),
+                    "provider": str(from_provider or ""),
+                    "model": str(from_model or ""),
+                    **({"effort": str(from_effort)} if from_effort else {}),
+                },
+                "to": {
+                    "profile": str(to_profile or ""),
+                    "provider": str(to_provider or ""),
+                    "model": str(to_model or ""),
+                    **({"effort": str(to_effort)} if to_effort else {}),
+                },
+            },
+        )
+
+    def has_transcript(self) -> bool:
+        """True when this session already has a non-empty JSONL transcript on disk."""
+        try:
+            return self.path.is_file() and self.path.stat().st_size > 0
+        except OSError:
+            return False
+
     def append_trace_prelude(
         self,
         *,
@@ -2034,6 +2072,12 @@ class SessionLog:
             "source": cls._meta_source(meta),
             "origin": cls._meta_origin(meta),
             "ticket_id": cls._meta_ticket_id(meta),
+            "forked_from": meta.get("forked_from") if isinstance(meta.get("forked_from"), str) else None,
+            "forked_at_uuid": (
+                meta.get("forked_at_uuid")
+                if isinstance(meta.get("forked_at_uuid"), str) and meta.get("forked_at_uuid")
+                else (meta.get("fork_point_uuid") if isinstance(meta.get("fork_point_uuid"), str) else None)
+            ),
         }
 
     @classmethod
@@ -3075,7 +3119,11 @@ class SessionLog:
         # defaults while its source still hides reasoning.
         if SessionLog._meta_cli(source_meta):
             fork_meta["cli"] = SessionLog._meta_cli(source_meta)
-        fork_meta.update({"forked_from": self.session_id, "forked_at_uuid": at_uuid})
+        fork_meta.update({
+            "forked_from": self.session_id,
+            "forked_at_uuid": at_uuid,
+            "fork_point_uuid": at_uuid or new_log._last_uuid,
+        })
         new_log._write_meta(fork_meta)
 
         logger.debug(f"Forked session {self.session_id} → {new_session_id}"

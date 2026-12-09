@@ -18,8 +18,8 @@ function detail(res: api.ApiResult): string {
 }
 
 function CommitDialog({
-  root, files, push: initialPush, onClose,
-}: { root: string; files: FileEdits[]; push: boolean; onClose: () => void }) {
+  root, files, push: initialPush, onClose, onCommitted,
+}: { root: string; files: FileEdits[]; push: boolean; onClose: () => void; onCommitted?: () => void }) {
   const S = useStrings();
   const G = S.git;
   const [status, setStatus] = useState<api.GitStatus | null>(null);
@@ -79,6 +79,7 @@ function CommitDialog({
     const { sha, pushed, pushError } = res.data;
     if (push && !pushed) showToast(G.pushFailed(sha, pushError || ""), 6000);
     else showToast(pushed ? G.pushed(sha) : G.committed(sha), 3000);
+    onCommitted?.();
     onClose();
   };
 
@@ -290,7 +291,7 @@ function CreatePrDialog({
 }
 
 /** The review header's split button: Commit, with Commit and Push / Create PR in the menu. */
-export function CommitBar({ root, files }: { root: string; files: FileEdits[] }) {
+export function CommitBar({ root, files, onCommitted }: { root: string; files: FileEdits[]; onCommitted?: () => void }) {
   const S = useStrings();
   const G = S.git;
   const [menu, setMenu] = useState(false);
@@ -324,7 +325,9 @@ export function CommitBar({ root, files }: { root: string; files: FileEdits[] })
           </div>
         )}
       </div>
-      {dialog?.kind === "commit" && <CommitDialog root={root} files={files} push={dialog.push} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "commit" && (
+        <CommitDialog root={root} files={files} push={dialog.push} onCommitted={onCommitted} onClose={() => setDialog(null)} />
+      )}
       {dialog?.kind === "pr" && <CreatePrDialog root={root} onClose={() => setDialog(null)} />}
     </>
   );

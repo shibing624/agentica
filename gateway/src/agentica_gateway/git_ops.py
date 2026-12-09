@@ -79,6 +79,7 @@ def status(cwd: str, files: List[str]) -> Dict:
             behind, ahead = int(counts[0]), int(counts[1])
     changed: List[str] = []
     ignored: List[str] = []
+    changes: List[Dict[str, Any]] = []
     if rels:
         porcelain = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *rels).stdout
         for item in porcelain.split("\0"):
@@ -88,6 +89,38 @@ def status(cwd: str, files: List[str]) -> Dict:
         # than showing it as merely unchanged.
         ignored = _git(root, "check-ignore", "--", *rels, check=False).stdout.split("\n")
         ignored = [p for p in ignored if p]
+    else:
+        has_head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode == 0
+        numstat_args = ("diff", "--numstat", "HEAD") if has_head else ("diff", "--numstat", "--cached")
+        numstat: Dict[str, tuple[int, int]] = {}
+        for line in _git(root, *numstat_args, check=False).stdout.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) == 3:
+                added = int(parts[0]) if parts[0].isdigit() else 0
+                removed = int(parts[1]) if parts[1].isdigit() else 0
+                numstat[parts[2]] = (added, removed)
+        porcelain = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+        raw_items = [item for item in porcelain.split("\0") if len(item) > 3]
+        skip_next = False
+        for item in raw_items:
+            if skip_next:
+                skip_next = False
+                continue
+            xy = item[:2]
+            path = item[3:]
+            if xy[0] in ("R", "C") or xy[1] in ("R", "C"):
+                skip_next = True
+            changed.append(path)
+            code = "?" if xy == "??" else (xy[1].strip() or xy[0].strip() or "M")
+            added, removed = numstat.get(path, (0, 0))
+            if xy == "??" and added == 0:
+                try:
+                    raw_bytes = (root / path).read_bytes()
+                    if b"\x00" not in raw_bytes[:4096]:
+                        added = len(raw_bytes.decode("utf-8", errors="replace").splitlines())
+                except OSError:
+                    pass
+            changes.append({"path": path, "status": code, "added": added, "removed": removed})
     return {
         "root": str(root),
         "branch": "" if branch == "HEAD" else branch,
@@ -96,7 +129,70 @@ def status(cwd: str, files: List[str]) -> Dict:
         "behind": behind,
         "changed": changed,
         "ignored": ignored,
+        "changes": changes,
     }
+
+
+def working_diff(cwd: str, files: List[str]) -> Dict[str, Any]:
+    """Working-tree diff formatted as ``diff -- <path>`` blocks for DiffView."""
+    root = repo_root(cwd)
+    rels = _repo_paths(root, files) if files else []
+    has_head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode == 0
+    diff_args = ["diff", "-U3", "--no-color", "HEAD"] if has_head else ["diff", "-U3", "--no-color", "--cached"]
+    if rels:
+        diff_args.extend(["--", *rels])
+    raw = _git(root, *diff_args, check=False).stdout
+    blocks: List[str] = []
+    cur_lines: List[str] = []
+    cur_path = ""
+    in_hunk = False
+    for line in raw.splitlines():
+        if line.startswith("diff --git "):
+            if cur_path and cur_lines:
+                blocks.append("\n".join([f"diff -- {cur_path}", *cur_lines]))
+            cur_lines = []
+            cur_path = ""
+            in_hunk = False
+            continue
+        if line.startswith("+++ b/"):
+            cur_path = line[6:]
+            continue
+        if line.startswith("+++ ") and not cur_path and line != "+++ /dev/null":
+            cur_path = line[4:]
+            continue
+        if line.startswith("--- ") and not cur_path and line != "--- /dev/null":
+            cur_path = line[4:][2:] if line[4:].startswith("a/") else line[4:]
+            continue
+        if line.startswith("@@ "):
+            in_hunk = True
+            cur_lines.append(line)
+            continue
+        if in_hunk and (line.startswith(" ") or line.startswith("+") or line.startswith("-")):
+            cur_lines.append(line)
+    if cur_path and cur_lines:
+        blocks.append("\n".join([f"diff -- {cur_path}", *cur_lines]))
+
+    untracked_args = ["ls-files", "--others", "--exclude-standard"]
+    if rels:
+        untracked_args.extend(["--", *rels])
+    for rel in _git(root, *untracked_args, check=False).stdout.splitlines():
+        rel = rel.strip()
+        if not rel:
+            continue
+        try:
+            raw_bytes = (root / rel).read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw_bytes[:4096]:
+            continue
+        lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+        if not lines:
+            continue
+        hunk_lines = [f"+{ln}" for ln in lines[:400]]
+        blocks.append(
+            "\n".join([f"diff -- {rel}", f"@@ -0,0 +1,{len(hunk_lines)} @@", *hunk_lines])
+        )
+    return {"root": str(root), "diff": "\n".join(blocks)}
 
 
 def diff_for_message(cwd: str, files: List[str]) -> str:

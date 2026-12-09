@@ -24,6 +24,7 @@ from ..git_ops import (
     pr_status,
     recent_subjects,
     status,
+    working_diff,
 )
 
 router = APIRouter()
@@ -64,6 +65,14 @@ def _raise(err: GitError) -> None:
 async def git_status(body: GitFiles):
     try:
         return await asyncio.to_thread(status, body.cwd, body.files)
+    except GitError as e:
+        _raise(e)
+
+
+@router.post("/api/git/diff")
+async def git_diff(body: GitFiles):
+    try:
+        return await asyncio.to_thread(working_diff, body.cwd, body.files)
     except GitError as e:
         _raise(e)
 

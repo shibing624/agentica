@@ -24,6 +24,7 @@ from agentica.cli.setup import (
     apply_named_profile_to_agent_config,
     session_profile,
 )
+from agentica.session.log import SessionLog
 from agentica.config.profiles import (
     get_profile,
     get_profiles,
@@ -514,6 +515,14 @@ def _apply_profile(
             con.print(f"Available profiles: {', '.join(names)}", style="dim")
         return
 
+    prev_profile = str(ctx.agent_config.get("profile_name") or "")
+    prev_provider = str(ctx.agent_config.get("model_provider") or "")
+    prev_model = str(ctx.agent_config.get("model_name") or "")
+    prev_effort = (
+        ctx.agent_config.get("reasoning")
+        if ctx.agent_config.get("wire_api") == "responses"
+        else ctx.agent_config.get("reasoning_effort")
+    )
     apply_named_profile_to_agent_config(ctx.agent_config, name, source=profile_source)
     new_provider = ctx.agent_config["model_provider"]
     new_model = ctx.agent_config["model_name"]
@@ -582,7 +591,24 @@ def _apply_profile(
     # restore this session's provider/model even if another session in the same
     # work_dir switches the project active profile later.
     if ctx.current_agent is not None and ctx.current_agent._session_log is not None:
-        ctx.current_agent._session_log.set_profile(name, ctx.agent_config["profile_source"], clear_effort=True)
+        slog = ctx.current_agent._session_log
+        slog.set_profile(name, ctx.agent_config["profile_source"], clear_effort=True)
+        next_effort = new_reasoning if new_wire_api == "responses" else new_reasoning_effort
+        if isinstance(slog, SessionLog) and slog.has_transcript() and (
+            prev_profile, prev_provider, prev_model, str(prev_effort or "")
+        ) != (
+            name, str(new_provider or ""), str(new_model or ""), str(next_effort or "")
+        ):
+            slog.append_model_switch(
+                from_profile=prev_profile,
+                from_provider=prev_provider,
+                from_model=prev_model,
+                from_effort=str(prev_effort) if prev_effort else None,
+                to_profile=name,
+                to_provider=str(new_provider or ""),
+                to_model=str(new_model or ""),
+                to_effort=str(next_effort) if next_effort else None,
+            )
 
     model_kwargs = {
         "model_provider": new_provider,

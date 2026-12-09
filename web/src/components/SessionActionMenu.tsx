@@ -1,0 +1,144 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useStrings } from "../i18n";
+import {
+  IconArchive, IconCopyOutline, IconFork, IconPencil, IconPin, IconPlus, IconSearch, IconTrash,
+} from "../icons";
+import {
+  archiveSession, deleteSession, forkSession, newChatInDir, pinSession, switchTo,
+} from "../sessions";
+import { getState, showToast } from "../store";
+import { openPageFind } from "./PageFind";
+
+/**
+ * Shared session context / title dropdown menu (used by both the sidebar rows
+ * and the topbar breadcrumb title button).
+ */
+export function SessionActionMenu({
+  id,
+  anchor,
+  pinned,
+  gitBranch,
+  dir,
+  onClose,
+  onRename,
+  onAfterNavigate,
+}: {
+  id: string;
+  anchor: DOMRect;
+  pinned: boolean;
+  gitBranch?: string;
+  dir?: string;
+  onClose: () => void;
+  onRename: () => void;
+  onAfterNavigate?: () => void;
+}) {
+  const S = useStrings();
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({
+    left: anchor.left,
+    top: anchor.bottom + 4,
+  });
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const h = el.offsetHeight;
+    const w = el.offsetWidth;
+    const below = anchor.bottom + 4;
+    const top = below + h > window.innerHeight - 8 ? Math.max(8, anchor.top - h - 4) : below;
+    const left = Math.min(Math.max(8, anchor.left), window.innerWidth - w - 8);
+    setPos({ left, top });
+    el.querySelector<HTMLButtonElement>(".p-menu-item")?.focus({ preventScroll: true });
+  }, [anchor]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>(".p-menu-item") || [])];
+      const at = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus();
+    };
+    const onScroll = (e: Event) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onClose);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onClose);
+    };
+  }, [onClose]);
+
+  const run = (fn: () => void) => () => {
+    onClose();
+    fn();
+  };
+
+  const handleFind = () => {
+    if (getState().curSess !== id) {
+      switchTo(id);
+    }
+    onAfterNavigate?.();
+    requestAnimationFrame(() => openPageFind());
+  };
+
+  const handleNewInBranch = () => {
+    if (!dir) return;
+    newChatInDir(dir);
+    onAfterNavigate?.();
+  };
+
+  return (
+    <div ref={ref} className="p-menu s-menu" role="menu" style={{ left: pos.left, top: pos.top }}>
+      <button type="button" role="menuitem" className="p-menu-item" onClick={run(handleFind)}>
+        <IconSearch /><span>{S.chat.findInSession}</span>
+      </button>
+      {gitBranch && dir && (
+        <button type="button" role="menuitem" className="p-menu-item" onClick={run(handleNewInBranch)}>
+          <IconPlus /><span>{S.chat.newInBranch(gitBranch)}</span>
+        </button>
+      )}
+      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => pinSession(id, !pinned))}>
+        <IconPin filled={pinned} /><span>{pinned ? S.chat.unpinSession : S.chat.pinSession}</span>
+      </button>
+      <div className="p-menu-sep" role="separator" />
+      <button type="button" role="menuitem" className="p-menu-item" onClick={run(onRename)}>
+        <IconPencil /><span>{S.chat.rename}</span>
+      </button>
+      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => { void forkSession(id); })}>
+        <IconFork /><span>{S.chat.forkSession}</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="p-menu-item"
+        onClick={run(() => {
+          void navigator.clipboard.writeText(id).then(() => showToast(S.chat.sessionIdCopied));
+        })}
+      >
+        <IconCopyOutline /><span>{S.chat.copySessionId}</span>
+      </button>
+      <div className="p-menu-sep" role="separator" />
+      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => archiveSession(id))}>
+        <IconArchive /><span>{S.chat.archiveSession}</span>
+      </button>
+      <button type="button" role="menuitem" className="p-menu-item danger" onClick={run(() => deleteSession(id))}>
+        <IconTrash /><span>{S.chat.deleteSession}</span>
+      </button>
+    </div>
+  );
+}

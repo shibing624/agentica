@@ -1,8 +1,13 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Fragment, lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Link } from "react-router";
 import * as api from "../api";
 import { ChatNav } from "../components/ChatNav";
 import { ComposerDir } from "../components/ComposerDir";
+import { ProjectBadge } from "../components/ProjectBadge";
+import { SessionActionMenu } from "../components/SessionActionMenu";
+import { SessionDetailsPopover } from "../components/SessionDetailsPopover";
+import { TerminalDrawer } from "../components/TerminalDrawer";
+import { ForkTimelineDivider, ModelSwitchDivider, TimelineSystemDivider } from "../components/TimelineDivider";
 import { SteerChip, WorkGroup, ApprovalCard } from "../components/WorkGroup";
 import { QuestionComposer } from "../components/QuestionComposer";
 import { RenameInput } from "../components/SessionTree";
@@ -23,18 +28,18 @@ import {
 } from "../lib/format";
 import { primeSettings } from "../lib/settingsModal";
 import { applyPendingModel, cachedSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
-import { chatApprovalMode, createSession, forkAt, hydrateSession, loadOlderMessages, markSessionRead, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, syncSessionRoundStats } from "../sessions";
+import { chatApprovalMode, createSession, forkAt, hydrateSession, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats } from "../sessions";
 import { titleForFirstMessage } from "../lib/sessionTitle";
 import { loadCronJobs } from "../data";
 import {
-  Logo, IconPlus, IconClose, IconChat, IconBook, IconAsk, IconAuto, IconSidebarRight,
+  Logo, IconPlus, IconClose, IconBook, IconAsk, IconAuto, IconSidebarRight,
   IconAllowAll, IconSend, IconStop, IconCopy, IconArrowDown, IconPencil,
-  IconChevronDown, IconThumbUp, IconThumbDown, IconFork, IconCompact, IconSpinner,
-  IconCheck, IconTrash, IconQueue, IconSearch,
+  IconChevronDown, IconThumbUp, IconThumbDown, IconFork, IconSpinner,
+  IconCheck, IconTrash, IconQueue, IconSearch, IconHandoff, IconSessionDetails, IconPanelBottom,
 } from "../icons";
 import {
   bump, dequeueApproval, dequeueQuestion, enqueueApproval, enqueueQuestion, getState,
-  isStreamResuming, markStreamResuming, saveSessions,
+  isStreamResuming, markStreamResuming, normDir, projectNameForDir, saveSessions,
   sessionViews, setState,
   showToast, useAppState, type ApprovalDecision, type ApprovalRequest, type ChatMsg, type QueuedMessage,
 } from "../store";
@@ -140,10 +145,14 @@ export function ChatPage() {
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const [ctxOpen, setCtxOpen] = useState(false);
   const [titleEditing, setTitleEditing] = useState(false);
+  const [headerMenu, setHeaderMenu] = useState<{ anchor: DOMRect } | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [terminalDrawerOpen, setTerminalDrawerOpen] = useState(false);
   const [goalBudgetOpen, setGoalBudgetOpen] = useState(false);
   const modelWrapRef = useRef<HTMLDivElement>(null);
   const approvalWrapRef = useRef<HTMLDivElement>(null);
   const ctxWrapRef = useRef<HTMLDivElement>(null);
+  const detailsBtnRef = useRef<HTMLButtonElement>(null);
   const skillHlRef = useRef<HTMLDivElement>(null);
   const skillMarkRef = useRef<HTMLElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -528,11 +537,28 @@ export function ChatPage() {
 
   const ctxPct = sessionRingPercent(s.curSess, cur);
   const workspace = cur?.dir || s.pendingNewChatDir || s.serverDir || "";
+  const projectDir = cur ? (cur.projectDir || cur.dir || workspace) : workspace;
+  const projectName = useMemo(() => {
+    if (!projectDir) return "";
+    const target = normDir(projectDir);
+    const matched = (s.workspaces || []).find((w) => normDir(w.dir) === target);
+    return matched?.name || projectNameForDir(projectDir);
+  }, [projectDir, s.workspaces]);
+  const forkSource = cur?.forkedFrom ? s.sessions[cur.forkedFrom] : null;
+  const forkAfterIdx = useMemo(() => {
+    if (!cur?.forkedFrom || !cur.forkedAtUuid) return -1;
+    return cur.msgs.findIndex((m) => m.uuid === cur.forkedAtUuid);
+  }, [cur?.forkedFrom, cur?.forkedAtUuid, cur?.msgs]);
   const files = useFilesPanel(s.curSess, workspace);
   const fileContext = useMemo<ChatFileContext | undefined>(() => s.curSess ? {
     sessionId: s.curSess, workspace, canOpenHost: true, scope: files.scope,
   } : undefined, [s.curSess, workspace, files.scope]);
-  useEffect(() => { setCtxOpen(false); setTitleEditing(false); }, [s.curSess]);
+  useEffect(() => {
+    setCtxOpen(false);
+    setTitleEditing(false);
+    setHeaderMenu(null);
+    setDetailsOpen(false);
+  }, [s.curSess]);
   // This page is where the session was left; reopening it comes back here.
   useEffect(() => {
     if (s.curSess && !s.booting) sessionViews.update(s.curSess, { page: "chat" });
@@ -571,21 +597,76 @@ export function ChatPage() {
         <div className="topbar chat-topbar">
           <div className="topbar-row">
             <div className="tb-l">
-              <div className="tb-chat-info">
-                {cur && <span className="tb-chat-icon"><IconChat /></span>}
-                {titleEditing && s.curSess && cur ? (
-                  <RenameInput className="tb-chat-rename-input" initial={cur.title}
-                               onDone={(name) => {
-                                 setTitleEditing(false);
-                                 if (name !== null && s.curSess) void renameSession(s.curSess, name);
-                               }} />
-                ) : (
-                  <span className="tb-chat-title" title={cur ? S.chat.dblclickRename : undefined}
-                        onDoubleClick={() => { if (cur) setTitleEditing(true); }}>
-                    {cur?.title || (loadingChat ? "" : S.chat.newConversation)}
-                  </span>
+              <nav className="tb-breadcrumb" aria-label={S.chat.breadcrumbAria}>
+                {projectDir && (
+                  <>
+                    <button
+                      type="button"
+                      className="tb-project-btn has-hint hint-start hint-below"
+                      data-hint={S.chat.newInNamedProject(projectName)}
+                      aria-label={S.chat.newInNamedProject(projectName)}
+                      onClick={() => {
+                        setHeaderMenu(null);
+                        newChatInDir(projectDir);
+                      }}
+                    >
+                      <ProjectBadge name={projectName} />
+                      <span className="tb-project-name">{projectName}</span>
+                    </button>
+                    <span className="tb-breadcrumb-sep" aria-hidden="true">/</span>
+                  </>
                 )}
-              </div>
+                <div className="tb-title-slot">
+                  {titleEditing && s.curSess && cur ? (
+                    <RenameInput className="tb-chat-rename-input" initial={cur.title}
+                                 onDone={(name) => {
+                                   setTitleEditing(false);
+                                   if (name !== null && s.curSess) void renameSession(s.curSess, name);
+                                 }} />
+                  ) : cur && s.curSess ? (
+                    <button
+                      type="button"
+                      className={"tb-title-btn" + (headerMenu ? " open" : "")}
+                      aria-haspopup="menu"
+                      aria-expanded={!!headerMenu}
+                      aria-label={S.chat.sessionActionsFor(cur.title)}
+                      title={cur.title}
+                      onClick={(e) => {
+                        if (e.detail >= 2) return;
+                        const anchor = e.currentTarget.getBoundingClientRect();
+                        setHeaderMenu((prev) => (prev ? null : { anchor }));
+                      }}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest(".tb-title-chev")) return;
+                        setHeaderMenu(null);
+                        setTitleEditing(true);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setHeaderMenu({ anchor: new DOMRect(e.clientX, e.clientY, 0, 0) });
+                      }}
+                    >
+                      <span className="tb-chat-title">{cur.title}</span>
+                      <span className="tb-title-chev" aria-hidden="true"><IconChevronDown /></span>
+                    </button>
+                  ) : (
+                    <span className="tb-chat-title tb-chat-title-idle">
+                      {loadingChat ? "" : S.chat.newConversation}
+                    </span>
+                  )}
+                </div>
+              </nav>
+              {headerMenu && s.curSess && cur && (
+                <SessionActionMenu
+                  id={s.curSess}
+                  anchor={headerMenu.anchor}
+                  pinned={!!cur.pinned}
+                  gitBranch={cur.gitBranch}
+                  dir={cur.projectDir || cur.dir}
+                  onClose={() => setHeaderMenu(null)}
+                  onRename={() => setTitleEditing(true)}
+                />
+              )}
             </div>
             <div className="tb-r">
               {s.curSess && (
@@ -596,17 +677,68 @@ export function ChatPage() {
                   onOpenFile={files.browsePath}
                 />
               )}
-              {/* dsh: the way in only shows while the panel is closed; the open
-                  panel carries its own collapse button in its head. */}
-              {!files.open && (
-                <button type="button" className="ib has-hint hint-end hint-below" onClick={() => {
-                  if (!s.curSess && workspace) createSession(workspace);
-                  files.setOpen(true);
-                }}
-                        data-hint={S.chat.openWorkspace} aria-label={S.chat.openWorkspace}>
+              <div className="tb-controls-group">
+                <div className="tb-details-wrap">
+                  <button
+                    ref={detailsBtnRef}
+                    type="button"
+                    className={"ib has-hint hint-end hint-below" + (detailsOpen ? " on" : "")}
+                    aria-pressed={detailsOpen}
+                    aria-expanded={detailsOpen}
+                    data-hint={S.chat.toggleDetails}
+                    aria-label={S.chat.toggleDetails}
+                    onClick={() => setDetailsOpen((v) => !v)}
+                  >
+                    <IconSessionDetails />
+                  </button>
+                  {detailsOpen && (
+                    <SessionDetailsPopover
+                      anchorRef={detailsBtnRef}
+                      sessionId={s.curSess}
+                      workspace={workspace}
+                      onClose={() => setDetailsOpen(false)}
+                      onOpenDiff={(diffFiles, focusPath) => files.openReview(0, diffFiles, focusPath)}
+                      onCompact={() => {
+                        if (!s.curSess) return;
+                        if (isCompacting(s.curSess)) {
+                          showToast(S.chat.compactWait);
+                          return;
+                        }
+                        if (isBusy(s.curSess)) {
+                          enqueueMessage(s.curSess, "/compact", []);
+                          return;
+                        }
+                        void runCompact(s.curSess, "");
+                      }}
+                      compacting={compacting}
+                    />
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className={"ib has-hint hint-end hint-below" + (terminalDrawerOpen ? " on" : "")}
+                  aria-pressed={terminalDrawerOpen}
+                  data-hint={S.chat.toggleTerminalDrawer}
+                  aria-label={S.chat.toggleTerminalDrawer}
+                  disabled={!workspace}
+                  onClick={() => setTerminalDrawerOpen((v) => !v)}
+                >
+                  <IconPanelBottom />
+                </button>
+                <button
+                  type="button"
+                  className={"ib has-hint hint-end hint-below" + (files.open ? " on" : "")}
+                  aria-pressed={files.open}
+                  data-hint={S.chat.toggleRightPanel}
+                  aria-label={S.chat.toggleRightPanel}
+                  onClick={() => {
+                    if (!s.curSess && workspace) createSession(workspace);
+                    files.setOpen(!files.open);
+                  }}
+                >
                   <IconSidebarRight />
                 </button>
-              )}
+              </div>
             </div>
           </div>
           <div className="topbar-tabs" role="tablist">
@@ -677,21 +809,39 @@ export function ChatPage() {
                       </button>
                     </div>
                   )}
+                  {cur.forkedFrom && forkAfterIdx < 0 && !cur.hasOlder && sliceStart === 0 && (
+                    <div className="m m-divider">
+                      <ForkTimelineDivider
+                        sourceTitle={forkSource?.title}
+                        onOpenSource={forkSource ? () => switchTo(cur.forkedFrom!) : undefined}
+                      />
+                    </div>
+                  )}
                   {visibleMsgs.map((m, i) => {
                     const idx = sliceStart + i;
                     const isLiveMsg = Boolean(
                       s.curSess && (
                         s.streams[s.curSess]?.aiMsg === m
-                        || (!s.streams[s.curSess] && cur.running && idx === cur.msgs.length - 1 && m.role === "assistant" && !m.compact && m.inFlight)
+                        || (!s.streams[s.curSess] && cur.running && idx === cur.msgs.length - 1 && m.role === "assistant" && !m.compact && !m.modelSwitch && m.inFlight)
                       ),
                     );
                     return (
-                      <MessageView key={keyOfMsg(m)} idx={idx} m={m} sessionId={s.curSess} workspace={workspace}
-                        turn={(cur.olderTurns || 0) + turnOf(cur.msgs, idx)}
-                        onOpenFile={files.browsePath} onOpenReview={files.openReview} onOpenSkill={files.openSkill}
-                        fileContext={fileContext}
-                        live={isLiveMsg}
-                        pendingToolCallId={pendingToolCallId} />
+                      <Fragment key={keyOfMsg(m)}>
+                        <MessageView idx={idx} m={m} sessionId={s.curSess} workspace={workspace}
+                          turn={(cur.olderTurns || 0) + turnOf(cur.msgs, idx)}
+                          onOpenFile={files.browsePath} onOpenReview={files.openReview} onOpenSkill={files.openSkill}
+                          fileContext={fileContext}
+                          live={isLiveMsg}
+                          pendingToolCallId={pendingToolCallId} />
+                        {cur.forkedFrom && idx === forkAfterIdx && (
+                          <div className="m m-divider">
+                            <ForkTimelineDivider
+                              sourceTitle={forkSource?.title}
+                              onOpenSource={forkSource ? () => switchTo(cur.forkedFrom!) : undefined}
+                            />
+                          </div>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </>
@@ -1070,6 +1220,13 @@ export function ChatPage() {
           </div>
         </div>
         </div>
+        <TerminalDrawer
+          key={workspace || "default"}
+          open={terminalDrawerOpen}
+          workspace={workspace}
+          sessionId={s.curSess}
+          onClose={() => setTerminalDrawerOpen(false)}
+        />
       </div>
       <FilesPanel
         root={workspace}
@@ -1265,70 +1422,78 @@ function SearchJump({ sessionId, msgCount, areaRef, onLeaveFollow }: {
   return null;
 }
 
-/** `compact · compacted N -> M messages`; opens to the rendered notes. */
+/** Centered context handoff divider; clicking opens the rendered session notes drawer. */
 function CompactCard({ c, onOpenFile, fileContext }: { c: NonNullable<ChatMsg["compact"]>; onOpenFile?: (path: string) => void; fileContext?: ChatFileContext }) {
   const S = useStrings();
   const [open, setOpen] = useState(false);
   if (c.pending) {
     return (
-      <div className="compact-card running">
-        <div className="compact-head">
-          <span className="work-icon"><IconSpinner /></span>
-          <span>{S.chat.compactRunning}</span>
-        </div>
-      </div>
+      <TimelineSystemDivider
+        icon={<IconSpinner />}
+        label={S.chat.contextHandoffPending}
+      />
     );
   }
+  const summaryDetail = c.before != null
+    ? S.chat.compactDone(c.before, c.after ?? 0)
+    : c.auto
+      ? S.chat.compactDoneAuto
+      : S.chat.compactDoneHistory;
   return (
-    <div className={"compact-card" + (open ? " open" : "")}>
-      <div className="compact-head">
-        <button type="button" className="compact-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span className="chev"><IconChevronDown /></span>
-          <span className="work-icon"><IconCompact /></span>
-          <span className="compact-kind">compact</span>
-          <span className="compact-sep">·</span>
-          <span>{c.before != null ? S.chat.compactDone(c.before, c.after ?? 0) : c.auto ? S.chat.compactDoneAuto : S.chat.compactDoneHistory}</span>
-        </button>
-        {c.notesPath && (
-          <span className="compact-path-wrap">
-            <button
-              type="button"
-              className="compact-path"
-              title={c.notesPath}
-              onClick={() => (onOpenFile ? onOpenFile(c.notesPath!) : setOpen(!open))}
-            >
-              {c.notesPath.includes("/") ? (
-                <>
-                  <span className="compact-path-dir">{c.notesPath.slice(0, c.notesPath.lastIndexOf("/") + 1)}</span>
-                  <span className="compact-path-name">{c.notesPath.slice(c.notesPath.lastIndexOf("/") + 1)}</span>
-                </>
-              ) : (
-                <span className="compact-path-name">{c.notesPath}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="compact-path-copy"
-              title={S.files.copyPath}
-              aria-label={S.files.copyPath}
-              onClick={() => {
-                void navigator.clipboard.writeText(c.notesPath!).then(() => showToast(S.common.copied));
-              }}
-            >
-              <IconCopy />
-            </button>
-          </span>
-        )}
-      </div>
-      {open && (c.notes?.trim()
-        ? (
-          <div className="compact-body">
-            <Suspense fallback={<pre className="markdown-fallback">{c.notes}</pre>}>
-              <ChatMarkdown text={c.notes} streaming={false} onOpenFile={onOpenFile} fileContext={fileContext} />
-            </Suspense>
-          </div>
-        )
-        : <div className="compact-empty">{S.chat.compactNoNotes}</div>)}
+    <div className={"compact-wrap" + (open ? " open" : "")}>
+      <TimelineSystemDivider
+        icon={<IconHandoff />}
+        label={S.chat.contextHandoff}
+        detail={summaryDetail}
+        expanded={open}
+        actionLabel={S.chat.contextHandoff}
+        onAction={() => setOpen(!open)}
+      />
+      {open && (
+        <div className="compact-card open compact-drawer">
+          {c.notesPath && (
+            <div className="compact-head">
+              <span className="compact-path-wrap">
+                <button
+                  type="button"
+                  className="compact-path"
+                  title={c.notesPath}
+                  onClick={() => (onOpenFile ? onOpenFile(c.notesPath!) : setOpen(!open))}
+                >
+                  {c.notesPath.includes("/") ? (
+                    <>
+                      <span className="compact-path-dir">{c.notesPath.slice(0, c.notesPath.lastIndexOf("/") + 1)}</span>
+                      <span className="compact-path-name">{c.notesPath.slice(c.notesPath.lastIndexOf("/") + 1)}</span>
+                    </>
+                  ) : (
+                    <span className="compact-path-name">{c.notesPath}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="compact-path-copy"
+                  title={S.files.copyPath}
+                  aria-label={S.files.copyPath}
+                  onClick={() => {
+                    void navigator.clipboard.writeText(c.notesPath!).then(() => showToast(S.common.copied));
+                  }}
+                >
+                  <IconCopy />
+                </button>
+              </span>
+            </div>
+          )}
+          {c.notes?.trim() ? (
+            <div className="compact-body">
+              <Suspense fallback={<pre className="markdown-fallback">{c.notes}</pre>}>
+                <ChatMarkdown text={c.notes} streaming={false} onOpenFile={onOpenFile} fileContext={fileContext} />
+              </Suspense>
+            </div>
+          ) : (
+            <div className="compact-empty">{S.chat.compactNoNotes}</div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1370,9 +1535,16 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
       </div>
     );
   }
+  if (m.modelSwitch) {
+    return (
+      <div id={"msg-" + idx} className="m m-divider">
+        <ModelSwitchDivider from={m.modelSwitch.from} to={m.modelSwitch.to} />
+      </div>
+    );
+  }
   if (m.role === "assistant" && m.compact) {
     return (
-      <div id={"msg-" + idx} className="m m-a">
+      <div id={"msg-" + idx} className="m m-divider">
         <div className="msg-stack"><CompactCard c={m.compact} onOpenFile={onOpenFile} fileContext={fileContext} /></div>
       </div>
     );

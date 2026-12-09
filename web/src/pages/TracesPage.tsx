@@ -1,12 +1,15 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, Navigate, useSearchParams } from "react-router";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import "../trace.css";
 import * as api from "../api";
 import { useStrings, type Strings } from "../i18n";
 import { fmtCost, fmtDurationMs, fmtFileSize, fmtN, fmtTps } from "../lib/format";
-import { IconChat, IconCopy, IconSearch } from "../icons";
-import { getState, sessionViews, showToast, useAppState } from "../store";
-import { switchTo } from "../sessions";
+import { IconChevronDown, IconCopy, IconSearch } from "../icons";
+import { getState, normDir, projectNameForDir, sessionViews, showToast, useAppState } from "../store";
+import { newChatInDir, renameSession, switchTo } from "../sessions";
+import { ProjectBadge } from "../components/ProjectBadge";
+import { SessionActionMenu } from "../components/SessionActionMenu";
+import { RenameInput } from "../components/SessionTree";
 import { TaskCard } from "../components/TaskCard";
 import type { TaskResult } from "../lib/workActivity";
 
@@ -152,6 +155,9 @@ function split(rounds: Round[]) {
 export function TracesPage() {
   const S = useStrings();
   const s = useAppState();
+  const nav = useNavigate();
+  const [titleEditing, setTitleEditing] = useState(false);
+  const [headerMenu, setHeaderMenu] = useState<{ anchor: DOMRect } | null>(null);
   const [params] = useSearchParams();
   const sessionId = params.get("sessionId") || "";
   // `call`: a tool call opened from a chat row; the Calls tab opens on it.
@@ -189,16 +195,83 @@ export function TracesPage() {
   if (!sessionId) return <Navigate to="/chat" replace />;
 
   const sessTitle = s.sessions[sessionId]?.title || analysis?.file.name || sessionId;
+  const sess = s.sessions[sessionId];
+  const projectDir = sess ? (sess.projectDir || sess.dir) : (analysis?.meta.cwd || "");
+  const projectName = useMemo(() => {
+    if (!projectDir) return "";
+    const target = normDir(projectDir);
+    const matched = (s.workspaces || []).find((w) => normDir(w.dir) === target);
+    return matched?.name || projectNameForDir(projectDir);
+  }, [projectDir, s.workspaces]);
 
   return (
     <div className="main">
       <div className="topbar chat-topbar">
         <div className="topbar-row">
           <div className="tb-l">
-            <div className="tb-chat-info">
-              <span className="tb-chat-icon"><IconChat /></span>
-              <span className="tb-chat-title">{sessTitle}</span>
-            </div>
+            <nav className="tb-breadcrumb" aria-label={S.chat.breadcrumbAria}>
+              {projectDir && (
+                <>
+                  <button
+                    type="button"
+                    className="tb-project-btn has-hint hint-start hint-below"
+                    data-hint={S.chat.newInNamedProject(projectName)}
+                    aria-label={S.chat.newInNamedProject(projectName)}
+                    onClick={() => {
+                      setHeaderMenu(null);
+                      newChatInDir(projectDir);
+                      nav("/chat");
+                    }}
+                  >
+                    <ProjectBadge name={projectName} />
+                    <span className="tb-project-name">{projectName}</span>
+                  </button>
+                  <span className="tb-breadcrumb-sep" aria-hidden="true">/</span>
+                </>
+              )}
+              <div className="tb-title-slot">
+                {titleEditing && sess ? (
+                  <RenameInput className="tb-chat-rename-input" initial={sess.title}
+                               onDone={(name) => {
+                                 setTitleEditing(false);
+                                 if (name !== null) void renameSession(sessionId, name);
+                               }} />
+                ) : (
+                  <button
+                    type="button"
+                    className={"tb-title-btn" + (headerMenu ? " open" : "")}
+                    aria-haspopup="menu"
+                    aria-expanded={!!headerMenu}
+                    title={sessTitle}
+                    onClick={(e) => {
+                      if (e.detail >= 2) return;
+                      const anchor = e.currentTarget.getBoundingClientRect();
+                      setHeaderMenu((prev) => (prev ? null : { anchor }));
+                    }}
+                    onDoubleClick={(e) => {
+                      if ((e.target as HTMLElement).closest(".tb-title-chev")) return;
+                      setHeaderMenu(null);
+                      if (sess) setTitleEditing(true);
+                    }}
+                  >
+                    <span className="tb-chat-title">{sessTitle}</span>
+                    <span className="tb-title-chev" aria-hidden="true"><IconChevronDown /></span>
+                  </button>
+                )}
+              </div>
+            </nav>
+            {headerMenu && sess && (
+              <SessionActionMenu
+                id={sessionId}
+                anchor={headerMenu.anchor}
+                pinned={!!sess.pinned}
+                gitBranch={sess.gitBranch}
+                dir={sess.projectDir || sess.dir}
+                onClose={() => setHeaderMenu(null)}
+                onRename={() => setTitleEditing(true)}
+                onAfterNavigate={() => nav("/chat")}
+              />
+            )}
           </div>
           <div className="tb-r" />
         </div>

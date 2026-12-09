@@ -6,6 +6,12 @@ import { pageMatches, revealPageMatch } from "../lib/pageFind";
 const EMPTY = { matches: [] as Range[], index: -1 };
 const MATCH = "page-find-match";
 const ACTIVE = "page-find-active";
+const OPEN_FIND_EVENT = "agentica:page-find";
+
+/** Open the in-page find bar (same as pressing Cmd/Ctrl+F). */
+export function openPageFind() {
+  window.dispatchEvent(new CustomEvent(OPEN_FIND_EVENT));
+}
 
 export function PageFind() {
   const S = useStrings();
@@ -26,18 +32,21 @@ export function PageFind() {
   useEffect(() => {
     // Leave the browser's built-in find shortcut alone on older engines.
     if (!CSS.highlights) return;
+    const activate = () => {
+      if (open) {
+        input.current?.focus({ preventScroll: true });
+        input.current?.select();
+      } else {
+        previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setOpen(true);
+      }
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         e.stopPropagation();
-        if (open) {
-          input.current?.focus({ preventScroll: true });
-          input.current?.select();
-        } else {
-          previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-          setOpen(true);
-        }
+        activate();
       } else if (open && e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -45,7 +54,11 @@ export function PageFind() {
       }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener(OPEN_FIND_EVENT, activate);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener(OPEN_FIND_EVENT, activate);
+    };
   }, [open]);
 
   useLayoutEffect(() => {

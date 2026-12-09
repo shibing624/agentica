@@ -22,7 +22,6 @@ import {
 } from "../lib/fileDiff";
 import { expandHomePath } from "../lib/filePath";
 import { getState, showToast } from "../store";
-import { CommitBar } from "./CommitBar";
 
 const SPLIT_KEY = "ag_diff_split";
 const WRAP_KEY = "ag_diff_wrap";
@@ -524,7 +523,6 @@ export function DiffView({
             <IconCheck />
             <span>{D.diffReviewed}</span>
           </button>
-          {canGit && <CommitBar root={root} files={files} />}
           <button type="button" className={"pv-icon" + (splitPref ? " on" : "")} aria-pressed={splitPref}
                   title={splitPref ? D.diffUnified : D.diffSplit} aria-label={D.diffSplit} onClick={toggleSplit}>
             <IconSplit />

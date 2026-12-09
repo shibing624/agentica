@@ -1,15 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { getStrings, useStrings } from "../i18n";
 import { agoStr, lastQueryTs, sessionSideStatus } from "../lib/format";
 import { collectNeedsYou } from "../lib/needsYou";
 import { collapseSessionRows, sessionMatches, sessionSourceBadge, sessionSourceTitle, type SessionContentHit } from "../lib/sessionRows";
 import {
-  archiveSession, deleteSession, forkSession, loadSessions, newChatInDir, openSessionAtTurn,
+  archiveSession, loadSessions, newChatInDir, openSessionAtTurn,
   pinSession, renameSession, searchAllSessionsContent, sessionPath, switchTo, syncSessionStatus,
 } from "../sessions";
 import {
-  IconArchive, IconChevronRight, IconClock, IconCopyOutline, IconFolder, IconFork, IconLayers, IconMore, IconPencil,
+  IconArchive, IconChevronRight, IconClock, IconFolder, IconLayers, IconMore, IconPencil,
   IconFinder, IconFolderOpen, IconPin, IconPlus, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
@@ -18,6 +18,7 @@ import {
 } from "../store";
 import { deleteWorkspace, renameWorkspace } from "../workspaces";
 import { isImeKey } from "../lib/ime";
+import { SessionActionMenu } from "./SessionActionMenu";
 
 type Group = {
   id: string;
@@ -311,6 +312,11 @@ export function SessionTree() {
                        + (rowMenu?.id === id ? " menu-open" : "") + (editingSession === id ? " editing" : "")}
                      role="button" tabIndex={0}
                      onClick={() => pick(id)}
+                     onContextMenu={(e) => {
+                       e.preventDefault();
+                       e.stopPropagation();
+                       setRowMenu({ id, anchor: new DOMRect(e.clientX, e.clientY, 0, 0) });
+                     }}
                      onKeyDown={(e) => {
                        if (e.key === "Enter" || e.key === " ") {
                          e.preventDefault();
@@ -425,90 +431,17 @@ export function SessionTree() {
         );
       })}
       {rowMenu && s.sessions[rowMenu.id] && (
-        <SessionMenu
+        <SessionActionMenu
           id={rowMenu.id}
           anchor={rowMenu.anchor}
           pinned={!!s.sessions[rowMenu.id].pinned}
+          gitBranch={s.sessions[rowMenu.id].gitBranch}
+          dir={s.sessions[rowMenu.id].projectDir || s.sessions[rowMenu.id].dir}
           onClose={() => setRowMenu(null)}
           onRename={() => setEditingSession(rowMenu.id)}
+          onAfterNavigate={() => { if (pathname !== "/chat") nav("/chat"); }}
         />
       )}
-    </div>
-  );
-}
-
-/**
- * The row's `···` menu (deepseek-harness style). Fixed-positioned so the
- * sidebar's scroll box cannot clip it; opens below the button, or above it
- * when there is no room, and closes on outside click, Esc or scroll.
- */
-function SessionMenu({ id, anchor, pinned, onClose, onRename }: {
-  id: string;
-  anchor: DOMRect;
-  pinned: boolean;
-  onClose: () => void;
-  onRename: () => void;
-}) {
-  const S = useStrings();
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number }>({ left: anchor.left, top: anchor.bottom + 4 });
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const h = el.offsetHeight;
-    const w = el.offsetWidth;
-    const below = anchor.bottom + 4;
-    const top = below + h > window.innerHeight - 8 ? Math.max(8, anchor.top - h - 4) : below;
-    const left = Math.min(Math.max(8, anchor.left - 8), window.innerWidth - w - 8);
-    setPos({ left, top });
-    el.querySelector<HTMLButtonElement>(".p-menu-item")?.focus();
-  }, [anchor]);
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-      e.preventDefault();
-      const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>(".p-menu-item") || [])];
-      const at = items.indexOf(document.activeElement as HTMLButtonElement);
-      const next = (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-      items[next]?.focus();
-    };
-    const onScroll = (e: Event) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onClose);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onClose);
-    };
-  }, [onClose]);
-  const run = (fn: () => void) => () => { onClose(); fn(); };
-  return (
-    <div ref={ref} className="p-menu s-menu" role="menu" style={{ left: pos.left, top: pos.top }}>
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => pinSession(id, !pinned))}>
-        <IconPin filled={pinned} /><span>{pinned ? S.chat.unpinSession : S.chat.pinSession}</span>
-      </button>
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(onRename)}>
-        <IconPencil /><span>{S.chat.rename}</span>
-      </button>
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => { void forkSession(id); })}>
-        <IconFork /><span>{S.chat.forkSession}</span>
-      </button>
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => archiveSession(id))}>
-        <IconArchive /><span>{S.chat.archiveSession}</span>
-      </button>
-      <button type="button" role="menuitem" className="p-menu-item"
-              onClick={run(() => { void navigator.clipboard.writeText(id).then(() => showToast(S.chat.sessionIdCopied)); })}>
-        <IconCopyOutline /><span>{S.chat.copySessionId}</span>
-      </button>
-      <div className="p-menu-sep" role="separator" />
-      <button type="button" role="menuitem" className="p-menu-item danger" onClick={run(() => deleteSession(id))}>
-        <IconTrash /><span>{S.chat.deleteSession}</span>
-      </button>
     </div>
   );
 }

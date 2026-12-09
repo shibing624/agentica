@@ -1,5 +1,5 @@
 import type { ActiveRunInfo } from "../api";
-import type { ChatMsg, MsgPart } from "../store";
+import type { ChatMsg, ModelSwitchEndpoint, MsgPart } from "../store";
 import { appendSteerPart, appendThink, settleWork } from "./msgParts";
 import { parseSkillTurn } from "./skillInvocation";
 
@@ -160,9 +160,53 @@ export function eventsToChatMsgs(events: unknown[]): ChatMsg[] {
       if (trigger === "manual") insertCompactCommand(msgs, card);
       pendingTrigger = trigger;
     }
+    if (type === "event" && e.name === "model_switch") {
+      closeAssistant();
+      const from = switchEndpointOf(e.from);
+      const to = switchEndpointOf(e.to);
+      if (sameSwitchEndpoint(from, to)) continue;
+      const prev = msgs[msgs.length - 1];
+      if (prev?.modelSwitch) {
+        if (sameSwitchEndpoint(prev.modelSwitch.from, to)) {
+          msgs.pop();
+        } else {
+          prev.modelSwitch = { from: prev.modelSwitch.from, to };
+          prev.ts = tsOf(e);
+        }
+        continue;
+      }
+      msgs.push({
+        role: "assistant",
+        content: "",
+        ts: tsOf(e),
+        ...(uuidOf(e) ? { uuid: uuidOf(e) } : {}),
+        modelSwitch: { from, to },
+      });
+      continue;
+    }
   }
   closeAssistant(true);
   return msgs;
+}
+
+function switchEndpointOf(raw: unknown): ModelSwitchEndpoint {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const effort = typeof obj.effort === "string" ? obj.effort : "";
+  return {
+    profile: typeof obj.profile === "string" ? obj.profile : "",
+    provider: typeof obj.provider === "string" ? obj.provider : "",
+    model: typeof obj.model === "string" ? obj.model : "",
+    ...(effort ? { effort } : {}),
+  };
+}
+
+function sameSwitchEndpoint(a: ModelSwitchEndpoint, b: ModelSwitchEndpoint): boolean {
+  return (
+    a.profile === b.profile
+    && a.provider === b.provider
+    && a.model === b.model
+    && (a.effort || "") === (b.effort || "")
+  );
 }
 
 /** What the gateway decided a row is (`agentica.session.rows.row_payload`).
@@ -482,7 +526,7 @@ export function rememberSteersFromMsgs(sessionId: string, msgs: ChatMsg[], older
   const found: ClientSteerAnchor[] = [];
   let turnIdx = olderTurns || 0;
   for (const m of msgs) {
-    if (m.compact) continue;
+    if (m.compact || m.modelSwitch) continue;
     if (m.role === "user" && !m.steer && !m.automated) {
       turnIdx += 1;
       continue;
@@ -617,11 +661,11 @@ export function mergeClientSteers(sessionId: string, msgs: ChatMsg[], olderTurns
       let turn = olderTurns;
       for (let i = 0; i < msgs.length; i++) {
         const m = msgs[i];
-        if (m.role === "user" && !m.steer && !m.automated && !m.compact) {
+        if (m.role === "user" && !m.steer && !m.automated && !m.compact && !m.modelSwitch) {
           turn += 1;
           if (turn === item.turnIdx) {
             const next = msgs[i + 1];
-            if (next && next.role === "assistant" && !next.compact) {
+            if (next && next.role === "assistant" && !next.compact && !next.modelSwitch) {
               (next.parts ||= []).unshift({
                 kind: "steer", text: item.text, ts: item.ts,
                 ...(item.steerId ? { steerId: item.steerId } : {}),
@@ -728,6 +772,7 @@ export function reconcileLiveTurnMsgs(
     last
     && last.role === "assistant"
     && !last.compact
+    && !last.modelSwitch
     && (last.inFlight || unfinished || blank || isDisconnectedMessageErr(last.error) || sameRunTime),
   );
 

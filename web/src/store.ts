@@ -54,6 +54,13 @@ export type SubagentTurnUsage = {
   costUsd?: number;
 };
 
+export type ModelSwitchEndpoint = {
+  profile: string;
+  provider: string;
+  model: string;
+  effort?: string;
+};
+
 export type ChatMsg = {
   role: "user" | "assistant";
   content: string;
@@ -111,6 +118,8 @@ export type ChatMsg = {
   /** A Web `/compact` result. `pending` while the request runs; `notes` is the
    *  `<session>.notes.md` the new window starts from (rendered as markdown). */
   compact?: { pending?: boolean; before?: number; after?: number; notes?: string; notesPath?: string; auto?: boolean };
+  /** A mid-session model or reasoning-effort switch rendered as a centered divider. */
+  modelSwitch?: { from: ModelSwitchEndpoint; to: ModelSwitchEndpoint };
 };
 
 export type Session = {
@@ -141,6 +150,10 @@ export type Session = {
   unread?: boolean;
   /** Git branch recorded on the session transcript, if any. */
   gitBranch?: string;
+  /** Source session id if this session was forked from another. */
+  forkedFrom?: string;
+  /** Entry uuid in the source transcript where the fork diverged. */
+  forkedAtUuid?: string;
   /** Server says a run is in flight (refresh can reattach). */
   running?: boolean;
   /** Pending tool approval name (cross-session "Needs you"). */

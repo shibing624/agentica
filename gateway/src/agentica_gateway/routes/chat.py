@@ -883,6 +883,10 @@ async def set_session_model(
     account = _account(request)
     if work_dir:
         await _apply_session_work_dir(svc, session_id, work_dir, request)
+    prev_cfg = svc.session_model_config(session_id, account)
+    prev_effort = (
+        prev_cfg["reasoning"] if prev_cfg.get("wire_api") == "responses" else prev_cfg.get("reasoning_effort")
+    ) or ""
     if "reasoning_effort_override" in body.model_fields_set:
         try:
             await svc.set_session_reasoning_effort(session_id, name, body.reasoning_effort_override, owner=account)
@@ -892,7 +896,31 @@ async def set_session_model(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     else:
         await svc.set_session_profile(session_id, name, owner=account)
-    return _session_model_payload(svc, session_id, account)
+    payload = _session_model_payload(svc, session_id, account)
+    next_effort = payload.get("reasoning_effort") or ""
+    log = svc.session_log_for(session_id, owner=account)
+    if log.has_transcript() and (
+        prev_cfg.get("profile") or "",
+        prev_cfg.get("model_provider") or "",
+        prev_cfg.get("model_name") or "",
+        prev_effort,
+    ) != (
+        payload.get("profile") or "",
+        payload.get("model_provider") or "",
+        payload.get("model_name") or "",
+        next_effort,
+    ):
+        log.append_model_switch(
+            from_profile=str(prev_cfg.get("profile") or ""),
+            from_provider=str(prev_cfg.get("model_provider") or ""),
+            from_model=str(prev_cfg.get("model_name") or ""),
+            from_effort=str(prev_effort or "") or None,
+            to_profile=str(payload.get("profile") or ""),
+            to_provider=str(payload.get("model_provider") or ""),
+            to_model=str(payload.get("model_name") or ""),
+            to_effort=str(next_effort or "") or None,
+        )
+    return payload
 
 
 @router.get("/api/sessions/{session_id}/background")

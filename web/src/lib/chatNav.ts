@@ -89,7 +89,7 @@ export function buildChatNavTicks(msgs: ChatMsg[]): ChatNavTick[] {
     const end = t + 1 < ticks.length ? ticks[t + 1].idx : msgs.length;
     for (let i = end - 1; i >= start; i--) {
       const m = msgs[i];
-      if (m.role !== "assistant" || m.compact) continue;
+      if (m.role !== "assistant" || m.compact || m.modelSwitch) continue;
       const text = finalAnswerOf(m) || m.content || "";
       if (!text.trim()) continue;
       ticks[t].answer = previewText(text, ANSWER_PREVIEW_LIMIT);

@@ -370,3 +370,36 @@ def test_generated_title_bumps_the_session_pulse(tmp_path):
     assert log.get_name() == "整理 CI 失败原因"
     assert after > before
     live_turn.reset()
+
+
+def test_git_status_empty_files_lists_repo_changes_and_working_diff(client, tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("line1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    (repo / "a.txt").write_text("line1\nline2\n", encoding="utf-8")
+    (repo / "b.txt").write_text("hello\nworld\n", encoding="utf-8")
+
+    st = client.post("/api/git/status", json={"cwd": str(repo), "files": []})
+    assert st.status_code == 200, st.text
+    data = st.json()
+    assert sorted(data["changed"]) == ["a.txt", "b.txt"]
+    by_path = {c["path"]: c for c in data["changes"]}
+    assert by_path["a.txt"]["added"] == 1
+    assert by_path["b.txt"]["status"] == "?"
+    assert by_path["b.txt"]["added"] == 2
+
+    df = client.post("/api/git/diff", json={"cwd": str(repo), "files": []})
+    assert df.status_code == 200, df.text
+    diff_text = df.json()["diff"]
+    assert "diff -- a.txt" in diff_text
+    assert "+line2" in diff_text
+    assert "diff -- b.txt" in diff_text
+    assert "+hello" in diff_text

@@ -110,7 +110,7 @@ function snippetAround(text: string, needle: string, before = 24, after = 56): s
  *  Turn numbers are the server's (``row.turn``); ``olderTurns`` is only the
  *  starting point for a list that holds none. */
 export function searchMsgsConversation(
-  msgs: Array<{ role: string; content: string; steer?: boolean; automated?: boolean; turn?: number; compact?: unknown; parts?: Array<{ kind: string; text?: string }> }>,
+  msgs: Array<{ role: string; content: string; steer?: boolean; automated?: boolean; turn?: number; compact?: unknown; modelSwitch?: unknown; parts?: Array<{ kind: string; text?: string }> }>,
   olderTurns: number,
   query: string,
   maxHits = 12,
@@ -121,7 +121,7 @@ export function searchMsgsConversation(
   let turn = olderTurns || 0;
   const seen = new Set<string>();
   for (const m of msgs) {
-    if (m.compact) continue;
+    if (m.compact || m.modelSwitch) continue;
     if (m.role === "user") {
       if (m.automated) continue;
       // A logged question carries the server's number; one still in flight

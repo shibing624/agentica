@@ -1229,3 +1229,59 @@ def test_trace_aggregates_subagent_usage_separately_from_main_round_tokens():
     assert rd["subagentUsage"][0]["cacheHitPercent"] == 70.0
     assert rd["subagentUsage"][1]["inputTokens"] == 500
     assert out["totals"]["subagentCostUsd"] == pytest.approx(combined.total_cost_usd, rel=1e-4)
+
+
+def test_chat_turn_page_preserves_and_coalesces_model_switches(tmp_path):
+    from agentica.session.log import SessionLog
+    from agentica.session.trace import chat_turn_page
+
+    log = SessionLog(session_id="s-ms", base_dir=str(tmp_path))
+    log.append("user", "first")
+    log.append("assistant", "answer 1")
+    log.append_model_switch(
+        from_profile="ds",
+        from_provider="deepseek",
+        from_model="deepseek-v4-flash",
+        to_profile="mid",
+        to_provider="anthropic",
+        to_model="claude-sonnet-4-5",
+    )
+    log.append_model_switch(
+        from_profile="mid",
+        from_provider="anthropic",
+        from_model="claude-sonnet-4-5",
+        to_profile="hy4",
+        to_provider="openai",
+        to_model="hy4",
+    )
+    log.append("user", "second")
+    log.append("assistant", "answer 2")
+
+    page = chat_turn_page(log.iter_raw_entries(), turns=1)
+    assert page["older_turns"] == 1
+    assert page["events"][0]["type"] == "event"
+    assert page["events"][0]["name"] == "model_switch"
+    assert page["events"][0]["from"]["model"] == "deepseek-v4-flash"
+    assert page["events"][0]["to"]["model"] == "hy4"
+    # load() never replays out-of-band model_switch events into model messages.
+    replayed = log.load()
+    assert [m["role"] for m in replayed] == ["user", "assistant", "user", "assistant"]
+
+
+def test_fork_exposes_fork_provenance_in_session_listing(tmp_path, monkeypatch):
+    from agentica.session.catalog import list_catalog
+    from agentica.session.log import SessionLog
+
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / ".agentica"))
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    src = SessionLog(session_id="src-1", work_dir=str(proj), user_id="default")
+    src.set_source("gateway")
+    src.append("user", "q1")
+    a1_uuid = src.append("assistant", "a1")
+    forked = src.fork("fork-1")
+    forked.set_source("gateway")
+
+    listed = {r["session_id"]: r for r in list_catalog(user_id="default", work_dir=str(proj), scope="all").rows}
+    assert listed["fork-1"]["forked_from"] == "src-1"
+    assert listed["fork-1"]["forked_at_uuid"] == a1_uuid

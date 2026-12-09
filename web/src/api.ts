@@ -487,8 +487,20 @@ export const fetchMemoryIndex = () => request<MemoryIndexDoc>("/api/memory");
 export const fetchMemoryEntry = (filename: string) =>
   request<MemoryEntryDoc>(`/api/memory/entry?filename=${encodeURIComponent(filename)}`);
 
-export type GitStatus = { root: string; branch: string; upstream: string; ahead: number; behind: number; changed: string[]; ignored: string[] };
+export type GitFileChange = { path: string; status: string; added: number; removed: number };
+export type GitStatus = {
+  root: string;
+  branch: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  changed: string[];
+  ignored: string[];
+  changes?: GitFileChange[];
+};
 export const gitStatusApi = (cwd: string, files: string[]) => postJson<GitStatus>("/api/git/status", { cwd, files });
+export const gitDiffApi = (cwd: string, files: string[] = []) =>
+  postJson<{ root: string; diff: string }>("/api/git/diff", { cwd, files });
 export const gitMessageApi = (cwd: string, files: string[]) => postJson<{ message: string }>("/api/git/message", { cwd, files });
 export const gitCommitApi = (cwd: string, files: string[], message: string, push: boolean) =>
   postJson<{ sha: string; files: string[]; pushed: boolean; pushError?: string }>("/api/git/commit", { cwd, files, message, push });

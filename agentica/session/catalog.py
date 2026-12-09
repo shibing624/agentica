@@ -211,6 +211,8 @@ def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_ru
         "source": source,
         "origin": origin_of(entry, source),
         "approval_mode": live.approval_modes.get(sid) or normalize_cli_prefs(entry.get("cli")).get("permissions"),
+        "forked_from": str(entry.get("forked_from") or ""),
+        "forked_at_uuid": str(entry.get("forked_at_uuid") or ""),
     }
 
 
