@@ -18,6 +18,7 @@ pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
 pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from unittest.mock import AsyncMock, MagicMock
 
 TOKEN = "test-token-not-a-real-secret"
@@ -97,28 +98,36 @@ class TestGate:
     def test_wrong_token_is_refused(self, client):
         assert client.get("/api/status", headers=_auth("nope")).status_code == 401
 
-    def test_query_token_is_swapped_for_a_session(self, client):
-        """The Jupyter hop: the printed URL works once, then the bookmark does.
+    def test_query_token_is_refused(self, client):
+        """Long-lived machine tokens are rejected in URL query strings so they
+        never leak into browser history, referrer headers, or access logs."""
+        assert client.get(f"/api/status?token={TOKEN}").status_code == 401
+        resp = client.get(f"/chat?token={TOKEN}", follow_redirects=False)
+        assert resp.status_code == 302
+        assert resp.headers["location"].startswith("/login?")
+        assert client.cookies.get("agentica_session") is None
 
-        Without it the user would have to keep the token in the address bar
-        forever, and every SPA fetch would have to carry it. What lands in the
-        cookie is a *session*, not the token — see
-        `test_the_cookie_is_not_the_machine_token`.
-        """
-        first = client.get(f"/chat?token={TOKEN}")
-        # 503 = SPA not built in this checkout (ui/ is gitignored). The
-        # cookie still lands; that is what this test is about.
-        assert first.status_code in (200, 503)
-        assert client.cookies.get("agentica_session")
-        # Same client, no token anywhere in the request now.
+    def test_redeem_endpoint_exchanges_header_token_for_session_cookie(self, client):
+        """The desktop shell exchanges a machine-token header via POST
+        /api/auth/redeem for an HttpOnly session cookie without touching URLs."""
+        first = client.post("/api/auth/redeem", headers={"X-Agentica-Token": TOKEN})
+        assert first.status_code == 200
+        cookie = client.cookies.get("agentica_session")
+        assert cookie and cookie != TOKEN
+        # Same client, no token header needed now.
         assert client.get("/chat").status_code in (200, 503)
         assert client.get("/api/status").status_code == 200
+
+    def test_redeem_rejects_session_cookie_without_machine_token(self, client):
+        client.post("/api/auth/redeem", headers=_auth())
+        resp = client.post("/api/auth/redeem")
+        assert resp.status_code == 403
 
     def test_the_cookie_is_not_the_machine_token(self, client):
         """The cookie used to hold the token itself, which made a leaked cookie
         the master credential with no way to revoke one browser — and tied
         every browser's login to a value that changes on restart."""
-        client.get(f"/chat?token={TOKEN}")
+        client.post("/api/auth/redeem", headers=_auth())
         cookie = client.cookies.get("agentica_session")
         assert cookie and cookie != TOKEN
 
@@ -618,7 +627,7 @@ class TestCsrf:
     """SameSite=Lax is the real defence; this is the second line."""
 
     def test_a_form_content_type_cannot_ride_the_cookie(self, client):
-        client.get(f"/chat?token={TOKEN}")
+        client.post("/api/auth/redeem", headers=_auth())
         resp = client.post(
             "/api/profile/switch",
             content="name=x",
@@ -629,7 +638,7 @@ class TestCsrf:
     def test_multipart_upload_passes_with_the_client_header(self, client):
         """/api/upload genuinely needs multipart, so the header is what a form
         cannot forge — not the body type."""
-        client.get(f"/chat?token={TOKEN}")
+        client.post("/api/auth/redeem", headers=_auth())
         resp = client.post(
             "/api/upload",
             files={"file": ("a.txt", b"hi", "text/plain")},
@@ -694,7 +703,7 @@ class TestOpenBindGuard:
 class TestDesktopShutdown:
     def test_a_session_cannot_stop_the_process(self, client):
         """A browser tab must not be able to kill the process behind it."""
-        client.get(f"/chat?token={TOKEN}")
+        client.post("/api/auth/redeem", headers=_auth())
         assert client.post("/api/desktop/shutdown").status_code == 401
 
     def test_the_token_holder_gets_a_graceful_stop(self, client, monkeypatch):
@@ -768,8 +777,18 @@ class TestWebSocketGate:
             })
             assert ws.receive_json()["payload"]["type"] == "hello-ok"
 
-    def test_token_in_the_handshake_query_is_accepted(self, client):
-        with client.websocket_connect(f"/ws?token={TOKEN}") as ws:
+    def test_token_in_the_handshake_query_is_refused(self, client):
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            with client.websocket_connect(f"/ws?token={TOKEN}") as ws:
+                ws.send_json({
+                    "type": "req", "id": "1", "method": "connect",
+                    "params": {"client": {"id": "c1"}},
+                })
+                ws.receive_json()
+        assert excinfo.value.code == 4401
+
+    def test_token_in_the_handshake_header_is_accepted(self, client):
+        with client.websocket_connect("/ws", headers={"X-Agentica-Token": TOKEN}) as ws:
             ws.send_json({
                 "type": "req", "id": "1", "method": "connect",
                 "params": {"client": {"id": "c1"}},

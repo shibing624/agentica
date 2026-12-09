@@ -1071,7 +1071,36 @@ export function ChatPage() {
         </div>
         </div>
       </div>
-      <FilesPanel root={workspace} panel={files} />
+      <FilesPanel
+        root={workspace}
+        panel={files}
+        onInsertReview={(text) => {
+          const cur = getState().inputText;
+          const next = cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text;
+          setState({ inputText: next });
+          requestAnimationFrame(() => taRef.current?.focus());
+        }}
+        onSendReview={(text) => {
+          if (composerLocked) {
+            const cur = getState().inputText;
+            const next = cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text;
+            setState({ inputText: next });
+            return false;
+          }
+          const sessId = ensureSession();
+          if (!sessId) return false;
+          if (isCompacting(sessId)) {
+            showToast(S.chat.compactWait);
+            return false;
+          }
+          if (isBusy(sessId)) {
+            enqueueMessage(sessId, text, []);
+          } else {
+            void sendMessage(sessId, text, []);
+          }
+          return true;
+        }}
+      />
       <WorktreePanel />
     </>
   );

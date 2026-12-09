@@ -510,12 +510,12 @@ def _cmd_btw(ctx: CommandContext, cmd_args: str = ""):
 
 
 
-def _stop_session_jobs(ctx: CommandContext, target: str) -> int:
+def _stop_session_jobs(ctx: CommandContext, target: str) -> tuple[int, list[dict]]:
     """Stop one (or every) background job for this session, across processes.
 
-    Counts only jobs that were actually running, so ``/stop`` cannot claim it
-    stopped something that had already finished — the old in-memory path got
-    that right by accident and the durable path has to keep it.
+    Returns ``(confirmed_stopped_count, stop_unknown_views)``. Counts only jobs
+    that were actually running and confirmed dead, so ``/stop`` never claims an
+    already-finished or still-alive (``stop_unknown``) job was stopped.
     """
     from agentica.tools.background_processes import (
         load_session_job_views,
@@ -527,20 +527,27 @@ def _stop_session_jobs(ctx: CommandContext, target: str) -> int:
     records_dir = getattr(registry, "records_dir", None)
     user_id = getattr(registry, "user_id", None)
     if registry is None and records_dir is None:
-        return 0
+        return 0, []
     if target.strip().lower() in {"all", "*"}:
-        return len(stop_all_session_jobs(records_dir, registry, user_id=user_id))
+        views = stop_all_session_jobs(records_dir, registry, user_id=user_id)
+        unknown = [v for v in views if v.get("status") == "stop_unknown"]
+        confirmed = len(views) - len(unknown)
+        return confirmed, unknown
     running_before = {
         str(v.get("id"))
         for v in load_session_job_views(records_dir, registry)
-        if v.get("status") == "running"
+        if v.get("status") in ("running", "stop_unknown")
     }
     if not running_before:
-        return 0
+        return 0, []
     view = stop_session_job(records_dir, target, registry, user_id=user_id)
-    if view is None or view.get("status") != "stopped":
-        return 0
-    return 1 if str(view.get("id")) in running_before else 0
+    if view is None:
+        return 0, []
+    if view.get("status") == "stop_unknown":
+        return 0, [view]
+    if view.get("status") != "stopped":
+        return 0, []
+    return (1 if str(view.get("id")) in running_before else 0), []
 
 
 def _session_job_views(ctx: CommandContext, *, include_finished: bool = True):
@@ -764,9 +771,9 @@ def _cmd_stop(ctx: CommandContext, cmd_args: str = ""):
     # Same read model as /ps, and the same stop path the gateway and IM use:
     # stopping a job this process did not start is the whole point of a durable
     # record, so a cross-process job must be stoppable from here too.
-    stopped_terms = _stop_session_jobs(ctx, target)
+    stopped_terms, unknown_terms = _stop_session_jobs(ctx, target)
 
-    if stopped_agents == 0 and stopped_terms == 0:
+    if stopped_agents == 0 and stopped_terms == 0 and not unknown_terms:
         con.print(f"  [dim]No running background task matched '{target}'.[/dim]")
         return
     parts = []
@@ -774,4 +781,10 @@ def _cmd_stop(ctx: CommandContext, cmd_args: str = ""):
         parts.append(f"{stopped_terms} terminal(s)")
     if stopped_agents:
         parts.append(f"{stopped_agents} agent task(s)")
-    con.print(f"  [green]Stopped {', '.join(parts)}.[/green]")
+    if parts:
+        con.print(f"  [green]Stopped {', '.join(parts)}.[/green]")
+    for v in unknown_terms:
+        con.print(
+            f"  [yellow]Stop unconfirmed (stop_unknown) for #{v.get('num')} "
+            f"[{v.get('id')}] (PID {v.get('pid')}): process still alive after SIGKILL.[/yellow]"
+        )

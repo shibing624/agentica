@@ -2204,6 +2204,7 @@ class SessionLog:
         """
         first_user = ""
         cron_job_name = ""
+        git_branch = ""
         user_count = 0
         recent: deque = deque(maxlen=max(1, recent_limit))
         use_cache = max_chars == 250 and recent_limit == 5
@@ -2216,6 +2217,7 @@ class SessionLog:
                     if cached["size_bytes"] == stat.st_size and cached["mtime_ns"] == stat.st_mtime_ns:
                         first_user = cached["first_user"]
                         cron_job_name = cached["cron_job_name"]
+                        git_branch = cached.get("git_branch") or ""
                         user_count = cached["user_count"]
                         recent.extend(cached["recent_users"])
                         scan_from = stat.st_size
@@ -2224,6 +2226,7 @@ class SessionLog:
                             if _read_cache.line_boundary_intact(check_fh, cached["preview_offset"]):
                                 first_user = cached["first_user"]
                                 cron_job_name = cached["cron_job_name"]
+                                git_branch = cached.get("git_branch") or ""
                                 user_count = cached["user_count"]
                                 recent.extend(cached["recent_users"])
                                 scan_from = cached["preview_offset"]
@@ -2250,6 +2253,9 @@ class SessionLog:
                             continue
                         if entry.get("type") != "user":
                             continue
+                        row_branch = entry.get("git_branch")
+                        if isinstance(row_branch, str) and row_branch.strip():
+                            git_branch = row_branch.strip()
                         view = classify_user(entry)
                         if view.steer:
                             continue
@@ -2280,11 +2286,13 @@ class SessionLog:
                         cron_job_name=cron_job_name,
                         user_count=user_count,
                         recent_users=list(recent),
+                        git_branch=git_branch,
                     )
         except Exception:
             pass
         out: Dict[str, Any] = {
             "first_user": first_user,
+            "git_branch": git_branch,
             "display_title": cls.display_title(
                 name=cls._read_meta_name(Path(path).with_suffix(".meta.json")),
                 first_user=strip_image_markers(first_user),

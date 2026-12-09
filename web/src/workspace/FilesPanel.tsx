@@ -117,10 +117,12 @@ function GuidePage({ panel }: { panel: FilesPanelState }) {
 }
 
 export function FilesPanel({
-  root, panel,
+  root, panel, onInsertReview, onSendReview,
 }: {
   root: string;
   panel: FilesPanelState;
+  onInsertReview?: (text: string) => void;
+  onSendReview?: (text: string) => boolean;
 }) {
   const S = useStrings();
   const shown = panel.open;
@@ -269,7 +271,8 @@ export function FilesPanel({
                 )}
                 {tab.kind === "review" && root && (
                   <DiffView root={root} turn={tab.turn} files={tab.files} path={tab.path}
-                            onSelect={(path) => panel.selectReviewFile(tab.key, path)} onOpenFile={panel.browsePath} />
+                            onSelect={(path) => panel.selectReviewFile(tab.key, path)} onOpenFile={panel.browsePath}
+                            onInsertReview={onInsertReview} onSendReview={onSendReview} />
                 )}
                 {tab.kind === "skill" && <SkillPane name={tab.name} />}
                 {tab.kind === "browser" && (

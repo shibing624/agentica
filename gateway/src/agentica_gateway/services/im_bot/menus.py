@@ -172,11 +172,14 @@ class ImMenusMixin:
         elapsed = _fmt_elapsed(float(prog.get("elapsed_s") or 0.0))
         tools = int(prog.get("tool_calls") or 0)
         pending_app = str(prog.get("pending_approval") or "")
+        pending_q = str(prog.get("pending_question") or "")
         active_tool = str(prog.get("active_tool") or "")
         detail = str(prog.get("active_detail") or "")
         head = f"已耗时 {elapsed}" + (f" · 第 {tools} 次工具调用" if tools else "")
         if pending_app:
             return f"{head} · ⚠️ 等待审批: {pending_app}"
+        if pending_q:
+            return f"{head} · ❓ 等待确认: {pending_q[:48]}"
         if active_tool:
             return f"{head} · 正在执行: {active_tool}" + (f" ({detail[:60]})" if detail else "")
         if detail:
@@ -514,6 +517,9 @@ class ImMenusMixin:
                 "source": row["source"],
                 "live_peer": peer,
                 "background_jobs": row["background_jobs"],
+                "git_branch": row.get("git_branch") or "",
+                "pending_approval": row.get("pending_approval") or "",
+                "pending_question": row.get("pending_question") or "",
             })
         return items, (0 if scope == "all" else catalog.hidden)
 
@@ -552,7 +558,13 @@ class ImMenusMixin:
             src_tag = f" [{src_label}]" if src_label else ""
             peer: Optional[PeerInfo] = item.get("live_peer")
             bg_n = int(item.get("background_jobs") or 0)
-            if peer is not None:
+            pending_app = str(item.get("pending_approval") or "")
+            pending_q = str(item.get("pending_question") or "")
+            if pending_app:
+                badge = f"⚠️待审批:{pending_app}"
+            elif pending_q:
+                badge = "❓待确认"
+            elif peer is not None:
                 badge = "⏳终端运行中" if peer.busy else f"🟢终端:{peer.name}"
                 if bg_n:
                     badge += f"·🔄{bg_n}个后台"
@@ -562,13 +574,15 @@ class ImMenusMixin:
                 badge = f"🔄{bg_n}个后台任务"
             else:
                 badge = item.get("stamp") or ""
+            branch = str(item.get("git_branch") or "")
+            branch_tag = f" @{branch}" if branch else ""
             badge_str = f" ({badge})" if badge else ""
             title_norm = " ".join(str(item["title"] or "").split())
             last_norm = " ".join(str(item.get("last_user") or "").split())
             last_hint = ""
             if last_norm and not title_norm.startswith(last_norm[:20]) and not last_norm.startswith(title_norm[:20]):
                 last_hint = f" · 近问: {_clip_im_text(last_norm, 22)}"
-            lines.append(f"  {idx}. {item['title']}{src_tag}{cur}{badge_str} [{sid[:6]}]{last_hint}")
+            lines.append(f"  {idx}. {item['title']}{src_tag}{branch_tag}{cur}{badge_str} [{sid[:6]}]{last_hint}")
         if has_more:
             lines.append("  0. 下一页")
         if more_note:
@@ -714,24 +728,49 @@ class ImMenusMixin:
     def _ordered_bg_jobs(self, state: ImChatState) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         jobs = self._session_bg_jobs(state.session_id, state.work_dir)
         live = sorted(
-            [j for j in jobs if j.get("status") == "running"],
+            [j for j in jobs if j.get("status") in ("running", "stop_unknown")],
             key=lambda j: int(j.get("started_at_ms") or 0),
         )
         settled = sorted(
-            [j for j in jobs if j.get("status") != "running"],
+            [j for j in jobs if j.get("status") not in ("running", "stop_unknown")],
             key=lambda j: int(j.get("finished_at_ms") or j.get("started_at_ms") or 0),
             reverse=True,
         )
         return live, settled
 
+    def _needs_attention_lines(self) -> List[str]:
+        """Cross-session pending approvals and questions for this user."""
+        uid = self._user_id()
+        entries: List[str] = []
+        for turn in live_turn.iter_owner(uid):
+            if turn.done:
+                continue
+            approvals = turn.approvals.list()
+            q_label = turn.pending_question_label()
+            if not approvals and not q_label:
+                continue
+            work_dir = (
+                self._agent_service.get_session_work_dir(turn.session_id, owner=uid)
+                if self._agent_service is not None
+                else ""
+            )
+            stitle = self._session_title(work_dir or "", turn.session_id)
+            reason = f"⚠️ 待审批: {approvals[0].name}" if approvals else f"❓ 待确认: {q_label[:48]}"
+            entries.append(f"  · {stitle} [{turn.session_id[:6]}] — {reason}")
+        return entries
+
     def _render_bg_jobs(self, state: ImChatState) -> str:
         title = self._session_title(state.work_dir, state.session_id)
         step_line = self._live_turn_step_line(state.session_id)
+        attention = self._needs_attention_lines()
         live, settled = self._ordered_bg_jobs(state)
         shown_settled = settled[:6]
         all_shown = live + shown_settled
 
         lines = [f"🖥 后台任务 · {title} [{state.session_id[:8]}]"]
+        if attention:
+            lines.append(f"\n⚠️ 待你处理（{len(attention)}）：")
+            lines.extend(attention)
         if step_line:
             lines.append(f"⏳ 当前轮次执行中：{step_line}")
         if not all_shown:
@@ -746,10 +785,15 @@ class ImMenusMixin:
 
         def _fmt_item(idx: int, job: Dict[str, Any]) -> str:
             st = str(job.get("status") or "")
-            icon = "🔄" if st == "running" else ("✅" if st == "completed" else ("🛑" if st == "stopped" else "❌"))
-            end_ms = now_ms if st == "running" else int(job.get("finished_at_ms") or job.get("started_at_ms") or now_ms)
+            icon = (
+                "⚠️" if st == "stop_unknown"
+                else ("🔄" if st == "running" else ("✅" if st == "completed" else ("🛑" if st == "stopped" else "❌")))
+            )
+            end_ms = now_ms if st in ("running", "stop_unknown") else int(job.get("finished_at_ms") or job.get("started_at_ms") or now_ms)
             dur = _fmt_elapsed(max(0.0, (end_ms - int(job.get("started_at_ms") or end_ms)) / 1000.0))
             lbl = " ".join(str(job.get("label") or "").split())[:52]
+            if st == "stop_unknown":
+                return f"  {idx}. {icon} [#{job.get('num')} {job.get('id')}] {lbl} · 停止未确认(PID仍存活) ({dur})"
             if st == "running":
                 prog = str(job.get("progress") or "").strip()
                 tail = f" · 最新: {prog[:48]}" if prog else ""
@@ -791,6 +835,7 @@ class ImMenusMixin:
         dur = _fmt_elapsed(max(0.0, (end_ms - int(detail.get("started_at_ms") or end_ms)) / 1000.0))
         st_badge = {
             "running": f"🔄 运行中（已运行 {dur}）",
+            "stop_unknown": f"⚠️ 停止未确认，进程仍存活（已运行 {dur}）",
             "completed": f"✅ 已完成（耗时 {dur}）",
             "stopped": f"🛑 已停止（耗时 {dur}）",
             "failed": f"❌ 失败 exit {detail.get('exit_code')}（耗时 {dur}）",
@@ -834,12 +879,25 @@ class ImMenusMixin:
             state.clear_pending()
             if not stopped:
                 return "当前会话没有正在运行的后台任务。"
-            ids = ", ".join(f"#{j.get('num')}({j.get('id')})" for j in stopped)
-            return f"🛑 已停止全部 {len(stopped)} 个后台任务：{ids}"
+            unknown = [j for j in stopped if j.get("status") == "stop_unknown"]
+            confirmed = [j for j in stopped if j.get("status") != "stop_unknown"]
+            parts: List[str] = []
+            if confirmed:
+                ids = ", ".join(f"#{j.get('num')}({j.get('id')})" for j in confirmed)
+                parts.append(f"🛑 已停止 {len(confirmed)} 个后台任务：{ids}")
+            if unknown:
+                u_ids = ", ".join(f"#{j.get('num')}({j.get('id')}, PID {j.get('pid')})" for j in unknown)
+                parts.append(f"⚠️ 以下 {len(unknown)} 个任务停止未确认（SIGKILL 后进程仍存活）：{u_ids}")
+            return "\n".join(parts)
 
         res = await self._agent_service.stop_background_job(state.session_id, clean, owner=uid)
         state.clear_pending()
         if res is None:
             return f"未找到后台任务 `{clean}`。发送 /ps 查看任务列表。"
         lbl = " ".join(str(res.get("label") or "").split())[:60]
+        if res.get("status") == "stop_unknown":
+            return (
+                f"⚠️ 已向后台任务 #{res.get('num')} [{res.get('id')}] (PID {res.get('pid')}) "
+                f"发送终止信号，但进程仍存活（stop_unknown）：{lbl}"
+            )
         return f"🛑 已停止后台任务 #{res.get('num')} [{res.get('id')}]：{lbl}"

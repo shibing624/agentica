@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { getStrings, useStrings } from "../i18n";
 import { agoStr, lastQueryTs, sessionSideStatus } from "../lib/format";
+import { collectNeedsYou } from "../lib/needsYou";
 import { collapseSessionRows, sessionMatches, sessionSourceBadge, sessionSourceTitle, type SessionContentHit } from "../lib/sessionRows";
 import {
   archiveSession, deleteSession, forkSession, loadSessions, newChatInDir, openSessionAtTurn,
@@ -114,6 +115,11 @@ export function SessionTree() {
     return grouped;
   }, [s.rev, s.sidebarSearch, contentHits]);
 
+  const needsYou = useMemo(
+    () => collectNeedsYou(s.sessions, s.streams),
+    [s.rev],
+  );
+
   const menuRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!menuFor) return;
@@ -182,6 +188,32 @@ export function SessionTree() {
         <div className="s-empty">
           {s.sessionsLoading || searchingContent ? S.common.loading : q ? S.chat.noMatch : S.chat.noSessions}
         </div>
+      )}
+      {!q && needsYou.length > 0 && (
+        <section className="needs-you" aria-label={S.chat.needsYouTitle}>
+          <div className="needs-you-head">
+            <span className="needs-you-dot" aria-hidden="true" />
+            <span className="needs-you-title">{S.chat.needsYouTitle}</span>
+            <span className="needs-you-count">{needsYou.length}</span>
+          </div>
+          {needsYou.map((item) => {
+            const label = item.kind === "approval"
+              ? S.chat.needsApproval(item.detail)
+              : S.chat.needsQuestion(item.detail);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={"needs-you-item" + (item.id === s.curSess ? " active" : "")}
+                title={`${item.title} — ${label}`}
+                onClick={() => pick(item.id)}
+              >
+                <span className="needs-you-sess">{item.title}</span>
+                <span className={"needs-you-kind " + item.kind}>{label}</span>
+              </button>
+            );
+          })}
+        </section>
       )}
       {groups.map((g) => {
         const shut = !!collapsed[g.id];
@@ -303,6 +335,9 @@ export function SessionTree() {
                       <span className="ti" onDoubleClick={(e) => { e.stopPropagation(); setEditingSession(id); }}>
                         {session.title}
                       </span>
+                    )}
+                    {editingSession !== id && session.gitBranch && (
+                      <span className="s-branch" title={session.gitBranch}>{session.gitBranch}</span>
                     )}
                   </div>
                   {editingSession !== id && automatedSessions.has(id) && (

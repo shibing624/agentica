@@ -12,7 +12,19 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import deps
-from ..git_ops import COMMIT_MESSAGE_PROMPT, GitError, commit, diff_for_message, recent_subjects, status
+from ..git_ops import (
+    COMMIT_MESSAGE_PROMPT,
+    PR_DRAFT_PROMPT,
+    GitError,
+    commit,
+    create_pr,
+    diff_for_message,
+    parse_pr_draft,
+    pr_context_for_draft,
+    pr_status,
+    recent_subjects,
+    status,
+)
 
 router = APIRouter()
 
@@ -25,6 +37,23 @@ class GitFiles(BaseModel):
 class GitCommit(GitFiles):
     message: str
     push: bool = False
+
+
+class GitPrStatusRequest(BaseModel):
+    cwd: str
+
+
+class GitPrDraftRequest(BaseModel):
+    cwd: str
+    base: str = ""
+
+
+class GitPrCreateRequest(BaseModel):
+    cwd: str
+    title: str
+    body: str = ""
+    base: str = ""
+    draft: bool = False
 
 
 def _raise(err: GitError) -> None:
@@ -71,5 +100,57 @@ async def git_message(body: GitFiles):
 async def git_commit(body: GitCommit):
     try:
         return await asyncio.to_thread(commit, body.cwd, body.files, body.message, body.push)
+    except GitError as e:
+        _raise(e)
+
+
+@router.post("/api/git/pr/status")
+async def git_pr_status(body: GitPrStatusRequest):
+    try:
+        return await asyncio.to_thread(pr_status, body.cwd)
+    except GitError as e:
+        _raise(e)
+
+
+@router.post("/api/git/pr/draft")
+async def git_pr_draft(body: GitPrDraftRequest):
+    """Draft a PR title and description using the side-task model and repo template."""
+    try:
+        ctx = await asyncio.to_thread(pr_context_for_draft, body.cwd, body.base)
+    except GitError as e:
+        _raise(e)
+        return
+    parts = [f"Branch: {ctx['branch']} -> {ctx['base']}"]
+    if ctx["template"]:
+        parts.append("Repository PR template:\n" + ctx["template"])
+    if ctx["commits"]:
+        parts.append("Commits:\n" + ctx["commits"])
+    if ctx["stat"]:
+        parts.append("Diff stat:\n" + ctx["stat"])
+    if ctx["diff"]:
+        parts.append("Diff:\n" + ctx["diff"])
+    prompt = "\n\n".join(parts)
+    try:
+        text = await deps.get_agent_service().side_task(PR_DRAFT_PROMPT, prompt)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"LLM call failed: {e}")
+    drafted = parse_pr_draft(text, fallback_title=ctx["branch"])
+    if not drafted["title"]:
+        raise HTTPException(status_code=502, detail="LLM returned an empty PR draft")
+    return {
+        "title": drafted["title"],
+        "body": drafted["body"],
+        "base": ctx["base"],
+        "branch": ctx["branch"],
+        "hasTemplate": bool(ctx["template"]),
+    }
+
+
+@router.post("/api/git/pr/create")
+async def git_pr_create(body: GitPrCreateRequest):
+    try:
+        return await asyncio.to_thread(
+            create_pr, body.cwd, body.title, body.body, body.base, body.draft,
+        )
     except GitError as e:
         _raise(e)

@@ -7,9 +7,11 @@ usual; nothing here force-pushes or skips verification.
 """
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 
 
 class GitError(Exception):
@@ -163,4 +165,221 @@ def recent_subjects(cwd: str, n: int = 8) -> List[str]:
         return []
     out = _git(root, "log", f"-{n}", "--pretty=%s", check=False).stdout
     return [line for line in out.splitlines() if line.strip()]
+
+
+_PR_TEMPLATE_PATHS = (
+    ".github/pull_request_template.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    "pull_request_template.md",
+    "PULL_REQUEST_TEMPLATE.md",
+    "docs/pull_request_template.md",
+)
+_PR_TEMPLATE_CAP = 6_000
+_PR_COMMITS_CAP = 6_000
+
+PR_DRAFT_PROMPT = """Draft a GitHub Pull Request title and description for the branch changes below.
+Return ONLY valid JSON with two string keys: {"title": "...", "body": "..."}.
+- Keep `title` concise (under 72 characters), imperative, and clear.
+- If a repository PR template is provided, fill in its sections faithfully in `body`; otherwise write a brief `## Summary` and `## Test Plan`.
+- Match the language of the commit messages when clear; otherwise English.
+- Do not wrap the JSON in code fences or add extra commentary."""
+
+
+def _gh(cwd: Path, *args: str, timeout: int = _TIMEOUT_S, check: bool = True) -> subprocess.CompletedProcess:
+    try:
+        proc = subprocess.run(
+            ["gh", *args], cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+        )
+    except FileNotFoundError as e:
+        raise GitError(500, "gh CLI is not installed (install GitHub CLI to create PRs)") from e
+    except subprocess.TimeoutExpired as e:
+        raise GitError(504, f"gh {args[0]} timed out") from e
+    if check and proc.returncode != 0:
+        raise GitError(409, (proc.stderr or proc.stdout).strip() or f"gh {args[0]} failed")
+    return proc
+
+
+def find_pr_template(root: Path) -> str:
+    """Return the repository's PR template content if present, else empty string."""
+    for rel in _PR_TEMPLATE_PATHS:
+        candidate = root / rel
+        if candidate.is_file():
+            try:
+                return candidate.read_text(encoding="utf-8", errors="replace")[:_PR_TEMPLATE_CAP]
+            except OSError:
+                continue
+    return ""
+
+
+def default_base_branch(root: Path) -> str:
+    """Resolve the repository's default base branch (origin/HEAD, else main/master)."""
+    sym = _git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False)
+    if sym.returncode == 0:
+        ref = sym.stdout.strip()
+        if ref.startswith("origin/"):
+            return ref[len("origin/"):]
+        if ref:
+            return ref
+    for name in ("main", "master"):
+        if _git(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}", check=False).returncode == 0:
+            return name
+        if _git(root, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{name}", check=False).returncode == 0:
+            return name
+    return ""
+
+
+def _compare_ref(root: Path, base: str) -> str:
+    """Prefer origin/<base> when present so comparisons reflect remote state."""
+    remote = f"origin/{base}"
+    if _git(root, "rev-parse", "--verify", "--quiet", remote, check=False).returncode == 0:
+        return remote
+    return base
+
+
+def pr_status(cwd: str) -> Dict[str, Any]:
+    """Branch, default base, ahead commit count, template presence, and existing PR."""
+    root = repo_root(cwd)
+    branch_raw = _git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+    branch = "" if branch_raw == "HEAD" else branch_raw
+    base = default_base_branch(root)
+    upstream_proc = _git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False)
+    upstream = upstream_proc.stdout.strip() if upstream_proc.returncode == 0 else ""
+
+    ahead = 0
+    if branch and base and branch != base:
+        ref = _compare_ref(root, base)
+        cnt = _git(root, "rev-list", "--count", f"{ref}..HEAD", check=False)
+        if cnt.returncode == 0 and cnt.stdout.strip().isdigit():
+            ahead = int(cnt.stdout.strip())
+
+    gh_installed = shutil.which("gh") is not None
+    existing_pr: Optional[Dict[str, Any]] = None
+    if gh_installed and branch and branch != base:
+        view = _gh(root, "pr", "view", "--json", "url,number,title,state", timeout=15, check=False)
+        if view.returncode == 0 and view.stdout.strip():
+            try:
+                parsed = json.loads(view.stdout)
+                if isinstance(parsed, dict) and parsed.get("url"):
+                    existing_pr = {
+                        "url": str(parsed.get("url") or ""),
+                        "number": parsed.get("number"),
+                        "title": str(parsed.get("title") or ""),
+                        "state": str(parsed.get("state") or ""),
+                    }
+            except ValueError:
+                pass
+
+    return {
+        "root": str(root),
+        "branch": branch,
+        "base": base,
+        "upstream": upstream,
+        "ahead": ahead,
+        "ghInstalled": gh_installed,
+        "hasTemplate": bool(find_pr_template(root)),
+        "existingPr": existing_pr,
+    }
+
+
+def pr_context_for_draft(cwd: str, base: str = "") -> Dict[str, Any]:
+    """Gather commits, diff, and repository PR template for AI PR drafting."""
+    root = repo_root(cwd)
+    branch_raw = _git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+    if not branch_raw or branch_raw == "HEAD":
+        raise GitError(409, "detached HEAD: switch to a branch before creating a PR")
+    effective_base = base.strip() or default_base_branch(root)
+    if not effective_base:
+        raise GitError(409, "could not determine base branch; specify one explicitly")
+    if branch_raw == effective_base:
+        raise GitError(409, f"already on base branch {effective_base}; create a feature branch first")
+
+    ref = _compare_ref(root, effective_base)
+    commits = _git(root, "log", f"{ref}..HEAD", "--pretty=format:- %s%n%b", check=False).stdout.strip()
+    stat = _git(root, "diff", "--stat", f"{ref}...HEAD", check=False).stdout.strip()
+    diff = _git(root, "diff", f"{ref}...HEAD", check=False).stdout.strip()
+    if not commits and not diff:
+        raise GitError(409, f"no commits or diff ahead of {effective_base}")
+
+    template = find_pr_template(root)
+    return {
+        "branch": branch_raw,
+        "base": effective_base,
+        "commits": commits[:_PR_COMMITS_CAP],
+        "stat": stat[:4000],
+        "diff": diff[:_DIFF_CAP],
+        "template": template,
+    }
+
+
+def parse_pr_draft(raw: str, fallback_title: str = "") -> Dict[str, str]:
+    """Parse LLM JSON PR draft output, falling back cleanly to title + body lines."""
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0].strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            title = str(parsed.get("title") or "").strip()
+            body = str(parsed.get("body") or "").strip()
+            if title:
+                return {"title": title, "body": body}
+    except ValueError:
+        pass
+    lines = [ln for ln in text.splitlines()]
+    title = ""
+    body_start = 0
+    for idx, ln in enumerate(lines):
+        stripped = ln.strip().lstrip("#").strip()
+        if stripped:
+            title = stripped[:120]
+            body_start = idx + 1
+            break
+    body = "\n".join(lines[body_start:]).strip()
+    return {"title": title or fallback_title, "body": body}
+
+
+def create_pr(
+    cwd: str,
+    title: str,
+    body: str,
+    base: str = "",
+    draft: bool = False,
+) -> Dict[str, Any]:
+    """Push current branch if needed and create a GitHub Pull Request via `gh`."""
+    title = title.strip()
+    if not title:
+        raise GitError(400, "PR title is empty")
+    root = repo_root(cwd)
+    branch_raw = _git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+    if not branch_raw or branch_raw == "HEAD":
+        raise GitError(409, "detached HEAD: switch to a branch before creating a PR")
+    effective_base = base.strip() or default_base_branch(root)
+    if effective_base and branch_raw == effective_base:
+        raise GitError(409, f"cannot open a PR from {branch_raw} into itself")
+
+    push_res = _push(root)
+    if not push_res.get("pushed"):
+        raise GitError(409, f"git push failed: {push_res.get('pushError') or 'unknown error'}")
+
+    args = ["pr", "create", "--title", title, "--body", body or ""]
+    if effective_base:
+        args.extend(["--base", effective_base])
+    if draft:
+        args.append("--draft")
+    proc = _gh(root, *args, timeout=180, check=True)
+    url = ""
+    for line in reversed(proc.stdout.splitlines()):
+        cleaned = line.strip()
+        if cleaned.startswith("http://") or cleaned.startswith("https://"):
+            url = cleaned
+            break
+    if not url:
+        url = proc.stdout.strip()
+    return {
+        "url": url,
+        "branch": branch_raw,
+        "base": effective_base,
+        "draft": draft,
+    }
 
