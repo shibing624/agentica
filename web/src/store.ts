@@ -148,6 +148,12 @@ export type Session = {
   /** Kept at the top of its project in the sidebar (sidecar `pinned`). */
   pinned?: boolean;
   unread?: boolean;
+  /** Manually marked unread (sidecar `marked_unread`). */
+  markedUnread?: boolean;
+  /** Settled timestamp ISO UTC when marked done for now (sidecar `settled_at`). */
+  settledAt?: string;
+  /** Snooze deadline ISO UTC (sidecar `snoozed_until`). */
+  snoozedUntil?: string;
   /** Git branch recorded on the session transcript, if any. */
   gitBranch?: string;
   /** Source session id if this session was forked from another. */
@@ -326,7 +332,7 @@ export type AppState = {
   foldedReplies: FoldedReplies;
   /** What plain Enter means while a turn is running (see `composerSubmission`). */
   busyEnter: BusyEnterBehavior;
-  toast: { show: boolean; msg: string };
+  toast: { show: boolean; msg: string; action?: { label: string; onClick: () => void } };
   confirm: { open: boolean; title: string; msg: string; okLabel: string; onOk: (() => void) | null };
   dirModal: { open: boolean; forNewSession: boolean; value: string };
   dirHistory: string[];
@@ -591,10 +597,28 @@ export function useAppState(): AppState {
   return state;
 }
 
-export function showToast(msg: string, ms = 1800) {
-  state.toast = { show: true, msg };
+let toastTimer: number | null = null;
+
+export function hideToast() {
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  if (state.toast.show) {
+    state.toast = { show: false, msg: "" };
+    bump();
+  }
+}
+
+export function showToast(msg: string, ms = 1800, action?: { label: string; onClick: () => void }) {
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  state.toast = { show: true, msg, action };
   bump();
-  window.setTimeout(() => { state.toast = { show: false, msg: "" }; bump(); }, ms);
+  toastTimer = window.setTimeout(() => {
+    toastTimer = null;
+    state.toast = { show: false, msg: "" };
+    bump();
+  }, ms);
 }
 
 /** Ask before something irreversible. The dialog is rendered by <ConfirmDialog />.

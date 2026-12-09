@@ -30,7 +30,7 @@ from typing import Any, Collection, Dict, List, Mapping, Optional
 
 from agentica.config.prefs import normalize_cli_prefs
 from agentica.session import read_cache as _read_cache
-from agentica.session.log import SessionLog, is_session_unread, iso_timestamp
+from agentica.session.log import SessionLog, is_session_snoozed, is_session_unread, iso_timestamp
 from agentica.session.rows import strip_image_markers
 from agentica.tools.background_processes import count_running_session_jobs
 
@@ -170,7 +170,14 @@ class Catalog:
         return len(self.folded) + sum(1 for r in self.rows if r["archived"])
 
 
-def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_running: int) -> Dict[str, Any]:
+def _row(
+    entry: Mapping[str, Any],
+    project_work_dir: str,
+    live: LiveState,
+    bg_running: int,
+    *,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
     sid = entry["session_id"]
     running = sid in live.running
     source = source_of(entry)
@@ -186,6 +193,23 @@ def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_ru
     last_read_at = entry.get("last_read_at")
     pending_approval = str(live.pending_approvals.get(sid) or "")
     pending_question = str(live.pending_questions.get(sid) or "")
+    needs_attention = bool(pending_approval or pending_question)
+    has_live_work = running or bg_running > 0 or needs_attention
+    settled_at = entry.get("settled_at")
+    snoozed_until = entry.get("snoozed_until")
+    marked_unread = bool(entry.get("marked_unread"))
+    snoozed = (not has_live_work) and is_session_snoozed(snoozed_until, now=now_ts)
+    settled = (not has_live_work) and bool(settled_at)
+    if needs_attention:
+        triage_state = "needs_you"
+    elif running or bg_running > 0:
+        triage_state = "working"
+    elif snoozed:
+        triage_state = "snoozed"
+    elif settled:
+        triage_state = "settled"
+    else:
+        triage_state = "active"
     return {
         "session_id": sid,
         "name": SessionLog.display_title(name=entry.get("name"), first_user=first_user, cron_job_name=cron_title),
@@ -196,10 +220,16 @@ def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_ru
         "last_timestamp": last_ts,
         "last_read_at": last_read_at,
         "mtime": float(entry.get("mtime") or 0),
-        "unread": (not running) and is_session_unread(last_ts, last_read_at),
+        "unread": marked_unread or ((not running) and is_session_unread(last_ts, last_read_at)),
+        "marked_unread": marked_unread,
         "size_bytes": int(entry.get("size_bytes") or 0),
         "archived": bool(entry.get("archived")),
         "pinned": bool(entry.get("pinned")),
+        "settled_at": settled_at,
+        "settled": settled,
+        "snoozed_until": snoozed_until,
+        "snoozed": snoozed,
+        "triage_state": triage_state,
         "project_dir": entry.get("work_dir") or project_work_dir,
         "work_dir": entry.get("workspace_dir") or entry.get("work_dir") or project_work_dir,
         "git_branch": str(preview.get("git_branch") or ""),
@@ -207,7 +237,7 @@ def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_ru
         "background_jobs": bg_running,
         "pending_approval": pending_approval,
         "pending_question": pending_question,
-        "needs_attention": bool(pending_approval or pending_question),
+        "needs_attention": needs_attention,
         "source": source,
         "origin": origin_of(entry, source),
         "approval_mode": live.approval_modes.get(sid) or normalize_cli_prefs(entry.get("cli")).get("permissions"),
@@ -272,7 +302,8 @@ def list_catalog(
     if recent_days < 1:
         raise ValueError("recent_days must be positive")
     live = live or LiveState()
-    cutoff = (time.time() if now is None else now) - recent_days * 86400
+    now_ts = time.time() if now is None else now
+    cutoff = now_ts - recent_days * 86400
     keep_dir = os.path.realpath(workspace_dir) if workspace_dir else ""
 
     def _hidden_temp(path: str) -> bool:
@@ -312,6 +343,8 @@ def list_catalog(
                 scope == "recent"
                 and not entry.get("archived")
                 and not entry.get("pinned")
+                and not entry.get("marked_unread")
+                and not is_session_snoozed(entry.get("snoozed_until"), now=now_ts)
                 and float(entry.get("mtime") or 0) < cutoff
             ):
                 folded.append({
@@ -320,6 +353,6 @@ def list_catalog(
                     "mtime": float(entry.get("mtime") or 0),
                 })
                 continue
-        rows.append(_row(entry, project_work_dir, live, bg_running))
+        rows.append(_row(entry, project_work_dir, live, bg_running, now_ts=now_ts))
     rows.sort(key=lambda row: str(row.get("first_timestamp") or ""), reverse=True)
     return Catalog(rows=rows, folded=folded)

@@ -5,11 +5,15 @@ import { agoStr, lastQueryTs, sessionSideStatus } from "../lib/format";
 import { collectNeedsYou } from "../lib/needsYou";
 import { collapseSessionRows, sessionMatches, sessionSourceBadge, sessionSourceTitle, type SessionContentHit } from "../lib/sessionRows";
 import {
+  computeTriageCounts, formatSnoozeRemaining, matchesTriageFilter, resolveTriageState,
+  type TriageFilter, type TriageState,
+} from "../lib/sessionTriage";
+import {
   archiveSession, loadSessions, newChatInDir, openSessionAtTurn,
-  pinSession, renameSession, searchAllSessionsContent, sessionPath, switchTo, syncSessionStatus,
+  pinSession, renameSession, searchAllSessionsContent, sessionPath, settleSession, switchTo, syncSessionStatus,
 } from "../sessions";
 import {
-  IconArchive, IconChevronRight, IconClock, IconFolder, IconLayers, IconMore, IconPencil,
+  IconArchive, IconCheck, IconChevronRight, IconClock, IconFolder, IconLayers, IconMore, IconPencil,
   IconFinder, IconFolderOpen, IconPin, IconPlus, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
@@ -20,11 +24,15 @@ import { deleteWorkspace, renameWorkspace } from "../workspaces";
 import { isImeKey } from "../lib/ime";
 import { SessionActionMenu } from "./SessionActionMenu";
 
+type EnrichedRow = { id: string; session: Session; state: TriageState };
+
 type Group = {
   id: string;
   name: string;
   dir: string;
-  sessions: { id: string; session: Session }[];
+  sessions: EnrichedRow[];
+  snoozed: EnrichedRow[];
+  settled: EnrichedRow[];
 };
 
 /** Matches listed under a session before "N more". */
@@ -41,8 +49,11 @@ export function SessionTree() {
   const nav = useNavigate();
   const { pathname, search } = useLocation();
   const q = s.sidebarSearch.trim();
+  const [triageFilter, setTriageFilter] = useState<TriageFilter>("active");
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [foldOpen, setFoldOpen] = useState<Record<string, boolean>>({});
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
@@ -56,6 +67,12 @@ export function SessionTree() {
   // search for that would blank the list the user is clicking through.
   const focusSessRef = useRef(s.curSess);
   focusSessRef.current = s.curSess;
+
+  // Lightweight 30s tick so expired snoozes automatically surface back to Active.
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     setAllHits({});
@@ -85,36 +102,69 @@ export function SessionTree() {
     for (const w of s.workspaces) if (w.name) m[projectIdForDir(w.dir)] = w.name;
     return m;
   }, [s.workspaces]);
+
+  const triageCounts = useMemo(
+    () => computeTriageCounts(s.sessions, s.streams, nowMs),
+    [s.rev, nowMs],
+  );
+
   const groups = useMemo(() => {
     const by: Record<string, Group> = {};
+    const ensureGroup = (pid: string, name: string, dir: string) => {
+      if (!by[pid]) by[pid] = { id: pid, name, dir: normDir(dir), sessions: [], snoozed: [], settled: [] };
+      return by[pid];
+    };
     for (const [id, sess] of Object.entries(s.sessions)) {
       if (sess.archived) continue;
       const pid = sess.projectId || projectIdForDir(sess.dir);
       const projectDir = sess.projectDir || sess.dir;
       const name = labels[pid] || projectNameForDir(projectDir);
       if (!sessionMatches({ id, session: sess }, name, q, contentHits[id])) continue;
-      if (!by[pid]) by[pid] = { id: pid, name, dir: normDir(projectDir), sessions: [] };
       const running = !!(sess.running || s.streams[id] || s.goalRuns[id] || s.commandRuns[id]);
-      by[pid].sessions.push({ id, session: { ...sess, running } });
+      const enrichedSess: Session = { ...sess, running };
+      const state = resolveTriageState(enrichedSess, s.streams[id], nowMs);
+      const row: EnrichedRow = { id, session: enrichedSess, state };
+
+      if (q) {
+        ensureGroup(pid, name, projectDir).sessions.push(row);
+        continue;
+      }
+      if (triageFilter === "active") {
+        const g = ensureGroup(pid, name, projectDir);
+        if (state === "snoozed") g.snoozed.push(row);
+        else if (state === "settled") g.settled.push(row);
+        else g.sessions.push(row);
+      } else if (matchesTriageFilter(state, triageFilter)) {
+        ensureGroup(pid, name, projectDir).sessions.push(row);
+      }
     }
-    // A workspace the user added is listed even before its first chat.
-    for (const w of s.workspaces) {
-      const pid = projectIdForDir(w.dir);
-      if (by[pid]) continue;
-      const name = w.name || projectNameForDir(w.dir);
-      if (q && !name.toLocaleLowerCase().includes(q.toLocaleLowerCase())) continue;
-      by[pid] = { id: pid, name, dir: normDir(w.dir), sessions: [] };
+    // A workspace the user added is listed even before its first chat (in Active view).
+    if (triageFilter === "active") {
+      for (const w of s.workspaces) {
+        const pid = projectIdForDir(w.dir);
+        if (by[pid]) continue;
+        const name = w.name || projectNameForDir(w.dir);
+        if (q && !name.toLocaleLowerCase().includes(q.toLocaleLowerCase())) continue;
+        by[pid] = { id: pid, name, dir: normDir(w.dir), sessions: [], snoozed: [], settled: [] };
+      }
     }
+    const sortRows = (list: EnrichedRow[]) => {
+      list.sort((a, b) => (Number(!!b.session.pinned) - Number(!!a.session.pinned))
+        || (lastQueryTs(b.session) - lastQueryTs(a.session)));
+    };
     const grouped = Object.values(by);
     for (const g of grouped) {
-      // Pinned first, then most recent.
-      g.sessions.sort((a, b) => (Number(!!b.session.pinned) - Number(!!a.session.pinned))
-        || (lastQueryTs(b.session) - lastQueryTs(a.session)));
+      sortRows(g.sessions);
+      sortRows(g.snoozed);
+      sortRows(g.settled);
     }
-    const first = (g: Group) => g.sessions.length ? Math.min(...g.sessions.map((x) => x.session.ts)) : Date.now();
+    const first = (g: Group) => {
+      const all = [...g.sessions, ...g.snoozed, ...g.settled];
+      return all.length ? Math.min(...all.map((x) => x.session.ts)) : Date.now();
+    };
     grouped.sort((a, b) => first(b) - first(a));
     return grouped;
-  }, [s.rev, s.sidebarSearch, contentHits]);
+  }, [s.rev, s.sidebarSearch, contentHits, triageFilter, nowMs]);
 
   const needsYou = useMemo(
     () => collectNeedsYou(s.sessions, s.streams),
@@ -177,6 +227,165 @@ export function SessionTree() {
     if (pathname !== "/chat") nav("/chat");
   };
 
+  const filterPills: Array<{ key: TriageFilter; label: string; count: number; show: boolean }> = [
+    { key: "active", label: S.chat.triageActive, count: triageCounts.active, show: true },
+    { key: "needs_you", label: S.chat.triageNeedsYou, count: triageCounts.needs_you, show: triageCounts.needs_you > 0 || triageFilter === "needs_you" },
+    { key: "working", label: S.chat.triageWorking, count: triageCounts.working, show: triageCounts.working > 0 || triageFilter === "working" },
+    { key: "snoozed", label: S.chat.triageSnoozed, count: triageCounts.snoozed, show: true },
+    { key: "settled", label: S.chat.triageSettled, count: triageCounts.settled, show: true },
+  ];
+
+  const renderSessionRow = ({ id, session, state }: EnrichedRow) => {
+    const side = sessionSideStatus({
+      id, curSess: s.curSess, unread: session.unread, running: session.running,
+    });
+    const sourceBadge = sessionSourceBadge(session.source, S.chat.sourceLabels);
+    const hits = q ? contentHits[id] : undefined;
+    // The session being read lists every match so the next one is a
+    // click away; the others show a few and expand on request.
+    const showAll = !!allHits[id] || id === s.curSess;
+    const shown = hits ? (showAll ? hits : hits.slice(0, HITS_PREVIEW)) : [];
+    const isSettled = state === "settled";
+    const isSnoozed = state === "snoozed";
+    return (
+      <div key={id} className="s-item-block">
+        <div
+          className={"s-item"
+            + (id === s.curSess ? " active" : "")
+            + (session.pinned ? " pinned" : "")
+            + (isSettled ? " settled" : "")
+            + (isSnoozed ? " snoozed" : "")
+            + (rowMenu?.id === id ? " menu-open" : "")
+            + (editingSession === id ? " editing" : "")}
+          role="button" tabIndex={0}
+          onClick={() => pick(id)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setRowMenu({ id, anchor: new DOMRect(e.clientX, e.clientY, 0, 0) });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              pick(id);
+            }
+          }}
+        >
+          {/* dsh's leading status slot: running spinner / unread dot
+              sit before the title; the time stays on the right. */}
+          {editingSession !== id && side !== "idle" && (
+            <span className={"s-lead " + side} title={side === "busy" ? S.chat.sessionBusy : S.chat.sessionUnread}>
+              {side === "busy" && <IconSpinner />}
+            </span>
+          )}
+          <div className="s-main">
+            {editingSession === id ? (
+              <RenameInput className="s-rename-input" initial={session.title}
+                           onDone={(name) => {
+                             setEditingSession(null);
+                             if (name !== null) void renameSession(id, name);
+                           }} />
+            ) : (
+              <span className="ti" onDoubleClick={(e) => { e.stopPropagation(); setEditingSession(id); }}>
+                {session.title}
+              </span>
+            )}
+            {editingSession !== id && session.gitBranch && (
+              <span className="s-branch" title={session.gitBranch}>{session.gitBranch}</span>
+            )}
+          </div>
+          {editingSession !== id && automatedSessions.has(id) && (
+            <span className="s-auto-mark" title={S.automation.sessionMark}><IconClock /></span>
+          )}
+          {editingSession !== id && isSnoozed && session.snoozedUntil && (
+            <span className="s-snooze-badge" title={new Date(session.snoozedUntil).toLocaleString()}>
+              <IconClock />
+              <span>{formatSnoozeRemaining(session.snoozedUntil, nowMs, s.lang)}</span>
+            </span>
+          )}
+          {editingSession !== id && !session.running && (session.backgroundJobs || 0) > 0 && (
+            <span className="s-bg-badge" title={S.chat.bgRunningCount(session.backgroundJobs!)}>
+              <IconLayers />
+              <span>{session.backgroundJobs}</span>
+            </span>
+          )}
+          {editingSession !== id && sourceBadge && (
+            <span className={"s-source" + (sourceBadge.isIm ? " im" : "")}
+                  title={sessionSourceTitle(session.source, session.origin, S.chat.sourceLabels, S.chat)}>
+              {sourceBadge.label}
+            </span>
+          )}
+          {editingSession !== id && !isSnoozed && (
+            <span className="mt">{agoStr(lastQueryTs(session), S.chat)}</span>
+          )}
+          {editingSession !== id && session.pinned && (
+            <span className="s-pin-mark" title={S.chat.pinnedTip}><IconPin filled /></span>
+          )}
+          {editingSession !== id && (
+            <div className="s-actions">
+              <button
+                type="button"
+                className={"db" + (isSettled ? " on" : "")}
+                title={isSettled ? S.chat.unsettleSession : S.chat.settleSession}
+                aria-label={isSettled ? S.chat.unsettleSession : S.chat.settleSession}
+                aria-pressed={isSettled}
+                onClick={(e) => { e.stopPropagation(); settleSession(id, !isSettled); }}
+              >
+                <IconCheck />
+              </button>
+              <button type="button" className="db" title={S.chat.sessionMore} aria-label={S.chat.sessionMore}
+                      aria-haspopup="menu" aria-expanded={rowMenu?.id === id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const anchor = e.currentTarget.getBoundingClientRect();
+                        setRowMenu(rowMenu?.id === id ? null : { id, anchor });
+                      }}>
+                <IconMore />
+              </button>
+              <button type="button" className="db" title={S.chat.archiveSession} aria-label={S.chat.archiveSession}
+                      onClick={(e) => { e.stopPropagation(); archiveSession(id); }}>
+                <IconArchive />
+              </button>
+              <button type="button" className={"db" + (session.pinned ? " on" : "")}
+                      title={session.pinned ? S.chat.unpinSession : S.chat.pinSession}
+                      aria-label={session.pinned ? S.chat.unpinSession : S.chat.pinSession} aria-pressed={!!session.pinned}
+                      onClick={(e) => { e.stopPropagation(); pinSession(id, !session.pinned); }}>
+                <IconPin filled={!!session.pinned} />
+              </button>
+            </div>
+          )}
+        </div>
+        {hits && hits.length > 0 && (
+          <div className="s-hits">
+            {shown.map((hit, idx) => (
+              <button
+                key={`${hit.turn}:${hit.role}:${idx}`}
+                type="button"
+                className={"s-hit" + (s.chatSearchTarget?.sessionId === id && s.chatSearchTarget?.turn === hit.turn && s.chatSearchTarget?.role === hit.role ? " active" : "")}
+                onClick={(e) => { e.stopPropagation(); pickHit(id, hit); }}
+                title={hit.snippet}
+              >
+                <span className={"s-hit-tag " + hit.role}>
+                  {hit.role === "user" ? S.chat.searchTurnQ(hit.turn) : S.chat.searchTurnA(hit.turn)}
+                </span>
+                <span className="s-hit-text">{highlightSnippet(hit.snippet, q)}</span>
+              </button>
+            ))}
+            {!showAll && hits.length > HITS_PREVIEW && (
+              <button
+                type="button"
+                className="s-hit-more"
+                onClick={(e) => { e.stopPropagation(); setAllHits((v) => ({ ...v, [id]: true })); }}
+              >
+                {S.chat.searchMoreHits(hits.length - HITS_PREVIEW)}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="s-list">
       {s.sessionsError && (
@@ -185,12 +394,24 @@ export function SessionTree() {
           <button type="button" onClick={() => void loadSessions()}>{S.common.refresh}</button>
         </div>
       )}
-      {!groups.length && (
-        <div className="s-empty">
-          {s.sessionsLoading || searchingContent ? S.common.loading : q ? S.chat.noMatch : S.chat.noSessions}
+      {!q && (
+        <div className="triage-bar" role="tablist" aria-label="Session status filter">
+          {filterPills.filter((p) => p.show).map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              role="tab"
+              aria-selected={triageFilter === p.key}
+              className={"triage-pill" + (triageFilter === p.key ? " on" : "") + (p.key === "needs_you" ? " alert" : "")}
+              onClick={() => setTriageFilter(p.key)}
+            >
+              <span>{p.label}</span>
+              {p.count > 0 && <span className="triage-count">{p.count}</span>}
+            </button>
+          ))}
         </div>
       )}
-      {!q && needsYou.length > 0 && (
+      {!q && triageFilter === "active" && needsYou.length > 0 && (
         <section className="needs-you" aria-label={S.chat.needsYouTitle}>
           <div className="needs-you-head">
             <span className="needs-you-dot" aria-hidden="true" />
@@ -216,12 +437,30 @@ export function SessionTree() {
           })}
         </section>
       )}
+      {!groups.length && (
+        <div className="s-empty">
+          {s.sessionsLoading || searchingContent
+            ? S.common.loading
+            : q
+              ? S.chat.noMatch
+              : triageFilter !== "active"
+                ? S.chat.triageEmpty
+                : S.chat.noSessions}
+        </div>
+      )}
       {groups.map((g) => {
         const shut = !!collapsed[g.id];
-        const active = g.sessions.some(({ id }) => id === s.curSess);
-        const busyWhileShut = shut && g.sessions.some(({ session }) => session.running);
+        const allInGroup = [...g.sessions, ...g.snoozed, ...g.settled];
+        const active = allInGroup.some(({ id }) => id === s.curSess);
+        const busyWhileShut = shut && allInGroup.some(({ session }) => session.running);
         const isExpanded = !!expanded[g.id];
-        const rows = collapseSessionRows(g.sessions, s.curSess, isExpanded || !!q);
+        const rows = collapseSessionRows(g.sessions, s.curSess, isExpanded || !!q || triageFilter !== "active");
+        const snoozeFoldKey = `${g.id}:snoozed`;
+        const settledFoldKey = `${g.id}:settled`;
+        const showSnoozedFold = !shut && !q && triageFilter === "active" && g.snoozed.length > 0;
+        const showSettledFold = !shut && !q && triageFilter === "active" && g.settled.length > 0;
+        const snoozedOpen = !!foldOpen[snoozeFoldKey] || g.snoozed.some((r) => r.id === s.curSess);
+        const settledOpen = !!foldOpen[settledFoldKey] || g.settled.some((r) => r.id === s.curSess);
         return (
           <section className="p-group" key={g.id}>
             <div className={"p-head" + (active ? " workspace-active" : "") + (menuFor === g.id ? " menu-open" : "")}>
@@ -294,138 +533,41 @@ export function SessionTree() {
                 </div>
               )}
             </div>
-            {!shut && !g.sessions.length && <div className="s-hint">{S.workspace.emptyHint}</div>}
-            {!shut && rows.visible.map(({ id, session }) => {
-              const side = sessionSideStatus({
-                id, curSess: s.curSess, unread: session.unread, running: session.running,
-              });
-              const sourceBadge = sessionSourceBadge(session.source, S.chat.sourceLabels);
-              const hits = q ? contentHits[id] : undefined;
-              // The session being read lists every match so the next one is a
-              // click away; the others show a few and expand on request.
-              const showAll = !!allHits[id] || id === s.curSess;
-              const shown = hits ? (showAll ? hits : hits.slice(0, HITS_PREVIEW)) : [];
-              return (
-                <div key={id} className="s-item-block">
-                <div
-                     className={"s-item" + (id === s.curSess ? " active" : "") + (session.pinned ? " pinned" : "")
-                       + (rowMenu?.id === id ? " menu-open" : "") + (editingSession === id ? " editing" : "")}
-                     role="button" tabIndex={0}
-                     onClick={() => pick(id)}
-                     onContextMenu={(e) => {
-                       e.preventDefault();
-                       e.stopPropagation();
-                       setRowMenu({ id, anchor: new DOMRect(e.clientX, e.clientY, 0, 0) });
-                     }}
-                     onKeyDown={(e) => {
-                       if (e.key === "Enter" || e.key === " ") {
-                         e.preventDefault();
-                         pick(id);
-                       }
-                     }}>
-                  {/* dsh's leading status slot: running spinner / unread dot
-                      sit before the title; the time stays on the right. */}
-                  {editingSession !== id && side !== "idle" && (
-                    <span className={"s-lead " + side} title={side === "busy" ? S.chat.sessionBusy : S.chat.sessionUnread}>
-                      {side === "busy" && <IconSpinner />}
-                    </span>
-                  )}
-                  <div className="s-main">
-                    {editingSession === id ? (
-                      <RenameInput className="s-rename-input" initial={session.title}
-                                   onDone={(name) => {
-                                     setEditingSession(null);
-                                     if (name !== null) void renameSession(id, name);
-                                   }} />
-                    ) : (
-                      <span className="ti" onDoubleClick={(e) => { e.stopPropagation(); setEditingSession(id); }}>
-                        {session.title}
-                      </span>
-                    )}
-                    {editingSession !== id && session.gitBranch && (
-                      <span className="s-branch" title={session.gitBranch}>{session.gitBranch}</span>
-                    )}
-                  </div>
-                  {editingSession !== id && automatedSessions.has(id) && (
-                    <span className="s-auto-mark" title={S.automation.sessionMark}><IconClock /></span>
-                  )}
-                  {editingSession !== id && !session.running && (session.backgroundJobs || 0) > 0 && (
-                    <span className="s-bg-badge" title={S.chat.bgRunningCount(session.backgroundJobs!)}>
-                      <IconLayers />
-                      <span>{session.backgroundJobs}</span>
-                    </span>
-                  )}
-                  {editingSession !== id && sourceBadge && (
-                    <span className={"s-source" + (sourceBadge.isIm ? " im" : "")}
-                          title={sessionSourceTitle(session.source, session.origin, S.chat.sourceLabels, S.chat)}>
-                      {sourceBadge.label}
-                    </span>
-                  )}
-                  {editingSession !== id && (
-                    <span className="mt">{agoStr(lastQueryTs(session), S.chat)}</span>
-                  )}
-                  {editingSession !== id && session.pinned && (
-                    <span className="s-pin-mark" title={S.chat.pinnedTip}><IconPin filled /></span>
-                  )}
-                  {editingSession !== id && (
-                    <div className="s-actions">
-                      <button type="button" className="db" title={S.chat.sessionMore} aria-label={S.chat.sessionMore}
-                              aria-haspopup="menu" aria-expanded={rowMenu?.id === id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const anchor = e.currentTarget.getBoundingClientRect();
-                                setRowMenu(rowMenu?.id === id ? null : { id, anchor });
-                              }}>
-                        <IconMore />
-                      </button>
-                      <button type="button" className="db" title={S.chat.archiveSession} aria-label={S.chat.archiveSession}
-                              onClick={(e) => { e.stopPropagation(); archiveSession(id); }}>
-                        <IconArchive />
-                      </button>
-                      <button type="button" className={"db" + (session.pinned ? " on" : "")}
-                              title={session.pinned ? S.chat.unpinSession : S.chat.pinSession}
-                              aria-label={session.pinned ? S.chat.unpinSession : S.chat.pinSession} aria-pressed={!!session.pinned}
-                              onClick={(e) => { e.stopPropagation(); pinSession(id, !session.pinned); }}>
-                        <IconPin filled={!!session.pinned} />
-                      </button>
-                    </div>
-                  )}
-                </div>
-                {hits && hits.length > 0 && (
-                  <div className="s-hits">
-                    {shown.map((hit, idx) => (
-                      <button
-                        key={`${hit.turn}:${hit.role}:${idx}`}
-                        type="button"
-                        className={"s-hit" + (s.chatSearchTarget?.sessionId === id && s.chatSearchTarget?.turn === hit.turn && s.chatSearchTarget?.role === hit.role ? " active" : "")}
-                        onClick={(e) => { e.stopPropagation(); pickHit(id, hit); }}
-                        title={hit.snippet}
-                      >
-                        <span className={"s-hit-tag " + hit.role}>
-                          {hit.role === "user" ? S.chat.searchTurnQ(hit.turn) : S.chat.searchTurnA(hit.turn)}
-                        </span>
-                        <span className="s-hit-text">{highlightSnippet(hit.snippet, q)}</span>
-                      </button>
-                    ))}
-                    {!showAll && hits.length > HITS_PREVIEW && (
-                      <button
-                        type="button"
-                        className="s-hit-more"
-                        onClick={(e) => { e.stopPropagation(); setAllHits((v) => ({ ...v, [id]: true })); }}
-                      >
-                        {S.chat.searchMoreHits(hits.length - HITS_PREVIEW)}
-                      </button>
-                    )}
-                  </div>
-                )}
-                </div>
-              );
-            })}
-            {!shut && !q && (rows.hiddenCount > 0 || isExpanded) && (
+            {!shut && !allInGroup.length && <div className="s-hint">{S.workspace.emptyHint}</div>}
+            {!shut && rows.visible.map(renderSessionRow)}
+            {!shut && !q && triageFilter === "active" && (rows.hiddenCount > 0 || isExpanded) && (
               <button type="button" className="s-more"
                       onClick={() => setExpanded((value) => ({ ...value, [g.id]: !value[g.id] }))}>
                 {isExpanded ? S.chat.showLessSessions : S.chat.showMore(rows.hiddenCount)}
               </button>
+            )}
+            {showSnoozedFold && (
+              <div className="s-fold-group">
+                <button
+                  type="button"
+                  className={"s-fold-toggle" + (snoozedOpen ? " open" : "")}
+                  onClick={() => setFoldOpen((f) => ({ ...f, [snoozeFoldKey]: !snoozedOpen }))}
+                >
+                  <IconChevronRight />
+                  <IconClock />
+                  <span>{S.chat.foldedSnoozed(g.snoozed.length)}</span>
+                </button>
+                {snoozedOpen && g.snoozed.map(renderSessionRow)}
+              </div>
+            )}
+            {showSettledFold && (
+              <div className="s-fold-group">
+                <button
+                  type="button"
+                  className={"s-fold-toggle" + (settledOpen ? " open" : "")}
+                  onClick={() => setFoldOpen((f) => ({ ...f, [settledFoldKey]: !settledOpen }))}
+                >
+                  <IconChevronRight />
+                  <IconCheck />
+                  <span>{S.chat.foldedSettled(g.settled.length)}</span>
+                </button>
+                {settledOpen && g.settled.map(renderSessionRow)}
+              </div>
             )}
           </section>
         );

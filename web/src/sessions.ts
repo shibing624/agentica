@@ -42,13 +42,23 @@ let lastCatalogLoadAt = 0;
  *  in flight when that happened answers with the old row, which must not put
  *  a deleted chat back or undo an archive. Entries expire once a catalog
  *  that started after the change has landed. */
-const localEdits = new Map<string, { at: number; deleted?: boolean; archived?: boolean }>();
+type LocalEdit = {
+  at: number;
+  deleted?: boolean;
+  archived?: boolean;
+  settledAt?: string;
+  snoozedUntil?: string;
+  markedUnread?: boolean;
+  unread?: boolean;
+};
+const localEdits = new Map<string, LocalEdit>();
 /** Tiers picked here that the server has not confirmed yet, so a catalog
  *  already in flight does not put the old one back. */
 const pendingApprovalModes: Record<string, string> = {};
 
-function noteLocalEdit(id: string, edit: { deleted?: boolean; archived?: boolean }) {
-  localEdits.set(id, { at: Date.now(), ...edit });
+function noteLocalEdit(id: string, edit: Omit<LocalEdit, "at">) {
+  const prev = localEdits.get(id);
+  localEdits.set(id, { ...prev, ...edit, at: Date.now() });
 }
 
 export function loadSessions(
@@ -103,6 +113,9 @@ export function loadSessions(
         projectId: projectIdForDir(sv.project_dir || dir),
         archived: edit && edit.archived !== undefined ? edit.archived : !!sv.archived,
         pinned: !!sv.pinned,
+        settledAt: edit && edit.settledAt !== undefined ? edit.settledAt : (sv.settled_at || ""),
+        snoozedUntil: edit && edit.snoozedUntil !== undefined ? edit.snoozedUntil : (sv.snoozed_until || ""),
+        markedUnread: edit && edit.markedUnread !== undefined ? edit.markedUnread : !!sv.marked_unread,
         gitBranch: sv.git_branch || mem?.gitBranch || "",
         forkedFrom: sv.forked_from || mem?.forkedFrom || "",
         forkedAtUuid: sv.forked_at_uuid || mem?.forkedAtUuid || "",
@@ -110,7 +123,7 @@ export function loadSessions(
         pendingApproval: sv.pending_approval || "",
         pendingQuestion: sv.pending_question || "",
         backgroundJobs: Number(sv.background_jobs) || 0,
-        unread: !!sv.unread,
+        unread: edit && edit.unread !== undefined ? edit.unread : !!sv.unread,
         source: sv.source || "legacy",
         origin: sv.origin || "",
         preview: sv.preview || "",
@@ -172,6 +185,7 @@ export function switchTo(id: string) {
       }
     }
     sess.unread = false;
+    sess.markedUnread = false;
     if (sess.sizeBytes || sess.msgs.length || sess.running) markSessionRead(id);
   }
   writeLastSessionId(id);
@@ -756,6 +770,133 @@ export function pinSession(id: string, pinned: boolean) {
     saveSessions();
     bump();
     showToast(getStrings().session.pinFailed, 2500);
+  });
+}
+
+export function settleSession(id: string, settled: boolean, opts: { silent?: boolean } = {}) {
+  const sess = getState().sessions[id];
+  if (!sess) return;
+  const prevSettledAt = sess.settledAt || "";
+  const prevSnoozedUntil = sess.snoozedUntil || "";
+  const prevMarkedUnread = !!sess.markedUnread;
+  const prevUnread = !!sess.unread;
+  const nextSettledAt = settled ? new Date().toISOString() : "";
+  sess.settledAt = nextSettledAt;
+  if (settled) {
+    sess.snoozedUntil = "";
+    sess.markedUnread = false;
+    sess.unread = false;
+  }
+  noteLocalEdit(id, {
+    settledAt: nextSettledAt,
+    ...(settled ? { snoozedUntil: "", markedUnread: false, unread: false } : {}),
+  });
+  saveSessions();
+  bump();
+  if (!opts.silent) {
+    const S = getStrings().session;
+    showToast(
+      settled ? S.settledToast : S.unsettledToast,
+      3500,
+      { label: S.undo, onClick: () => settleSession(id, !settled, { silent: true }) },
+    );
+  }
+  if (!sess.msgs.length && !sess.sizeBytes) return;
+  void api.organizeSessionApi(id, settled ? "settle" : "unsettle").then(({ ok }) => {
+    if (ok) return;
+    sess.settledAt = prevSettledAt;
+    sess.snoozedUntil = prevSnoozedUntil;
+    sess.markedUnread = prevMarkedUnread;
+    sess.unread = prevUnread;
+    noteLocalEdit(id, {
+      settledAt: prevSettledAt,
+      snoozedUntil: prevSnoozedUntil,
+      markedUnread: prevMarkedUnread,
+      unread: prevUnread,
+    });
+    saveSessions();
+    bump();
+    showToast(getStrings().session.organizeFailed, 2500);
+  });
+}
+
+export function snoozeSession(id: string, snoozedUntil: string | null, opts: { silent?: boolean } = {}) {
+  const sess = getState().sessions[id];
+  if (!sess) return;
+  const prevSettledAt = sess.settledAt || "";
+  const prevSnoozedUntil = sess.snoozedUntil || "";
+  const prevMarkedUnread = !!sess.markedUnread;
+  const prevUnread = !!sess.unread;
+  const nextSnooze = snoozedUntil || "";
+  sess.snoozedUntil = nextSnooze;
+  if (nextSnooze) {
+    sess.settledAt = "";
+    sess.markedUnread = false;
+    sess.unread = false;
+  }
+  noteLocalEdit(id, {
+    snoozedUntil: nextSnooze,
+    ...(nextSnooze ? { settledAt: "", markedUnread: false, unread: false } : {}),
+  });
+  saveSessions();
+  bump();
+  if (!opts.silent) {
+    const S = getStrings().session;
+    showToast(
+      nextSnooze ? S.snoozedToast : S.unsnoozedToast,
+      3500,
+      { label: S.undo, onClick: () => snoozeSession(id, prevSnoozedUntil || null, { silent: true }) },
+    );
+  }
+  if (!sess.msgs.length && !sess.sizeBytes) return;
+  void api.organizeSessionApi(id, nextSnooze ? "snooze" : "unsnooze", nextSnooze || undefined).then(({ ok }) => {
+    if (ok) return;
+    sess.settledAt = prevSettledAt;
+    sess.snoozedUntil = prevSnoozedUntil;
+    sess.markedUnread = prevMarkedUnread;
+    sess.unread = prevUnread;
+    noteLocalEdit(id, {
+      settledAt: prevSettledAt,
+      snoozedUntil: prevSnoozedUntil,
+      markedUnread: prevMarkedUnread,
+      unread: prevUnread,
+    });
+    saveSessions();
+    bump();
+    showToast(getStrings().session.organizeFailed, 2500);
+  });
+}
+
+export function markSessionUnread(id: string) {
+  const sess = getState().sessions[id];
+  if (!sess) return;
+  const prevSettledAt = sess.settledAt || "";
+  const prevSnoozedUntil = sess.snoozedUntil || "";
+  const prevMarkedUnread = !!sess.markedUnread;
+  const prevUnread = !!sess.unread;
+  sess.markedUnread = true;
+  sess.unread = true;
+  sess.settledAt = "";
+  sess.snoozedUntil = "";
+  noteLocalEdit(id, {
+    markedUnread: true,
+    unread: true,
+    settledAt: "",
+    snoozedUntil: "",
+  });
+  saveSessions();
+  bump();
+  showToast(getStrings().session.markedUnreadToast, 2200);
+  if (!sess.msgs.length && !sess.sizeBytes) return;
+  void api.organizeSessionApi(id, "mark_unread").then(({ ok }) => {
+    if (ok) return;
+    sess.settledAt = prevSettledAt;
+    sess.snoozedUntil = prevSnoozedUntil;
+    sess.markedUnread = prevMarkedUnread;
+    sess.unread = prevUnread;
+    saveSessions();
+    bump();
+    showToast(getStrings().session.organizeFailed, 2500);
   });
 }
 

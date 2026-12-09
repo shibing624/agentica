@@ -159,9 +159,15 @@ class AgentSessionsMixin:
                 "last_read_at": None,
                 "mtime": time.time(),
                 "unread": False,
+                "marked_unread": False,
                 "size_bytes": 0,
                 "archived": False,
                 "pinned": False,
+                "settled_at": None,
+                "settled": False,
+                "snoozed_until": None,
+                "snoozed": False,
+                "triage_state": "needs_you" if (pending_approval or pending_question) else "working",
                 "work_dir": turn_dir,
                 "git_branch": live_log._git_branch or "",
                 "running": True,
@@ -662,6 +668,25 @@ class AgentSessionsMixin:
         """Stamp ``last_read_at`` so the sidebar drops the unread dot."""
         base_dir, _work_dir = self._locate_session(session_id, owner)
         return SessionLog.mark_session_read(session_id, base_dir=base_dir)
+
+    def organize_session(
+        self,
+        session_id: str,
+        action: str,
+        *,
+        snoozed_until: Optional[str] = None,
+        owner: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Apply a session triage/organization action and bump the owner's pulse."""
+        base_dir, _work_dir = self._locate_session(session_id, owner)
+        result = SessionLog.organize_session(
+            session_id,
+            action,
+            snoozed_until=snoozed_until,
+            base_dir=base_dir,
+        )
+        _pkg().live_turn.bump_pulse(self._owner(owner))
+        return result
 
     def clear_session(self, session_id: str, owner: Optional[str] = None) -> bool:
         """Alias for delete_session (for compatibility)."""

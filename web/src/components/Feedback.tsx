@@ -1,11 +1,29 @@
 import { useEffect } from "react";
 import { useStrings } from "../i18n";
-import { closeConfirm, useAppState } from "../store";
+import { closeConfirm, hideToast, useAppState } from "../store";
 
 export function Toast() {
   const s = useAppState();
   if (!s.toast.show) return null;
-  return <div className="toast show">{s.toast.msg}</div>;
+  const act = s.toast.action;
+  return (
+    <div className={"toast show" + (act ? " has-action" : "")}>
+      <span>{s.toast.msg}</span>
+      {act && (
+        <button
+          type="button"
+          className="toast-act"
+          onClick={() => {
+            const fn = act.onClick;
+            hideToast();
+            fn();
+          }}
+        >
+          {act.label}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** The single confirmation dialog. Everything destructive routes through

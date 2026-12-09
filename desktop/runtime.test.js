@@ -26,6 +26,9 @@ const {
   buildDockMenuTemplate,
   formatSessionLabel,
   selectRecentSessions,
+  computeDockBadgeCount,
+  collectWokenSnoozedSessions,
+  formatSnoozeWakeNotification,
 } = require("./dock-menu");
 const { TARGETS, parseTargets, sitePackages } = require("./scripts/prepare-runtime");
 const { desktopStatePaths, waitForChat } = require("./smoke");
@@ -334,6 +337,48 @@ test("dock menu sorts running sessions first, then newest, and drops archived", 
   const picked = selectRecentSessions(rows, 8);
   assert.deepEqual(picked.map((r) => r.session_id), ["run", "new", "old"]);
   assert.equal(formatSessionLabel(picked[0]), "• Running task — agentica");
+});
+
+test("dock menu prioritizes needs_attention, hides settled and active snoozed, and tracks badge & snooze wake", () => {
+  const now = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const future = new Date(now + 3600_000).toISOString();
+  const past = new Date(now - 60_000).toISOString();
+  const rows = [
+    { session_id: "active", name: "Active chat", last_timestamp: "2026-12-09T11:00:00Z" },
+    { session_id: "settled", name: "Done chat", last_timestamp: "2026-12-09T11:30:00Z", settled: true },
+    { session_id: "snoozed", name: "Later chat", last_timestamp: "2026-12-09T11:40:00Z", snoozed_until: future },
+    { session_id: "woke", name: "Expired snooze", last_timestamp: "2026-12-09T10:00:00Z", snoozed_until: past },
+    { session_id: "run", name: "Working chat", last_timestamp: "2026-12-09T09:00:00Z", running: true },
+    { session_id: "attn", name: "Approve tool", last_timestamp: "2026-12-09T08:00:00Z", needs_attention: true },
+    { session_id: "unread", name: "Manual unread", last_timestamp: "2026-12-09T10:30:00Z", marked_unread: true },
+  ];
+
+  const picked = selectRecentSessions(rows, 8, now);
+  assert.deepEqual(picked.map((r) => r.session_id), ["attn", "run", "active", "unread", "woke"]);
+  assert.equal(formatSessionLabel(picked[0]), "! Approve tool");
+
+  const state = { tracked: new Map(), notified: new Set() };
+  // First poll: snoozed is tracked (not woken), woke has past deadline so it fires once
+  const firstWoken = collectWokenSnoozedSessions(rows, state, now);
+  assert.deepEqual(firstWoken.map((w) => w.sessionId), ["woke"]);
+  assert.equal(state.tracked.has("snoozed"), true);
+
+  // Second poll at same time: woke does not fire twice
+  const secondWoken = collectWokenSnoozedSessions(rows, state, now);
+  assert.equal(secondWoken.length, 0);
+
+  // Later poll after snoozed deadline elapses: snoozed wakes up once
+  const laterWoken = collectWokenSnoozedSessions(rows, state, now + 3600_001);
+  assert.deepEqual(laterWoken.map((w) => w.sessionId), ["snoozed"]);
+
+  const noteZh = formatSnoozeWakeNotification({ name: "Later chat", lang: "zh-CN" });
+  assert.equal(noteZh.title, "稍后处理已到期");
+  assert.equal(noteZh.body, "Later chat");
+  const noteEn = formatSnoozeWakeNotification({ name: "Later chat", lang: "en" });
+  assert.equal(noteEn.title, "Snoozed conversation is ready");
+
+  // Badge counts attn + unread + wokenIds ("woke") = 3
+  assert.equal(computeDockBadgeCount(rows, now, new Set(["woke"])), 3);
 });
 
 test("dock menu lists recent sessions, checks the open one under its live title, and triggers callbacks", () => {

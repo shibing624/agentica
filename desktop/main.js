@@ -36,7 +36,12 @@ const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, N
 const { GatewayProcess, health } = require("./gateway");
 const { bootstrapBlockedPage, resolveExistingCommand, supportRoot } = require("./runtime");
 const { inspectCommand, installCommand, uninstallCommand } = require("./cli-shim");
-const { buildDockMenuTemplate } = require("./dock-menu");
+const {
+  buildDockMenuTemplate,
+  computeDockBadgeCount,
+  collectWokenSnoozedSessions,
+  formatSnoozeWakeNotification,
+} = require("./dock-menu");
 const {
   URLS,
   buildAppMenuTemplate,
@@ -788,8 +793,41 @@ async function pollCronNotifications() {
 function startCronNotificationPoll() {
   if (smoke || cronPollTimer) return;
   void pollCronNotifications();
-  cronPollTimer = setInterval(() => { void pollCronNotifications(); }, 15_000);
+  void syncDesktopSessionTriage();
+  cronPollTimer = setInterval(() => {
+    void pollCronNotifications();
+    void syncDesktopSessionTriage();
+  }, 15_000);
   if (typeof cronPollTimer.unref === "function") cronPollTimer.unref();
+}
+
+const snoozeWakeState = { tracked: new Map(), notified: new Set() };
+const wokenSnoozeIds = new Set();
+
+async function syncDesktopSessionTriage(prefetchedRows = null) {
+  if (smoke || quitting || !origin) return;
+  const rows = prefetchedRows || await fetchRecentSessions(true);
+  if (quitting || !Array.isArray(rows)) return;
+  const current = await readRendererSession();
+  if (current && current.id) wokenSnoozeIds.delete(current.id);
+  const lang = (current && current.lang) || lastRendererLang || app.getLocale() || "zh";
+  const woken = collectWokenSnoozedSessions(rows, snoozeWakeState);
+  for (const item of woken) {
+    wokenSnoozeIds.add(item.sessionId);
+    const viewingThis = Boolean(
+      win && !win.isDestroyed() && win.isFocused() && current && current.id === item.sessionId,
+    );
+    if (viewingThis) {
+      wokenSnoozeIds.delete(item.sessionId);
+      continue;
+    }
+    const { title, body } = formatSnoozeWakeNotification({ name: item.name, lang });
+    notifyUser(title, body, item.sessionId);
+  }
+  if (process.platform === "darwin" && app.dock && typeof app.dock.setBadge === "function") {
+    const badgeCount = computeDockBadgeCount(rows, Date.now(), wokenSnoozeIds);
+    app.dock.setBadge(badgeCount > 0 ? String(badgeCount) : "");
+  }
 }
 
 function focusOrCreateWindow(targetUrl = null) {
@@ -883,6 +921,7 @@ async function refreshDockMenu(forceFetch = false) {
     onSelectSession: (sessionId) => openFromDock({ action: "session", sessionId }),
   });
   app.dock.setMenu(Menu.buildFromTemplate(template));
+  void syncDesktopSessionTriage(recent);
 }
 
 // A second launch must reach the window that already exists, not start a

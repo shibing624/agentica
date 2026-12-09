@@ -200,6 +200,23 @@ def is_session_unread(last_timestamp: Any, last_read_at: Any) -> bool:
     return last > read
 
 
+def is_session_snoozed(snoozed_until: Any, now: Optional[float] = None) -> bool:
+    """True while ``snoozed_until`` is a valid ISO timestamp strictly in the future."""
+    until = _parse_iso_timestamp(snoozed_until)
+    if until is None:
+        return False
+    return until > (time.time() if now is None else now)
+
+
+ORGANIZE_ACTIONS = frozenset({
+    "settle", "unsettle",
+    "snooze", "unsnooze",
+    "mark_unread", "mark_read",
+    "pin", "unpin",
+    "archive", "unarchive",
+})
+
+
 # ----------------------------------------------------------------------
 # Trajectory equivalence (canonical log vs what was really sent)
 # ----------------------------------------------------------------------
@@ -615,6 +632,10 @@ class SessionLog:
         self._last_append_ok = self._append(entry)
         self._last_uuid = entry_uuid
         self._index_user_row(entry)
+        if role in ("user", "assistant") and self.meta_path.exists():
+            meta = self._read_meta(self.meta_path)
+            if meta.get("settled_at") or meta.get("snoozed_until"):
+                self._write_meta({"settled_at": None, "snoozed_until": None})
         return entry_uuid
 
     def append_compact_boundary(
@@ -2063,6 +2084,9 @@ class SessionLog:
             "name": cls._meta_name(meta),
             "archived": cls._meta_archived(meta),
             "pinned": cls._meta_pinned(meta),
+            "settled_at": cls._meta_settled_at(meta),
+            "snoozed_until": cls._meta_snoozed_until(meta),
+            "marked_unread": cls._meta_marked_unread(meta),
             "profile_name": cls._meta_profile_name(meta),
             "profile_source": cls._meta_profile_source(meta),
             "profile_role": cls._meta_profile_role(meta),
@@ -2550,6 +2574,24 @@ class SessionLog:
         return bool(data.get("pinned"))
 
     @staticmethod
+    def _meta_settled_at(data: Dict[str, Any]) -> Optional[str]:
+        value = data.get("settled_at")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    @staticmethod
+    def _meta_snoozed_until(data: Dict[str, Any]) -> Optional[str]:
+        value = data.get("snoozed_until")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    @staticmethod
+    def _meta_marked_unread(data: Dict[str, Any]) -> bool:
+        return bool(data.get("marked_unread"))
+
+    @staticmethod
     def _meta_profile_name(data: Dict[str, Any]) -> Optional[str]:
         name = data.get("profile_name")
         if isinstance(name, str) and name.strip():
@@ -2911,6 +2953,48 @@ class SessionLog:
         """Pin the session to the top of its project in the Web sidebar."""
         self._write_meta({"pinned": bool(pinned)})
 
+    def set_settled(self, settled: bool = True, *, when: Optional[str] = None) -> Optional[str]:
+        """Mark the session settled (done for now) or clear the settled state."""
+        if settled:
+            ts = when.strip() if isinstance(when, str) and when.strip() else iso_timestamp()
+            self._write_meta({
+                "settled_at": ts,
+                "snoozed_until": None,
+                "marked_unread": False,
+            })
+            return ts
+        self._write_meta({"settled_at": None})
+        return None
+
+    def set_snoozed_until(self, until: Optional[str]) -> Optional[str]:
+        """Snooze the session until an ISO-8601 UTC timestamp, or clear snooze."""
+        if until is None or not str(until).strip():
+            self._write_meta({"snoozed_until": None})
+            return None
+        parsed = _parse_iso_timestamp(str(until).strip())
+        if parsed is None:
+            raise ValueError(f"Invalid snoozed_until timestamp: {until!r}")
+        normalized = iso_timestamp(parsed)
+        self._write_meta({
+            "snoozed_until": normalized,
+            "settled_at": None,
+            "marked_unread": False,
+        })
+        return normalized
+
+    def set_marked_unread(self, unread: bool = True) -> bool:
+        """Manually mark a session unread (reactivating it) or clear the manual flag."""
+        flag = bool(unread)
+        if flag:
+            self._write_meta({
+                "marked_unread": True,
+                "settled_at": None,
+                "snoozed_until": None,
+            })
+        else:
+            self._write_meta({"marked_unread": False})
+        return flag
+
     def get_last_read_at(self) -> Optional[str]:
         """When the web UI last opened this session, or None if never marked."""
         return self._meta_last_read_at(self._read_meta(self.meta_path))
@@ -2927,7 +3011,7 @@ class SessionLog:
     def set_last_read_at(self, when: Optional[str] = None) -> str:
         """Stamp the session as read. ``when`` defaults to now (ISO-8601)."""
         ts = when.strip() if isinstance(when, str) and when.strip() else iso_timestamp()
-        self._write_meta({"last_read_at": ts})
+        self._write_meta({"last_read_at": ts, "marked_unread": False})
         return ts
 
     def clear_name(self) -> bool:
@@ -3013,6 +3097,65 @@ class SessionLog:
         )
         cls(session_id=session_id, base_dir=str(base)).set_pinned(pinned)
         return True
+
+    @classmethod
+    def organize_session(
+        cls,
+        session_id: str,
+        action: str,
+        *,
+        snoozed_until: Optional[str] = None,
+        base_dir: Optional[str] = None,
+        work_dir: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Apply a triage/organization action to a session sidecar."""
+        act = (action or "").strip().lower()
+        if act not in ORGANIZE_ACTIONS:
+            raise ValueError(f"Unknown organize action: {action!r}")
+        base = (
+            Path(base_dir) if base_dir
+            else Path(_get_default_base_dir(work_dir=work_dir, user_id=user_id))
+        )
+        log = cls(session_id=session_id, base_dir=str(base))
+        if act == "settle":
+            log.set_settled(True)
+        elif act == "unsettle":
+            log.set_settled(False)
+        elif act == "snooze":
+            if not snoozed_until or not str(snoozed_until).strip():
+                raise ValueError("snooze action requires snoozed_until")
+            log.set_snoozed_until(snoozed_until)
+        elif act == "unsnooze":
+            log.set_snoozed_until(None)
+        elif act == "mark_unread":
+            log.set_marked_unread(True)
+        elif act == "mark_read":
+            log.set_last_read_at()
+        elif act == "pin":
+            log.set_pinned(True)
+        elif act == "unpin":
+            log.set_pinned(False)
+        elif act == "archive":
+            log.set_archived(True)
+        elif act == "unarchive":
+            log.set_archived(False)
+
+        meta = cls._read_meta(log.meta_path)
+        until = cls._meta_snoozed_until(meta)
+        settled_at = cls._meta_settled_at(meta)
+        return {
+            "session_id": session_id,
+            "action": act,
+            "archived": cls._meta_archived(meta),
+            "pinned": cls._meta_pinned(meta),
+            "settled_at": settled_at,
+            "settled": bool(settled_at),
+            "snoozed_until": until,
+            "snoozed": is_session_snoozed(until),
+            "marked_unread": cls._meta_marked_unread(meta),
+            "last_read_at": cls._meta_last_read_at(meta),
+        }
 
     @classmethod
     def mark_session_read(
