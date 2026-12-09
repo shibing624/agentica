@@ -66,6 +66,26 @@ async def login(request: Request, response: Response):
     return {"status": "ok", "user_id": user_id}
 
 
+@router.post("/redeem")
+async def redeem_machine_token(request: Request, response: Response):
+    """Exchange a machine-token header for an HttpOnly session cookie.
+
+    Used by the desktop shell so it can sign its window in before navigating
+    without putting a long-lived token into any URL query string.
+    """
+    principal: auth.Principal = request.state.principal
+    if auth.auth_enabled() and principal.kind != "token":
+        raise HTTPException(
+            status_code=403,
+            detail="A machine token header is required to redeem a session.",
+        )
+    if auth.auth_enabled():
+        auth.set_session_cookie(
+            response, accounts.store().open_session(principal.user_id, "token"),
+        )
+    return {"status": "ok", "user_id": principal.user_id}
+
+
 @router.post("/logout")
 async def logout(request: Request, response: Response):
     accounts.store().close_session(request.cookies.get(auth.SESSION_COOKIE))

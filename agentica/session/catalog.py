@@ -148,6 +148,8 @@ class LiveState:
     running: Collection[str] = ()
     registries: Mapping[str, Any] = field(default_factory=dict)
     approval_modes: Mapping[str, str] = field(default_factory=dict)
+    pending_approvals: Mapping[str, str] = field(default_factory=dict)
+    pending_questions: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -182,6 +184,8 @@ def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_ru
         first_ts = iso_timestamp(entry["mtime"])
     last_ts = entry.get("last_timestamp")
     last_read_at = entry.get("last_read_at")
+    pending_approval = str(live.pending_approvals.get(sid) or "")
+    pending_question = str(live.pending_questions.get(sid) or "")
     return {
         "session_id": sid,
         "name": SessionLog.display_title(name=entry.get("name"), first_user=first_user, cron_job_name=cron_title),
@@ -198,8 +202,12 @@ def _row(entry: Mapping[str, Any], project_work_dir: str, live: LiveState, bg_ru
         "pinned": bool(entry.get("pinned")),
         "project_dir": entry.get("work_dir") or project_work_dir,
         "work_dir": entry.get("workspace_dir") or entry.get("work_dir") or project_work_dir,
+        "git_branch": str(preview.get("git_branch") or ""),
         "running": running,
         "background_jobs": bg_running,
+        "pending_approval": pending_approval,
+        "pending_question": pending_question,
+        "needs_attention": bool(pending_approval or pending_question),
         "source": source,
         "origin": origin_of(entry, source),
         "approval_mode": live.approval_modes.get(sid) or normalize_cli_prefs(entry.get("cli")).get("permissions"),
@@ -277,7 +285,12 @@ def list_catalog(
         sid = entry["session_id"]
         bg_dir = Path(entry["path"]).parent / sid / "background"
         bg_running = count_running_session_jobs(bg_dir, live.registries.get(sid))
-        has_live_work = sid in live.running or bg_running > 0
+        has_live_work = (
+            sid in live.running
+            or bg_running > 0
+            or bool(live.pending_approvals.get(sid))
+            or bool(live.pending_questions.get(sid))
+        )
         source = source_of(entry)
         origin = origin_of(entry, source)
         if not has_live_work:

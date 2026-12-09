@@ -493,6 +493,23 @@ export const gitMessageApi = (cwd: string, files: string[]) => postJson<{ messag
 export const gitCommitApi = (cwd: string, files: string[], message: string, push: boolean) =>
   postJson<{ sha: string; files: string[]; pushed: boolean; pushError?: string }>("/api/git/commit", { cwd, files, message, push });
 
+export type GitPrStatus = {
+  root: string;
+  branch: string;
+  base: string;
+  upstream: string;
+  ahead: number;
+  ghInstalled: boolean;
+  hasTemplate: boolean;
+  existingPr: { url: string; number?: number; title: string; state: string } | null;
+};
+export type GitPrDraft = { title: string; body: string; base: string; branch: string; hasTemplate: boolean };
+export type GitPrCreateResult = { url: string; branch: string; base: string; draft: boolean };
+export const gitPrStatusApi = (cwd: string) => postJson<GitPrStatus>("/api/git/pr/status", { cwd });
+export const gitPrDraftApi = (cwd: string, base = "") => postJson<GitPrDraft>("/api/git/pr/draft", { cwd, base });
+export const gitPrCreateApi = (cwd: string, title: string, body: string, base = "", draft = false) =>
+  postJson<GitPrCreateResult>("/api/git/pr/create", { cwd, title, body, base, draft });
+
 export type WorktreeEntry = {
   name: string;
   path: string;

@@ -139,8 +139,14 @@ export type Session = {
   /** Kept at the top of its project in the sidebar (sidecar `pinned`). */
   pinned?: boolean;
   unread?: boolean;
+  /** Git branch recorded on the session transcript, if any. */
+  gitBranch?: string;
   /** Server says a run is in flight (refresh can reattach). */
   running?: boolean;
+  /** Pending tool approval name (cross-session "Needs you"). */
+  pendingApproval?: string;
+  /** Pending ask_user_question prompt preview (cross-session "Needs you"). */
+  pendingQuestion?: string;
   /** Number of running background jobs (`execute(background=True)`). */
   backgroundJobs?: number;
   source?: string;

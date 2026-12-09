@@ -294,6 +294,7 @@ class BackgroundProcess:
     kind: str = "command"
     label: str = ""
     stop_requested: bool = False
+    stop_unknown: bool = False
     suspend_on_shutdown: bool = False
     finished_at: Optional[float] = None
     record_path: Optional[str] = None
@@ -449,6 +450,7 @@ class BackgroundProcessRegistry:
             "finished_at": item.finished_at,
             "returncode": rc,
             "stop_requested": item.stop_requested,
+            "stop_unknown": item.stop_unknown,
         }
         if item.watch_spec_path:
             payload["watch_spec_path"] = item.watch_spec_path
@@ -645,6 +647,7 @@ class BackgroundProcessRegistry:
                 with self._lock:
                     if prior.get("stop_requested"):
                         item.stop_requested = True
+                    item.stop_unknown = False
                     if prior.get("kind") == "watch":
                         item.kind = "watch"
                     item.watch_outcome = watch_outcome
@@ -739,8 +742,21 @@ class BackgroundProcessRegistry:
                     if not item.running:
                         continue
                     item.stop_requested = True
-            _terminate_process_tree(item)
+            terminated = _terminate_process_tree(item)
             item.finished.wait(timeout=1.0)
+            confirmed_dead = item.finished.is_set() or (
+                terminated and item.process.poll() is not None and not is_job_pid_alive(item.pid)
+            )
+            with self._lock:
+                item.stop_unknown = not confirmed_dead
+            if item.stop_unknown and item.record_path:
+                rec_path = Path(item.record_path)
+                with _record_lock(rec_path):
+                    with self._lock:
+                        payload = self._record_payload(item, self._session_id, self._user_id)
+                    prior = _read_json_record(rec_path) or {}
+                    _preserve_record_fields(payload, prior)
+                    _write_json_atomic(rec_path, payload)
             stopped.append(item)
         return stopped
 
@@ -1238,7 +1254,9 @@ def report_wake_allowed(wakes_spent: int, max_wakes: Optional[int]) -> bool:
 
 def background_job_view_from_process(item: BackgroundProcess) -> Dict[str, Any]:
     """Client-facing projection of an in-process ``BackgroundProcess``."""
-    if item.stop_requested and (item.finished.is_set() or not item.running):
+    if item.stop_unknown and not item.finished.is_set():
+        status = "stop_unknown"
+    elif item.stop_requested and (item.finished.is_set() or not item.running):
         status = "stopped"
     elif not item.finished.is_set():
         status = "running"
@@ -1272,7 +1290,7 @@ def background_job_view_from_process(item: BackgroundProcess) -> Dict[str, Any]:
         "log_path": item.log_path,
         "status": status,
         "exit_code": item.returncode if item.finished.is_set() else None,
-        "progress": read_last_log_line(item.log_path) if status == "running" else "",
+        "progress": read_last_log_line(item.log_path) if status in ("running", "stop_unknown") else "",
         "started_at_ms": int(item.started_at * 1000),
         "finished_at_ms": int(item.finished_at * 1000) if item.finished_at else None,
         "elapsed": item.elapsed,
@@ -1311,7 +1329,9 @@ def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bo
 
     if finished_at is None:
         if is_job_pid_alive(pid):
-            if is_watch and owner_pid > 0 and not _pid_exists(owner_pid):
+            if bool(rec.get("stop_unknown")):
+                status = "stop_unknown"
+            elif is_watch and owner_pid > 0 and not _pid_exists(owner_pid):
                 status = "unwatched"
             else:
                 status = "running"
@@ -1326,7 +1346,7 @@ def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bo
                 returncode = rec.get("returncode")
             else:
                 finished_at = _infer_settled_ts(log_path, record_path, started_at)
-                rec = dict(rec, finished_at=finished_at)
+                rec = dict(rec, finished_at=finished_at, stop_unknown=False)
                 _write_json_atomic(record_path, rec)
 
     if finished_at is not None:
@@ -1363,7 +1383,7 @@ def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bo
         "log_path": log_path,
         "status": status,
         "exit_code": int(returncode) if (finished_at is not None and returncode is not None) else None,
-        "progress": read_last_log_line(log_path) if status in ("running", "unwatched") else "",
+        "progress": read_last_log_line(log_path) if status in ("running", "unwatched", "stop_unknown") else "",
         "started_at_ms": int(started_at * 1000),
         "finished_at_ms": int(finished_at * 1000) if finished_at is not None else None,
         "elapsed": _format_elapsed((finished_at if finished_at is not None else time.time()) - started_at),
@@ -1401,11 +1421,14 @@ def count_running_session_jobs(
     records_dir: Optional[Path],
     registry: Optional[BackgroundProcessRegistry] = None,
 ) -> int:
-    """Count running background jobs for a session (0-cost when no records exist)."""
+    """Count active background jobs for a session (0-cost when no records exist)."""
     has_dir = records_dir is not None and records_dir.is_dir()
     if registry is None and not has_dir:
         return 0
-    return sum(1 for v in load_session_job_views(records_dir, registry) if v["status"] == "running")
+    return sum(
+        1 for v in load_session_job_views(records_dir, registry)
+        if v["status"] in ("running", "stop_unknown")
+    )
 
 
 def _matches_record_target(rec: Dict[str, Any], target: str) -> bool:
@@ -1417,24 +1440,31 @@ def _matches_record_target(rec: Dict[str, Any], target: str) -> bool:
     return t in {str(rec.get("id") or ""), num_s, f"#{num_s}", pid_s}
 
 
-def _terminate_process_tree(item: BackgroundProcess) -> None:
+def _terminate_process_tree(item: BackgroundProcess) -> bool:
+    """Send SIGTERM then SIGKILL to the job's process group and verify exit.
+
+    Returns ``True`` only when the process has been confirmed dead; returns
+    ``False`` when the process or its group still appears alive after the kill
+    grace period so callers can surface ``stop_unknown`` honestly.
+    """
     if os.name != "nt":
         try:
             os.killpg(item.pid, signal.SIGTERM)
         except ProcessLookupError:
-            return
+            return item.process.poll() is not None or not is_job_pid_alive(item.pid)
         try:
             item.process.wait(timeout=2)
-            return
+            return not is_job_pid_alive(item.pid)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(item.pid, signal.SIGKILL)
             except ProcessLookupError:
-                return
+                return item.process.poll() is not None or not is_job_pid_alive(item.pid)
             try:
                 item.process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                pass
+                return False
+            return item.process.poll() is not None and not is_job_pid_alive(item.pid)
     else:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(item.pid)], capture_output=True)
         if item.process.poll() is None:
@@ -1443,42 +1473,43 @@ def _terminate_process_tree(item: BackgroundProcess) -> None:
                 item.process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 item.process.kill()
+                try:
+                    item.process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    return False
+        return item.process.poll() is not None
 
 
-def _kill_detached_pid(pid: int) -> None:
+def _kill_detached_pid(pid: int) -> bool:
+    """Terminate a detached background job process group and confirm exit.
+
+    Returns ``True`` when the PID is confirmed gone, ``False`` if it remains
+    alive past the SIGTERM/SIGKILL deadlines.
+    """
     if pid <= 0 or not is_job_pid_alive(pid):
-        return
+        return True
     if os.name == "nt":
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
-        return
-    if os.name != "nt":
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-    else:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            return
+        return not is_job_pid_alive(pid)
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return not is_job_pid_alive(pid)
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
         if not is_job_pid_alive(pid):
-            return
+            return True
         time.sleep(0.05)
-    if os.name != "nt":
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
-    else:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return not is_job_pid_alive(pid)
     deadline = time.monotonic() + 1.0
-    while time.monotonic() < deadline and is_job_pid_alive(pid):
+    while time.monotonic() < deadline:
+        if not is_job_pid_alive(pid):
+            return True
         time.sleep(0.05)
+    return not is_job_pid_alive(pid)
 
 
 def stop_session_job(
@@ -1518,11 +1549,15 @@ def stop_session_job(
                 if rec.get("finished_at") is None:
                     rec["stop_requested"] = True
                     _write_json_atomic(path, rec)
-                    _kill_detached_pid(pid)
+                    confirmed_dead = _kill_detached_pid(pid)
                     fresh = _read_json_record(path) or rec
-                    if fresh.get("finished_at") is None and not is_job_pid_alive(pid):
+                    if fresh.get("finished_at") is None:
                         fresh["stop_requested"] = True
-                        fresh["finished_at"] = time.time()
+                        if confirmed_dead and not is_job_pid_alive(pid):
+                            fresh["stop_unknown"] = False
+                            fresh["finished_at"] = time.time()
+                        else:
+                            fresh["stop_unknown"] = True
                         _write_json_atomic(path, fresh)
                     rec = fresh
                 touch_activity_stamp(user_id)
@@ -1568,11 +1603,15 @@ def stop_all_session_jobs(
                         continue
                     rec["stop_requested"] = True
                     _write_json_atomic(path, rec)
-                    _kill_detached_pid(pid)
+                    confirmed_dead = _kill_detached_pid(pid)
                     fresh = _read_json_record(path) or rec
-                    if fresh.get("finished_at") is None and not is_job_pid_alive(pid):
+                    if fresh.get("finished_at") is None:
                         fresh["stop_requested"] = True
-                        fresh["finished_at"] = time.time()
+                        if confirmed_dead and not is_job_pid_alive(pid):
+                            fresh["stop_unknown"] = False
+                            fresh["finished_at"] = time.time()
+                        else:
+                            fresh["stop_unknown"] = True
                         _write_json_atomic(path, fresh)
                     stopped_views.append(_view_from_disk_record(path, fresh))
                     seen.add(jid)

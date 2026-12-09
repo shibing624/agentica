@@ -62,7 +62,6 @@ from . import accounts
 
 SESSION_COOKIE = "agentica_session"
 HEADER_NAME = "X-Agentica-Token"
-QUERY_NAME = "token"
 
 # The header that makes a cross-site form POST impossible. See
 # `_csrf_ok` for why one custom header is enough.
@@ -152,26 +151,21 @@ def token_is_valid(presented: Optional[str]) -> bool:
     return secrets.compare_digest(presented, get_token())
 
 
-def machine_token(request: Request) -> tuple[Optional[str], bool]:
-    """The machine token this request carries, and whether it came from the URL.
+def machine_token(request: Request) -> Optional[str]:
+    """The machine token carried in request headers, if any.
 
-    Not the cookie: that holds a session now, and a request that presents both
-    is a browser whose session is what matters. Where it came from decides
-    whether the request gets a session in return — a script presenting a header
-    on every poll must not mint one per call.
+    Tokens are accepted only via headers (``Authorization: Bearer`` or
+    ``X-Agentica-Token``), never via URL query parameters where long-lived
+    credentials leak into browser history, referrer headers, and access logs.
     """
-    from_query = request.query_params.get(QUERY_NAME)
-    if from_query:
-        return from_query, True
-
     header = request.headers.get("authorization", "")
     if header.lower().startswith("bearer "):
-        return header[7:].strip(), False
+        return header[7:].strip()
 
     direct = request.headers.get(HEADER_NAME)
     if direct:
-        return direct.strip(), False
-    return None, False
+        return direct.strip()
+    return None
 
 
 def _csrf_ok(request: Request) -> bool:
@@ -199,23 +193,18 @@ def _csrf_ok(request: Request) -> bool:
     return content_type.startswith("application/json")
 
 
-def resolve(request: Request) -> tuple[Optional[Principal], bool]:
-    """Who this request is, and whether a session cookie should be minted.
-
-    The machine token is checked first: opening the printed URL is a deliberate
-    act and must win over a cookie left behind by an earlier gateway.
-    """
-    presented, from_query = machine_token(request)
+def resolve(request: Request) -> Optional[Principal]:
+    """Identify the caller from a machine-token header or session cookie."""
+    presented = machine_token(request)
     if presented is not None:
         if token_is_valid(presented):
-            account = token_account()
-            return Principal(account, "token"), from_query
-        return None, False
+            return Principal(token_account(), "token")
+        return None
 
     session = accounts.store().read_session(request.cookies.get(SESSION_COOKIE))
     if session is not None:
-        return Principal(token_account(), "session"), False
-    return None, False
+        return Principal(token_account(), "session")
+    return None
 
 
 def set_session_cookie(response: Response, token: str) -> None:
@@ -262,9 +251,8 @@ def _unauthorized(request: Request) -> Response:
             "error": "unauthorized",
             "detail": (
                 "Sign in at /login, or present the local token as "
-                f"`Authorization: Bearer <token>`, `{HEADER_NAME}: <token>` or "
-                f"`?{QUERY_NAME}=<token>`. The running gateway's token is in "
-                f"{RUNTIME_FILE}."
+                f"`Authorization: Bearer <token>` or `{HEADER_NAME}: <token>`. "
+                f"The running gateway's token is in {RUNTIME_FILE}."
             ),
         },
         status_code=401,
@@ -289,7 +277,7 @@ async def token_middleware(request: Request, call_next):
     if request.method == "OPTIONS" or _is_open(request.url.path):
         return await call_next(request)
 
-    principal, mint = resolve(request)
+    principal = resolve(request)
     if principal is None:
         return _unauthorized(request)
     # Only a cookie is ambient, so only a cookie can be ridden. A caller that
@@ -309,15 +297,7 @@ async def token_middleware(request: Request, call_next):
         )
 
     request.state.principal = principal
-    response = await call_next(request)
-    if mint:
-        # The first hop from the printed URL: swap the token for a session so
-        # the token stops appearing in the address bar and the browser survives
-        # the next restart.
-        set_session_cookie(
-            response, accounts.store().open_session(principal.user_id, "token")
-        )
-    return response
+    return await call_next(request)
 
 
 def websocket_account(websocket) -> str:
@@ -337,8 +317,8 @@ def websocket_token_ok(websocket, handshake_params: Optional[dict] = None) -> bo
 
     The HTTP middleware never sees a websocket scope, so the check lives at the
     endpoint. A browser arrives with the session cookie; a script presents the
-    machine token on the URL, in a header, or as ``params.auth.token`` in the
-    connect frame — which the protocol has always documented and never verified.
+    machine token in a header or as ``params.auth.token`` in the connect frame.
+    Query parameters are rejected so long-lived tokens never appear in URLs.
     """
     if not auth_enabled():
         return True
@@ -347,7 +327,6 @@ def websocket_token_ok(websocket, handshake_params: Optional[dict] = None) -> bo
         return True
 
     candidates = [
-        websocket.query_params.get(QUERY_NAME),
         websocket.headers.get(HEADER_NAME),
     ]
     auth_header = websocket.headers.get("authorization", "")

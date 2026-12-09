@@ -76,7 +76,19 @@ class AgentSessionsMixin:
         """What this process knows about the owner's sessions and the disk does not."""
         uid = self._owner(owner)
         prefix = self._sk("", uid)
-        running = {turn.session_id for turn in _pkg().live_turn.iter_owner(uid) if not turn.done}
+        running = set()
+        pending_approvals: Dict[str, str] = {}
+        pending_questions: Dict[str, str] = {}
+        for turn in _pkg().live_turn.iter_owner(uid):
+            if turn.done:
+                continue
+            running.add(turn.session_id)
+            approvals = turn.approvals.list()
+            if approvals:
+                pending_approvals[turn.session_id] = approvals[0].name or "tool"
+            q_label = turn.pending_question_label()
+            if q_label:
+                pending_questions[turn.session_id] = q_label
         running |= {
             key[len(prefix):] for key, lock in self._session_locks.items()
             if key.startswith(prefix) and lock.locked()
@@ -85,6 +97,8 @@ class AgentSessionsMixin:
             running=running,
             registries={k[len(prefix):]: v for k, v in self._session_background.items() if k.startswith(prefix)},
             approval_modes={k[len(prefix):]: v for k, v in self._session_approval_modes.items() if k.startswith(prefix)},
+            pending_approvals=pending_approvals,
+            pending_questions=pending_questions,
         )
 
     def session_catalog(
@@ -128,6 +142,9 @@ class AgentSessionsMixin:
                 continue
             live_log = self.session_log_for(turn.session_id, owner=uid)
             source = live_log.get_source() or im_source_of_session_id(turn.session_id) or "gateway"
+            approvals = turn.approvals.list()
+            pending_approval = (approvals[0].name or "tool") if approvals else ""
+            pending_question = turn.pending_question_label()
             catalog.rows.insert(0, {
                 "session_id": turn.session_id,
                 "name": SessionLog.display_title(
@@ -146,8 +163,12 @@ class AgentSessionsMixin:
                 "archived": False,
                 "pinned": False,
                 "work_dir": turn_dir,
+                "git_branch": live_log._git_branch or "",
                 "running": True,
                 "background_jobs": 0,
+                "pending_approval": pending_approval,
+                "pending_question": pending_question,
+                "needs_attention": bool(pending_approval or pending_question),
                 "source": source,
                 "origin": source,
                 "approval_mode": self._saved_approval_mode(turn.session_id, owner=uid),

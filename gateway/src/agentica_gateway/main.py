@@ -497,7 +497,7 @@ async def desktop_shutdown(request: Request):
     Restricted to the machine token, not any session: a browser tab must not be
     able to stop the process behind it, and the shell holds the token already.
     """
-    presented, _ = auth.machine_token(request)
+    presented = auth.machine_token(request)
     if auth.auth_enabled() and not auth.token_is_valid(presented):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     if _server is None:

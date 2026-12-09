@@ -217,22 +217,20 @@ function createWindow() {
 /**
  * Sign the window in before it loads anything.
  *
- * The gateway accepts `?token=…` on a page load too, but that puts the
- * credential in a URL the renderer can read back out of `location.search`.
- * Redeeming it here means the page is loaded already signed in and never sees
- * the value.
- *
- * The cookie the gateway checks is a *session*, not the token — so this
- * redeems the token against a gated route (any one will do; `/api/status` is
- * the cheapest) and copies the session it hands back into the window's cookie
- * jar. That round trip doubles as the check that the token in runtime.json
- * still belongs to the gateway now answering on that port.
+ * Redeems the machine token from runtime.json via `POST /api/auth/redeem`
+ * with an `X-Agentica-Token` header so the credential never enters a URL or
+ * renderer `location.search`, then installs the HttpOnly session cookie into
+ * the window's cookie jar. That round trip doubles as the check that the token
+ * in runtime.json still belongs to the gateway now answering on that port.
  */
 async function installSession(record) {
   if (!record.token) return;
   let cookie = null;
   try {
-    const resp = await fetch(`${record.url}/api/status?token=${encodeURIComponent(record.token)}`);
+    const resp = await fetch(`${record.url}/api/auth/redeem`, {
+      method: "POST",
+      headers: { "X-Agentica-Token": record.token },
+    });
     cookie = (resp.headers.getSetCookie() || [])
       .map((line) => /(?:^|;\s*)agentica_session=([^;]+)/.exec(line))
       .find(Boolean);

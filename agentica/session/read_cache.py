@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS session_read_cache (
     cron_job_name TEXT NOT NULL DEFAULT '',
     user_count INTEGER NOT NULL DEFAULT 0,
     recent_users_json TEXT NOT NULL DEFAULT '[]',
+    git_branch TEXT NOT NULL DEFAULT '',
     boundary_size_bytes INTEGER NOT NULL DEFAULT -1,
     boundary_mtime_ns INTEGER NOT NULL DEFAULT -1,
     boundary_checked_offset INTEGER NOT NULL DEFAULT 0,
@@ -68,6 +69,10 @@ def _connect() -> Optional[sqlite3.Connection]:
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=1000")
         conn.executescript(_SCHEMA)
+        try:
+            conn.execute("ALTER TABLE session_read_cache ADD COLUMN git_branch TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
         conns[key] = conn
         return conn
     except (sqlite3.Error, OSError):
@@ -159,7 +164,7 @@ def get_preview_state(path: str) -> Optional[Dict[str, Any]]:
     try:
         row = conn.execute(
             "SELECT preview_size_bytes, preview_mtime_ns, preview_offset, "
-            "first_user, cron_job_name, user_count, recent_users_json "
+            "first_user, cron_job_name, user_count, recent_users_json, git_branch "
             "FROM session_read_cache WHERE path = ?",
             (norm,),
         ).fetchone()
@@ -181,6 +186,7 @@ def get_preview_state(path: str) -> Optional[Dict[str, Any]]:
         "cron_job_name": row[4] or "",
         "user_count": int(row[5]),
         "recent_users": recent,
+        "git_branch": row[7] or "",
     }
 
 
@@ -194,6 +200,7 @@ def put_preview_state(
     cron_job_name: str,
     user_count: int,
     recent_users: List[str],
+    git_branch: str = "",
 ) -> None:
     conn = _connect()
     if conn is None:
@@ -206,8 +213,8 @@ def put_preview_state(
                 """
                 INSERT INTO session_read_cache
                     (path, preview_size_bytes, preview_mtime_ns, preview_offset,
-                     first_user, cron_job_name, user_count, recent_users_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     first_user, cron_job_name, user_count, recent_users_json, git_branch)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     preview_size_bytes = excluded.preview_size_bytes,
                     preview_mtime_ns = excluded.preview_mtime_ns,
@@ -215,7 +222,8 @@ def put_preview_state(
                     first_user = excluded.first_user,
                     cron_job_name = excluded.cron_job_name,
                     user_count = excluded.user_count,
-                    recent_users_json = excluded.recent_users_json
+                    recent_users_json = excluded.recent_users_json,
+                    git_branch = excluded.git_branch
                 """,
                 (
                     norm,
@@ -226,6 +234,7 @@ def put_preview_state(
                     cron_job_name,
                     user_count,
                     recent_json,
+                    git_branch,
                 ),
             )
     except sqlite3.Error:

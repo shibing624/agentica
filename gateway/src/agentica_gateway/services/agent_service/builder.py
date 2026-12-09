@@ -593,6 +593,7 @@ class AgentBuilderMixin:
             if turn is None:
                 return
             turn.publish(lt.approval_event(pending))
+            lt.bump_pulse(owner_id)
             wait_s = human_wait_timeout()
             if wait_s > 0:
                 # A no-op once someone decided: ``expire`` finds nothing parked.

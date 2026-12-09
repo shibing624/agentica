@@ -115,6 +115,7 @@ class LiveTurn:
             "event": "approval_resolved",
             "data": {"tool_call_id": tool_call_id, "decision": decision, "by": by},
         })
+        bump_pulse(self.owner)
         if self.approval_closed is not None:
             self.approval_closed(tool_call_id, by)
         return True
@@ -132,6 +133,7 @@ class LiveTurn:
             "event": "approval_resolved",
             "data": {"tool_call_id": tool_call_id, "decision": "deny", "by": "timeout"},
         })
+        bump_pulse(self.owner)
         if self.approval_closed is not None:
             self.approval_closed(tool_call_id, "timeout")
         return True
@@ -139,6 +141,17 @@ class LiveTurn:
     @property
     def open_questions(self) -> List[PendingQuestion]:
         return [q for q, _ in self._questions.values()]
+
+    def pending_question_label(self) -> str:
+        """Short label of the first unanswered question, or empty string."""
+        for q, _ in self._questions.values():
+            text = (q.prompt or "").strip()
+            if not text and q.questions:
+                first = q.questions[0]
+                if isinstance(first, dict):
+                    text = str(first.get("header") or first.get("question") or "").strip()
+            return (" ".join(text.split())[:80]) if text else "question"
+        return ""
 
     def open_question(
         self,
@@ -160,6 +173,7 @@ class LiveTurn:
         future = asyncio.get_running_loop().create_future()
         self._questions[question.question_id] = (question, future)
         self.publish(question_event(question))
+        bump_pulse(self.owner)
         return question, future
 
     def engage_question(self, question_id: str) -> bool:
@@ -199,6 +213,7 @@ class LiveTurn:
         del self._questions[question_id]
         future.set_result(answer)
         self.publish({"event": "question_resolved", "data": {"question_id": question_id, "answer": answer, "by": by}})
+        bump_pulse(self.owner)
         if self.question_closed is not None:
             self.question_closed(question_id, by)
         return True
@@ -211,6 +226,7 @@ class LiveTurn:
         if not entry[1].done():
             entry[1].set_result(None)
         self.publish({"event": "question_resolved", "data": {"question_id": question_id, "answer": "", "by": by}})
+        bump_pulse(self.owner)
         if self.question_closed is not None:
             self.question_closed(question_id, by)
 
@@ -269,6 +285,7 @@ class LiveTurn:
             "active_tool": active_tool,
             "active_detail": active_detail,
             "pending_approval": pending[0].name if pending else "",
+            "pending_question": self.pending_question_label(),
         }
 
     def public(self) -> Dict[str, Any]:
