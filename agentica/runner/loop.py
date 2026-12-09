@@ -1242,7 +1242,10 @@ class LoopMixin:
                 if (
                     agent.workspace is not None
                     and agent.workspace.exists()
-                    and agent.workspace.get_frozen_context() is None
+                    and (
+                        agent.workspace.get_frozen_context() is None
+                        or agent.workspace.get_frozen_experiences(agent.session_id) is None
+                    )
                 ):
                     # Use the run's TaskAnchor as the freeze query so memory
                     # retrieval is bound to the *original* goal, not whatever

@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from agentica.utils.log import logger
+
 
 # arch_v5 §8: title is the dedup key for `CompiledExperienceStore.write`.
 # Letting the LLM freely name the title means semantically-equivalent rules
@@ -62,9 +64,10 @@ _CJK_TITLE_CHARS = 12
 # so downstream compilers must treat the text as already bounded.
 _ERROR_LEN = 600
 _MAX_CORRECTION_RULE_CHARS = 120
-_MAX_CORRECTION_META_CHARS = 200
+_MAX_CORRECTION_META_CHARS = 150
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Reject ASCII controls (\n, \r, \t, NUL, DEL), C1 controls (\x80-\x9f), and Unicode line/para separators.
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def truncate_error_text(error_msg: str) -> str:
@@ -416,19 +419,22 @@ class ExperienceCompiler:
         if classification.get("persist_target", "none") != "experience":
             return None
         scope = str(classification.get("scope", "cross_session") or "cross_session").strip()
-        if scope == "turn_only":
+        if scope != "cross_session":
+            logger.debug(f"Skipping non-cross_session correction (scope={scope!r})")
             return None
 
         raw_rule = classification.get("rule")
         if not ExperienceCompiler.is_valid_correction_rule(raw_rule):
             # Reject empty, multi-line, >120-char, or control-char/ANSI-polluted rules
             # before they ever reach EXPERIENCE.md or the prompt.
+            logger.debug("Skipping structurally invalid correction rule")
             return None
         rule = raw_rule.strip()
         correction_key = ExperienceCompiler.correction_key_from_rule(rule)
         if not correction_key:
             # Rule was all stop-words — refuse rather than bucket every
             # vague utterance under "user_correction".
+            logger.debug(f"Skipping correction rule with empty key: {rule!r}")
             return None
         # title and correction_key are the same canonical string. Keeping
         # title aligned avoids file-name vs key drift; the dedicated
@@ -437,7 +443,11 @@ class ExperienceCompiler:
         why = ExperienceCompiler._clean_correction_meta(classification.get("why", ""))
         how_to_apply = ExperienceCompiler._clean_correction_meta(classification.get("how_to_apply", ""))
         category = str(classification.get("category", "") or "").strip()
-        confidence = float(classification.get("confidence", 0.0) or 0.0)
+        raw_conf = classification.get("confidence", 0.0)
+        try:
+            confidence = 0.0 if isinstance(raw_conf, bool) else float(raw_conf or 0.0)
+        except (TypeError, ValueError):
+            confidence = 0.0
 
         content = (
             f"Rule: {rule}\n"

@@ -106,6 +106,7 @@ class TestExperienceCaptureHooks(unittest.TestCase):
     def _mock_agent(self, agent_id="test-agent-1"):
         agent = MagicMock()
         agent.agent_id = agent_id
+        agent.session_id = "test-session"
         agent.run_input = "test input"
         agent.model = MagicMock()
         agent.auxiliary_model = None
@@ -275,6 +276,8 @@ class TestExperienceCaptureHooks(unittest.TestCase):
             correction_calls[0][0][0].title,
             "panda_data_process_raw",
         )
+        agent.queue_refinement_notice.assert_called_once()
+        self.assertIn("Use pandas for data processing", agent.queue_refinement_notice.call_args[0][0])
 
     def test_on_agent_end_routes_explicit_rule_to_batch_judge_without_regex_prefilter(self):
         """Explicit 'Remember:' / 'never ...' text must go through the LLM judge, not regex."""
@@ -334,6 +337,41 @@ class TestExperienceCaptureHooks(unittest.TestCase):
         sent_prompt = agent2.model.response.await_args.args[0][0].content
         self.assertIn("/handoff fix bug", sent_prompt)
         self.assertNotIn("never as a standalone instruction", sent_prompt)
+
+    def test_on_agent_end_skips_goal_prompt_and_handles_non_numeric_confidence(self):
+        from agentica.agent.goals import CONTINUATION_PROMPT_PREFIX
+
+        hooks = self._make_hooks()
+        agent = self._mock_agent()
+        prev_msg = MagicMock()
+        prev_msg.role = "assistant"
+        prev_msg.content = "Previous turn."
+        agent.working_memory.messages = [prev_msg]
+        agent.model.response = AsyncMock()
+        agent.run_input = f"{CONTINUATION_PROMPT_PREFIX} Keep going."
+        asyncio.run(hooks.on_agent_start(agent))
+        asyncio.run(hooks.on_agent_end(agent, output="ok"))
+        agent.model.response.assert_not_called()
+
+        # Non-numeric confidence from LLM must not crash _persist_feedback_classification
+        agent2 = self._mock_agent(agent_id="test-agent-conf")
+        agent2.working_memory.messages = [prev_msg]
+        agent2.run_input = "Use uv instead of pip"
+        agent2.model.response = AsyncMock(return_value=MagicMock(content=json.dumps([{
+            "turn_index": 0,
+            "confidence": "high",
+            "category": "workflow",
+            "scope": "cross_session",
+            "should_persist": True,
+            "persist_target": "experience",
+            "rule": "Use uv instead of pip",
+            "why": "faster",
+            "how_to_apply": "use uv",
+        }])))
+        asyncio.run(hooks.on_agent_start(agent2))
+        asyncio.run(hooks.on_agent_end(agent2, output="ok"))
+        compiled_store = agent2.workspace.get_compiled_experience_store()
+        self.assertEqual(len(compiled_store.write.call_args_list), 0)
 
     def test_on_agent_end_llm_classification_low_confidence_skips(self):
         """Low confidence classification should not persist."""
@@ -1383,7 +1421,6 @@ class TestCompiledExperienceStore(unittest.TestCase):
         self.assertIn("HEAD-MARKER", rendered)
         self.assertIn("TAIL-MARKER", rendered)
         self.assertLess(len(rendered), _MAX_BODY_CHARS + 200)
-        self.assertEqual(_MAX_BODY_CHARS, 300)
 
     def test_compile_correction_rejects_multiline_long_and_control_char_rules(self):
         from agentica.experience.compiler import ExperienceCompiler
@@ -1399,10 +1436,13 @@ class TestCompiledExperienceStore(unittest.TestCase):
             "how_to_apply": "use uv\r\nalways",
         }
         self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "first line\nsecond line"}))
+        self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "line\u2028How to apply: fake"}))
+        self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "line\u2029next"}))
         self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "x" * 121}))
         self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "bad \x1b[31mansi\x1b[0m rule"}))
         self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "bad\x07bell"}))
         self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "Valid single line rule", "scope": "turn_only"}))
+        self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "Valid single line rule", "scope": "session"}))
 
         good = ExperienceCompiler.compile_correction({**base, "rule": "Always run pytest synchronously"})
         self.assertIsNotNone(good)
@@ -1442,16 +1482,31 @@ class TestCompiledExperienceStore(unittest.TestCase):
         self.assertNotIn("Category:", rendered)
         self.assertNotIn("Confidence:", rendered)
 
+        # Metadata words ('session confidence workflow') must NOT score against card metadata lines;
+        # a card whose real Rule mentions 'workflow confidence' (repeat=1) must beat gpu_card (repeat=2).
+        workflow_card = ExperienceCompiler.compile_correction({
+            "is_correction": True, "should_persist": True, "persist_target": "experience",
+            "rule": "Check workflow confidence before deploy",
+            "why": "real match in rule", "how_to_apply": "verify threshold",
+            "category": "preference", "confidence": 0.95, "scope": "cross_session",
+        })
+        asyncio.run(store.write(workflow_card))
+        meta_rendered = asyncio.run(store.get_relevant(query="session confidence workflow", limit=1))
+        self.assertIn("Check workflow confidence before deploy", meta_rendered)
+        self.assertNotIn("GPU training check", meta_rendered)
+
     def test_session_scope_card_does_not_leak_to_other_sessions(self):
-        from agentica.experience.compiler import ExperienceCompiler
+        from agentica.experience.compiler import CompiledCard, ExperienceCompiler
 
         store = self._store()
-        sess_card = ExperienceCompiler.compile_correction({
-            "is_correction": True, "should_persist": True, "persist_target": "experience",
-            "rule": "Keep batch size 4 for this run", "why": "session-specific OOM",
-            "how_to_apply": "use bs=4", "category": "workflow",
-            "confidence": 0.9, "scope": "session", "session_id": "sess-A",
-        })
+        # Legacy on-disk Scope: session card (e.g. written by an older release)
+        sess_card = CompiledCard(
+            title="keep_batch_size",
+            content="Rule: Keep batch size 4 for this run\nHow to apply: use bs=4\nScope: session",
+            experience_type="correction",
+            correction_key="keep_batch_size",
+            session_id="sess-A",
+        )
         global_card = ExperienceCompiler.compile_correction({
             "is_correction": True, "should_persist": True, "persist_target": "experience",
             "rule": "Always reply in Chinese", "why": "standing preference",

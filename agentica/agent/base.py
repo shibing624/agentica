@@ -1033,7 +1033,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             or not self.workspace
         ):
             return None
-        frozen = self.workspace.get_frozen_experiences()
+        frozen = self.workspace.get_frozen_experiences(session_id=self.session_id)
         if frozen is not None:
             if not frozen:
                 return None

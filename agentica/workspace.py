@@ -182,7 +182,10 @@ class Workspace:
         # Frozen snapshots for prompt cache stability (Hermes-style)
         self._context_snapshot: Optional[str] = None
         self._memory_snapshot: Optional[str] = None
-        self._experience_snapshot: Optional[str] = None
+        # Per-session frozen experience snapshots: Gateway shares one Workspace
+        # across sessions, so sharing one string leaked session-scoped cards and
+        # ignored per-session queries.
+        self._experience_snapshots: Dict[Optional[str], str] = {}
         # ``(stamp, digest)`` of the rendered AGENTS.md chain; the stamp is the
         # (path, mtime_ns, size) of every file the chain reads, so an unchanged
         # tree is answered without reading any file.
@@ -218,7 +221,7 @@ class Workspace:
                 # miss and load the new user.
                 self._context_snapshot = None
                 self._memory_snapshot = None
-                self._experience_snapshot = None
+                self._experience_snapshots.clear()
             self._user_id = new_id
 
     def _get_user_path(self) -> Path:
@@ -444,13 +447,20 @@ class Workspace:
         will pick up changes. ``query`` is only used for experience recall;
         the memory snapshot is the MEMORY.md index (hooks), not topic bodies.
         """
-        self._context_snapshot = await self.get_context_prompt()
-        self._memory_snapshot = await self.get_memory_index_prompt()
-        self._experience_snapshot = await self.get_relevant_experiences(
-            query=query,
-            limit=experience_limit,
-            session_id=session_id,
-        )
+        if self._context_snapshot is None:
+            self._context_snapshot = await self.get_context_prompt()
+        if self._memory_snapshot is None:
+            self._memory_snapshot = await self.get_memory_index_prompt()
+        if session_id not in self._experience_snapshots:
+            snap = await self.get_relevant_experiences(
+                query=query,
+                limit=experience_limit,
+                session_id=session_id,
+            )
+            if len(self._experience_snapshots) >= 64:
+                oldest = next(iter(self._experience_snapshots))
+                del self._experience_snapshots[oldest]
+            self._experience_snapshots[session_id] = snap
 
     def get_frozen_context(self) -> Optional[str]:
         """Return frozen context snapshot, or None if not yet frozen."""
@@ -460,13 +470,13 @@ class Workspace:
         """Return frozen memory snapshot, or None if not yet frozen."""
         return self._memory_snapshot
 
-    def get_frozen_experiences(self) -> Optional[str]:
+    def get_frozen_experiences(self, session_id: Optional[str] = None) -> Optional[str]:
         """Return frozen experience snapshot, or None if not yet frozen.
 
         An empty string means "frozen, and there was nothing to inject" — the
         caller must not read that as "not frozen" and fall back to a live read.
         """
-        return self._experience_snapshot
+        return self._experience_snapshots.get(session_id)
 
     def refresh_context_snapshot(self) -> None:
         """Re-read the AGENTS.md chain into an existing frozen snapshot.
@@ -1183,35 +1193,10 @@ class Workspace:
 
     @staticmethod
     def compute_relevance_score(query_lower: str, text_lower: str) -> float:
-        """Compute relevance score using hybrid word + character bigram matching.
+        """Compute relevance score using hybrid word + character bigram matching."""
+        from agentica.experience.compiled_store import compute_relevance_score as _score
 
-        Supports both English (word-level) and CJK (character bigram) queries.
-
-        Args:
-            query_lower: Lowercased query string
-            text_lower: Lowercased text to match against
-
-        Returns:
-            Relevance score (0.0 = no match, higher = better match)
-        """
-        word_tokens = set(query_lower.split())
-        char_bigrams: set = set()
-        for i in range(len(query_lower) - 1):
-            bigram = query_lower[i:i + 2].strip()
-            if bigram:
-                char_bigrams.add(bigram)
-
-        if not word_tokens and not char_bigrams:
-            return 0.0
-
-        score = 0.0
-        if word_tokens:
-            word_hits = sum(1.0 for w in word_tokens if w in text_lower)
-            score += word_hits / len(word_tokens)
-        if char_bigrams:
-            ngram_hits = sum(1.0 for ng in char_bigrams if ng in text_lower)
-            score += 0.5 * ngram_hits / len(char_bigrams)
-        return score
+        return _score(query_lower, text_lower)
 
     async def write_memory(self, content: str, to_daily: bool = True):
         """Write memory content. Delegates to write_memory_entry() for indexed storage.

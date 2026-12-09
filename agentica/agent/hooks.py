@@ -19,7 +19,6 @@ import asyncio
 import inspect
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any, Optional, List, Dict, Tuple
 
@@ -1013,7 +1012,12 @@ class ExperienceCaptureHooks(RunHooks):
 
         # Read run_input directly — Runner sets it before calling on_agent_end
         run_input = agent.run_input
-        user_msg = run_input if isinstance(run_input, str) else None
+        if isinstance(run_input, str):
+            user_msg: Optional[str] = run_input
+        elif isinstance(run_input, dict) and isinstance(run_input.get("content"), str):
+            user_msg = run_input["content"]
+        else:
+            user_msg = None
         if user_msg:
             skill_label = invocation_label(user_msg)
             if skill_label is not None:
@@ -1138,9 +1142,14 @@ class ExperienceCaptureHooks(RunHooks):
                 del jbuf[: len(jbuf) - self._MAX_JUDGE_BUFFER_TURNS]
             model = self._get_classification_model(agent)
             if model is not None and self._should_flush_judge(user_id, session_key):
-                await self._dispatch_flush_judge(
+                persisted_rules = await self._dispatch_flush_judge(
                     model, event_store, compiled_store, session_key, user_id,
+                    agent=agent,
                 )
+                if persisted_rules:
+                    correction_this_run = True
+                    report.corrections_persisted += len(persisted_rules)
+                    report.cards_written += len(persisted_rules)
 
         # 2c. Success pattern
         success_card = ExperienceCompiler.compile_success_pattern(successes)
@@ -1360,7 +1369,10 @@ class ExperienceCaptureHooks(RunHooks):
         compiled_store: Any,
         session_key: Tuple[str, str],
         user_id: str | None,
-    ) -> None:
+        *,
+        agent_session_id: str = "",
+        agent: Any = None,
+    ) -> List[str]:
         """Drain the judge buffer for ``session_key`` and run one batched LLM scan.
 
         Stamps the per-user idle gate only on a successful LLM round-trip so
@@ -1368,7 +1380,7 @@ class ExperienceCaptureHooks(RunHooks):
         """
         buf = self._judge_buffers.pop(session_key, [])
         if not buf:
-            return
+            return []
 
         # Build the window as numbered turns so the LLM can refer back by index.
         turn_lines: List[str] = []
@@ -1383,18 +1395,19 @@ class ExperienceCaptureHooks(RunHooks):
         try:
             response = await model.response([Message(role="user", content=prompt)])
             if not response or not response.content:
-                return
+                return []
             extract_state.stamp(user_id, self._JUDGE_STATE_SLOT)
             text = response.content.strip()
             if text.startswith("```"):
                 text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
             findings = json.loads(text)
             if not isinstance(findings, list):
-                return
+                return []
         except (json.JSONDecodeError, Exception) as e:
             logger.debug(f"Batched correction judge failed: {e}")
-            return
+            return []
 
+        persisted_rules: List[str] = []
         threshold = self._config.feedback_confidence_threshold
         for finding in findings:
             if not isinstance(finding, dict):
@@ -1407,9 +1420,9 @@ class ExperienceCaptureHooks(RunHooks):
             # treats this like a single-turn classification.
             finding["is_correction"] = True
             finding["user_message"] = user_msg
-            if session_key[1]:
-                finding.setdefault("session_id", session_key[1])
-            await self._persist_feedback_classification(
+            if agent_session_id:
+                finding.setdefault("session_id", agent_session_id)
+            was_persisted = await self._persist_feedback_classification(
                 event_store=event_store,
                 compiled_store=compiled_store,
                 result=finding,
@@ -1417,6 +1430,15 @@ class ExperienceCaptureHooks(RunHooks):
                 original_task=original_task or "",
                 conflict_model=model,
             )
+            if was_persisted:
+                rule_text = str(finding.get("rule") or "").strip()
+                if rule_text:
+                    persisted_rules.append(rule_text)
+                    if agent is not None:
+                        agent.queue_refinement_notice(
+                            f"Recorded user correction rule: {rule_text}"
+                        )
+        return persisted_rules
 
     async def _dispatch_flush_judge(
         self,
@@ -1425,7 +1447,9 @@ class ExperienceCaptureHooks(RunHooks):
         compiled_store: Any,
         session_key: Tuple[str, str],
         user_id: Optional[str],
-    ) -> None:
+        *,
+        agent: Any = None,
+    ) -> List[str]:
         """Background-or-inline dispatch of the batched correction judge.
 
         Same design as ``MemoryExtractHooks._dispatch_flush``: the user's
@@ -1433,12 +1457,13 @@ class ExperienceCaptureHooks(RunHooks):
         while ``judge_timeout`` caps a single LLM call so a hung connection
         cannot pin a background task forever.
         """
+        real_sid = agent.session_id if (agent is not None and isinstance(agent.session_id, str)) else ""
         background = bool(getattr(self._config, "judge_background", True))
         if not background:
-            await self._flush_judge_with_timeout(
+            return await self._flush_judge_with_timeout(
                 model, event_store, compiled_store, session_key, user_id,
+                agent_session_id=real_sid, agent=agent,
             )
-            return
         # Runs on the process-wide background loop with its own model copy;
         # see MemoryExtractHooks._dispatch_flush for why not the turn's loop.
         detached = model.detached_copy()
@@ -1447,6 +1472,7 @@ class ExperienceCaptureHooks(RunHooks):
             try:
                 await self._flush_judge_with_timeout(
                     detached, event_store, compiled_store, session_key, user_id,
+                    agent_session_id=real_sid, agent=agent,
                 )
             finally:
                 await detached.close_client()
@@ -1454,6 +1480,7 @@ class ExperienceCaptureHooks(RunHooks):
         future = background_loop.submit(_run())
         self._pending_judge_tasks.add(future)
         future.add_done_callback(self._pending_judge_tasks.discard)
+        return []
 
     async def _flush_judge_with_timeout(
         self,
@@ -1462,16 +1489,25 @@ class ExperienceCaptureHooks(RunHooks):
         compiled_store: Any,
         session_key: Tuple[str, str],
         user_id: Optional[str],
-    ) -> None:
+        *,
+        agent_session_id: str = "",
+        agent: Any = None,
+    ) -> List[str]:
         timeout = float(getattr(self._config, "judge_timeout", 60.0) or 0.0)
         try:
             if timeout > 0:
-                await asyncio.wait_for(
-                    self._flush_judge(model, event_store, compiled_store, session_key, user_id),
+                return await asyncio.wait_for(
+                    self._flush_judge(
+                        model, event_store, compiled_store, session_key, user_id,
+                        agent_session_id=agent_session_id, agent=agent,
+                    ),
                     timeout=timeout,
                 )
             else:
-                await self._flush_judge(model, event_store, compiled_store, session_key, user_id)
+                return await self._flush_judge(
+                    model, event_store, compiled_store, session_key, user_id,
+                    agent_session_id=agent_session_id, agent=agent,
+                )
         except asyncio.TimeoutError:
             logger.warning(
                 "Correction judge timed out after %.1fs (session=%s); buffer forfeited",
@@ -1481,6 +1517,7 @@ class ExperienceCaptureHooks(RunHooks):
             raise
         except Exception as e:
             logger.warning(f"Correction judge background task failed: {e}")
+        return []
 
     async def on_pre_compact(self, agent: Any, messages=None, **kwargs) -> None:
         """Context is about to be compressed — flush the judge buffer first."""
@@ -1503,10 +1540,21 @@ class ExperienceCaptureHooks(RunHooks):
             if model is not None:
                 event_store = workspace.get_experience_event_store()
                 compiled_store = workspace.get_compiled_experience_store()
+                real_sid = agent.session_id if isinstance(agent.session_id, str) else ""
                 await self._flush_judge_with_timeout(
                     model, event_store, compiled_store, session_key, workspace.user_id,
+                    agent_session_id=real_sid, agent=agent,
                 )
         await background_loop.wait_all(list(self._pending_judge_tasks))
+
+    @staticmethod
+    def _coerce_confidence(value: Any) -> float:
+        if isinstance(value, bool):
+            return 0.0
+        try:
+            return float(value or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
 
     @staticmethod
     async def _persist_feedback_classification(
@@ -1526,7 +1574,7 @@ class ExperienceCaptureHooks(RunHooks):
         from agentica.experience.compiler import ExperienceCompiler
 
         is_correction = result.get("is_correction", False)
-        confidence = result.get("confidence", 0.0)
+        confidence = ExperienceCaptureHooks._coerce_confidence(result.get("confidence", 0.0))
         rule = (result.get("rule") or "").strip()
         correction_key = (
             ExperienceCompiler.correction_key_from_rule(rule) if rule else ""

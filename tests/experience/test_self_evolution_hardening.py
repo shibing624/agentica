@@ -251,23 +251,23 @@ async def test_freeze_snapshots_respects_session_scope_and_cap_3(tmp_path):
                 "session_id": "sess-other",
             })
         )
-    await store.write(
-        ExperienceCompiler.compile_correction({
-            "is_correction": True,
-            "should_persist": True,
-            "persist_target": "experience",
-            "rule": "Session only rule for python",
-            "why": "session-only",
-            "how_to_apply": "only in sess-other",
-            "category": "workflow",
-            "confidence": 0.95,
-            "scope": "session",
-            "session_id": "sess-other",
-        })
+    # Legacy on-disk session card belonging to sess-A must be visible in sess-A
+    # and never leak into sess-B's frozen snapshot.
+    sess_a_card = CompiledCard(
+        title="sess_a_secret_python",
+        content="Rule: Session only rule for python\nHow to apply: only in sess-A\nScope: session",
+        experience_type="correction",
+        correction_key="sess_a_secret_python",
+        session_id="sess-A",
     )
+    await store.write(sess_a_card)
+    await store.write(sess_a_card)  # higher frequency so it enters sess-A's top-3
 
-    await ws.freeze_snapshots(query="python", experience_limit=3, session_id="sess-new")
-    snap = ws.get_frozen_experiences()
-    assert snap is not None
-    assert "Session only rule" not in snap
-    assert snap.count("### ") == 3
+    await ws.freeze_snapshots(query="python", experience_limit=3, session_id="sess-A")
+    await ws.freeze_snapshots(query="python", experience_limit=3, session_id="sess-B")
+    snap_a = ws.get_frozen_experiences(session_id="sess-A")
+    snap_b = ws.get_frozen_experiences(session_id="sess-B")
+    assert snap_a is not None and snap_b is not None
+    assert "Session only rule" in snap_a
+    assert "Session only rule" not in snap_b
+    assert snap_b.count("### ") == 3

@@ -33,6 +33,7 @@ _MAX_SESSIONS = 20
 _RULE_LINE_RE = re.compile(r"^Rule:\s*(.+)$", re.MULTILINE)
 _HOW_LINE_RE = re.compile(r"^How to apply:\s*(.+)$", re.MULTILINE)
 _SCOPE_LINE_RE = re.compile(r"^Scope:\s*(\S+)", re.MULTILINE)
+_META_LINE_RE = re.compile(r"^(?:Category|Confidence|Scope):.*$", re.MULTILINE)
 _CONFLICT_LINE_RE = re.compile(r"^conflict_with:.*$", re.MULTILINE)
 # Per-task length cap to keep frontmatter compact.
 _SOURCE_TASK_LEN = 200
@@ -358,11 +359,12 @@ class CompiledExperienceStore:
 
             relevance = 0.5
             if query.strip():
-                text = f"{entry['title']} {entry['hook']} {body_text}".lower()
+                searchable_body = _strip_meta_lines(body_text)
+                text = f"{entry['title']} {entry['hook']} {searchable_body}".lower()
                 if self._relevance_scorer:
                     relevance = self._relevance_scorer(query.lower(), text)
                 else:
-                    relevance = _basic_relevance(query.lower(), text)
+                    relevance = compute_relevance_score(query.lower(), text)
 
             composite = relevance * 0.5 + recency * 0.3 + frequency * 0.2
             scored_entries.append({
@@ -514,16 +516,28 @@ class CompiledExperienceStore:
 _MAX_BODY_CHARS = 300
 
 
+def _strip_meta_lines(body: str) -> str:
+    """Remove non-semantic metadata lines so 'session'/'confidence'/'workflow' don't match."""
+    return _META_LINE_RE.sub("", body).strip()
+
+
 def _compact_correction_for_prompt(body: str) -> str:
     """Keep only ``Rule:`` + ``How to apply:`` lines for structured correction cards."""
     rule_match = _RULE_LINE_RE.search(body)
     if rule_match is None:
         return body
-    lines = [f"Rule: {rule_match.group(1).strip()}"]
+    rule_line = f"Rule: {rule_match.group(1).strip()}"
     how_match = _HOW_LINE_RE.search(body)
-    if how_match and how_match.group(1).strip():
-        lines.append(f"How to apply: {how_match.group(1).strip()}")
-    return "\n".join(lines)
+    if not how_match or not how_match.group(1).strip():
+        return rule_line
+    how_line = f"How to apply: {how_match.group(1).strip()}"
+    combined = f"{rule_line}\n{how_line}"
+    if len(combined) <= _MAX_BODY_CHARS:
+        return combined
+    budget = _MAX_BODY_CHARS - len(rule_line) - 4  # "\n" + "..."
+    if budget <= len("How to apply: "):
+        return rule_line
+    return f"{rule_line}\n{how_line[:budget].rstrip()}..."
 
 
 def _truncate_body(body: str) -> str:
@@ -579,25 +593,30 @@ def _parse_experience_index(index_content: str) -> List[Dict]:
     return entries
 
 
-def _basic_relevance(query: str, text: str) -> float:
-    """Hybrid word + CJK character-bigram relevance scoring (fallback)."""
-    query_lower = query.lower().strip()
-    if not query_lower:
+def compute_relevance_score(query_lower: str, text_lower: str) -> float:
+    """Compute relevance score using hybrid word + CJK character-bigram matching."""
+    q = query_lower.lower().strip()
+    if not q:
         return 0.0
-    text_lower = text.lower()
-    word_tokens = set(query_lower.split())
+    t = text_lower.lower()
+    word_tokens = set(q.split())
     char_bigrams: set = set()
-    for i in range(len(query_lower) - 1):
-        bigram = query_lower[i:i + 2].strip()
+    for i in range(len(q) - 1):
+        bigram = q[i:i + 2].strip()
         if len(bigram) == 2:
             char_bigrams.add(bigram)
     if not word_tokens and not char_bigrams:
         return 0.0
     score = 0.0
     if word_tokens:
-        word_hits = sum(1.0 for w in word_tokens if w in text_lower)
+        word_hits = sum(1.0 for w in word_tokens if w in t)
         score += word_hits / len(word_tokens)
     if char_bigrams:
-        ngram_hits = sum(1.0 for ng in char_bigrams if ng in text_lower)
+        ngram_hits = sum(1.0 for ng in char_bigrams if ng in t)
         score += 0.5 * ngram_hits / len(char_bigrams)
     return score
+
+
+def _basic_relevance(query: str, text: str) -> float:
+    """Backward-compatible alias for :func:`compute_relevance_score`."""
+    return compute_relevance_score(query, text)
