@@ -3,6 +3,7 @@ import * as api from "../api";
 import { useStrings } from "../i18n";
 import { fmtCost, fmtN, fmtSpan } from "../lib/format";
 import { ringPercent } from "../lib/contextRing";
+import { normalizeSubagentUsage } from "../lib/turnUsage";
 import { bump, getState, saveSessions, useAppState, type Session } from "../store";
 
 export type UsageSection = {
@@ -43,6 +44,8 @@ export type SessionUsage = {
   cache_hit_percent: number | null;
   sections: UsageSection[];
   stats?: SessionStats;
+  subagent_usage?: unknown[];
+  subagent_cost_usd?: number;
 };
 
 /** Last full `/usage` answer per session, so the popover opens on it instead
@@ -79,8 +82,9 @@ export function applySessionUsage(sessionId: string, usage: SessionUsage) {
       sess.contextTokens = usage.context_tokens;
     }
     if (usage.window) sess.contextWindow = usage.window;
-    if (usage.cost_usd > 0 || !sess.costUsd) {
-      sess.costUsd = usage.cost_usd;
+    const totalCost = (usage.cost_usd || 0) + (usage.subagent_cost_usd || 0);
+    if (totalCost > 0 || !sess.costUsd) {
+      sess.costUsd = totalCost;
     }
     saveSessions();
   }
@@ -164,6 +168,7 @@ export function ContextUsageTip({ sessionId, fallback }: {
   const tokenTotal = stats
     ? stats.uncached_input_tokens + stats.cache_read_tokens + stats.cache_write_tokens + stats.output_tokens
     : 0;
+  const subagents = normalizeSubagentUsage(usage?.subagent_usage);
   const tok = (n: number) => `${n.toLocaleString("en-US")} tok`;
 
   return (
@@ -236,6 +241,22 @@ export function ContextUsageTip({ sessionId, fallback }: {
       )}
       {apiCalls === 0 && !stats && !loading && (
         <div className="ctx-tip-muted">{S.chat.ctxNoCalls}</div>
+      )}
+      {subagents && subagents.length > 0 && (
+        <>
+          <div className="ctx-tip-title">{S.chat.turnUsageSubagents}</div>
+          <dl className="ctx-details">
+            {subagents.map((sub) => (
+              <React.Fragment key={sub.model}>
+                <dt className="mono">{sub.model}</dt>
+                <dd>
+                  {S.chat.turnUsageSubagentCalls(sub.apiCalls)} · {fmtN(sub.inputTokens + sub.outputTokens)}
+                  {(sub.costUsd || 0) > 0 ? ` · ~${fmtCost(sub.costUsd || 0)}` : ""}
+                </dd>
+              </React.Fragment>
+            ))}
+          </dl>
+        </>
       )}
     </div>
   );

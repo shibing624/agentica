@@ -62,6 +62,9 @@ class AgentExecutionMixin:
                 payload["cache_hit_percent"] = tokens["cacheHitPercent"]
                 if totals["costUsd"] is not None:
                     payload["cost_usd"] = round(float(totals["costUsd"]), 6)
+            if totals.get("subagentUsage") and not payload.get("subagent_usage"):
+                payload["subagent_usage"] = totals["subagentUsage"]
+                payload["subagent_cost_usd"] = totals.get("subagentCostUsd", 0.0)
             payload["stats"] = {
                 "rounds": totals["rounds"],
                 "steps": totals["requests"],

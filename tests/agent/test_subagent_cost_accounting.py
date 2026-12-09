@@ -117,7 +117,7 @@ def test_cost_tracker_merge_accumulates_totals_cleanly():
 
 
 @pytest.mark.asyncio
-async def test_subagent_spawn_rolls_child_cost_and_usage_into_parent_on_success():
+async def test_subagent_spawn_keeps_child_cost_isolated_from_main_usage_on_success():
     parent_model = _StubModel(id="gpt-4o", input_tokens=100, output_tokens=20)
     parent_tracker = CostTracker()
     parent_tracker.record(model_id="gpt-4o", input_tokens=100, output_tokens=20)
@@ -145,14 +145,26 @@ async def test_subagent_spawn_rolls_child_cost_and_usage_into_parent_on_success(
     finally:
         unregister_custom_subagent("cost-worker")
     assert res["status"] == "completed"
-    assert parent_tracker.total_input_tokens == 400
-    assert parent_tracker.total_output_tokens == 100
-    assert "gpt-4o-mini" in parent_tracker.model_usage
-    assert parent_model.usage.input_tokens == 300
+    # Main model tracker & Usage stay unpolluted by child spend.
+    assert parent_tracker.total_input_tokens == 100
+    assert parent_tracker.total_output_tokens == 20
+    assert list(parent_tracker.model_usage) == ["gpt-4o"]
+    assert parent_model.usage.input_tokens == 0
+    # Subagent spend goes to dedicated subagent trackers + returned token_usage.
+    sub_tracker = parent_agent._subagent_cost_tracker
+    assert sub_tracker is not None
+    assert sub_tracker.total_input_tokens == 300
+    assert sub_tracker.total_output_tokens == 80
+    assert "gpt-4o-mini" in sub_tracker.model_usage
+    assert parent_agent.run_response.subagent_cost_tracker is not None
+    assert parent_agent.run_response.subagent_cost_tracker.total_input_tokens == 300
+    assert res["token_usage"]["input_tokens"] == 300
+    assert res["token_usage"]["output_tokens"] == 80
+    assert res["token_usage"]["api_calls"] == 1
 
 
 @pytest.mark.asyncio
-async def test_subagent_spawn_rolls_child_cost_on_error_path():
+async def test_subagent_spawn_isolates_child_cost_on_error_path():
     parent_model = _StubModel(id="gpt-4o")
     parent_tracker = CostTracker()
     parent_model._cost_tracker = parent_tracker
@@ -181,6 +193,125 @@ async def test_subagent_spawn_rolls_child_cost_on_error_path():
     finally:
         unregister_custom_subagent("failing-worker")
     assert res["status"] == "error"
-    assert parent_tracker.total_input_tokens == 250
-    assert parent_tracker.total_output_tokens == 50
-    assert parent_model.usage.input_tokens == 250
+    assert parent_tracker.total_input_tokens == 0
+    assert parent_model.usage.input_tokens == 0
+    assert parent_agent._subagent_cost_tracker is not None
+    assert parent_agent._subagent_cost_tracker.total_input_tokens == 250
+    assert parent_agent._subagent_cost_tracker.total_output_tokens == 50
+    assert res["token_usage"]["input_tokens"] == 250
+    assert res["token_usage"]["output_tokens"] == 50
+
+
+def test_budget_and_total_cost_include_subagent_spend():
+    from agentica.agent.goals import GoalManager
+    from agentica.run.response import RunResponse
+    from agentica.runner import Runner
+
+    main_ct = CostTracker()
+    main_ct.record(model_id="gpt-4o", input_tokens=1000, output_tokens=100)
+    sub_ct = CostTracker()
+    sub_ct.record(model_id="gpt-4o-mini", input_tokens=2000, output_tokens=200, cache_read_tokens=500)
+
+    rr = RunResponse(cost_tracker=main_ct, subagent_cost_tracker=sub_ct)
+    assert rr.total_cost_usd == pytest.approx(main_ct.total_cost_usd + sub_ct.total_cost_usd)
+
+    # Budget check sums main + subagent cost even when main alone is under budget.
+    combined_cap = main_ct.total_cost_usd + sub_ct.total_cost_usd - 1e-9
+    assert Runner._check_cost_budget(main_ct, combined_cap) is None
+    msg = Runner._check_cost_budget(main_ct, combined_cap, subagent_cost_tracker=sub_ct)
+    assert msg is not None and "Cost budget exceeded" in msg
+
+    # GoalManager token_delta includes both main and subagent prompt+output tokens.
+    _, token_delta, _, _ = GoalManager.extract_turn_signals(rr, tokens_baseline=100)
+    assert token_delta == (1000 + 100) + (2500 + 200)
+
+
+@pytest.mark.asyncio
+async def test_nested_subagent_and_cancel_path_preserve_per_model_breakdown():
+    from agentica.agent.base import Agent
+    from agentica.model.cost import CostTracker
+    from agentica.run.response import AgentCancelledError, RunResponse
+    from agentica.subagents.runtime import _collect_child_usage
+    from agentica.cron.scheduler import run_usage
+
+    # Nested child (gpt-4o-mini) + grandchild (claude-3-5-haiku) stay split per model.
+    child_model = _StubModel(id="gpt-4o-mini", input_tokens=400, output_tokens=50)
+    child_ct = CostTracker()
+    child_ct.record("openai/GPT-4o-mini", input_tokens=400, output_tokens=50)
+    child_model._cost_tracker = child_ct
+    child_agent = Agent(model=child_model, enable_session_log=False)
+    grandchild_ct = CostTracker()
+    grandchild_ct.record("anthropic/Claude-3-5-Haiku", input_tokens=200, output_tokens=20)
+    child_agent.run_response = RunResponse(cost_tracker=child_ct, subagent_cost_tracker=grandchild_ct)
+
+    combined, payload = _collect_child_usage(child_agent)
+    assert combined is not None and payload is not None
+    assert [m["model"] for m in payload["models"]] == ["gpt-4o-mini", "claude-3-5-haiku"]
+    assert payload["api_calls"] == 2
+
+    # Cron run_usage keeps main tokens unpolluted while summing main + subagent USD.
+    main_ct = CostTracker()
+    main_ct.record("gpt-4o", input_tokens=100, output_tokens=10)
+    rr = RunResponse(cost_tracker=main_ct, subagent_cost_tracker=combined)
+    cron_summary = run_usage(rr)
+    assert cron_summary is not None
+    assert cron_summary["input_tokens"] == 100
+    assert cron_summary["api_calls"] == 1
+    assert cron_summary["cost_usd"] == pytest.approx(main_ct.total_cost_usd + combined.total_cost_usd, rel=1e-4)
+    assert [r["model"] for r in cron_summary["subagent_usage"]] == ["gpt-4o-mini", "claude-3-5-haiku"]
+
+    # Genuine cancel inside SubagentRegistry.spawn persists token_usage on SubagentRun.
+    @dataclass
+    class _EmitThenWaitModel(_StubModel):
+        async def response_stream(self, messages, **kwargs):
+            self._emit_usage()
+            await asyncio.sleep(self.delay_sec)
+            messages.append(Message(role="assistant", content=self.reply_text))
+            yield ModelResponse(content=self.reply_text)
+
+    parent_model = _StubModel(id="gpt-4o")
+    parent_model._cost_tracker = CostTracker()
+    parent_agent = Agent(model=parent_model, enable_session_log=False)
+    slow_child = _EmitThenWaitModel(id="gpt-4o-mini", input_tokens=150, output_tokens=30, delay_sec=1.0)
+
+    registry = SubagentRegistry()
+    register_custom_subagent(
+        name="cancel-worker",
+        description="test",
+        system_prompt="test",
+        allowed_tools=[],
+        max_turns=2,
+        timeout=30,
+    )
+    try:
+        task = asyncio.create_task(
+            registry.spawn(
+                parent_agent=parent_agent,
+                task="emit usage then wait",
+                agent_type="cancel-worker",
+                model_override=slow_child,
+            )
+        )
+        await asyncio.sleep(0.08)
+        running = [r for r in registry._runs.values() if r.subagent_type == "cancel-worker" and r.status == "running"]
+        assert len(running) == 1
+        run_id = running[0].run_id
+        task.cancel()
+        with pytest.raises((asyncio.CancelledError, AgentCancelledError)):
+            await task
+        cancelled_run = registry._runs.get(run_id)
+        assert cancelled_run is not None
+        assert cancelled_run.status == "cancelled"
+        assert cancelled_run.token_usage is not None
+        assert cancelled_run.token_usage["input_tokens"] == 150
+        assert cancelled_run.token_usage["output_tokens"] == 30
+        assert parent_agent._subagent_cost_tracker is not None
+        assert parent_agent._subagent_cost_tracker.total_input_tokens == 150
+    finally:
+        if "task" in locals() and not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+        unregister_custom_subagent("cancel-worker")

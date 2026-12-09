@@ -569,6 +569,9 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 .turn-usage-rows{display:grid;grid-template-columns:minmax(84px,auto) minmax(0,1fr);gap:6px 18px;margin:0}
 .turn-usage-row{display:contents}
 .turn-usage-rows dt{color:var(--fg3)}
+.turn-usage-rows dt.mono{font-family:var(--mono);font-size:11.5px}
+.turn-usage-sub-rule{margin:10px 0 8px}
+.turn-usage-sub-title{margin-bottom:6px;color:var(--fg2);font-weight:600;font-size:11.5px}
 .turn-usage-rows dd{margin:0;text-align:right;color:var(--fg);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .turn-usage-rows dd.mono{font-family:var(--mono);font-size:11.5px}
 /* `/skill args` turn in a user bubble: name as a link, dotted until hovered. */

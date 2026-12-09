@@ -1,5 +1,7 @@
 export type ApiResult<T = any> = { ok: boolean; status: number; data: T | null; error?: unknown };
 
+import type { SubagentTurnUsage } from "./store";
+
 /** The header that lets a multipart write through the CSRF check (see
  *  `gateway/auth.py::_csrf_ok`). A cross-site form can forge the body type but
  *  not a custom header. */
@@ -254,6 +256,7 @@ export type TraceRound = {
     cacheHitPercent: number | null;
   };
   costUsd: number | null;
+  subagentUsage?: SubagentTurnUsage[];
 };
 export const fetchTraceRounds = (sessionId: string) =>
   request<{ rounds: TraceRound[]; meta?: { model?: unknown } }>(`/api/sessions/${sessionId}/trace/analysis?lite=true&calls=false`);

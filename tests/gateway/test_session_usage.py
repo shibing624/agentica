@@ -273,3 +273,79 @@ def test_in_turn_compaction_reaches_the_live_turn_as_one_compact_step(tmp_path):
         ]
     finally:
         live_turn.drop("s-compact", "default")
+
+
+def test_turn_and_session_usage_separate_subagent_models_and_price_entries_by_model_id():
+    """Main model stats stay clean while subagent usage rides separately; RequestUsage prices by entry.model_id."""
+    agent = _agent()
+    # Main model calls vs a fallback / secondary entry priced under its own model_id.
+    main_only = CostTracker()
+    main_only.record("gpt-4o", input_tokens=1000, output_tokens=50, cache_read_tokens=9000)
+    fallback_only = CostTracker()
+    fallback_only.record("gpt-4o-mini", input_tokens=1000, output_tokens=50, cache_read_tokens=9000)
+    assert main_only.total_cost_usd > fallback_only.total_cost_usd
+
+    agent.model.usage.add(RequestUsage(
+        model_id="gpt-4o",
+        input_tokens=10000,
+        output_tokens=50,
+        total_tokens=10050,
+        input_tokens_details=TokenDetails(cached_tokens=9000),
+    ))
+    session_default_cost = asyncio.run(usage_payload(agent, model_provider="openai"))["cost_usd"]
+    assert session_default_cost == pytest.approx(main_only.total_cost_usd, rel=1e-4)
+
+    # Per-turn main vs subagent separation.
+    sub_ct = CostTracker()
+    sub_ct.record("gpt-4o-mini", input_tokens=4000, output_tokens=500, cache_read_tokens=1000)
+    agent.run_response.cost_tracker = main_only
+    agent.run_response.subagent_cost_tracker = sub_ct
+    agent._subagent_cost_tracker = sub_ct
+
+    turn = turn_usage_payload(agent)
+    assert turn is not None
+    assert turn["models"] == ["gpt-4o"]
+    assert turn["input_tokens"] == 10000
+    assert turn["cache_hit_percent"] == 90.0
+    assert turn["api_calls"] == 1
+    assert turn["cost_usd"] == pytest.approx(main_only.total_cost_usd, rel=1e-4)
+    assert turn["subagent_usage"] == [{
+        "model": "gpt-4o-mini",
+        "api_calls": 1,
+        "input_tokens": 5000,
+        "fresh_input_tokens": 4000,
+        "cache_read_tokens": 1000,
+        "cache_write_tokens": 0,
+        "output_tokens": 500,
+        "cache_hit_percent": 20.0,
+        "cost_usd": round(sub_ct.total_cost_usd, 6),
+    }]
+
+    sess = asyncio.run(usage_payload(agent, model_provider="openai"))
+    assert sess["api_calls"] == 1
+    assert sess["subagent_cost_usd"] == round(sub_ct.total_cost_usd, 6)
+    assert len(sess["subagent_usage"]) == 1
+
+
+def test_claude_and_ollama_record_model_id_on_request_usage():
+    """Provider overrides populate RequestUsage.model_id for mixed-model pricing."""
+    from types import SimpleNamespace
+    from agentica.model.anthropic import Claude
+    from agentica.model.metrics import Metrics
+    from agentica.model.message import Message
+
+    claude = Claude(id="claude-sonnet-4-5", api_key="fake_key")
+    msg = Message(role="assistant", content="ok")
+    metrics = Metrics()
+    metrics.input_tokens = 100
+    metrics.output_tokens = 25
+    metrics.total_tokens = 125
+    usage = SimpleNamespace(
+        input_tokens=100,
+        output_tokens=25,
+        cache_read_input_tokens=400,
+        cache_creation_input_tokens=0,
+    )
+    claude.update_usage_metrics(msg, usage, metrics)
+    assert len(claude.usage.request_usage_entries) == 1
+    assert claude.usage.request_usage_entries[0].model_id == "claude-sonnet-4-5"

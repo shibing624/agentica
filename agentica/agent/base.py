@@ -328,6 +328,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
     # Lazily created auto-tier LLM reviewer (agentica.agent.reviewer). Bound to
     # this agent, so a rebuild that replaces the agent replaces the reviewer.
     _auto_reviewer: Optional[Any] = field(default=None, init=False, repr=False)
+    # Session-cumulative subagent CostTracker (populated by SubagentRegistry.spawn).
+    # Kept separate from ``self.model._cost_tracker`` / ``self.model.usage``.
+    _subagent_cost_tracker: Optional[Any] = field(default=None, init=False, repr=False)
 
     def __init__(
         self,
@@ -659,6 +662,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         self._answered_model = None
         self._parent_run_id = None
         self.run_response = RunResponse()
+        self._subagent_cost_tracker = None
         self.stream = None
         self.stream_intermediate_steps = False
         self._cancelled = False

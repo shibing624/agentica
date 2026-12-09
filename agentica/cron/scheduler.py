@@ -71,18 +71,28 @@ def run_usage(response: Any) -> dict[str, Any] | None:
     not in the run's cost tracker and are not counted.
     """
     from agentica.model.cost import CostTracker
+    from agentica.model.usage_summary import subagent_usage_rows
+    from agentica.run.response import RunResponse
 
     tracker = getattr(response, "cost_tracker", None)
-    if not isinstance(tracker, CostTracker) or tracker.turns == 0:
+    sub_tracker = response.subagent_cost_tracker if isinstance(response, RunResponse) else None
+    has_main = isinstance(tracker, CostTracker) and tracker.turns > 0
+    has_sub = isinstance(sub_tracker, CostTracker) and sub_tracker.turns > 0
+    if not has_main and not has_sub:
         return None
-    return {
-        "input_tokens": tracker.total_prompt_tokens,
-        "output_tokens": tracker.total_output_tokens,
-        "cache_read_tokens": tracker.total_cache_read_tokens,
-        "cache_write_tokens": tracker.total_cache_write_tokens,
-        "api_calls": tracker.turns,
-        "cost_usd": round(tracker.total_cost_usd, 6),
+    main_cost = tracker.total_cost_usd if has_main else 0.0
+    sub_cost = sub_tracker.total_cost_usd if has_sub else 0.0
+    out: dict = {
+        "input_tokens": tracker.total_prompt_tokens if has_main else 0,
+        "output_tokens": tracker.total_output_tokens if has_main else 0,
+        "cache_read_tokens": tracker.total_cache_read_tokens if has_main else 0,
+        "cache_write_tokens": tracker.total_cache_write_tokens if has_main else 0,
+        "api_calls": tracker.turns if has_main else 0,
+        "cost_usd": round(main_cost + sub_cost, 6),
     }
+    if has_sub:
+        out["subagent_usage"] = subagent_usage_rows(sub_tracker)
+    return out
 
 
 def scheduled_turn_text(job_id: str, name: str, prompt: str) -> str:

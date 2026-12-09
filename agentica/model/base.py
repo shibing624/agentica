@@ -1780,6 +1780,7 @@ class Model(ABC):
                 self.metrics[field] = self.metrics.get(field, 0) + val
 
         entry = RequestUsage(
+            model_id=self.id or "",
             input_tokens=metrics.input_tokens,
             output_tokens=metrics.output_tokens,
             total_tokens=metrics.total_tokens,

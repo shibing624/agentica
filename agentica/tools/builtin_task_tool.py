@@ -369,10 +369,12 @@ class BuiltinTaskTool(Tool):
                 payload["child_session_id"] = result["child_session_id"]
             if result.get("transcript_path"):
                 payload["transcript_path"] = result["transcript_path"]
+            if result.get("token_usage"):
+                payload["token_usage"] = result["token_usage"]
             return json.dumps(payload, ensure_ascii=False, indent=2)
 
         if status in ("timeout", "max_turns", "tool_call_limit", "truncated"):
-            return json.dumps({
+            partial_payload: Dict[str, Any] = {
                 "success": False,
                 "status": status,
                 "partial": True,
@@ -392,7 +394,10 @@ class BuiltinTaskTool(Tool):
                 "transcript_path": result.get("transcript_path"),
                 "next_action": result.get("next_action"),
                 "description": description[:300],
-            }, ensure_ascii=False, indent=2)
+            }
+            if result.get("token_usage"):
+                partial_payload["token_usage"] = result["token_usage"]
+            return json.dumps(partial_payload, ensure_ascii=False, indent=2)
 
         # Genuine failure: still surface partial content if any was recovered
         # (e.g. exception mid-stream), otherwise fall back to bare error.
@@ -414,6 +419,8 @@ class BuiltinTaskTool(Tool):
             payload["result"] = partial_content
             payload["partial"] = True
             payload["tool_calls_summary"] = self._display_tool_calls(result.get("tool_calls_summary", []))
+        if result.get("token_usage"):
+            payload["token_usage"] = result["token_usage"]
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     @staticmethod

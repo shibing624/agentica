@@ -1140,3 +1140,92 @@ def test_a_cut_between_two_requests_of_a_turn_stays_inside_that_round():
     assert out["compactionCount"] == 1
     assert [(r["title"], r["compaction"], r["replyUuid"]) for r in out["rounds"]] == [("check params", False, "a2")]
     assert out["rounds"][0]["requests"] == 2
+
+
+def test_trace_aggregates_subagent_usage_separately_from_main_round_tokens():
+    """Task tool_results carrying token_usage populate round.subagentUsage + totals without polluting main tokens."""
+    import json
+    import pytest
+    from agentica.model.cost import CostTracker
+    from agentica.model.usage_summary import subagent_usage_rows
+
+    sub_ct = CostTracker()
+    sub_ct.record("openai/GPT-4o-mini", input_tokens=2000, output_tokens=500, cache_read_tokens=8000)
+    live_rows_1 = subagent_usage_rows(sub_ct)
+    sub_ct_2 = CostTracker()
+    sub_ct_2.record("openai/GPT-4o-mini", input_tokens=4000, output_tokens=300, cache_read_tokens=6000)
+    sub_ct_2.record("anthropic/Claude-3-5-Haiku", input_tokens=500, output_tokens=100)
+    live_rows_2 = subagent_usage_rows(sub_ct_2)
+
+    task_res_1 = json.dumps({
+        "success": True,
+        "subagent_type": "code-review",
+        "model": "openai/GPT-4o-mini",
+        "result": "ok1",
+        "token_usage": {
+            "model": "gpt-4o-mini",
+            "api_calls": 1,
+            "input_tokens": 10000,
+            "fresh_input_tokens": 2000,
+            "cache_read_tokens": 8000,
+            "cache_write_tokens": 0,
+            "output_tokens": 500,
+            "cache_hit_percent": 80.0,
+            "cost_usd": live_rows_1[0]["cost_usd"],
+            "models": live_rows_1,
+        },
+    })
+    task_res_2 = json.dumps({
+        "success": True,
+        "subagent_type": "code-review",
+        "model": "openai/GPT-4o-mini",
+        "result": "ok2",
+        "token_usage": {
+            "model": "gpt-4o-mini",
+            "api_calls": 2,
+            "input_tokens": 10500,
+            "fresh_input_tokens": 4500,
+            "cache_read_tokens": 6000,
+            "cache_write_tokens": 0,
+            "output_tokens": 400,
+            "cache_hit_percent": 57.1,
+            "cost_usd": round(sum(r["cost_usd"] for r in live_rows_2), 6),
+            "models": live_rows_2,
+        },
+    })
+    entries = [
+        _e("2026-01-01T00:00:00.000Z", type="event", name="session_meta", model="gpt-4o", provider="openai"),
+        _e("2026-01-01T00:00:00.100Z", type="user", content="review", uuid="u1"),
+        _e("2026-01-01T00:00:01.000Z", type="event", name="request_begin"),
+        _e("2026-01-01T00:00:02.000Z", type="event", name="token_usage",
+           request={"input": 100, "cache_read": 900, "cache_write": 0, "output": 40, "total": 1040}),
+        _e("2026-01-01T00:00:02.100Z", type="event", name="request_end", status="completed"),
+        _e("2026-01-01T00:00:02.200Z", type="assistant", content="", uuid="a1", tool_calls=[
+            {"id": "c1", "type": "function", "function": {"name": "task", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "task", "arguments": "{}"}},
+        ]),
+        _e("2026-01-01T00:00:03.000Z", type="tool", tool_call_id="c1", tool_name="task", content=task_res_1),
+        _e("2026-01-01T00:00:04.000Z", type="tool", tool_call_id="c2", tool_name="task", content=task_res_2),
+        _e("2026-01-01T00:00:04.100Z", type="assistant", content="all good", uuid="a2"),
+    ]
+    out = analyze_entries(entries)
+    rd = out["rounds"][0]
+    # Main model totals stay untouched by subagent counts.
+    assert rd["tokens"]["prompt"] == 1000
+    assert rd["tokens"]["output"] == 40
+    assert rd["tokens"]["cacheHitPercent"] == 90.0
+    assert rd["requests"] == 1
+    # Subagent rows are merged per model and stay separate, matching live normalised ids.
+    combined = CostTracker()
+    combined.merge(sub_ct)
+    combined.merge(sub_ct_2)
+    expected_live = subagent_usage_rows(combined)
+    assert [r["model"] for r in rd["subagentUsage"]] == [r["model"] for r in expected_live] == [
+        "gpt-4o-mini",
+        "claude-3-5-haiku",
+    ]
+    assert rd["subagentUsage"][0]["apiCalls"] == 2
+    assert rd["subagentUsage"][0]["inputTokens"] == 20000
+    assert rd["subagentUsage"][0]["cacheHitPercent"] == 70.0
+    assert rd["subagentUsage"][1]["inputTokens"] == 500
+    assert out["totals"]["subagentCostUsd"] == pytest.approx(combined.total_cost_usd, rel=1e-4)

@@ -178,16 +178,23 @@ class LoopMixin:
         return state.consecutive_all_error_turns >= state.death_spiral_threshold
 
     @staticmethod
-    def _check_cost_budget(cost_tracker, max_cost_usd: Optional[float]) -> Optional[str]:
+    def _check_cost_budget(
+        cost_tracker,
+        max_cost_usd: Optional[float],
+        subagent_cost_tracker=None,
+    ) -> Optional[str]:
         """Check if the cost budget has been exceeded.
 
         Returns an error message if exceeded, None otherwise.
         """
-        if max_cost_usd is None or cost_tracker is None:
+        if max_cost_usd is None or (cost_tracker is None and subagent_cost_tracker is None):
             return None
-        if cost_tracker.total_cost_usd >= max_cost_usd:
+        total = (cost_tracker.total_cost_usd if cost_tracker is not None else 0.0) + (
+            subagent_cost_tracker.total_cost_usd if subagent_cost_tracker is not None else 0.0
+        )
+        if total >= max_cost_usd:
             return (
-                f"Cost budget exceeded: ${cost_tracker.total_cost_usd:.4f} >= ${max_cost_usd:.4f}. Stopping execution."
+                f"Cost budget exceeded: ${total:.4f} >= ${max_cost_usd:.4f}. Stopping execution."
             )
         return None
 
@@ -418,7 +425,12 @@ class LoopMixin:
             )
 
         if agent.model is not None:
-            _cost_msg = self._check_cost_budget(agent.model._cost_tracker, agent._run_max_cost_usd)
+            _sub_tracker = agent.run_response.subagent_cost_tracker if agent.run_response is not None else None
+            _cost_msg = self._check_cost_budget(
+                agent.model._cost_tracker,
+                agent._run_max_cost_usd,
+                subagent_cost_tracker=_sub_tracker,
+            )
             if _cost_msg:
                 return LoopBreak(RunBreakReason.COST_BUDGET.value, _cost_msg)
 
@@ -1217,6 +1229,7 @@ class LoopMixin:
                 # --- Initialise CostTracker for this run ---
                 _cost_tracker = CostTracker()
                 agent.run_response.cost_tracker = _cost_tracker
+                agent.run_response.subagent_cost_tracker = None
 
                 # Set query-level tool/skill filtering before prompt assembly.
                 # A per-run enabled_skills whitelist is a semantic contract, so

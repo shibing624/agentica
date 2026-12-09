@@ -10,6 +10,7 @@ import { CommandMenu, ComposerPicker, invocableSkills, slashQuery, type PickerGr
 import { flatItems, plusMenuGroups, slashMenuGroups, type MenuItem } from "../lib/composerCommands";
 import { CollapsibleUserText, FeedbackDialog, SkillTurn } from "../components/MessageExtras";
 import { TurnUsagePanel } from "../components/TurnUsagePanel";
+import { normalizeSubagentUsage } from "../lib/turnUsage";
 import type { ChatFileContext } from "../components/ChatFileLink";
 import { TodoDock } from "../components/TaskCard";
 import { AutomatedNotice, ScheduledRunCard } from "../components/AutomatedNotice";
@@ -1567,7 +1568,7 @@ function MessageFooter({ m, live, sessionId, idx, copyText }: {
     );
   }
   const durationMs = m.durationMs ?? ((m.durationSec || 0) * 1000);
-  const hasStats = m.tokIn != null;
+  const hasStats = m.tokIn != null || (m.subagentUsage?.length ?? 0) > 0;
   const rating = m.feedback?.rating || null;
   const canAct = !!sessionId;
   const rate = (next: "up" | "down" | null, comment = "", tags: string[] = []) => {
@@ -2378,6 +2379,8 @@ async function consumeSse(
           sess.totalTime += evt.data.response_time || 0;
           sess.lastInputTokens = evt.data.input_tokens || sess.lastInputTokens;
         }
+        const subUsage = normalizeSubagentUsage(turn.subagent_usage);
+        if (subUsage) aiMsg.subagentUsage = subUsage;
         if (evt.data.context_window) setState({ serverContextWindow: evt.data.context_window });
         if (evt.data.usage) applySessionUsage(sessId, evt.data.usage);
         const nextCost = getState().sessions[sessId]?.costUsd ?? sess.costUsd;

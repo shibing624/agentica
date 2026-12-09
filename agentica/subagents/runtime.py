@@ -206,7 +206,7 @@ class SubagentRun:
     error: Optional[str] = None
     
     # Token usage statistics
-    token_usage: Optional[Dict[str, int]] = None
+    token_usage: Optional[Dict[str, Any]] = None
 
     # Recoverable transcript locator for this child session.
     child_session_id: Optional[str] = None
@@ -216,6 +216,39 @@ class SubagentRun:
     # every gateway user, and run_id is model-visible: without this, a looked-up
     # run_id can disclose another user's task text, answer and file paths.
     owner_user_id: Optional[str] = None
+
+
+def _collect_child_usage(child: Any) -> tuple[Optional[Any], Optional[Dict[str, Any]]]:
+    """Build an isolated CostTracker + serialisable usage dict from a finished subagent."""
+    from agentica.agent.base import Agent
+    from agentica.model.base import Model
+    from agentica.model.cost import CostTracker
+    from agentica.model.usage_summary import ProviderUsageSummary, subagent_usage_rows
+
+    combined = CostTracker()
+    child_model = child.model
+    child_tracker = child_model._cost_tracker if isinstance(child_model, Model) else None
+    if child_tracker is not None and child_tracker.turns > 0:
+        combined.merge(child_tracker)
+    if isinstance(child, Agent) and child.run_response is not None and child.run_response.subagent_cost_tracker is not None:
+        combined.merge(child.run_response.subagent_cost_tracker)
+
+    if combined.turns <= 0:
+        return None, None
+    summary = ProviderUsageSummary.from_cost_tracker(combined)
+    model_rows = subagent_usage_rows(combined)
+    return combined, {
+        "model": model_rows[0]["model"] if model_rows else "",
+        "api_calls": summary.api_calls,
+        "input_tokens": summary.prompt_tokens,
+        "fresh_input_tokens": summary.fresh_input_tokens,
+        "cache_read_tokens": summary.cache_read_tokens,
+        "cache_write_tokens": summary.cache_write_tokens,
+        "output_tokens": summary.output_tokens,
+        "cache_hit_percent": summary.cache_hit_percent,
+        "cost_usd": round(summary.cost_usd, 6),
+        "models": model_rows,
+    }
 
 
 class SubagentRegistry:
@@ -301,7 +334,7 @@ class SubagentRegistry:
         ],
         result: Optional[str] = None,
         error: Optional[str] = None,
-        token_usage: Optional[Dict[str, int]] = None,
+        token_usage: Optional[Dict[str, Any]] = None,
         tool_calls_summary: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         """Update the status of a subagent run."""
@@ -1103,6 +1136,7 @@ class SubagentRegistry:
             child._parent_run_id = parent_agent.run_id
 
         start_time = time.time()
+        child_usage_payload: Optional[Dict[str, Any]] = None
         # Shared mutable sink so we can recover partial output when the child
         # run is aborted by timeout / user cancel / unexpected exception.
         # Without this, ``final_content`` lives only inside ``_run_child_streaming``
@@ -1143,10 +1177,12 @@ class SubagentRegistry:
             content_out = (
                 f"{timeout_note}\n\n{partial_content}" if partial_content else timeout_note
             )
+            _, timeout_usage = _collect_child_usage(child)
             self.update_status(
                 run_id=run_id,
                 status="timeout",
                 result=content_out,
+                token_usage=timeout_usage,
                 tool_calls_summary=partial_tools,
             )
             return {
@@ -1165,6 +1201,7 @@ class SubagentRegistry:
                 "elapsed_seconds": elapsed,
                 "execution_time": elapsed,
                 "partial": True,
+                "token_usage": timeout_usage,
                 "next_action": (
                     f"Partial output above reflects the work completed before the "
                     f"{config.timeout}s timeout. Prefer synthesizing it directly. Only if the "
@@ -1201,10 +1238,12 @@ class SubagentRegistry:
                 content_out = (
                     f"{timeout_note}\n\n{partial_content}" if partial_content else timeout_note
                 )
+                _, cancel_timeout_usage = _collect_child_usage(child)
                 self.update_status(
                     run_id=run_id,
                     status="timeout",
                     result=content_out,
+                    token_usage=cancel_timeout_usage,
                     tool_calls_summary=partial_tools,
                 )
                 return {
@@ -1223,6 +1262,7 @@ class SubagentRegistry:
                     "elapsed_seconds": elapsed,
                     "execution_time": elapsed,
                     "partial": True,
+                    "token_usage": cancel_timeout_usage,
                     "next_action": (
                         f"Partial output above reflects the work completed before the "
                         f"{config.timeout}s timeout. Prefer synthesizing it directly. Only if "
@@ -1240,11 +1280,13 @@ class SubagentRegistry:
             content_out = (
                 f"{cancel_note}\n\n{partial_content}" if partial_content else cancel_note
             )
+            _, cancel_usage = _collect_child_usage(child)
             self.update_status(
                 run_id=run_id,
                 status="cancelled",
                 result=content_out,
                 error="cancelled by user",
+                token_usage=cancel_usage,
                 tool_calls_summary=partial_tools,
             )
             raise
@@ -1253,11 +1295,13 @@ class SubagentRegistry:
             partial_content = partial_sink.get("content") or ""
             partial_tools = partial_sink.get("tool_calls_summary") or []
             logger.error(f"Subagent execution failed: {e}")
+            _, err_usage = _collect_child_usage(child)
             self.update_status(
                 run_id=run_id,
                 status="error",
                 result=partial_content or None,
                 error=str(e),
+                token_usage=err_usage,
                 tool_calls_summary=partial_tools,
             )
             return {
@@ -1276,6 +1320,7 @@ class SubagentRegistry:
                 "elapsed_seconds": elapsed,
                 "execution_time": elapsed,
                 "partial": bool(partial_content or partial_tools),
+                "token_usage": err_usage,
                 "next_action": (
                     (
                         "Partial output above was recovered before the error. Prefer using it "
@@ -1293,20 +1338,24 @@ class SubagentRegistry:
         finally:
             if wrap_up_task is not None:
                 wrap_up_task.cancel()
-            # Always roll child spend back into the parent — including timeout,
-            # cancel, and error paths — so RunConfig(max_cost_usd=...),
-            # GoalManager(token_budget=...), and session cost summaries never
-            # drop subagent usage. Context-window calibration stays isolated
-            # because only token/USD totals are merged.
-            from agentica.model.base import Model
+            # Keep subagent spend in dedicated subagent trackers on the parent
+            # agent/run_response instead of merging into parent_agent.model.usage
+            # or parent_agent.model._cost_tracker: main and child often run
+            # different models, so mixing their token/cache/request stats
+            # corrupts turn usage displays and pricing. Budget guards still add
+            # both trackers together.
+            from agentica.agent.base import Agent
+            from agentica.model.cost import CostTracker
 
-            if parent_agent.model is not None and child.model is not None:
-                parent_agent.model.usage.merge(child.model.usage)
-            if isinstance(parent_agent.model, Model) and isinstance(child.model, Model):
-                parent_tracker = parent_agent.model._cost_tracker
-                child_tracker = child.model._cost_tracker
-                if parent_tracker is not None and child_tracker is not None:
-                    parent_tracker.merge(child_tracker)
+            child_combined, child_usage_payload = _collect_child_usage(child)
+            if child_combined is not None and isinstance(parent_agent, Agent):
+                if parent_agent._subagent_cost_tracker is None:
+                    parent_agent._subagent_cost_tracker = CostTracker()
+                parent_agent._subagent_cost_tracker.merge(child_combined)
+                if parent_agent.run_response is not None:
+                    if parent_agent.run_response.subagent_cost_tracker is None:
+                        parent_agent.run_response.subagent_cost_tracker = CostTracker()
+                    parent_agent.run_response.subagent_cost_tracker.merge(child_combined)
             try:
                 await child.close(include_browser=False)
             except Exception as e:
@@ -1345,6 +1394,7 @@ class SubagentRegistry:
                 run_id=run_id,
                 status=status_out,
                 result=final_content,
+                token_usage=child_usage_payload,
                 tool_calls_summary=tool_calls_summary,
             )
             return {
@@ -1363,6 +1413,7 @@ class SubagentRegistry:
                 "elapsed_seconds": elapsed,
                 "execution_time": elapsed,
                 "partial": True,
+                "token_usage": child_usage_payload,
                 "next_action": (
                     f"Partial output above was produced before the {reason_str} limit. Prefer "
                     "synthesizing it directly. Only if the task genuinely needs to finish may "
@@ -1377,6 +1428,7 @@ class SubagentRegistry:
             run_id=run_id,
             status="completed",
             result=final_content,
+            token_usage=child_usage_payload,
             tool_calls_summary=tool_calls_summary,
         )
 
@@ -1398,6 +1450,7 @@ class SubagentRegistry:
             "tool_calls_summary": stream_result["tool_calls_summary"],
             "tool_count": len(stream_result["tool_calls_summary"]),
             "execution_time": elapsed,
+            "token_usage": child_usage_payload,
         }
 
     async def spawn_batch(

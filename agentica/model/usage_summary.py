@@ -7,13 +7,36 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, TYPE_CHECKING
+from typing import Any, Dict, Iterable, List, TYPE_CHECKING
 
 from agentica.model.usage import cache_hit_percent, split_prompt_usage
 
 if TYPE_CHECKING:
     from agentica.model.cost import CostTracker
     from agentica.model.usage import RequestUsage
+
+
+def subagent_usage_rows(tracker: Any) -> List[Dict[str, Any]]:
+    """Break down subagent spend per normalised model id for separate display."""
+    from agentica.model.cost import CostTracker
+
+    if not isinstance(tracker, CostTracker) or tracker.turns <= 0:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for model_name, stat in tracker.model_usage.items():
+        prompt_tokens = stat.input_tokens + stat.cache_read_tokens + stat.cache_write_tokens
+        rows.append({
+            "model": model_name,
+            "api_calls": stat.requests,
+            "input_tokens": prompt_tokens,
+            "fresh_input_tokens": stat.input_tokens,
+            "cache_read_tokens": stat.cache_read_tokens,
+            "cache_write_tokens": stat.cache_write_tokens,
+            "output_tokens": stat.output_tokens,
+            "cache_hit_percent": cache_hit_percent(prompt_tokens, stat.cache_read_tokens),
+            "cost_usd": round(stat.cost_usd, 6),
+        })
+    return rows
 
 
 @dataclass(frozen=True)

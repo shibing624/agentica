@@ -66,7 +66,7 @@ export function TurnUsagePanel({ m, onOpenChange }: { m: ChatMsg; onOpenChange?:
 
   useEffect(() => () => onOpenChange?.(false), []);
 
-  const { total, rows } = turnUsageRows(m, S.chat);
+  const { total, rows, subagents } = turnUsageRows(m, S.chat);
   const compact = fmtN((m.tokIn || 0) + (m.tokOut || 0));
 
   return (
@@ -93,6 +93,20 @@ export function TurnUsagePanel({ m, onOpenChange }: { m: ChatMsg; onOpenChange?:
               </div>
             ))}
           </dl>
+          {subagents.length > 0 && (
+            <>
+              <div className="turn-usage-rule turn-usage-sub-rule" aria-hidden />
+              <div className="turn-usage-sub-title">{S.chat.turnUsageSubagents}</div>
+              <dl className="turn-usage-rows">
+                {subagents.map((s) => (
+                  <div key={s.model} className="turn-usage-row">
+                    <dt className="mono">{s.model}</dt>
+                    <dd>{s.summary}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
+          )}
         </div>,
         document.body,
       )}

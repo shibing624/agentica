@@ -1,4 +1,5 @@
 /** Pure parts of the reply footer's token-usage panel (TurnUsagePanel). */
+import type { SubagentTurnUsage } from "../store";
 
 const GAP = 8;
 const MARGIN = 12;
@@ -26,6 +27,7 @@ export type TurnUsageInput = {
   model?: string;
   llmMs?: number;
   costUsd?: number;
+  subagentUsage?: SubagentTurnUsage[];
 };
 
 export type TurnUsageLabels = {
@@ -38,6 +40,8 @@ export type TurnUsageLabels = {
   turnUsageRequests: string;
   turnUsageSpeed: string;
   costUsdTip: string;
+  turnUsageSubagents?: string;
+  turnUsageSubagentCalls?: (n: number) => string;
 };
 
 export type TurnUsageRow = { label: string; value: string; mono?: boolean };
@@ -51,13 +55,55 @@ function fmtCost(cost: number) {
   return `$${cost.toFixed(2)}`;
 }
 
+export function normalizeSubagentUsage(raw: unknown): SubagentTurnUsage[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: SubagentTurnUsage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const model = String(r.model || "").trim();
+    if (!model) continue;
+    const apiCalls = Number(r.apiCalls ?? r.api_calls ?? 0) || 0;
+    const inputTokens = Number(r.inputTokens ?? r.input_tokens ?? 0) || 0;
+    const outputTokens = Number(r.outputTokens ?? r.output_tokens ?? 0) || 0;
+    if (apiCalls <= 0 && inputTokens <= 0 && outputTokens <= 0) continue;
+    const cacheReadRaw = r.cacheReadTokens ?? r.cache_read_tokens;
+    const cacheWriteRaw = r.cacheWriteTokens ?? r.cache_write_tokens;
+    const freshRaw = r.freshInputTokens ?? r.fresh_input_tokens;
+    const hitRaw = r.cacheHitPercent ?? r.cache_hit_percent;
+    const costRaw = r.costUsd ?? r.cost_usd;
+    out.push({
+      model,
+      apiCalls,
+      inputTokens,
+      outputTokens,
+      ...(freshRaw != null ? { freshInputTokens: Number(freshRaw) || 0 } : {}),
+      ...(cacheReadRaw != null ? { cacheReadTokens: Number(cacheReadRaw) || 0 } : {}),
+      ...(cacheWriteRaw != null ? { cacheWriteTokens: Number(cacheWriteRaw) || 0 } : {}),
+      ...(hitRaw != null ? { cacheHitPercent: Number(hitRaw) } : {}),
+      ...(costRaw != null ? { costUsd: Number(costRaw) || 0 } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export type SubagentUsageRow = {
+  model: string;
+  summary: string;
+};
+
 /**
  * Rows for one reply, top to bottom. ``tokIn`` is the whole prompt the model
  * saw (fresh + cache read + cache write), as the CLI footer counts it, so
  * "uncached input" is what is left after the two cache buckets. Rows whose
  * source the provider never reported are left out rather than shown as 0.
+ * Subagent usage is returned separately so main-model counts stay unpolluted.
  */
-export function turnUsageRows(m: TurnUsageInput, L: TurnUsageLabels): { total: string; rows: TurnUsageRow[] } {
+export function turnUsageRows(m: TurnUsageInput, L: TurnUsageLabels): {
+  total: string;
+  rows: TurnUsageRow[];
+  subagents: SubagentUsageRow[];
+} {
   const prompt = m.tokIn || 0;
   const output = m.tokOut || 0;
   const cacheRead = m.cacheRead || 0;
@@ -72,5 +118,16 @@ export function turnUsageRows(m: TurnUsageInput, L: TurnUsageLabels): { total: s
   if (m.requests) rows.push({ label: L.turnUsageRequests, value: String(m.requests) });
   if (m.llmMs && output) rows.push({ label: L.turnUsageSpeed, value: `${(output / (m.llmMs / 1000)).toFixed(1)} tok/s` });
   if ((m.costUsd || 0) > 0) rows.push({ label: L.costUsdTip, value: fmtCost(m.costUsd || 0) });
-  return { total: exact(prompt + output), rows };
+  const subagents: SubagentUsageRow[] = [];
+  for (const sub of m.subagentUsage || []) {
+    const parts: string[] = [];
+    if (sub.apiCalls > 0) {
+      parts.push(L.turnUsageSubagentCalls ? L.turnUsageSubagentCalls(sub.apiCalls) : `${sub.apiCalls}x`);
+    }
+    parts.push(tok(sub.inputTokens + sub.outputTokens));
+    if (sub.cacheHitPercent != null) parts.push(`${sub.cacheHitPercent.toFixed(1)}%`);
+    if ((sub.costUsd || 0) > 0) parts.push(fmtCost(sub.costUsd || 0));
+    subagents.push({ model: sub.model, summary: parts.join(" · ") });
+  }
+  return { total: exact(prompt + output), rows, subagents };
 }

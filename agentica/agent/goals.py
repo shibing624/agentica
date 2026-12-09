@@ -1049,7 +1049,11 @@ class GoalManager:
             # cumulative total. Use it directly as the delta and add it onto
             # the running baseline.
             token_delta = max(0, ct.total_prompt_tokens + ct.total_output_tokens)
-            new_baseline = tokens_baseline + token_delta
+        from agentica.run.response import RunResponse
+        sub_ct = run_response.subagent_cost_tracker if isinstance(run_response, RunResponse) else None
+        if sub_ct is not None:
+            token_delta += max(0, sub_ct.total_prompt_tokens + sub_ct.total_output_tokens)
+        new_baseline = tokens_baseline + token_delta
 
         tool_pairs: List[Tuple[str, bool]] = []
         for tc in run_response.tool_calls:

@@ -171,6 +171,10 @@ class RunResponse(BaseModel):
     # Cost tracking — populated by Runner after each model.response() call.
     # Excluded from serialisation (avoid heavy / circular dumps).
     cost_tracker: Optional["CostTracker"] = Field(default=None, exclude=True)
+    # Subagent spend accumulated during this run, kept separate from the main
+    # model's ``cost_tracker`` so per-model token counts, cache-hit ratios, and
+    # model labels stay unpolluted while budget checks still include both.
+    subagent_cost_tracker: Optional["CostTracker"] = Field(default=None, exclude=True)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -199,9 +203,9 @@ class RunResponse(BaseModel):
     @property
     def total_cost_usd(self) -> float:
         """Total USD cost accumulated during this run."""
-        if self.cost_tracker is None:
-            return 0.0
-        return self.cost_tracker.total_cost_usd
+        main_cost = self.cost_tracker.total_cost_usd if self.cost_tracker is not None else 0.0
+        sub_cost = self.subagent_cost_tracker.total_cost_usd if self.subagent_cost_tracker is not None else 0.0
+        return main_cost + sub_cost
 
     @property
     def is_complete(self) -> bool:

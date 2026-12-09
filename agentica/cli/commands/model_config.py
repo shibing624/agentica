@@ -1044,6 +1044,15 @@ def _cmd_usage(ctx: CommandContext, cmd_args: str = ""):
         )
     con.print(f"  {'Total tokens (billed):':<30} {usage.total_tokens:>12,}")
     con.print(f"  {'Turn cost:':<30} ~{format_cost_usd(usage.cost_usd)}")
+    from agentica.agent import Agent
+    from agentica.run.response import RunResponse
+
+    sub_turn_ct = agent.run_response.subagent_cost_tracker if isinstance(agent.run_response, RunResponse) else None
+    if sub_turn_ct is not None and sub_turn_ct.turns > 0:
+        con.print(f"  {'Subagent cost (turn):':<30} ~{format_cost_usd(sub_turn_ct.total_cost_usd)}")
+    sub_sess_ct = agent._subagent_cost_tracker if isinstance(agent, Agent) else None
+    if sub_sess_ct is not None and sub_sess_ct.turns > 0:
+        con.print(f"  {'Subagent cost (session):':<30} ~{format_cost_usd(sub_sess_ct.total_cost_usd)}")
     con.print(f"  {sep}")
     con.print("  [bold cyan]Session[/bold cyan]")
     con.print(f"  {sep}")

@@ -24,6 +24,7 @@ from agentica.cli.display import (
     resumable_session_id,
 )
 from agentica.cli.runtime import get_console
+from agentica.run.response import RunResponse
 from agentica.model.usage_summary import ProviderUsageSummary
 from agentica.run.display import RunDisplayEventKind, classify_run_response
 from agentica.run.response import AgentCancelledError
@@ -169,13 +170,20 @@ def _refresh_live_status(
     tui_state["active_seconds"] = active_baseline + elapsed
     run_response = agent.run_response if agent is not None else None
     ct = run_response.cost_tracker if run_response is not None else None
-    if ct is None:
+    sub_ct = run_response.subagent_cost_tracker if isinstance(run_response, RunResponse) else None
+    if ct is None and sub_ct is None:
         return
-    if ct.turns > 0:
-        tui_state["cost_usd"] = cost_baseline + ct.total_cost_usd
-        tui_state["total_api_calls"] = calls_baseline + ct.turns
+    main_turns = ct.turns if ct is not None else 0
+    sub_turns = sub_ct.turns if sub_ct is not None else 0
+    main_cost = ct.total_cost_usd if ct is not None else 0.0
+    sub_cost = sub_ct.total_cost_usd if sub_ct is not None else 0.0
+    if main_turns > 0 or sub_turns > 0:
+        tui_state["cost_usd"] = cost_baseline + main_cost + sub_cost
+        tui_state["total_api_calls"] = calls_baseline + main_turns + sub_turns
     if tui_state.get("goal_token_budget") is not None:
-        turn_tokens = max(0, ct.total_input_tokens + ct.total_output_tokens)
+        turn_tokens = max(0, (ct.total_prompt_tokens + ct.total_output_tokens) if ct is not None else 0)
+        if sub_ct is not None:
+            turn_tokens += max(0, sub_ct.total_prompt_tokens + sub_ct.total_output_tokens)
         tui_state["goal_tokens_used"] = goal_tokens_baseline + turn_tokens
 
 
@@ -583,6 +591,11 @@ def _process_stream_response(
         # ``agent.run()`` invocation, so its ``total_*`` fields ARE the
         # per-turn deltas we want — no snapshot/subtract dance needed.
         cost_tracker = current_agent.run_response.cost_tracker
+        sub_cost_tracker = (
+            current_agent.run_response.subagent_cost_tracker
+            if isinstance(current_agent.run_response, RunResponse)
+            else None
+        )
         delta_tokens: int | None = None
         delta_cost_usd: float | None = None
         usage_summary: ProviderUsageSummary | None = None
@@ -594,6 +607,8 @@ def _process_stream_response(
             )
             delta_tokens = usage_summary.net_new_tokens
             delta_cost_usd = usage_summary.cost_usd
+        if sub_cost_tracker is not None and sub_cost_tracker.turns > 0:
+            delta_cost_usd = (delta_cost_usd or 0.0) + sub_cost_tracker.total_cost_usd
 
         # 1-based session-scoped turn counter. Increment BEFORE finalize so
         # the separator shows the turn that just completed.

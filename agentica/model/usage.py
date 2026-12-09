@@ -123,6 +123,7 @@ class RequestUsage(BaseModel):
     input_tokens_details: Optional[TokenDetails] = None
     output_tokens_details: Optional[TokenDetails] = None
     response_time: Optional[float] = None
+    model_id: str = ""
 
     def cache_hit_ratio(self) -> Optional[float]:
         """cached / (fresh + cached + write) for this request, or None.

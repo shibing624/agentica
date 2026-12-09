@@ -42,6 +42,18 @@ export type ApprovalRequest = {
   options: ApprovalDecision[];
 };
 
+export type SubagentTurnUsage = {
+  model: string;
+  apiCalls: number;
+  inputTokens: number;
+  freshInputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  outputTokens: number;
+  cacheHitPercent?: number | null;
+  costUsd?: number;
+};
+
 export type ChatMsg = {
   role: "user" | "assistant";
   content: string;
@@ -65,6 +77,8 @@ export type ChatMsg = {
   requests?: number;
   /** Model ids this turn called, e.g. "deepseek-v4" or "a, b" after a fallback. */
   model?: string;
+  /** Per-model subagent usage kept separate from main model stats. */
+  subagentUsage?: SubagentTurnUsage[];
   previews?: string[];
   aborted?: boolean;
   error?: string;

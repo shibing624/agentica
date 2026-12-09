@@ -7,10 +7,12 @@ cached Agent is the source for billed tokens, API calls, and cost.
 """
 from typing import Any, Dict, Iterable, Optional
 
+from agentica.agent import Agent
 from agentica.compression.context_usage import measure_context
-from agentica.model.usage_summary import ProviderUsageSummary
+from agentica.model.usage_summary import ProviderUsageSummary, subagent_usage_rows
 from agentica.model.cost import CostTracker
 from agentica.model.usage import RequestUsage, split_prompt_usage
+from agentica.run.response import RunResponse
 
 
 def _cost_from_entries(model_id: str, entries: Iterable[RequestUsage]) -> float:
@@ -26,7 +28,7 @@ def _cost_from_entries(model_id: str, entries: Iterable[RequestUsage]) -> float:
                 "cache_creation_tokens": token_details.cache_creation_tokens,
             }
         fresh, cache_read, cache_write = split_prompt_usage(entry.input_tokens, details)
-        tracker.record(model_id, fresh, entry.output_tokens, cache_read, cache_write)
+        tracker.record(entry.model_id or model_id, fresh, entry.output_tokens, cache_read, cache_write)
     return tracker.total_cost_usd
 
 
@@ -58,7 +60,7 @@ async def usage_payload(agent: Any, *, model_provider: str = "") -> Dict[str, An
     provider = model_provider.strip()
     model = f"{provider}/{model_id}" if provider and model_id else (model_id or provider)
 
-    return {
+    payload: Dict[str, Any] = {
         "model": model,
         # The working window, so every consumer's ratio matches the policy's.
         "window": breakdown.window,
@@ -77,6 +79,11 @@ async def usage_payload(agent: Any, *, model_provider: str = "") -> Dict[str, An
         "cache_hit_percent": summary.cache_hit_percent,
         "sections": sections,
     }
+    sub_rows = subagent_usage_rows(agent._subagent_cost_tracker if isinstance(agent, Agent) else None)
+    if sub_rows:
+        payload["subagent_usage"] = sub_rows
+        payload["subagent_cost_usd"] = round(sum(r["cost_usd"] for r in sub_rows), 6)
+    return payload
 
 
 def turn_usage_payload(agent: Any) -> Optional[Dict[str, Any]]:
@@ -86,10 +93,11 @@ def turn_usage_payload(agent: Any) -> Optional[Dict[str, Any]]:
     turn's cache read / hit, which live on ``run_response.cost_tracker``.
     """
     tracker = agent.run_response.cost_tracker if agent.run_response else None
-    if not isinstance(tracker, CostTracker):
+    sub_tracker = agent.run_response.subagent_cost_tracker if isinstance(agent.run_response, RunResponse) else None
+    if not isinstance(tracker, CostTracker) and not isinstance(sub_tracker, CostTracker):
         return None
-    summary = ProviderUsageSummary.from_cost_tracker(tracker)
-    return {
+    summary = ProviderUsageSummary.from_cost_tracker(tracker) if isinstance(tracker, CostTracker) else ProviderUsageSummary()
+    out: Dict[str, Any] = {
         "input_tokens": summary.prompt_tokens,
         "output_tokens": summary.output_tokens,
         "cache_read_tokens": summary.cache_read_tokens,
@@ -100,5 +108,9 @@ def turn_usage_payload(agent: Any) -> Optional[Dict[str, Any]]:
         "api_calls": summary.api_calls,
         # Every model this turn called (a fallback or a compaction model can
         # differ from the session's), in first-use order.
-        "models": list(tracker.model_usage),
+        "models": list(tracker.model_usage) if isinstance(tracker, CostTracker) else [],
     }
+    sub_rows = subagent_usage_rows(sub_tracker)
+    if sub_rows:
+        out["subagent_usage"] = sub_rows
+    return out

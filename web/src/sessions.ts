@@ -13,6 +13,7 @@ import { finalAnswerOf } from "./lib/msgParts";
 import { cachedExisting, statWorkspaceFilesBatched } from "./lib/workspaceStat";
 import { searchMsgsConversation, type SessionContentHit } from "./lib/sessionRows";
 import { normalizeApprovalMode, resolveChatTier } from "./lib/approvalMode";
+import { normalizeSubagentUsage } from "./lib/turnUsage";
 import {
   askConfirm, bump, getState, isStreamResuming, projectIdForDir, pushPrefs, readLastSessionId, readSessionCache,
   saveSessions, sessionViews, setState, showToast, writeLastSessionId,
@@ -589,6 +590,8 @@ export async function syncSessionRoundStats(id: string) {
     if (m.role !== "assistant" || m.compact || !m.uuid) continue;
     const rd = byReply.get(m.uuid);
     if (!rd) continue;
+    const nextSub = normalizeSubagentUsage(rd.subagentUsage);
+    const subSame = JSON.stringify(m.subagentUsage || []) === JSON.stringify(nextSub || []);
     if (
       m.llmMs === rd.llmMs
       && m.durationMs === rd.durationMs
@@ -597,6 +600,7 @@ export async function syncSessionRoundStats(id: string) {
       && m.cacheWrite === (rd.tokens.cacheWrite ?? m.cacheWrite)
       && m.requests === (rd.requests ?? m.requests)
       && (!model || m.model)
+      && subSame
     ) continue;
     m.llmMs = rd.llmMs;
     m.durationMs = rd.durationMs;
@@ -609,6 +613,8 @@ export async function syncSessionRoundStats(id: string) {
     if (rd.requests != null) m.requests = rd.requests;
     if (model && !m.model) m.model = model;
     if (rd.costUsd != null) m.costUsd = rd.costUsd;
+    if (nextSub) m.subagentUsage = nextSub;
+    else delete m.subagentUsage;
     changed = true;
   }
   if (!changed) return;

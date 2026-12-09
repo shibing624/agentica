@@ -216,6 +216,7 @@ class Ollama(Model):
                 output_tokens=metrics.output_tokens,
                 total_tokens=metrics.total_tokens,
                 response_time=metrics.response_timer.elapsed,
+                model_id=self.id or "",
             )
             self.usage.add(entry)
 

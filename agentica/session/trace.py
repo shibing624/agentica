@@ -902,6 +902,31 @@ def _task_result_fields(content: Any) -> Optional[Dict[str, Any]]:
         out["model"] = str(data["model"])
     if data.get("model_tier"):
         out["modelTier"] = str(data["model_tier"])
+    if isinstance(data.get("token_usage"), dict):
+        from agentica.model.cost import CostTracker
+
+        tu = data["token_usage"]
+        raw_models = tu.get("models")
+        items = raw_models if isinstance(raw_models, list) and raw_models else [tu]
+        parsed_models: List[Dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_m = str(item.get("model") or tu.get("model") or data.get("model") or "").strip()
+            norm_m = CostTracker._normalise(raw_m) if raw_m else "subagent"
+            parsed_models.append({
+                "model": norm_m,
+                "apiCalls": int(item.get("api_calls") or 0),
+                "inputTokens": int(item.get("input_tokens") or 0),
+                "freshInputTokens": int(item.get("fresh_input_tokens") or 0),
+                "cacheReadTokens": int(item.get("cache_read_tokens") or 0),
+                "cacheWriteTokens": int(item.get("cache_write_tokens") or 0),
+                "outputTokens": int(item.get("output_tokens") or 0),
+                "cacheHitPercent": item.get("cache_hit_percent"),
+                "costUsd": float(item.get("cost_usd") or 0.0),
+            })
+        if parsed_models:
+            out["tokenUsage"] = parsed_models
     return out
 
 
@@ -1157,6 +1182,66 @@ def _phase_breakdown(
     return phases
 
 
+def _merge_subagent_buckets(items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge per-model subagent usage dicts using CostTracker's normalised model ids."""
+    from agentica.model.cost import CostTracker
+
+    by_model: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+    for tu in items:
+        if not isinstance(tu, dict):
+            continue
+        raw_m = str(tu.get("model") or "").strip()
+        model = CostTracker._normalise(raw_m) if raw_m else "subagent"
+        bucket = by_model.get(model)
+        if bucket is None:
+            bucket = {
+                "model": model,
+                "apiCalls": 0,
+                "inputTokens": 0,
+                "freshInputTokens": 0,
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "outputTokens": 0,
+                "costUsd": 0.0,
+            }
+            by_model[model] = bucket
+            order.append(model)
+        bucket["apiCalls"] += int(tu.get("apiCalls") or 0)
+        bucket["inputTokens"] += int(tu.get("inputTokens") or 0)
+        bucket["freshInputTokens"] += int(tu.get("freshInputTokens") or 0)
+        bucket["cacheReadTokens"] += int(tu.get("cacheReadTokens") or 0)
+        bucket["cacheWriteTokens"] += int(tu.get("cacheWriteTokens") or 0)
+        bucket["outputTokens"] += int(tu.get("outputTokens") or 0)
+        bucket["costUsd"] += float(tu.get("costUsd") or 0.0)
+
+    return [
+        {
+            **by_model[m],
+            "cacheHitPercent": cache_hit_percent(by_model[m]["inputTokens"], by_model[m]["cacheReadTokens"]),
+            "costUsd": round(by_model[m]["costUsd"], 6),
+        }
+        for m in order
+    ]
+
+
+def _aggregate_subagent_usage(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Aggregate per-model subagent usage from ``task`` tool_result rows in one round."""
+    items: List[Dict[str, Any]] = []
+    for e in entries:
+        if e.get("kind") != "tool_result":
+            continue
+        task = e.get("task")
+        if not isinstance(task, dict):
+            continue
+        tu = task.get("tokenUsage")
+        if isinstance(tu, list):
+            items.extend(tu)
+        elif isinstance(tu, dict):
+            items.append(tu)
+    return _merge_subagent_buckets(items)
+
+
 def _build_rounds(
     messages: List[Dict[str, Any]],
     msg_task: List[int],
@@ -1208,7 +1293,7 @@ def _build_rounds(
             ),
             "",
         )
-        rounds.append({
+        round_row: Dict[str, Any] = {
             "taskIndex": ti,
             "replyUuid": reply_uuid,
             "title": title,
@@ -1229,7 +1314,11 @@ def _build_rounds(
             "phases": _phase_breakdown(task, model_segments, tool_spans, duration_ms),
             "calls": _round_calls(entries, task_requests, spans_by_id),
             "entries": entries,
-        })
+        }
+        sub_usage = _aggregate_subagent_usage(entries)
+        if sub_usage:
+            round_row["subagentUsage"] = sub_usage
+        rounds.append(round_row)
     return rounds
 
 
@@ -1423,7 +1512,7 @@ def _totals(
     costs = [r["costUsd"] for r in rounds if r["costUsd"] is not None]
     tool_results = sum(r["toolResults"] for r in rounds)
     tool_errors = sum(r["toolErrors"] for r in rounds)
-    return {
+    out: Dict[str, Any] = {
         "rounds": sum(1 for r in rounds if not r["compaction"]),
         "requests": len(requests),
         "toolCalls": sum(r["toolCalls"] for r in rounds),
@@ -1442,6 +1531,13 @@ def _totals(
         "costUsd": sum(costs) if costs else None,
         "tps": (tokens["output"] / (llm_ms / 1000)) if llm_ms > 0 else 0.0,
     }
+    merged_sub = _merge_subagent_buckets(
+        row for r in rounds for row in (r.get("subagentUsage") or [])
+    )
+    if merged_sub:
+        out["subagentUsage"] = merged_sub
+        out["subagentCostUsd"] = round(sum(r["costUsd"] for r in merged_sub), 6)
+    return out
 
 
 def last_completed_round(entries: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
