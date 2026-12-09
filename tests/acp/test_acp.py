@@ -297,7 +297,10 @@ class TestACPHandlers:
         handlers._initialized = True
         result = handlers.handle_session_new({"cwd": "/tmp/work"})
         assert "sessionId" in result
-        assert set(result) == {"sessionId"}
+        assert result["modes"]["currentModeId"] == "auto"
+        assert [m["id"] for m in result["modes"]["availableModes"]] == ["auto", "read-only", "allow-all"]
+        option_ids = {opt["id"] for opt in result["configOptions"]}
+        assert {"model", "mode"} <= option_ids
 
     def test_handle_session_prompt(self, handlers):
         handlers._initialized = True
@@ -335,8 +338,15 @@ class FakeAgent:
     def __init__(self, chunks):
         self._chunks = chunks
 
-    def run_stream_sync(self, prompt):
-        return [SimpleNamespace(content=chunk) for chunk in self._chunks]
+    def cancel(self):
+        pass
+
+    def set_permission_mode(self, mode):
+        pass
+
+    async def run_stream(self, prompt, config=None):
+        for chunk in self._chunks:
+            yield SimpleNamespace(content=chunk)
 
 
 class TestACPStdioContract:
@@ -433,6 +443,381 @@ class TestACPIntegration:
         handlers = ACPHandlers(protocol=Mock())
         handlers._initialized = True
         assert len(handlers.handle_tools_list({})["tools"]) > 0
+
+
+class TestT3CodeACPCompatibility:
+    """Contract checks required by external ACP v1 clients such as t3code."""
+
+    def test_initialize_advertises_valid_acp_v1_prompt_and_session_capabilities(self):
+        handlers = ACPHandlers(protocol=Mock())
+        result = handlers.handle_initialize({"protocolVersion": 2})
+        assert result["protocolVersion"] == 1
+        caps = result["agentCapabilities"]
+        assert caps["loadSession"] is True
+        assert caps["promptCapabilities"] == {"image": False, "audio": False, "embeddedContext": True}
+        assert "text" not in caps["promptCapabilities"]
+        assert caps["sessionCapabilities"] == {"list": {}}
+
+    def test_session_list_returns_acp_session_info_and_filters_by_cwd(self, tmp_path):
+        proj_a = tmp_path / "a"
+        proj_b = tmp_path / "b"
+        proj_a.mkdir()
+        proj_b.mkdir()
+        handlers = ACPHandlers(protocol=Mock(), session_dir=str(tmp_path / "sessions"))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sa = handlers.handle_session_new({"cwd": str(proj_a)})["sessionId"]
+        sb = handlers.handle_session_new({"cwd": str(proj_b)})["sessionId"]
+        handlers._session_manager.get_session(sa).add_message("user", "fix auth")
+
+        listed_all = handlers.handle_session_list({})["sessions"]
+        assert {s["sessionId"] for s in listed_all} == {sa, sb}
+        info_a = next(s for s in listed_all if s["sessionId"] == sa)
+        assert info_a["cwd"] == str(proj_a.resolve())
+        assert info_a["title"] == "fix auth"
+        assert "updatedAt" in info_a
+
+        listed_a = handlers.handle_session_list({"cwd": str(proj_a)})["sessions"]
+        assert [s["sessionId"] for s in listed_a] == [sa]
+
+    def test_prompt_text_supports_resource_and_resource_link_blocks(self):
+        text = prompt_text([
+            {"type": "text", "text": "check this"},
+            {"type": "resource", "resource": {"uri": "file:///a.py", "text": "x = 1"}},
+            {"type": "resource_link", "uri": "file:///b.py", "name": "b.py"},
+        ])
+        assert "check this" in text
+        assert "[Resource: file:///a.py]\nx = 1" in text
+        assert "[Resource link: b.py (file:///b.py)]" in text
+
+    def test_set_mode_and_config_option_update_live_agent_and_rebuild_on_model_change(self, tmp_path):
+        handlers = ACPHandlers(protocol=Mock(), session_dir=str(tmp_path))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(tmp_path)})["sessionId"]
+        fake_agent = SimpleNamespace(set_permission_mode=Mock())
+        handlers._agents[sid] = fake_agent
+
+        handlers.handle_session_set_mode({"sessionId": sid, "modeId": "read-only"})
+        fake_agent.set_permission_mode.assert_called_once_with("read-only")
+        assert handlers._session_manager.get_session(sid).mode == "read-only"
+
+        with pytest.raises(ValueError, match="Unsupported ACP mode"):
+            handlers.handle_session_set_mode({"sessionId": sid, "modeId": "bogus-mode"})
+
+        with pytest.raises(ValueError, match="configId"):
+            handlers.handle_session_set_config_option({"sessionId": sid, "configId": "unknown", "value": "x"})
+
+        res = handlers.handle_session_set_config_option({
+            "sessionId": sid,
+            "configId": "model",
+            "value": "fast",
+        })
+        assert sid not in handlers._agents
+        model_opt = next(o for o in res["configOptions"] if o["id"] == "model")
+        assert model_opt["currentValue"] == "fast"
+
+    def test_streaming_emits_thoughts_tool_calls_and_usage(self, tmp_path):
+        from agentica.agent import Agent
+        from agentica.model.cost import CostTracker
+        from agentica.model.openai import OpenAIChat
+        from agentica.run.response import RunEvent, RunResponse, ToolCallInfo
+
+        protocol = Mock()
+        handlers = ACPHandlers(protocol=protocol, session_dir=str(tmp_path))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(tmp_path)})["sessionId"]
+
+        ct = CostTracker()
+        ct.record("gpt-4o-mini", input_tokens=80, output_tokens=20, cache_read_tokens=500)
+        ct.record("gpt-4o-mini", input_tokens=20, output_tokens=10, cache_read_tokens=500)
+        agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake_key"), enable_session_log=False)
+        agent.model.context_window = 128000
+        agent.run_response = RunResponse(cost_tracker=ct)
+
+        observed_started = []
+
+        async def _fake_stream(*_a, **_k):
+            # Lifecycle run_started / updating_memory / run_completed must be filtered out.
+            yield RunResponse(event=RunEvent.run_started.value, content="Run started", reasoning_content="dup")
+            yield RunResponse(event=RunEvent.run_response.value, reasoning_content="thinking...")
+            yield RunResponse(
+                event=RunEvent.tool_call_started.value,
+                tool_call=ToolCallInfo(tool_call_id="tc1", tool_name="read_file", tool_args={"file_path": "a.py"}),
+            )
+            # Verify tool_call in_progress is emitted immediately when started, before completion.
+            observed_started.extend(
+                c.args[1]["update"]["sessionUpdate"] for c in protocol.send_notification.call_args_list
+            )
+            yield RunResponse(
+                event=RunEvent.tool_call_completed.value,
+                tool_call=ToolCallInfo(tool_call_id="tc1", tool_name="read_file", content="ok"),
+            )
+            yield RunResponse(event=RunEvent.run_response.value, content="done!")
+            yield RunResponse(event=RunEvent.updating_memory.value, content="Updating memory", reasoning_content="thinking...")
+            yield RunResponse(event=RunEvent.run_completed.value, content="done!", reasoning_content="thinking...")
+
+        agent.run_stream = _fake_stream
+        handlers._agent = agent
+
+        res = handlers.handle_session_prompt({
+            "sessionId": sid,
+            "prompt": [{"type": "text", "text": "read a.py"}],
+        })
+        assert res["stopReason"] == "end_turn"
+        assert "tool_call" in observed_started
+        # Fresh input only (80 + 20 = 100), not double-counting cached tokens.
+        assert res["usage"]["inputTokens"] == 100
+        assert res["usage"]["cachedReadTokens"] == 1000
+        assert handlers._session_manager.get_session(sid).messages[-1].content == "done!"
+        updates = [c.args[1]["update"] for c in protocol.send_notification.call_args_list]
+        assert [u["sessionUpdate"] for u in updates] == [
+            "agent_thought_chunk",
+            "tool_call",
+            "tool_call_update",
+            "agent_message_chunk",
+            "usage_update",
+        ]
+        assert updates[1]["kind"] == "read"
+        assert updates[2]["status"] == "completed"
+        # Latest request occupancy (20 fresh + 500 cached = 520), not cumulative 1100.
+        assert updates[4]["used"] == 520
+
+    @pytest.mark.asyncio
+    async def test_failed_prompt_cleans_up_session_and_preserves_partial(self, tmp_path):
+        handlers = ACPHandlers(protocol=Mock(), session_dir=str(tmp_path))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(tmp_path)})["sessionId"]
+
+        class _CrashingAgent:
+            def cancel(self):
+                pass
+
+            async def run_stream(self, prompt, config=None):
+                yield SimpleNamespace(content="partial ")
+                raise RuntimeError("upstream 500")
+
+        handlers._agent = _CrashingAgent()
+        with pytest.raises(RuntimeError, match="upstream 500"):
+            await handlers.handle_session_prompt_async({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": "go"}],
+            })
+        session = handlers._session_manager.get_session(sid)
+        assert session.status == SessionStatus.ERROR
+        assert session.active_run_id is None
+        assert session.messages[-1].content == "partial "
+
+    @pytest.mark.asyncio
+    async def test_overlapping_prompts_serialize_after_cancelling_first(self, tmp_path):
+        import asyncio
+
+        handlers = ACPHandlers(protocol=Mock(), session_dir=str(tmp_path))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(tmp_path)})["sessionId"]
+        order = []
+
+        class _OrderedAgent:
+            def __init__(self):
+                self.turn = 0
+
+            def cancel(self):
+                order.append("cancel")
+
+            async def run_stream(self, prompt, config=None):
+                self.turn += 1
+                idx = self.turn
+                order.append(f"start-{idx}")
+                await asyncio.sleep(0.05)
+                yield SimpleNamespace(content=f"reply-{idx}")
+                order.append(f"end-{idx}")
+
+        handlers._agent = _OrderedAgent()
+        t1 = asyncio.create_task(handlers.handle_session_prompt_async({
+            "sessionId": sid,
+            "prompt": [{"type": "text", "text": "first"}],
+        }))
+        await asyncio.sleep(0.01)
+        t2 = asyncio.create_task(handlers.handle_session_prompt_async({
+            "sessionId": sid,
+            "prompt": [{"type": "text", "text": "second"}],
+        }))
+        r1, r2 = await asyncio.gather(t1, t2)
+        assert r1["stopReason"] == "cancelled"
+        assert r2["stopReason"] == "end_turn"
+        # Turn 2 must only start after turn 1 exits its run_stream loop.
+        assert order == ["start-1", "cancel", "start-2", "end-2"]
+        assert handlers._session_manager.get_session(sid).status == SessionStatus.COMPLETED
+
+    @pytest.mark.asyncio
+    async def test_approve_applies_path_grant_to_live_file_tool_and_preserves_cwd_on_restore(self, tmp_path):
+        from agentica.agent.config import SandboxConfig
+        from agentica.model.base import Function, FunctionCall
+        from agentica.tools.builtin import BuiltinFileTool
+
+        wd = tmp_path / "proj"
+        outside = tmp_path / "outside"
+        wd.mkdir()
+        outside.mkdir()
+        target = outside / "note.txt"
+
+        async def _fake_client(method, params):
+            assert method == "session/request_permission"
+            return {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
+
+        handlers = ACPHandlers(protocol=Mock(), session_dir=str(tmp_path / "sessions"), client_requester=_fake_client)
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(wd), "mode": "auto"})["sessionId"]
+        session = handlers._session_manager.get_session(sid)
+
+        file_tool = BuiltinFileTool(
+            work_dir=str(wd),
+            sandbox_config=SandboxConfig(enabled=True, writable_dirs=[str(wd)]),
+            permission_mode="auto",
+        )
+        handlers._agents[sid] = SimpleNamespace(tools=[file_tool], cancel=lambda: None, set_permission_mode=lambda _m: None)
+        approve = handlers._make_approve(session)
+        fc = FunctionCall(function=Function(name="write_file"), arguments={"file_path": str(target), "content": "hi"}, call_id="f1")
+        assert await approve(fc) == "allow"
+        res = await file_tool.write_file(str(target), "hi")
+        assert target.read_text(encoding="utf-8") == "hi"
+        assert "Error" not in res
+
+        # Reloading in a fresh handler without cwd must keep the original project cwd.
+        handlers2 = ACPHandlers(protocol=Mock(), session_dir=str(tmp_path / "sessions"))
+        handlers2.handle_initialize({"protocolVersion": 1})
+        handlers2.handle_session_set_mode({"sessionId": sid, "modeId": "read-only"})
+        assert handlers2._session_manager.get_session(sid).cwd == str(wd)
+
+    @pytest.mark.asyncio
+    async def test_real_agent_run_stream_filters_lifecycle_chunks(self, tmp_path):
+        from agentica.agent import Agent
+        from agentica.model.openai import OpenAIChat
+        from agentica.model.response import ModelResponse, ModelResponseEvent
+
+        protocol = Mock()
+        handlers = ACPHandlers(protocol=protocol, session_dir=str(tmp_path / "sessions"))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(tmp_path)})["sessionId"]
+
+        model = OpenAIChat(id="gpt-4o-mini", api_key="fake_key")
+        model.context_window = 128000
+
+        async def _fake_model_stream(*_args, **_kwargs):
+            if model._cost_tracker is not None:
+                model._cost_tracker.record("gpt-4o-mini", input_tokens=100, output_tokens=5, cache_read_tokens=300)
+                model._cost_tracker.record("gpt-4o-mini", input_tokens=50, output_tokens=10, cache_read_tokens=400)
+            yield ModelResponse(event=ModelResponseEvent.assistant_response.value, reasoning_content="think1")
+            yield ModelResponse(event=ModelResponseEvent.assistant_response.value, reasoning_content="think2")
+            yield ModelResponse(event=ModelResponseEvent.assistant_response.value, content="Hello ")
+            yield ModelResponse(event=ModelResponseEvent.assistant_response.value, content="world")
+
+        model.response_stream = _fake_model_stream
+        handlers._agent = Agent(model=model, enable_session_log=False)
+
+        res = await handlers.handle_session_prompt_async({
+            "sessionId": sid,
+            "prompt": [{"type": "text", "text": "say hi"}],
+        })
+        assert res["stopReason"] == "end_turn"
+        assert res["usage"]["inputTokens"] == 150
+        assert res["usage"]["cachedReadTokens"] == 700
+        updates = [c.args[1]["update"] for c in protocol.send_notification.call_args_list]
+        thoughts = [u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_thought_chunk"]
+        texts = [u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk"]
+        usage_updates = [u for u in updates if u["sessionUpdate"] == "usage_update"]
+        assert thoughts == ["think1", "think2"]
+        assert texts == ["Hello ", "world"]
+        assert len(usage_updates) == 1
+        assert usage_updates[0]["used"] == 450
+        assert handlers._session_manager.get_session(sid).messages[-1].content == "Hello world"
+
+    @pytest.mark.asyncio
+    async def test_bidirectional_permission_and_concurrent_cancel_over_stdio(self, tmp_path):
+        import asyncio
+        from agentica.acp.server import ACPServer
+        from agentica.model.base import Function, FunctionCall
+
+        # Wire in-memory NDJSON frames through ACPServer._run_async.
+        in_r, in_w = os.pipe()
+        out_r, out_w = os.pipe()
+        server = ACPServer(session_dir=str(tmp_path))
+        server._protocol = ACPProtocolHandler(
+            in_stream=os.fdopen(in_r, "r", encoding="utf-8", buffering=1),
+            out_stream=os.fdopen(out_w, "w", encoding="utf-8", buffering=1),
+        )
+        server._handlers._protocol = server._protocol
+        client_in = os.fdopen(out_r, "r", encoding="utf-8", buffering=1)
+        client_out = os.fdopen(in_w, "w", encoding="utf-8", buffering=1)
+
+        def _send(obj):
+            client_out.write(json.dumps(obj) + "\n")
+            client_out.flush()
+
+        async def _read():
+            line = await asyncio.get_running_loop().run_in_executor(None, client_in.readline)
+            return json.loads(line)
+
+        server._running = True
+        srv_task = asyncio.create_task(server._run_async())
+        try:
+            _send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+            init_resp = await _read()
+            assert init_resp["result"]["protocolVersion"] == 1
+
+            _send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(tmp_path), "mode": "read-only"}})
+            new_resp = await _read()
+            sid = new_resp["result"]["sessionId"]
+            session = server._handlers._session_manager.get_session(sid)
+
+            # Exercise permission request while session/prompt is active, then cancel concurrently.
+            approve = server._handlers._make_approve(session)
+            fc = FunctionCall(function=Function(name="write_file"), arguments={"file_path": "/etc/hosts"}, call_id="c1")
+            perm_task = asyncio.create_task(approve(fc))
+            perm_req = await _read()
+            assert perm_req["method"] == "session/request_permission"
+            assert perm_req["params"]["sessionId"] == sid
+            _send({
+                "jsonrpc": "2.0",
+                "id": perm_req["id"],
+                "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}},
+            })
+            assert await perm_task == "allow"
+
+            # Concurrent session/cancel notification interrupts an active prompt.
+            class _SlowCancelAgent:
+                def __init__(self):
+                    self.cancelled = False
+
+                def cancel(self):
+                    self.cancelled = True
+
+                async def run_stream(self, prompt, config=None):
+                    yield SimpleNamespace(content="part1")
+                    for _ in range(50):
+                        if self.cancelled:
+                            return
+                        await asyncio.sleep(0.02)
+
+            server._handlers._agent = _SlowCancelAgent()
+            _send({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/prompt",
+                "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "slow"}]},
+            })
+            chunk_notif = await _read()
+            assert chunk_notif["method"] == "session/update"
+            _send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+            prompt_resp = await _read()
+            assert prompt_resp["id"] == 3
+            assert prompt_resp["result"]["stopReason"] == "cancelled"
+
+            _send({"jsonrpc": "2.0", "method": "exit"})
+            await srv_task
+        finally:
+            client_out.close()
+            client_in.close()
+            server._protocol._in.close()
+            server._protocol._out.close()
 
 
 if __name__ == "__main__":

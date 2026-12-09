@@ -43,6 +43,8 @@ class ACPMethod(str, Enum):
     SESSION_DELETE = "session/delete"
     SESSION_LIST = "session/list"
     SESSION_UPDATE = "session/update"
+    SESSION_SET_MODE = "session/set_mode"
+    SESSION_SET_CONFIG_OPTION = "session/set_config_option"
     SESSION_REQUEST_PERMISSION = "session/request_permission"
 
     # File system (Client exposes to Agent)
@@ -199,7 +201,9 @@ class ACPInitializeResult:
     protocolVersion: int = ACP_PROTOCOL_VERSION
     agentCapabilities: Dict[str, Any] = field(default_factory=lambda: {
         "loadSession": True,
-        "promptCapabilities": {"text": True, "embeddedContext": True},
+        "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
+        "mcpCapabilities": {"stdio": False, "http": False, "sse": False, "acp": False},
+        "sessionCapabilities": {"list": {}},
     })
     agentInfo: Dict[str, str] = field(default_factory=lambda: {
         "name": "agentica",

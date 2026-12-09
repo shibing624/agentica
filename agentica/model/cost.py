@@ -439,6 +439,7 @@ class CostTracker:
     total_input_tokens: int = 0
     total_output_tokens: int = 0
     turns: int = 0
+    last_prompt_tokens: int = 0
     has_unknown_model: bool = False
     model_usage: Dict[str, ModelUsageStat] = field(default_factory=dict)
 
@@ -488,6 +489,7 @@ class CostTracker:
         self.total_input_tokens  += input_tokens
         self.total_output_tokens += output_tokens
         self.turns               += 1
+        self.last_prompt_tokens   = input_tokens + cache_read_tokens + cache_write_tokens
 
         return cost
 

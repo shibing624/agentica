@@ -16,10 +16,11 @@ Usage:
 
 import asyncio
 import inspect
+import itertools
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Set
 
 from agentica.acp.protocol import ACPProtocolHandler
 from agentica.acp.handlers import ACPHandlers
@@ -66,9 +67,17 @@ class ACPServer:
             Path.home() / ".agentica" / "acp" / "sessions"
         )
         self._handlers = ACPHandlers(
-            agent=agent, model=model, protocol=self._protocol, session_dir=sessions
+            agent=agent,
+            model=model,
+            protocol=self._protocol,
+            session_dir=sessions,
+            client_requester=self._request_client,
         )
         self._running = False
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._pending_client_requests: Dict[Any, asyncio.Future] = {}
+        self._client_req_ids = itertools.count(1)
+        self._bg_tasks: Set[asyncio.Task] = set()
         
         # Method dispatcher
         self._method_handlers = {
@@ -88,19 +97,34 @@ class ACPServer:
             
             # Session management
             ACPMethod.SESSION_NEW: self._handlers.handle_session_new,
-            ACPMethod.SESSION_PROMPT: self._handlers.handle_session_prompt,
+            ACPMethod.SESSION_PROMPT: self._handlers.handle_session_prompt_async,
             ACPMethod.SESSION_LOAD: self._handlers.handle_session_load,
             ACPMethod.SESSION_CANCEL: self._handlers.handle_session_cancel,
+            ACPMethod.SESSION_SET_MODE: self._handlers.handle_session_set_mode,
+            ACPMethod.SESSION_SET_CONFIG_OPTION: self._handlers.handle_session_set_config_option,
             ACPMethod.SESSION_DELETE: self._handlers.handle_session_delete,
             ACPMethod.SESSION_LIST: self._handlers.handle_session_list,
         }
+
+    async def _request_client(self, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Send a bidirectional JSON-RPC request to the IDE client and await its reply."""
+        loop = self._loop or asyncio.get_running_loop()
+        req_id = f"srv-{next(self._client_req_ids)}"
+        fut: asyncio.Future = loop.create_future()
+        self._pending_client_requests[req_id] = fut
+        self._protocol.send_request(req_id, method, params)
+        try:
+            return await fut
+        finally:
+            self._pending_client_requests.pop(req_id, None)
     
     def run(self) -> None:
         """
         Run the ACP server.
 
-        Blocks on stdin, reading one JSON-RPC frame per line and writing
-        frames to stdout until shutdown or EOF.
+        Runs an async full-duplex JSON-RPC loop over stdio so long-running
+        ``session/prompt`` turns can receive concurrent ``session/cancel``
+        notifications and ``session/request_permission`` responses.
         """
         self._running = True
         # stdout is the NDJSON transport. Any other writer — agentica logging,
@@ -113,54 +137,75 @@ class ACPServer:
         logger.info("Agentica ACP Server started")
 
         try:
-            while self._running:
-                request = self._protocol.read_message()
-                if request is None:
-                    logger.info("EOF reached, shutting down")
-                    break
-                self._handle_request(request)
+            asyncio.run(self._run_async())
         except KeyboardInterrupt:
             logger.info("Interrupted, shutting down")
         finally:
             self._running = False
             sys.stdout = transport_stdout
             logger.info("Agentica ACP Server stopped")
-    
-    def _handle_request(self, request) -> None:
-        """
-        Handle an incoming ACP request.
-        
-        Args:
-            request: The ACPRequest to handle
-        """
-        method = request.method
-        params = request.params or {}
-        request_id = request.id
-        
-        logger.debug(f"Handling method: {method}")
-        
-        # Check if method exists
+
+    async def _run_async(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        while self._running:
+            frame = await self._loop.run_in_executor(None, self._protocol.read_frame)
+            if frame is None:
+                logger.info("EOF reached, shutting down")
+                break
+            if "method" not in frame:
+                # Response to an agent->client request (e.g. session/request_permission).
+                resp_id = frame.get("id")
+                fut = self._pending_client_requests.get(resp_id)
+                if fut is not None and not fut.done():
+                    if "error" in frame and frame["error"] is not None:
+                        fut.set_exception(RuntimeError(str(frame["error"])))
+                    else:
+                        fut.set_result(frame.get("result") or {})
+                continue
+
+            has_id = "id" in frame and frame["id"] is not None
+            method = str(frame.get("method") or "")
+            params = frame.get("params") if isinstance(frame.get("params"), dict) else {}
+            if not has_id:
+                if method == ACPMethod.EXIT:
+                    self._handlers.handle_exit(params)
+                    self._running = False
+                    break
+                if method == ACPMethod.SESSION_CANCEL:
+                    sid = params.get("sessionId")
+                    if isinstance(sid, str) and sid:
+                        self._handlers.cancel_session(sid)
+                continue
+
+            request_id = frame["id"]
+            if method in (ACPMethod.SESSION_PROMPT, ACPMethod.AGENT_EXECUTE, ACPMethod.TOOLS_CALL):
+                task = asyncio.create_task(self._dispatch_request(request_id, method, params))
+                self._bg_tasks.add(task)
+                task.add_done_callback(self._bg_tasks.discard)
+            else:
+                await self._dispatch_request(request_id, method, params)
+                if method == ACPMethod.EXIT:
+                    self._running = False
+                    break
+
+        for task in list(self._bg_tasks):
+            task.cancel()
+        for fut in list(self._pending_client_requests.values()):
+            if not fut.done():
+                fut.cancel()
+
+    async def _dispatch_request(self, request_id: Any, method: str, params: Dict[str, Any]) -> None:
         handler = self._method_handlers.get(method)
-        
         if handler is None:
-            # Method not found
             self._protocol.send_error(
                 request_id,
                 ACPErrorCode.METHOD_NOT_FOUND,
                 f"Method not found: {method}",
             )
             return
-        
-        # Handle notification methods (no response needed)
-        if method == ACPMethod.EXIT:
-            handler(params)
-            self._running = False
-            return
-        
-        # Handle the method
         try:
             if inspect.iscoroutinefunction(handler):
-                result = asyncio.get_event_loop().run_until_complete(handler(params))
+                result = await handler(params)
             else:
                 result = handler(params)
             self._protocol.send_success(request_id, result)

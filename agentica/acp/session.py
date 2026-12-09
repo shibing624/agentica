@@ -107,6 +107,21 @@ class ACPSession:
             "updated_at": self.updated_at.isoformat(),
         }
 
+    def to_info_dict(self) -> Dict[str, Any]:
+        """ACP SessionInfo representation expected by ``session/list`` clients."""
+        resolved_cwd = str(Path(self.cwd or ".").expanduser().resolve())
+        first_user = next(
+            (m.content.strip() for m in self.messages if m.role == "user" and m.content.strip()),
+            "",
+        )
+        title = (first_user[:77] + "...") if len(first_user) > 80 else (first_user or self.id)
+        return {
+            "sessionId": self.id,
+            "cwd": resolved_cwd,
+            "title": title,
+            "updatedAt": self.updated_at.isoformat(),
+        }
+
     def to_storage_dict(self) -> Dict[str, Any]:
         """Serializable state needed to resume this session in another process."""
         return {
@@ -200,7 +215,7 @@ class SessionManager:
             json.dumps(session.to_storage_dict(), ensure_ascii=False), encoding="utf-8"
         )
 
-    def restore_session(self, session_id: str, cwd: str = ".") -> Optional[ACPSession]:
+    def restore_session(self, session_id: str, cwd: Optional[str] = None) -> Optional[ACPSession]:
         """Load a session created by an earlier process; None when unknown."""
         if self._storage_dir is None:
             return self._sessions.get(session_id)
@@ -208,7 +223,7 @@ class SessionManager:
         if not path.exists():
             return None
         session = ACPSession.from_storage_dict(json.loads(path.read_text(encoding="utf-8")))
-        if cwd:
+        if isinstance(cwd, str) and cwd.strip():
             session.cwd = cwd
         self._sessions[session_id] = session
         return session
@@ -263,6 +278,26 @@ class SessionManager:
         """List all active sessions"""
         return [session.to_dict() for session in self._sessions.values()]
 
+    def list_session_infos(self, cwd: Optional[str] = None) -> List[Dict[str, Any]]:
+        """List active and on-disk sessions in ACP ``SessionInfo`` format."""
+        by_id: Dict[str, ACPSession] = dict(self._sessions)
+        if self._storage_dir is not None and self._storage_dir.exists():
+            for path in sorted(self._storage_dir.glob("*.json")):
+                sid = path.stem
+                if sid in by_id:
+                    continue
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and data.get("id"):
+                        by_id[str(data["id"])] = ACPSession.from_storage_dict(data)
+                except Exception as exc:
+                    logger.debug(f"Skipping unreadable ACP session file {path}: {exc}")
+        sessions = sorted(by_id.values(), key=lambda s: s.updated_at, reverse=True)
+        infos = [s.to_info_dict() for s in sessions]
+        if isinstance(cwd, str) and cwd.strip():
+            target = str(Path(cwd).expanduser().resolve())
+            infos = [info for info in infos if info["cwd"] == target]
+        return infos
     def delete_session(self, session_id: str) -> bool:
         """Delete a session"""
         session = self._sessions.get(session_id)

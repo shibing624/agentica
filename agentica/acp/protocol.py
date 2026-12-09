@@ -11,6 +11,7 @@ stderr (see ACPServer.run).
 
 import json
 import sys
+import threading
 from typing import Any, Dict, Optional, TextIO, Union
 
 from agentica.acp.types import ACPRequest, ACPResponse
@@ -26,9 +27,10 @@ class ACPProtocolHandler:
         # to the real stdout.
         self._in = in_stream if in_stream is not None else sys.stdin
         self._out = out_stream if out_stream is not None else sys.stdout
+        self._write_lock = threading.Lock()
 
-    def read_message(self) -> Optional[ACPRequest]:
-        """Read one NDJSON request; None means EOF."""
+    def read_frame(self) -> Optional[Dict[str, Any]]:
+        """Read one NDJSON JSON-RPC frame (request, notification, or response); None on EOF."""
         while True:
             line = self._in.readline()
             if not line:
@@ -40,14 +42,26 @@ class ACPProtocolHandler:
             except json.JSONDecodeError as error:
                 logger.error(f"Invalid ACP frame: {error}")
                 continue
+            if isinstance(data, dict):
+                return data
+            logger.warning("ACP non-object frame ignored")
+
+    def read_message(self) -> Optional[ACPRequest]:
+        """Read one NDJSON request; None means EOF."""
+        while True:
+            data = self.read_frame()
+            if data is None:
+                return None
             if "method" not in data:
                 logger.warning("ACP frame without method ignored")
                 continue
             return ACPRequest.from_dict(data)
 
     def _write(self, body: Dict[str, Any]) -> None:
-        self._out.write(json.dumps(body, ensure_ascii=False) + "\n")
-        self._out.flush()
+        payload = json.dumps(body, ensure_ascii=False) + "\n"
+        with self._write_lock:
+            self._out.write(payload)
+            self._out.flush()
 
     def write_message(self, response: ACPResponse) -> None:
         """Write a JSON-RPC response as one line."""
@@ -65,3 +79,7 @@ class ACPProtocolHandler:
     def send_notification(self, method: str, params: Dict[str, Any]) -> None:
         """Send a one-way notification; notifications carry no id."""
         self._write({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def send_request(self, request_id: Union[str, int], method: str, params: Dict[str, Any]) -> None:
+        """Send a JSON-RPC request from the agent to the client (e.g. permission prompt)."""
+        self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
