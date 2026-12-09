@@ -321,7 +321,7 @@ class ExperienceConfig:
     archive_days: int = 90
 
     # Injection
-    max_experiences_in_prompt: int = 5
+    max_experiences_in_prompt: int = 3
     # Ablation / debugging switch: when False, experience cards and in-session
     # <refinement_notice> reminders are not injected into prompts, while capture
     # and on-disk files remain untouched.

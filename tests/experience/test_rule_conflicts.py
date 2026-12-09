@@ -111,6 +111,14 @@ class TestRuleConflicts(unittest.TestCase):
         self.assertEqual(len(shortlist_rivals("anything", many)), 5)
         self.assertIn("pip", rule_terms("Never use pip"))
 
+    def test_orphan_conflict_not_injected_when_rival_is_absent(self):
+        old = self._write("Use pip to install python packages")
+        new = self._write("Never use pip for python packages, use uv instead")
+        asyncio.run(self.store.mark_conflict(os.path.basename(old), os.path.basename(new)))
+        # With limit=1 only one of the pair is injected; the absent rival must not trigger orphan conflict noise.
+        prompt_one = asyncio.run(self.store.get_relevant("Use pip", limit=1))
+        self.assertNotIn("Conflicts with:", prompt_one)
+
 
 class TestChineseCorrectionKey(unittest.TestCase):
     def test_rewordings_collide_and_reversals_do_not(self):
@@ -127,11 +135,18 @@ class TestChineseCorrectionKey(unittest.TestCase):
             "list_directory_before_read",
         )
 
-    def test_prefiltered_chinese_rule_is_persisted(self):
-        from agentica.agent.hooks import ExperienceCaptureHooks
-
-        result = ExperienceCaptureHooks._prefilter_feedback_classification("下次请先跑测试再提交")
-        self.assertIsNotNone(result)
+    def test_chinese_rule_from_llm_classification_is_persisted(self):
+        result = {
+            "is_correction": True,
+            "confidence": 0.95,
+            "category": "workflow",
+            "scope": "cross_session",
+            "should_persist": True,
+            "persist_target": "experience",
+            "rule": "下次请先跑测试再提交",
+            "why": "避免坏代码合入主分支",
+            "how_to_apply": "提交前运行 pytest",
+        }
         card = ExperienceCompiler.compile_correction(result)
         self.assertIsNotNone(card)
         self.assertEqual(card.correction_key, "先跑测试再提交")

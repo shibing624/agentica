@@ -31,6 +31,8 @@ from agentica.utils.async_file import (
 _MAX_SOURCE_TASKS = 5
 _MAX_SESSIONS = 20
 _RULE_LINE_RE = re.compile(r"^Rule:\s*(.+)$", re.MULTILINE)
+_HOW_LINE_RE = re.compile(r"^How to apply:\s*(.+)$", re.MULTILINE)
+_SCOPE_LINE_RE = re.compile(r"^Scope:\s*(\S+)", re.MULTILINE)
 _CONFLICT_LINE_RE = re.compile(r"^conflict_with:.*$", re.MULTILINE)
 # Per-task length cap to keep frontmatter compact.
 _SOURCE_TASK_LEN = 200
@@ -281,7 +283,8 @@ class CompiledExperienceStore:
     async def get_relevant(
         self,
         query: str = "",
-        limit: int = 5,
+        limit: int = 3,
+        session_id: Optional[str] = None,
     ) -> str:
         """Retrieve top-k experiences ranked by relevance + recency + frequency.
 
@@ -333,6 +336,16 @@ class CompiledExperienceStore:
             if tier == "cold":
                 continue
 
+            body_text = strip_frontmatter(raw)
+            scope_match = _SCOPE_LINE_RE.search(body_text)
+            card_scope = scope_match.group(1).strip() if scope_match else ""
+            if card_scope == "session":
+                card_sessions = extract_frontmatter_list(raw, "sessions")
+                if not session_id or session_id not in card_sessions:
+                    continue
+            elif card_scope == "turn_only":
+                continue
+
             recency = 0.5
             if last_seen_str:
                 try:
@@ -345,7 +358,7 @@ class CompiledExperienceStore:
 
             relevance = 0.5
             if query.strip():
-                text = f"{entry['title']} {entry['hook']}".lower()
+                text = f"{entry['title']} {entry['hook']} {body_text}".lower()
                 if self._relevance_scorer:
                     relevance = self._relevance_scorer(query.lower(), text)
                 else:
@@ -370,17 +383,20 @@ class CompiledExperienceStore:
             return ""
 
         titles = {e["filename"]: e["title"] for e in entries}
+        present = {e["filename"] for e in top}
         parts = []
         for entry in top:
             body = strip_frontmatter(entry["_raw"])
+            body = _compact_correction_for_prompt(body)
             body = _compress_repeated_lines(body)
             body = _truncate_body(body)
             tier_badge = f"[{entry['_tier'].upper()}]" if entry["_tier"] != "hot" else ""
             count_badge = f"(seen {entry['_repeat_count']}x)" if entry["_repeat_count"] > 1 else ""
             header = f"### {entry['title']} {tier_badge} {count_badge}".strip()
             rivals = extract_frontmatter_list(entry["_raw"], "conflict_with")
-            if rivals:
-                names = ", ".join(titles.get(f, Path(f).stem) for f in rivals)
+            visible_rivals = [f for f in rivals if f in present]
+            if visible_rivals:
+                names = ", ".join(titles.get(f, Path(f).stem) for f in visible_rivals)
                 body += (
                     f"\nConflicts with: {names}. These rules disagree; decide from "
                     "the current conversation and confirm with the user which applies."
@@ -495,7 +511,19 @@ class CompiledExperienceStore:
 # Cap on how much of one card's body reaches the system prompt. Bodies embed
 # raw tool output (stderr, tracebacks) whose middle carries no signal, and the
 # whole section is re-sent on every request.
-_MAX_BODY_CHARS = 700
+_MAX_BODY_CHARS = 300
+
+
+def _compact_correction_for_prompt(body: str) -> str:
+    """Keep only ``Rule:`` + ``How to apply:`` lines for structured correction cards."""
+    rule_match = _RULE_LINE_RE.search(body)
+    if rule_match is None:
+        return body
+    lines = [f"Rule: {rule_match.group(1).strip()}"]
+    how_match = _HOW_LINE_RE.search(body)
+    if how_match and how_match.group(1).strip():
+        lines.append(f"How to apply: {how_match.group(1).strip()}")
+    return "\n".join(lines)
 
 
 def _truncate_body(body: str) -> str:
@@ -552,10 +580,24 @@ def _parse_experience_index(index_content: str) -> List[Dict]:
 
 
 def _basic_relevance(query: str, text: str) -> float:
-    """Basic word-overlap relevance scoring (fallback when no scorer provided)."""
-    query_words = set(query.split())
-    if not query_words:
+    """Hybrid word + CJK character-bigram relevance scoring (fallback)."""
+    query_lower = query.lower().strip()
+    if not query_lower:
         return 0.0
     text_lower = text.lower()
-    matches = sum(1 for w in query_words if w in text_lower)
-    return matches / len(query_words)
+    word_tokens = set(query_lower.split())
+    char_bigrams: set = set()
+    for i in range(len(query_lower) - 1):
+        bigram = query_lower[i:i + 2].strip()
+        if len(bigram) == 2:
+            char_bigrams.add(bigram)
+    if not word_tokens and not char_bigrams:
+        return 0.0
+    score = 0.0
+    if word_tokens:
+        word_hits = sum(1.0 for w in word_tokens if w in text_lower)
+        score += word_hits / len(word_tokens)
+    if char_bigrams:
+        ngram_hits = sum(1.0 for ng in char_bigrams if ng in text_lower)
+        score += 0.5 * ngram_hits / len(char_bigrams)
+    return score

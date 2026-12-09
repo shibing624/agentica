@@ -1042,6 +1042,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         experiences = await self.workspace.get_relevant_experiences(
             query=query,
             limit=self.experience_config.max_experiences_in_prompt,
+            session_id=self.session_id,
         )
         return experiences if experiences else None
 

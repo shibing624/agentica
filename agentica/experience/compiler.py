@@ -61,6 +61,10 @@ _CJK_TITLE_CHARS = 12
 # the capture hook — this is not idempotent (the marker itself adds length),
 # so downstream compilers must treat the text as already bounded.
 _ERROR_LEN = 600
+_MAX_CORRECTION_RULE_CHARS = 120
+_MAX_CORRECTION_META_CHARS = 200
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def truncate_error_text(error_msg: str) -> str:
@@ -371,6 +375,29 @@ class ExperienceCompiler:
         )
 
     @staticmethod
+    def is_valid_correction_rule(rule: object) -> bool:
+        """True iff ``rule`` is a clean single-line rule <= 120 chars without control bytes."""
+        if not isinstance(rule, str):
+            return False
+        cleaned = rule.strip()
+        if not cleaned or len(cleaned) > _MAX_CORRECTION_RULE_CHARS:
+            return False
+        # _CONTROL_CHAR_RE covers \n (0x0a), \r (0x0d), \t, NUL, DEL, etc.
+        if _ANSI_ESCAPE_RE.search(cleaned) or _CONTROL_CHAR_RE.search(cleaned):
+            return False
+        return True
+
+    @staticmethod
+    def _clean_correction_meta(value: object) -> str:
+        """Normalize ``why`` / ``how_to_apply`` to a compact, control-free single line."""
+        if not isinstance(value, str):
+            return ""
+        text = _ANSI_ESCAPE_RE.sub("", value)
+        text = _CONTROL_CHAR_RE.sub(" ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return text[:_MAX_CORRECTION_META_CHARS]
+
+    @staticmethod
     def compile_correction(classification: Dict) -> Optional[CompiledCard]:
         """Compile a user correction from LLM classification output.
 
@@ -388,12 +415,16 @@ class ExperienceCompiler:
             return None
         if classification.get("persist_target", "none") != "experience":
             return None
-
-        rule = (classification.get("rule") or "").strip()
-        if not rule:
-            # rule is the dedup key under arch_v5 — without it the card has
-            # no stable identity and would just bump itself per turn.
+        scope = str(classification.get("scope", "cross_session") or "cross_session").strip()
+        if scope == "turn_only":
             return None
+
+        raw_rule = classification.get("rule")
+        if not ExperienceCompiler.is_valid_correction_rule(raw_rule):
+            # Reject empty, multi-line, >120-char, or control-char/ANSI-polluted rules
+            # before they ever reach EXPERIENCE.md or the prompt.
+            return None
+        rule = raw_rule.strip()
         correction_key = ExperienceCompiler.correction_key_from_rule(rule)
         if not correction_key:
             # Rule was all stop-words — refuse rather than bucket every
@@ -403,11 +434,10 @@ class ExperienceCompiler:
         # title aligned avoids file-name vs key drift; the dedicated
         # ``correction_key`` field is what downstream code matches on.
         title = correction_key
-        why = classification.get("why", "")
-        how_to_apply = classification.get("how_to_apply", "")
-        category = classification.get("category", "")
-        confidence = classification.get("confidence", 0.0)
-        scope = classification.get("scope", "cross_session")
+        why = ExperienceCompiler._clean_correction_meta(classification.get("why", ""))
+        how_to_apply = ExperienceCompiler._clean_correction_meta(classification.get("how_to_apply", ""))
+        category = str(classification.get("category", "") or "").strip()
+        confidence = float(classification.get("confidence", 0.0) or 0.0)
 
         content = (
             f"Rule: {rule}\n"

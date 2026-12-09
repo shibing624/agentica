@@ -418,7 +418,12 @@ class Workspace:
         )
         return f"<!-- AGENTS.md chain -->\n{snapshot_note}\n\n{chain_contents}"
 
-    async def freeze_snapshots(self, query: str = "") -> None:
+    async def freeze_snapshots(
+        self,
+        query: str = "",
+        experience_limit: int = 3,
+        session_id: Optional[str] = None,
+    ) -> None:
         """Freeze context + memory + experience snapshots at session start.
 
         Once frozen, get_frozen_context() / get_frozen_memory() /
@@ -441,7 +446,11 @@ class Workspace:
         """
         self._context_snapshot = await self.get_context_prompt()
         self._memory_snapshot = await self.get_memory_index_prompt()
-        self._experience_snapshot = await self.get_relevant_experiences(query=query)
+        self._experience_snapshot = await self.get_relevant_experiences(
+            query=query,
+            limit=experience_limit,
+            session_id=session_id,
+        )
 
     def get_frozen_context(self) -> Optional[str]:
         """Return frozen context snapshot, or None if not yet frozen."""
@@ -1525,7 +1534,8 @@ class Workspace:
     async def get_relevant_experiences(
         self,
         query: str = "",
-        limit: int = 5,
+        limit: int = 3,
+        session_id: Optional[str] = None,
     ) -> str:
         """Retrieve top-k experiences for system prompt injection.
 
@@ -1539,7 +1549,7 @@ class Workspace:
             Formatted markdown string, or empty string.
         """
         store = self.get_compiled_experience_store()
-        return await store.get_relevant(query=query, limit=limit)
+        return await store.get_relevant(query=query, limit=limit, session_id=session_id)
 
     # Frontmatter helpers delegate to shared utils
     _extract_frontmatter_value = staticmethod(extract_frontmatter_value)

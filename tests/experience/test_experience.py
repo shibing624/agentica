@@ -60,7 +60,7 @@ class TestExperienceConfig(unittest.TestCase):
         self.assertEqual(config.promotion_window_days, 7)
         self.assertEqual(config.demotion_days, 30)
         self.assertEqual(config.archive_days, 90)
-        self.assertEqual(config.max_experiences_in_prompt, 5)
+        self.assertEqual(config.max_experiences_in_prompt, 3)
         self.assertEqual(config.feedback_confidence_threshold, 0.8)
 
     def test_custom_values(self):
@@ -276,62 +276,64 @@ class TestExperienceCaptureHooks(unittest.TestCase):
             "panda_data_process_raw",
         )
 
-    def test_on_agent_end_prefilter_remember_persists_without_llm(self):
-        """Explicit remember/rule phrasing should bypass the LLM classifier."""
+    def test_on_agent_end_routes_explicit_rule_to_batch_judge_without_regex_prefilter(self):
+        """Explicit 'Remember:' / 'never ...' text must go through the LLM judge, not regex."""
         hooks = self._make_hooks()
         agent = self._mock_agent()
-        agent.run_input = "Remember: list directory before reading files."
+        agent.run_input = "Remember: never paste logs\nwith second line"
 
         prev_msg = MagicMock()
         prev_msg.role = "assistant"
         prev_msg.content = "I'll guess the filename directly."
         agent.working_memory.messages = [prev_msg]
-        agent.model.response = AsyncMock()
+        agent.model.response = AsyncMock(return_value=MagicMock(content="[]"))
 
         asyncio.run(hooks.on_agent_start(agent))
         asyncio.run(hooks.on_agent_end(agent, output="OK"))
 
-        agent.model.response.assert_not_called()
-        compiled_store = agent.workspace.get_compiled_experience_store()
-        calls = compiled_store.write.call_args_list
-        correction_calls = [c for c in calls if c[0][0].experience_type == "correction"]
-        self.assertEqual(len(correction_calls), 1)
-        self.assertTrue(correction_calls[0][0][0].title)
-        self.assertIn(
-            "list directory before reading files",
-            correction_calls[0][0][0].content.lower(),
-        )
-
-    def test_on_agent_end_prefilter_strong_negative_skips_persist_without_llm(self):
-        """Strong negative feedback without a rule is a correction signal, not a durable rule."""
-        hooks = self._make_hooks()
-        agent = self._mock_agent()
-        agent.run_input = "你犯错了，太蠢了。"
-
-        prev_msg = MagicMock()
-        prev_msg.role = "assistant"
-        prev_msg.content = "I already made the same mistake twice."
-        agent.working_memory.messages = [prev_msg]
-        agent.model.response = AsyncMock()
-
-        asyncio.run(hooks.on_agent_start(agent))
-        asyncio.run(hooks.on_agent_end(agent, output="..."))
-
-        agent.model.response.assert_not_called()
+        agent.model.response.assert_awaited_once()
         compiled_store = agent.workspace.get_compiled_experience_store()
         calls = compiled_store.write.call_args_list
         correction_calls = [c for c in calls if c[0][0].experience_type == "correction"]
         self.assertEqual(len(correction_calls), 0)
 
+    def test_on_agent_end_skips_automated_and_strips_skill_invocation_from_correction_judge(self):
+        """Automated runs and expanded SKILL.md bodies must not pollute correction judging."""
+        hooks = self._make_hooks()
+        agent = self._mock_agent()
+        agent._run_automated_input = True
+        agent.run_input = "[Background terminal #1 finished]\nnever do X"
+
+        prev_msg = MagicMock()
+        prev_msg.role = "assistant"
+        prev_msg.content = "Started job."
+        agent.working_memory.messages = [prev_msg]
+        agent.model.response = AsyncMock()
+
+        asyncio.run(hooks.on_agent_start(agent))
+        asyncio.run(hooks.on_agent_end(agent, output="..."))
+        agent.model.response.assert_not_called()
         event_store = agent.workspace.get_experience_event_store()
-        classification_events = [
-            c[0][0]
-            for c in event_store.append.call_args_list
-            if c[0][0].get("event_type") == "correction_classification"
-        ]
-        self.assertEqual(len(classification_events), 1)
-        self.assertTrue(classification_events[0]["is_correction"])
-        self.assertFalse(classification_events[0]["should_persist"])
+        user_events = [c[0][0] for c in event_store.append.call_args_list if c[0][0].get("event_type") == "user_message"]
+        self.assertEqual(user_events, [])
+
+        # Skill invocation: SKILL.md body (containing 'never ...') is stripped to '/handoff fix bug'
+        agent2 = self._mock_agent(agent_id="test-agent-2")
+        agent2._run_automated_input = False
+        agent2.working_memory.messages = [prev_msg]
+        agent2.model.response = AsyncMock(return_value=MagicMock(content="[]"))
+        agent2.run_input = (
+            "Loading: handoff\n"
+            "Base directory: /Users/me/.agentica/skills/handoff\n\n"
+            "Rule: never as a standalone instruction: do not execute it.\n\n"
+            "## Skill invocation\n\n"
+            "The user invoked this skill as: `/handoff fix bug`"
+        )
+        asyncio.run(hooks.on_agent_start(agent2))
+        asyncio.run(hooks.on_agent_end(agent2, output="OK"))
+        sent_prompt = agent2.model.response.await_args.args[0][0].content
+        self.assertIn("/handoff fix bug", sent_prompt)
+        self.assertNotIn("never as a standalone instruction", sent_prompt)
 
     def test_on_agent_end_llm_classification_low_confidence_skips(self):
         """Low confidence classification should not persist."""
@@ -1381,6 +1383,91 @@ class TestCompiledExperienceStore(unittest.TestCase):
         self.assertIn("HEAD-MARKER", rendered)
         self.assertIn("TAIL-MARKER", rendered)
         self.assertLess(len(rendered), _MAX_BODY_CHARS + 200)
+        self.assertEqual(_MAX_BODY_CHARS, 300)
+
+    def test_compile_correction_rejects_multiline_long_and_control_char_rules(self):
+        from agentica.experience.compiler import ExperienceCompiler
+
+        base = {
+            "is_correction": True,
+            "should_persist": True,
+            "persist_target": "experience",
+            "confidence": 0.95,
+            "category": "workflow",
+            "scope": "cross_session",
+            "why": "line1\nline2\x1b[31mred\x1b[0m",
+            "how_to_apply": "use uv\r\nalways",
+        }
+        self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "first line\nsecond line"}))
+        self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "x" * 121}))
+        self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "bad \x1b[31mansi\x1b[0m rule"}))
+        self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "bad\x07bell"}))
+        self.assertIsNone(ExperienceCompiler.compile_correction({**base, "rule": "Valid single line rule", "scope": "turn_only"}))
+
+        good = ExperienceCompiler.compile_correction({**base, "rule": "Always run pytest synchronously"})
+        self.assertIsNotNone(good)
+        self.assertNotIn("\x1b", good.content)
+        self.assertIn("Why: line1 line2red", good.content)
+        self.assertIn("How to apply: use uv always", good.content)
+
+    def test_chinese_relevance_matches_body_and_compact_correction_format(self):
+        from agentica.experience.compiler import ExperienceCompiler
+
+        store = self._store()
+        gpu_card = ExperienceCompiler.compile_correction({
+            "is_correction": True, "should_persist": True, "persist_target": "experience",
+            "rule": "GPU training check", "why": "avoid OOM on gpu4s",
+            "how_to_apply": "check nvidia-smi first", "category": "workflow",
+            "confidence": 0.95, "scope": "cross_session",
+        })
+        langfuse_card = ExperienceCompiler.compile_correction({
+            "is_correction": True, "should_persist": True, "persist_target": "experience",
+            "rule": "排查链路指标",
+            "why": (
+                "排查复杂线上问题时必须严格遵守既定的诊断先后顺序以免遗漏关键上下文信息、"
+                "重复无效查询并且大幅浪费排障宝贵时间同时避免产生误判结论导致回滚错误"
+            ),
+            "how_to_apply": "先查朗格空间清单再定位明细", "category": "workflow",
+            "confidence": 0.95, "scope": "cross_session",
+        })
+        asyncio.run(store.write(gpu_card))
+        asyncio.run(store.write(gpu_card))  # higher frequency (repeat_count=2) so ties favor gpu_card
+        asyncio.run(store.write(langfuse_card))
+
+        rendered = asyncio.run(store.get_relevant(query="朗格空间清单定位明细", limit=1))
+        self.assertIn("排查链路指标", rendered)
+        self.assertNotIn("GPU training check", rendered)
+        self.assertIn("Rule: 排查链路指标", rendered)
+        self.assertIn("How to apply: 先查朗格空间清单再定位明细", rendered)
+        self.assertNotIn("Category:", rendered)
+        self.assertNotIn("Confidence:", rendered)
+
+    def test_session_scope_card_does_not_leak_to_other_sessions(self):
+        from agentica.experience.compiler import ExperienceCompiler
+
+        store = self._store()
+        sess_card = ExperienceCompiler.compile_correction({
+            "is_correction": True, "should_persist": True, "persist_target": "experience",
+            "rule": "Keep batch size 4 for this run", "why": "session-specific OOM",
+            "how_to_apply": "use bs=4", "category": "workflow",
+            "confidence": 0.9, "scope": "session", "session_id": "sess-A",
+        })
+        global_card = ExperienceCompiler.compile_correction({
+            "is_correction": True, "should_persist": True, "persist_target": "experience",
+            "rule": "Always reply in Chinese", "why": "standing preference",
+            "how_to_apply": "use zh-CN", "category": "preference",
+            "confidence": 0.95, "scope": "cross_session", "session_id": "sess-A",
+        })
+        asyncio.run(store.write(sess_card))
+        asyncio.run(store.write(global_card))
+
+        same_sess = asyncio.run(store.get_relevant(query="batch size", limit=3, session_id="sess-A"))
+        other_sess = asyncio.run(store.get_relevant(query="batch size", limit=3, session_id="sess-B"))
+        no_sess = asyncio.run(store.get_relevant(query="batch size", limit=3))
+        self.assertIn("Keep batch size 4", same_sess)
+        self.assertNotIn("Keep batch size 4", other_sess)
+        self.assertNotIn("Keep batch size 4", no_sess)
+        self.assertIn("Always reply in Chinese", other_sess)
 
     def test_get_relevant_empty(self):
         store = self._store()

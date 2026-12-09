@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Optional, List, Dict, Tuple
 
 from agentica.experience import extract_state
+from agentica.agent.goals import is_goal_generated_prompt
 from agentica.experience.compiler import truncate_error_text
 from agentica.experience.conflicts import check_rule_conflicts
 from agentica.experience.skill_upgrade import SkillEvolutionManager
@@ -43,6 +44,7 @@ from agentica.prompts.memory import (
 from agentica.tools.skill_tool import SkillTool
 from agentica.utils import background_loop
 from agentica.utils.log import logger
+from agentica.utils.skill_invocation import invocation_label
 
 
 class AgentHooks:
@@ -836,29 +838,6 @@ class ExperienceCaptureHooks(RunHooks):
     # ``agentica.prompts.memory``).
     _FEEDBACK_CLASSIFY_PROMPT = FEEDBACK_CLASSIFY_PROMPT
 
-    _RULE_PREFIX_PATTERNS = (
-        re.compile(
-            r"(?is)(?:^|[。.!?\n]\s*)(?:the\s+rule\s+is|remember(?:\s+this)?|remember|记住|规则(?:是)?)[：:\s]+"
-            r"[\"'“”‘’]?(?P<rule>.+?)[\"'“”‘’]?\s*$"
-        ),
-        re.compile(r"(?is)(?P<rule>(?:下次|以后)请先.+)$"),
-        re.compile(r"(?is)(?P<rule>不要再.+)$"),
-        re.compile(r"(?is)(?P<rule>必须先.+再.+)$"),
-        re.compile(r"(?is)(?P<rule>always\s+.+\s+before\s+.+)$"),
-        re.compile(r"(?is)(?P<rule>never\s+.+)$"),
-    )
-    _STRONG_NEGATIVE_PATTERNS = (
-        re.compile(r"(?i)\byou made a mistake\b"),
-        re.compile(r"(?i)\byou are wrong\b"),
-        re.compile(r"(?i)\bthat(?:'s| is) incorrect\b"),
-        re.compile(r"(?i)\bwrong\b"),
-        re.compile(r"你犯错了"),
-        re.compile(r"你又错了"),
-        re.compile(r"这不对"),
-        re.compile(r"不对"),
-        re.compile(r"太蠢了"),
-    )
-
     def __init__(self, config: Any):
         self._config = config
         # Per-agent state (keyed by agent_id)
@@ -876,9 +855,6 @@ class ExperienceCaptureHooks(RunHooks):
         # tuples for the batched judge LLM call. Keyed by
         # (workspace.user_id, session_or_agent_id) so a hooks instance shared
         # across users cannot leak turns into the wrong tenant's batch.
-        # The cheap prefilter (explicit rule prefix + strong negation) still
-        # fires per-turn so explicit corrections aren't delayed; only the
-        # LLM fall-through is batched.
         self._judge_buffers: Dict[Tuple[str, str], List[Tuple[str, str, str]]] = {}
         # In-flight background judge tasks — same semantics as
         # MemoryExtractHooks._pending_tasks. Drained by flush_pending().
@@ -911,11 +887,13 @@ class ExperienceCaptureHooks(RunHooks):
         """
         run_input = getattr(agent, "run_input", None)
         if isinstance(run_input, str) and run_input.strip():
-            return run_input.strip()[:500]
+            label = invocation_label(run_input)
+            return (label if label is not None else run_input.strip())[:500]
         if isinstance(run_input, dict):
             content = run_input.get("content")
             if isinstance(content, str) and content.strip():
-                return content.strip()[:500]
+                label = invocation_label(content)
+                return (label if label is not None else content.strip())[:500]
         wm = getattr(agent, "working_memory", None)
         messages = getattr(wm, "messages", None) or []
         for msg in messages:
@@ -1036,6 +1014,15 @@ class ExperienceCaptureHooks(RunHooks):
         # Read run_input directly — Runner sets it before calling on_agent_end
         run_input = agent.run_input
         user_msg = run_input if isinstance(run_input, str) else None
+        if user_msg:
+            skill_label = invocation_label(user_msg)
+            if skill_label is not None:
+                user_msg = skill_label
+        is_automated_turn = (
+            (agent._run_automated_input is True)
+            or bool(user_msg and is_goal_generated_prompt(user_msg))
+        )
+        capture_user_msg = None if is_automated_turn else user_msg
 
         # Extract previous assistant message from working_memory for correction context.
         previous_assistant_text = self._get_previous_assistant_text(agent)
@@ -1066,7 +1053,7 @@ class ExperienceCaptureHooks(RunHooks):
         # ── 1. Write raw events (pure builder + store) ──
         raw_events = ExperienceCompiler.build_raw_events(
             errors=errors,
-            user_msg=user_msg,
+            user_msg=capture_user_msg,
             previous_assistant=previous_assistant_text,
             successes=successes,
             capture_corrections=self._config.capture_user_corrections,
@@ -1133,55 +1120,27 @@ class ExperienceCaptureHooks(RunHooks):
 
         # 2b. LLM-based correction classification.
         # Structural pre-filter (no keyword heuristics): a correction requires
-        # a previous assistant turn to correct. First-turn messages cannot be
-        # corrections by definition, so skip entirely.
+        # a real human user message and a previous assistant turn to correct.
+        # Automated runs (background notices, cron, peer messages, standing goals)
+        # and first-turn messages are skipped.
         if (
             self._config.capture_user_corrections
-            and user_msg
+            and capture_user_msg
             and previous_assistant_text
         ):
-            # Cheap deterministic prefilter still runs per-turn — explicit
-            # rules ("下次请先…", "the rule is …") and strong negations
-            # ("你错了") shouldn't wait for a batch boundary to take effect.
-            prefiltered = self._prefilter_feedback_classification(user_msg)
-            if prefiltered is not None:
-                prefiltered["user_message"] = user_msg
-                if session_id:
-                    prefiltered["session_id"] = session_id
-                was_correction = await self._persist_feedback_classification(
-                    event_store=event_store,
-                    compiled_store=compiled_store,
-                    result=prefiltered,
-                    threshold=self._config.feedback_confidence_threshold,
-                    original_task=original_task,
-                    conflict_model=self._get_classification_model(agent),
+            # All turns go to the batched LLM judge; no regex/keyword prefilter.
+            user_id = workspace.user_id
+            session_key = (user_id, agent.session_id or agent.agent_id)
+            jbuf = self._judge_buffers.setdefault(session_key, [])
+            jbuf.append((capture_user_msg, previous_assistant_text, original_task))
+            # FIFO cap: drop oldest when over the hard limit.
+            if len(jbuf) > self._MAX_JUDGE_BUFFER_TURNS:
+                del jbuf[: len(jbuf) - self._MAX_JUDGE_BUFFER_TURNS]
+            model = self._get_classification_model(agent)
+            if model is not None and self._should_flush_judge(user_id, session_key):
+                await self._dispatch_flush_judge(
+                    model, event_store, compiled_store, session_key, user_id,
                 )
-                if was_correction:
-                    correction_this_run = True
-                    report.corrections_persisted += 1
-                    report.cards_written += 1
-                    rule_text = str(prefiltered.get("rule") or "").strip()
-                    if rule_text:
-                        agent.queue_refinement_notice(
-                            f"Recorded user correction rule: {rule_text}"
-                        )
-            else:
-                # Fall-through goes to the LLM judge — batch it. Buffer this
-                # turn for a future flush (boundary policy: every_n_turns or
-                # on_pre_compact). One LLM call later scans the whole window
-                # for corrections, replacing N per-turn calls with 1.
-                user_id = workspace.user_id
-                session_key = (user_id, agent.session_id or agent.agent_id)
-                jbuf = self._judge_buffers.setdefault(session_key, [])
-                jbuf.append((user_msg, previous_assistant_text, original_task))
-                # FIFO cap: drop oldest when over the hard limit.
-                if len(jbuf) > self._MAX_JUDGE_BUFFER_TURNS:
-                    del jbuf[: len(jbuf) - self._MAX_JUDGE_BUFFER_TURNS]
-                model = self._get_classification_model(agent)
-                if model is not None and self._should_flush_judge(user_id, session_key):
-                    await self._dispatch_flush_judge(
-                        model, event_store, compiled_store, session_key, user_id,
-                    )
 
         # 2c. Success pattern
         success_card = ExperienceCompiler.compile_success_pattern(successes)
@@ -1371,52 +1330,6 @@ class ExperienceCaptureHooks(RunHooks):
         """
         return agent.resolve_auxiliary_model("classification")
 
-    @staticmethod
-    def _clean_prefilter_rule(text: str) -> str:
-        """Trim wrapper punctuation while preserving the user's rule wording."""
-        return text.strip().strip(" \t\r\n\"'“”‘’").rstrip("。.!?")
-
-    @classmethod
-    def _prefilter_feedback_classification(cls, user_message: str) -> Optional[Dict[str, Any]]:
-        """Cheap deterministic prefilter for explicit rules and strong rejection signals."""
-        text = user_message.strip()
-        if not text:
-            return None
-
-        for pattern in cls._RULE_PREFIX_PATTERNS:
-            match = pattern.search(text)
-            if not match:
-                continue
-            rule = cls._clean_prefilter_rule(match.group("rule"))
-            if not rule:
-                continue
-            return {
-                "is_correction": True,
-                "confidence": 1.0,
-                "category": "workflow",
-                "scope": "cross_session",
-                "should_persist": True,
-                "persist_target": "experience",
-                "rule": rule,
-                "why": "User stated an explicit reusable rule.",
-                "how_to_apply": "Apply this rule on future runs when the same behavior is relevant.",
-            }
-
-        if any(pattern.search(text) for pattern in cls._STRONG_NEGATIVE_PATTERNS):
-            return {
-                "is_correction": True,
-                "confidence": 1.0,
-                "category": "rejection",
-                "scope": "turn_only",
-                "should_persist": False,
-                "persist_target": "none",
-                "rule": "",
-                "why": "User explicitly rejected the assistant's behavior.",
-                "how_to_apply": "",
-            }
-
-        return None
-
     _JUDGE_STATE_SLOT = "correction_judge"
 
     # Prompt for the batched judge: one call scans an entire turn window.
@@ -1494,6 +1407,8 @@ class ExperienceCaptureHooks(RunHooks):
             # treats this like a single-turn classification.
             finding["is_correction"] = True
             finding["user_message"] = user_msg
+            if session_key[1]:
+                finding.setdefault("session_id", session_key[1])
             await self._persist_feedback_classification(
                 event_store=event_store,
                 compiled_store=compiled_store,
@@ -1664,16 +1579,6 @@ class ExperienceCaptureHooks(RunHooks):
             True if a correction was persisted to the experience store.
         """
         threshold = self._config.feedback_confidence_threshold
-        prefetched = self._prefilter_feedback_classification(user_message)
-        if prefetched is not None:
-            prefetched["user_message"] = user_message
-            return await self._persist_feedback_classification(
-                event_store=event_store,
-                compiled_store=compiled_store,
-                result=prefetched,
-                threshold=threshold,
-                original_task=original_task,
-            )
 
         # Title is derived deterministically from `rule` in compile_correction,
         # so we no longer need to feed existing titles back to the LLM.

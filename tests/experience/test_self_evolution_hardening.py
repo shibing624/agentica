@@ -8,7 +8,7 @@ import pytest
 from agentica.agent import Agent
 from agentica.agent.config import ExperienceConfig, SkillUpgradeConfig
 from agentica.experience.compiled_store import CompiledExperienceStore
-from agentica.experience.compiler import CompiledCard
+from agentica.experience.compiler import CompiledCard, ExperienceCompiler
 from agentica.experience.skill_upgrade import SkillEvolutionManager
 from agentica.model.base import Model
 from agentica.model.message import Message
@@ -229,3 +229,45 @@ async def test_inject_experiences_ablation_and_refinement_notice_keeps_system_pr
     # Drained after one delivery (not repeated on turn 3)
     _, user_msgs_3, _ = await agent_on.get_messages_for_run(message="turn 3")
     assert "<refinement_notice>" not in user_msgs_3[-1].content
+
+
+@pytest.mark.asyncio
+async def test_freeze_snapshots_respects_session_scope_and_cap_3(tmp_path):
+    ws = Workspace(path=str(tmp_path / "ws"))
+    ws.initialize()
+    store = ws.get_compiled_experience_store()
+    for word in ("alpha", "beta", "gamma", "delta"):
+        await store.write(
+            ExperienceCompiler.compile_correction({
+                "is_correction": True,
+                "should_persist": True,
+                "persist_target": "experience",
+                "rule": f"Use {word} tooling for python",
+                "why": "useful",
+                "how_to_apply": "apply always",
+                "category": "workflow",
+                "confidence": 0.95,
+                "scope": "cross_session",
+                "session_id": "sess-other",
+            })
+        )
+    await store.write(
+        ExperienceCompiler.compile_correction({
+            "is_correction": True,
+            "should_persist": True,
+            "persist_target": "experience",
+            "rule": "Session only rule for python",
+            "why": "session-only",
+            "how_to_apply": "only in sess-other",
+            "category": "workflow",
+            "confidence": 0.95,
+            "scope": "session",
+            "session_id": "sess-other",
+        })
+    )
+
+    await ws.freeze_snapshots(query="python", experience_limit=3, session_id="sess-new")
+    snap = ws.get_frozen_experiences()
+    assert snap is not None
+    assert "Session only rule" not in snap
+    assert snap.count("### ") == 3

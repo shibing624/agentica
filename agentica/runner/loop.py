@@ -1247,7 +1247,11 @@ class LoopMixin:
                     # Use the run's TaskAnchor as the freeze query so memory
                     # retrieval is bound to the *original* goal, not whatever
                     # `message` happens to be on subsequent runs.
-                    await agent.workspace.freeze_snapshots(query=_anchor.source_query)
+                    await agent.workspace.freeze_snapshots(
+                        query=_anchor.source_query,
+                        experience_limit=agent.experience_config.max_experiences_in_prompt,
+                        session_id=agent.session_id,
+                    )
 
                 # Merge default run hooks (e.g. auto-archive) with user-provided hooks
                 effective_hooks = None
