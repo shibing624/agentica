@@ -3,7 +3,6 @@
 @author:XuMing(xuming624@qq.com)
 @description:
 Workspace management for Agentica agents.
-Inspired by OpenClaw's workspace concept.
 """
 import asyncio
 import hashlib

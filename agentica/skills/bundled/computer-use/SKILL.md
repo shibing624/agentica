@@ -19,8 +19,13 @@ touching the desktop. Use the `browser` skill for ordinary browser tasks.
    if `dsh_cua` uses `defer_schema`). Use it first when available — it runs in
    process with typed `cua` calls, structured accessibility inspection, and
    in-band screenshot return.
-2. **Peekaboo via `execute` (fallback)**: use when `dsh_cua` MCP tools are
-   unavailable.
+2. **OpenAI Codex `cua_repl` MCP (next)**: look for `js` and `js_reset` in your
+   tool list (they may carry a `cua_repl__` prefix when the names collide with
+   another server). It exposes the same `cua` API through a persistent Node
+   REPL and needs only Codex's bundled computer-use plugin — no DSH desktop
+   app. Prefer it over Peekaboo whenever it is mounted.
+3. **Peekaboo via `execute` (fallback)**: use when neither MCP driver is
+   available.
 
 ## `dsh_cua` MCP workflow
 
@@ -57,24 +62,66 @@ If configuring `dsh_cua` in `mcp.json`, set `timeout` >= `120` (startup) and
 `read_timeout` >= `600` (program budget), and `DSH_CUA_CONSENT=allow` in `env`
 when no interactive elicitation prompt is available.
 
+## OpenAI Codex `cua_repl` MCP workflow
+
+`js` takes `code` (JavaScript for the initialized `cua` runtime) and a short
+present-progressive `title`.
+
+1. **First call is a single entry point.** On the first `js` call, and on the
+   first one after `js_reset`, run exactly one of these — optionally assigning
+   its result — and nothing else in that call: no waits, snapshots, or extra
+   API calls.
+   - `await cua.getState()` — an inventory of the enabled apps, browsers, tabs.
+   - `let app = await cua.getApp("<name | bundleId | path>")` — a known app.
+   - `let tab = await cua.getTab({ url }, { browser: browserId })` /
+     `await cua.createBrowserTab(browserName, url, options)` — a known tab.
+
+   The result carries the documentation and the target's initial UI state.
+   Read it before continuing; use only APIs the tool instructions or returned
+   documentation describe.
+2. **The REPL persists across `js` calls**, so keep `app` / `tab` bindings in
+   variables instead of re-resolving them. `js_reset` discards every binding
+   (it does not close tabs or apps or erase their state) — use it only when
+   the environment is unusable, and observe the current state before retrying
+   a mutation whose outcome you did not see.
+3. **Return extra values explicitly**: `nodeRepl.write(value)` for text and
+   other values, `await nodeRepl.emitImage(image)` for images. The entry-point
+   APIs above already display their own result, so do not wrap those in
+   `write` / `emitImage`. `js` output is capped, so write only what you need.
+4. **After a summarized context**, if the conversation begins with a summary
+   of an existing computer-use task, call `await cua.rewriteDocumentation()`
+   first so you have the complete API reference before continuing.
+5. **Close the CUA part with `completion_summary`.** As soon as you observe the
+   final outcome of the computer-use part of the task, make your next tool
+   call `js` with only `completion_summary` — a three-to-six-word past-tense
+   headline such as `"Renamed the spreadsheet"` — exactly once, before any
+   other tool call and before your reply, even if the rest of the request
+   continues.
+6. Same consent rules as the Peekaboo path below: stay inside the app or
+   window the user asked about, and explain and ask once before taking
+   foreground focus or shared keyboard/mouse input.
+
+Configuring `cua_repl` in `mcp.json`: copy `command`, `args`, and `env`
+verbatim from the `cua_repl` block of
+`~/.codex/plugins/cache/openai-bundled/unified-computer-use/<version>/.mcp.json`
+(the `env` points at `/Applications/ChatGPT.app` and
+`~/.codex/computer-use/Codex Computer Use.app`), then add `timeout` >= `120`
+and `read_timeout` >= `600`. If the Codex plugin cache, ChatGPT.app, or that
+helper app is missing, say which one is missing and fall back to Peekaboo
+rather than substituting another harness.
+
 ## Peekaboo fallback (`execute`)
 
-Only when `dsh_cua` MCP is not available:
+Only when neither `dsh_cua` nor `cua_repl` MCP is available:
 
-The driver is [Peekaboo](https://github.com/openclaw/Peekaboo), macOS only
-(`uname -s`). Look for it with `command -v peekaboo`, then check
-`peekaboo permissions status --no-remote`. If it is missing or lacks a
-permission, say what is missing and stop. Do not switch to OS input scripts
-(`osascript`, `cliclick`) or another harness, and do not use another driver to
-get around a refusal or a cancellation.
+The driver is Peekaboo, a macOS-only CLI (`uname -s`). Look for it with
+`command -v peekaboo`, then check `peekaboo permissions status --no-remote`.
+If it is missing or lacks a permission, say what is missing and stop. Do not
+switch to OS input scripts (`osascript`, `cliclick`) or another harness, and do
+not use another driver to get around a refusal or a cancellation.
 
-Do not install Peekaboo yourself. It ships from a third-party tap, and on a
-managed device installing it can break endpoint compliance — some corporate
-endpoint agents sign the device out of the intranet when they detect it. If the
-user asks for it, name the source and let them decide; once it is present, run
-`peekaboo --version` and the permission check. Ask the user to grant missing
-Accessibility or Screen Recording access in System Settings; do not change those
-permissions for them.
+Ask the user to grant missing Accessibility or Screen Recording access in
+System Settings; do not change those permissions for them.
 
 Discover the app by name and select a specific window. Ask before reading its
 contents if the user has not already authorized that target; explain that a

@@ -6,13 +6,13 @@ Personal WeChat channel implementation using an inline ``WxBotClient``.
 
 Talks to ``https://ilinkai.weixin.qq.com`` (the official WeChat ClawBot /
 iLink backend) via HTTP JSON and supports QR-code login. This is the
-Python equivalent of Tencent's ``@tencent-weixin/openclaw-weixin`` Node
-plugin — the iLink protocol is plain HTTP, so no external Node process is
-required. The client is synchronous and runs ``run_loop`` in a background
-daemon thread; inbound messages are dispatched to the main asyncio event
-loop via ``call_soon_threadsafe``.
+Python equivalent of Tencent's official iLink Node plugin — the iLink
+protocol is plain HTTP, so no external Node process is required. The client
+is synchronous and runs ``run_loop`` in a background daemon thread; inbound
+messages are dispatched to the main asyncio event loop via
+``call_soon_threadsafe``.
 
-Protocol alignment follows the official openclaw-weixin reference:
+Protocol alignment follows the official iLink reference implementation:
 * Every request carries ``base_info.channel_version`` and
   ``base_info.bot_agent`` (an observability UA — it lives in the JSON body,
   *not* an HTTP header).
@@ -60,14 +60,14 @@ _BOT_AGENT = f"Agentica/{__version__}"
 # without full_url; the download path is then this base + the query param.
 _CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c"
 
-# Message / item / media type enums (mirror openclaw-weixin types.ts)
+# Message / item / media type enums (mirror the official iLink types.ts)
 _MSG_USER, _MSG_BOT = 1, 2
 _ITEM_TEXT, _ITEM_IMAGE, _ITEM_VOICE, _ITEM_FILE, _ITEM_VIDEO = 1, 2, 3, 4, 5
 _MEDIA_IMAGE, _MEDIA_VIDEO, _MEDIA_FILE, _MEDIA_VOICE = 1, 2, 3, 4
 _STATE_FINISH = 2
 _TYPING, _CANCEL = 1, 2
 
-# Poll-failure backoff, mirroring the official openclaw-weixin retry guidance
+# Poll-failure backoff, mirroring the official iLink retry guidance
 # (protocol-spec §4.4): 2s for the first two consecutive failures, 30s once
 # the failure is clearly persistent. An expired session (errcode -14) gets a
 # bounded number of QR re-login attempts instead — an unattended gateway must
@@ -159,7 +159,7 @@ class WxBotClient:
         self._tf.write_text(json.dumps(d, ensure_ascii=False, indent=2), "utf-8")
 
     def _base_info(self) -> dict:
-        """Request ``base_info`` per openclaw-weixin (channel_version + bot_agent)."""
+        """Request ``base_info`` per the iLink protocol (channel_version + bot_agent)."""
         return {"channel_version": _VERSION, "bot_agent": _BOT_AGENT}
 
     def _post(self, ep: str, body: dict, timeout: int = 15) -> dict:
@@ -215,8 +215,8 @@ class WxBotClient:
     def _parse_aes_key(value: str) -> bytes:
         """Turn a CDNMedia.aes_key / ImageItem.aeskey string into 16 raw bytes.
 
-        Three encodings show up on inbound messages (openclaw-weixin /
-        OpenAEON ``parseAesKey``):
+        Three encodings show up on inbound messages (the official Node
+        ``parseAesKey``):
 
         * ``base64(raw 16 bytes)`` — typical ``media.aes_key`` on images
         * ``base64(32 hex chars)`` — ``media.aes_key`` on voice / file / video
@@ -613,7 +613,7 @@ class WxBotClient:
                     continue
                 media = dict(sub["media"])
                 # ImageItem.aeskey is a bare hex key and is preferred over
-                # media.aes_key when present (same rule as openclaw-weixin).
+                # media.aes_key when present (same rule as the official Node plugin).
                 if sub.get("aeskey"):
                     media["aes_key"] = sub["aeskey"]
                 out.append((kind, media))
