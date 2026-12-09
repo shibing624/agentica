@@ -68,10 +68,13 @@ permission, say what is missing and stop. Do not switch to OS input scripts
 (`osascript`, `cliclick`) or another harness, and do not use another driver to
 get around a refusal or a cancellation.
 
-Install it only when the user asks: with Homebrew,
-`brew install openclaw/tap/peekaboo`, then `peekaboo --version` and the
-permission check. Ask the user to grant missing Accessibility or Screen
-Recording access in System Settings; do not change those permissions for them.
+Do not install Peekaboo yourself. It ships from a third-party tap, and on a
+managed device installing it can break endpoint compliance — some corporate
+endpoint agents sign the device out of the intranet when they detect it. If the
+user asks for it, name the source and let them decide; once it is present, run
+`peekaboo --version` and the permission check. Ask the user to grant missing
+Accessibility or Screen Recording access in System Settings; do not change those
+permissions for them.
 
 Discover the app by name and select a specific window. Ask before reading its
 contents if the user has not already authorized that target; explain that a
