@@ -34,7 +34,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from agentica.config import AGENTICA_LOG_LEVEL
 from agentica.shell_hooks import install_hook_egress, load_shell_hooks_config
-from agentica.utils.log import enable_process_file_logging, logger
+from agentica.utils.log import enable_process_file_logging, logger, route_library_stderr_to_log
 from . import accounts, auth, deps, runtime
 from .card_page import (
     LINK_LIFETIME_SECONDS,
@@ -145,6 +145,7 @@ async def _exit_with_parent(parent_pid: int) -> None:
 async def lifespan(app: FastAPI):
     """Initialize all services on startup; clean up on shutdown."""
     log_file = enable_process_file_logging()
+    route_library_stderr_to_log()
     logger.info("=" * 50)
     logger.info(f"  Agentica Gateway v{__version__}")
     logger.info(f"  Workspace: {settings.workspace_path}")

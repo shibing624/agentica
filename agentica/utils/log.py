@@ -7,6 +7,7 @@ import sys
 import os
 import logging
 import re
+import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
@@ -447,6 +448,72 @@ def suppress_console_logging():
     for handler in logger.handlers[:]:
         if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
             logger.removeHandler(handler)
+
+
+class _RootForwardHandler(logging.Handler):
+    """Forward third-party stdlib records into agentica's *file* handlers.
+
+    The root logger normally carries no handler, so a dependency's
+    ``logging.getLogger("httpx").warning(...)`` falls through to
+    ``logging.lastResort`` — a stderr handler — and lands wherever the
+    process's stderr is wired. Under the interactive TUI that is the user's
+    window (``patch_stdout`` renders stderr above the prompt), so library
+    chatter appears as if the agent itself had printed it. Forwarding to the
+    file handlers keeps the record for debugging without touching the front
+    end; console handlers are deliberately skipped.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        for handler in logger.handlers:
+            if isinstance(handler, logging.FileHandler):
+                try:
+                    handler.handle(record)
+                except Exception:  # noqa: BLE001 — logging must never break a run
+                    pass
+
+
+_warnings_routed = False
+
+
+def route_library_stderr_to_log() -> None:
+    """Keep library warnings and third-party log records off the process stderr.
+
+    Two independent paths reach stderr without passing through agentica's
+    logger, and under the interactive TUI both end up rendered in the user's
+    window:
+
+    - ``warnings.warn`` (bs4's ``XMLParsedAsHTMLWarning``, deprecation notices
+      from any dependency, ...): the default ``showwarning`` writes to
+      ``sys.stderr``.
+    - stdlib ``logging`` from third-party packages: with no handler on the root
+      logger, ``logging.lastResort`` prints WARNING and above to stderr.
+
+    Both are routed into agentica's logger instead, so they land in the log
+    file — and in the console only where console logging is deliberately on
+    (``suppress_console_logging()`` removes those handlers in the TUI).
+
+    Idempotent. Call it once per process from a product entry point (CLI,
+    gateway): an SDK process keeps Python's default behaviour, since hijacking
+    ``warnings.showwarning`` in a library the user merely imported is not ours
+    to do.
+    """
+    root = logging.getLogger()
+    if not any(isinstance(h, _RootForwardHandler) for h in root.handlers):
+        # WARNING mirrors ``logging.lastResort``: exactly the records that used
+        # to reach stderr are kept, so the log file gains no new volume.
+        forward = _RootForwardHandler()
+        forward.setLevel(logging.WARNING)
+        root.addHandler(forward)
+
+    global _warnings_routed
+    if _warnings_routed:
+        return
+    _warnings_routed = True
+
+    def _showwarning(message, category, filename, lineno, file=None, line=None):
+        logger.warning("%s: %s (%s:%s)", category.__name__, message, filename, lineno)
+
+    warnings.showwarning = _showwarning
 
 
 def restore_console_logging(log_level: str = "INFO", *, color: Optional[bool] = None):

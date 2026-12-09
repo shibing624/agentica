@@ -26,6 +26,7 @@ _LAZY_CLI_MAIN = {
     "install_hook_egress": "agentica.shell_hooks",
     "suppress_console_logging": "agentica.utils.log",
     "enable_process_file_logging": "agentica.utils.log",
+    "route_library_stderr_to_log": "agentica.utils.log",
     "replace_invalid_utf8": "agentica.utils.string",
     "Workspace": "agentica.workspace",
     "load_system_skills": "agentica.skills",
@@ -70,6 +71,11 @@ def main():
 
     # Enable a default file log for the CLI (SDK stays silent by default).
     _enable_cli_file_logging()
+
+    # Library warnings and third-party log records must not reach the user's
+    # window: under the TUI, stderr is rendered above the prompt. Routed into
+    # the log file instead.
+    _sym("route_library_stderr_to_log")()
 
     # External hook egress (settings.hooks in ~/.agentica/config.yaml). Only
     # the CLI wires it — interactive, --query/--print, the

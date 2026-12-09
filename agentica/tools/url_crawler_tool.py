@@ -11,6 +11,7 @@ import hashlib
 import os
 import re
 import json
+import warnings
 from typing import Any, Dict, Optional
 from urllib.parse import ParseResult, urlparse, urljoin
 
@@ -199,8 +200,16 @@ class UrlCrawlerTool(Tool):
             # bs4 (~60 ms with its builders) is loaded on first crawl, not when
             # the builtin tools are imported by every agent.
             from bs4 import BeautifulSoup
+            from bs4 import XMLParsedAsHTMLWarning
 
-            soup = BeautifulSoup(text, "html.parser")
+            # An XML document (RSS / sitemap / XHTML) parsed as HTML is what we
+            # want here — html.parser is the lenient one and never needs lxml —
+            # but bs4 warns about the mismatch. Silence it locally so an SDK
+            # process that never called route_library_stderr_to_log() stays
+            # quiet too.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
+                soup = BeautifulSoup(text, "html.parser")
             for script in soup(["script", "style", "noscript", "iframe", "svg"]):
                 script.extract()
 
