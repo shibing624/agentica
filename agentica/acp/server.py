@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Set
 
 from agentica.acp.protocol import ACPProtocolHandler
 from agentica.acp.handlers import ACPHandlers
-from agentica.acp.types import ACPErrorCode, ACPMethod
+from agentica.acp.types import ACPError, ACPErrorCode, ACPMethod
 from agentica.utils.log import logger, route_console_logging_to_stderr
 
 if TYPE_CHECKING:
@@ -83,6 +83,7 @@ class ACPServer:
         self._method_handlers = {
             # Lifecycle
             ACPMethod.INITIALIZE: self._handlers.handle_initialize,
+            ACPMethod.AUTHENTICATE: self._handlers.handle_authenticate,
             ACPMethod.SHUTDOWN: self._handlers.handle_shutdown,
             ACPMethod.EXIT: self._handlers.handle_exit,
             ACPMethod.PING: self._handlers.handle_ping,
@@ -209,6 +210,9 @@ class ACPServer:
             else:
                 result = handler(params)
             self._protocol.send_success(request_id, result)
+        except ACPError as e:
+            logger.warning(f"ACP error handling {method} ({e.code}): {e.message}")
+            self._protocol.send_error(request_id, e.code, e.message, e.data)
         except Exception as e:
             logger.error(f"Error handling method {method}: {e}")
             self._protocol.send_error(
@@ -226,6 +230,12 @@ def main():
     """Main entry point for ACP server"""
     # Check if running in ACP mode
     if len(sys.argv) > 1 and sys.argv[1] == "acp":
+        if len(sys.argv) > 2 and sys.argv[2] in ("setup", "--setup"):
+            from agentica.cli.runtime import get_console
+            from agentica.cli.setup import run_onboarding
+
+            run_onboarding(get_console())
+            return
         server = ACPServer()
         server.run()
     else:

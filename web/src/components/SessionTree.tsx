@@ -6,15 +6,15 @@ import { collectNeedsYou } from "../lib/needsYou";
 import { collapseSessionRows, sessionMatches, sessionSourceBadge, sessionSourceTitle, type SessionContentHit } from "../lib/sessionRows";
 import {
   computeTriageCounts, formatSnoozeRemaining, matchesTriageFilter, resolveRowLeadingMarks, resolveTriageState,
-  type TriageState,
+  shouldShowDraftIndicator, type TriageState,
 } from "../lib/sessionTriage";
 import {
   archiveSession, loadSessions, newChatInDir, openSessionAtTurn,
   pinSession, renameSession, searchAllSessionsContent, sessionPath, settleSession, switchTo, syncSessionStatus,
 } from "../sessions";
 import {
-  IconArchive, IconCheck, IconChevronRight, IconClock, IconClose, IconFolder, IconLayers, IconMore, IconPencil,
-  IconFinder, IconFolderOpen, IconPin, IconPlus, IconSnooze, IconSpinner, IconTrash,
+  IconArchive, IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
+  IconPencil, IconFinder, IconFolderOpen, IconPin, IconPinOff, IconPlus, IconSnooze, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
 import {
@@ -104,8 +104,13 @@ export function SessionTree() {
     return m;
   }, [s.workspaces]);
 
+  // Always measure against live wall-clock time on render (while `nowMs` ticks
+  // every 30s to refresh countdowns and wake expired snoozes) so a newly
+  // snoozed 1h session is never diffed against a stale tick and bumped to 2h.
+  const liveNowMs = Math.max(nowMs, Date.now());
+
   const triageCounts = useMemo(
-    () => computeTriageCounts(s.sessions, s.streams, nowMs),
+    () => computeTriageCounts(s.sessions, s.streams, liveNowMs),
     [s.rev, nowMs],
   );
 
@@ -123,7 +128,7 @@ export function SessionTree() {
       if (!sessionMatches({ id, session: sess }, name, q, contentHits[id])) continue;
       const running = !!(sess.running || s.streams[id] || s.goalRuns[id] || s.commandRuns[id]);
       const enrichedSess: Session = { ...sess, running };
-      const state = resolveTriageState(enrichedSess, s.streams[id], nowMs);
+      const state = resolveTriageState(enrichedSess, s.streams[id], liveNowMs);
       const row: EnrichedRow = { id, session: enrichedSess, state };
 
       if (q) {
@@ -250,7 +255,7 @@ export function SessionTree() {
     const shown = hits ? (showAll ? hits : hits.slice(0, HITS_PREVIEW)) : [];
     const isSettled = state === "settled";
     const isSnoozed = state === "snoozed";
-    const hasDraft = sessionHasComposerDraft(id);
+    const hasDraft = shouldShowDraftIndicator(id, s.curSess, sessionHasComposerDraft(id));
     const leading = resolveRowLeadingMarks({
       side,
       pinned: !!session.pinned,
@@ -320,15 +325,27 @@ export function SessionTree() {
                              if (name !== null) void renameSession(id, name);
                            }} />
             ) : (
-              <span className="ti" onDoubleClick={(e) => { e.stopPropagation(); setEditingSession(id); }}>
-                {session.title}
-              </span>
+              <>
+                {hasDraft && (
+                  <span className="s-draft-mark" title={S.chat.unsentDraft} aria-label={S.chat.unsentDraft}>
+                    <IconDraft />
+                  </span>
+                )}
+                <span className="ti" onDoubleClick={(e) => { e.stopPropagation(); setEditingSession(id); }}>
+                  {session.title}
+                </span>
+              </>
             )}
           </div>
           {editingSession !== id && isSnoozed && session.snoozedUntil && (
-            <span className="s-snooze-badge" title={new Date(session.snoozedUntil).toLocaleString()}>
+            <span
+              className="s-snooze-badge"
+              title={new Date(session.snoozedUntil).toLocaleString(undefined, {
+                month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+              })}
+            >
               <IconSnooze />
-              <span>{formatSnoozeRemaining(session.snoozedUntil, nowMs, s.lang)}</span>
+              <span>{formatSnoozeRemaining(session.snoozedUntil, liveNowMs, s.lang)}</span>
             </span>
           )}
           {editingSession !== id && !session.running && (session.backgroundJobs || 0) > 0 && (
@@ -377,7 +394,7 @@ export function SessionTree() {
                       title={session.pinned ? S.chat.unpinSession : S.chat.pinSession}
                       aria-label={session.pinned ? S.chat.unpinSession : S.chat.pinSession} aria-pressed={!!session.pinned}
                       onClick={(e) => { e.stopPropagation(); pinSession(id, !session.pinned); }}>
-                <IconPin filled={!!session.pinned} />
+                {session.pinned ? <IconPinOff /> : <IconPin />}
               </button>
             </div>
           )}
@@ -485,8 +502,8 @@ export function SessionTree() {
         const settledFoldKey = `${g.id}:settled`;
         const showSnoozedFold = !shut && !q && triageFilter === "active" && g.snoozed.length > 0;
         const showSettledFold = !shut && !q && triageFilter === "active" && g.settled.length > 0;
-        const snoozedOpen = !!foldOpen[snoozeFoldKey] || g.snoozed.some((r) => r.id === s.curSess);
-        const settledOpen = !!foldOpen[settledFoldKey] || g.settled.some((r) => r.id === s.curSess);
+        const snoozedOpen = !!foldOpen[snoozeFoldKey];
+        const settledOpen = !!foldOpen[settledFoldKey];
         return (
           <section className="p-group" key={g.id}>
             <div className={"p-head" + (active ? " workspace-active" : "") + (menuFor === g.id ? " menu-open" : "")}>
@@ -572,6 +589,7 @@ export function SessionTree() {
                 <button
                   type="button"
                   className={"s-fold-toggle" + (snoozedOpen ? " open" : "")}
+                  aria-expanded={snoozedOpen}
                   onClick={() => setFoldOpen((f) => ({ ...f, [snoozeFoldKey]: !snoozedOpen }))}
                 >
                   <IconChevronRight />
@@ -586,6 +604,7 @@ export function SessionTree() {
                 <button
                   type="button"
                   className={"s-fold-toggle" + (settledOpen ? " open" : "")}
+                  aria-expanded={settledOpen}
                   onClick={() => setFoldOpen((f) => ({ ...f, [settledFoldKey]: !settledOpen }))}
                 >
                   <IconChevronRight />

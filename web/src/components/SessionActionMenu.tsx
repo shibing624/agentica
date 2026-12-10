@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStrings } from "../i18n";
 import {
-  IconArchive, IconCheck, IconCopyOutline, IconFork, IconPencil, IconPin, IconPlus, IconSearch, IconSnooze, IconTrash,
+  IconArchive, IconCheck, IconCopyOutline, IconFork, IconPencil, IconPin, IconPinOff, IconPlus, IconSearch, IconSnooze, IconTrash,
 } from "../icons";
 import { computeSnoozeUntil, isSnoozeActive, type SnoozePreset } from "../lib/sessionTriage";
 import {
@@ -171,7 +171,7 @@ export function SessionActionMenu({
         </button>
       )}
       <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => pinSession(id, !pinned))}>
-        <IconPin filled={pinned} /><span>{pinned ? S.chat.unpinSession : S.chat.pinSession}</span>
+        {pinned ? <IconPinOff /> : <IconPin />}<span>{pinned ? S.chat.unpinSession : S.chat.pinSession}</span>
       </button>
       <div className="p-menu-sep" role="separator" />
       <button type="button" role="menuitem" className="p-menu-item" onClick={run(onRename)}>

@@ -388,10 +388,30 @@ export const IconAlert = () => (
 );
 
 export const IconPin = ({ filled = false }: { filled?: boolean }) => (
-  <S strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M9.6 2.2l4.2 4.2-1.6.5-2.4 2.4.3 3-1.3 1.3-2.4-2.4-3.3 3.3M5.3 8.5L2.9 6.1l1.3-1.3 3 .3 2.4-2.4z"
-          fill={filled ? "currentColor" : "none"} />
-  </S>
+  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+       strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 17v5" />
+    <path
+      d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+      fill={filled ? "currentColor" : "none"}
+    />
+  </svg>
+);
+export const IconPinOff = () => (
+  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+       strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 17v5" />
+    <path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89" />
+    <path d="m2 2 20 20" />
+    <path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11" />
+  </svg>
+);
+export const IconDraft = () => (
+  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+       strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+    <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />
+  </svg>
 );
 export const IconCopyOutline = () => (
   <S strokeWidth="1.3" strokeLinejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.5a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2" /></S>
@@ -644,6 +664,20 @@ export const IconGitBranch = () => (
     <circle cx="11.5" cy="5" r="1.5" />
     <circle cx="4.5" cy="12.5" r="1.5" />
     <path d="M4.5 5v6M11.5 6.5c0 2.4-2.1 3.5-7 3.5" />
+  </S>
+);
+export const IconGitCommit = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="2.5" />
+    <path d="M1.75 8h3.75M10.5 8h3.75" />
+  </S>
+);
+export const IconGitPr = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="4.5" cy="3.75" r="1.5" />
+    <circle cx="4.5" cy="12.25" r="1.5" />
+    <circle cx="11.5" cy="12.25" r="1.5" />
+    <path d="M4.5 5.25v5.5M9 3.75h1.5a1 1 0 011 1v6M9.75 2.5L8.25 3.75l1.5 1.25" />
   </S>
 );
 export const IconCornerUpLeft = () => (

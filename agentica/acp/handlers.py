@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Optional, Callable
 from agentica.acp.permissions import PermissionDecision, ToolPermissionPolicy
 from agentica.agent.permissions import PERMISSION_MODES, migrate_permission_mode
 from agentica.acp.types import (
+    ACPError,
+    ACPErrorCode,
     ACPTool,
     ACPToolCall,
     ACPToolResult,
@@ -470,6 +472,46 @@ class ACPHandlers:
         logger.info(f"ACP initialize from client: {init_params.clientInfo}")
         self._initialized = True
         return ACPInitializeResult().to_dict()
+
+    def _has_configured_credentials(self) -> bool:
+        """Return True when at least one profile or provider API key is available."""
+        if self._agent is not None or self._model is not None:
+            return True
+        import os
+        from agentica.model.defaults import _configured_api_key, DEFAULT_PROVIDER_ORDER
+
+        if any(_configured_api_key(key) for key in DEFAULT_PROVIDER_ORDER):
+            return True
+        for extra_var in ("AGENTICA_MODEL_API_KEY", "AZURE_OPENAI_API_KEY", "OLLAMA_HOST"):
+            if os.getenv(extra_var):
+                return True
+        try:
+            from agentica.config.profiles import get_profiles
+            from agentica.cli.setup import has_api_key
+
+            for cfg in get_profiles().values():
+                if not isinstance(cfg, dict):
+                    continue
+                provider = str(cfg.get("model_provider") or "").strip()
+                model_name = str(cfg.get("model_name") or "").strip()
+                if not (provider and model_name):
+                    continue
+                if cfg.get("api_key") or provider == "ollama" or has_api_key(provider, cfg.get("base_url")):
+                    return True
+        except Exception as exc:
+            logger.debug(f"Could not inspect profiles for ACP credentials: {exc}")
+        return False
+
+    def handle_authenticate(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Verify credentials or direct clients to interactive terminal setup."""
+        if not self._initialized:
+            raise RuntimeError("Server not initialized")
+        if self._has_configured_credentials():
+            return {}
+        raise ACPError(
+            ACPErrorCode.AUTH_REQUIRED,
+            "Authentication required: run `agentica setup` in a terminal or set a provider API key environment variable.",
+        )
     
     def handle_shutdown(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Handle shutdown request"""
@@ -655,6 +697,16 @@ class ACPHandlers:
             session = self._session_manager.restore_session(session_id)
         if session is None:
             raise RuntimeError(f"Session not found: {session_id}")
+        if (
+            self._agent is None
+            and self._model is None
+            and session_id not in self._agents
+            and not self._has_configured_credentials()
+        ):
+            raise ACPError(
+                ACPErrorCode.AUTH_REQUIRED,
+                "Authentication required: run `agentica setup` in a terminal or set a provider API key environment variable.",
+            )
 
         lock = self._session_locks.setdefault(session_id, asyncio.Lock())
         if session.active_run_id or lock.locked():

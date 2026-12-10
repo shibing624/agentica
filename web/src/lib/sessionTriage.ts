@@ -124,11 +124,12 @@ export function formatSnoozeRemaining(
   lang: "zh" | "en",
 ): string {
   const until = parseIsoMs(snoozedUntil);
-  const diffMin = Math.max(1, Math.ceil((until - nowMs) / 60000));
-  if (diffMin < 60) return lang === "zh" ? `${diffMin}分` : `${diffMin}m`;
-  const diffHr = Math.ceil(diffMin / 60);
-  if (diffHr < 48) return lang === "zh" ? `${diffHr}时` : `${diffHr}h`;
-  const diffDay = Math.ceil(diffHr / 24);
+  const diffMs = Math.max(0, until - nowMs);
+  const totalMin = Math.max(1, Math.round(diffMs / 60_000));
+  if (totalMin < 60) return lang === "zh" ? `${totalMin}分钟` : `${totalMin}m`;
+  const diffHr = Math.round(totalMin / 60);
+  if (diffHr < 48) return lang === "zh" ? `${diffHr}小时` : `${diffHr}h`;
+  const diffDay = Math.round(totalMin / (24 * 60));
   return lang === "zh" ? `${diffDay}天` : `${diffDay}d`;
 }
 
@@ -159,4 +160,17 @@ export function resolveRowLeadingMarks(opts: {
 
 export function hasDraftContent(text: string | undefined, fileCount: number | undefined): boolean {
   return !!(text && text.trim().length > 0) || (fileCount || 0) > 0;
+}
+
+/**
+ * Only non-active sessions show the unsent-draft highlight in the sidebar;
+ * while the user is actively typing in the currently open session, the
+ * composer itself is on screen so the row stays clean.
+ */
+export function shouldShowDraftIndicator(
+  sessionId: string,
+  curSess: string | null | undefined,
+  hasDraft: boolean,
+): boolean {
+  return !!sessionId && sessionId !== curSess && hasDraft;
 }

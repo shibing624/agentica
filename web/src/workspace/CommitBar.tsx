@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import { Dialog } from "../components/Dialog";
-import { IconChevronDown } from "../icons";
+import { IconChevronDown, IconGitCommit, IconGitPr, IconUpload } from "../icons";
 import type { FileEdits } from "../lib/fileDiff";
 import { showToast } from "../store";
 
@@ -290,37 +290,89 @@ function CreatePrDialog({
   );
 }
 
-/** The review header's split button: Commit, with Commit and Push / Create PR in the menu. */
-export function CommitBar({ root, files, onCommitted }: { root: string; files: FileEdits[]; onCommitted?: () => void }) {
+/**
+ * Full-width T3 Code-style split row for Git actions inside SessionDetailsPopover:
+ * primary button defaults to Commit & Push, and the caret expands an inline
+ * submenu (Commit & Push / Commit / Create PR) that is never clipped by the
+ * popover container.
+ */
+export function CommitBar({
+  root,
+  files,
+  menuOpen,
+  onMenuOpenChange,
+  onCommitted,
+}: {
+  root: string;
+  files: FileEdits[];
+  menuOpen?: boolean;
+  onMenuOpenChange?: (open: boolean) => void;
+  onCommitted?: () => void;
+}) {
   const S = useStrings();
   const G = S.git;
-  const [menu, setMenu] = useState(false);
+  const [localMenu, setLocalMenu] = useState(false);
+  const menu = menuOpen !== undefined ? menuOpen : localMenu;
+  const setMenu = (next: boolean) => {
+    if (onMenuOpenChange) onMenuOpenChange(next);
+    else setLocalMenu(next);
+  };
   const [dialog, setDialog] = useState<null | { kind: "commit"; push: boolean } | { kind: "pr" }>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menu) return;
-    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setMenu(false); };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [menu]);
   return (
     <>
-      <div className="git-split" ref={ref}>
-        <button type="button" className="git-split-main" onClick={() => setDialog({ kind: "commit", push: false })}>{G.commit}</button>
-        <button type="button" className={"git-split-arrow" + (menu ? " on" : "")} aria-haspopup="menu" aria-expanded={menu}
-                aria-label={G.more} onClick={() => setMenu((v) => !v)}>
-          <IconChevronDown />
-        </button>
+      <div className="sd-split-wrap">
+        <div className={"sd-split-row" + (menu ? " open" : "")}>
+          <button
+            type="button"
+            className="sd-split-main"
+            onClick={() => {
+              setMenu(false);
+              setDialog({ kind: "commit", push: true });
+            }}
+          >
+            <span className="sd-row-icon"><IconGitCommit /></span>
+            <span className="sd-row-label">{G.commitPush}</span>
+          </button>
+          <span className="sd-split-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={"sd-split-caret" + (menu ? " open" : "")}
+            aria-haspopup="menu"
+            aria-expanded={menu}
+            aria-label={G.more}
+            onClick={() => setMenu(!menu)}
+          >
+            <IconChevronDown />
+          </button>
+        </div>
         {menu && (
-          <div className="rv-menu git-menu" role="menu">
-            <button type="button" role="menuitem" className="rv-item" onClick={() => { setMenu(false); setDialog({ kind: "commit", push: false }); }}>
-              {G.commit}
+          <div className="sd-sublist" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              className="sd-sub-item"
+              onClick={() => { setMenu(false); setDialog({ kind: "commit", push: true }); }}
+            >
+              <span className="sd-row-icon"><IconUpload /></span>
+              <span className="sd-row-label">{G.commitPush}</span>
             </button>
-            <button type="button" role="menuitem" className="rv-item" onClick={() => { setMenu(false); setDialog({ kind: "commit", push: true }); }}>
-              {G.commitPush}
+            <button
+              type="button"
+              role="menuitem"
+              className="sd-sub-item"
+              onClick={() => { setMenu(false); setDialog({ kind: "commit", push: false }); }}
+            >
+              <span className="sd-row-icon"><IconGitCommit /></span>
+              <span className="sd-row-label">{G.commit}</span>
             </button>
-            <button type="button" role="menuitem" className="rv-item" onClick={() => { setMenu(false); setDialog({ kind: "pr" }); }}>
-              {G.createPr}
+            <button
+              type="button"
+              role="menuitem"
+              className="sd-sub-item"
+              onClick={() => { setMenu(false); setDialog({ kind: "pr" }); }}
+            >
+              <span className="sd-row-icon"><IconGitPr /></span>
+              <span className="sd-row-label">{G.createPr}</span>
             </button>
           </div>
         )}

@@ -2,9 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconFileCode,
-  IconFinder, IconFolder, IconFork, IconGitBranch, IconLaptop, IconSplit, IconTerminal,
-  IconTick,
+  IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconFinder,
+  IconFolder, IconFork, IconGitBranch, IconLaptop, IconSplit, IconTerminal, IconTick,
 } from "../icons";
 import { parseFileDiffs, type FileEdits } from "../lib/fileDiff";
 import { dockTodos } from "../lib/workActivity";
@@ -34,9 +33,10 @@ function AppGlyph({ app }: { app: api.OpenApp }) {
 
 /**
  * High-density session details popover (t3code ThreadDetailsPanel style):
- * workspace row + split Open-in picker, direct Git branch selector / code diff /
- * Commit & Push / PR controls (no redundant headers or model/context block),
- * and session relationships.
+ * - Block 1: Workspace row + split Open-in picker.
+ * - Block 2: Version control 3-row stack (`branch`, `Commit & Push`, `Changes +N -M`).
+ * - Block 3: Session relationships (shown only when parent or child forks exist).
+ * - Block 4: Active tasks (shown only when present).
  */
 export function SessionDetailsPopover({
   anchorRef,
@@ -63,6 +63,7 @@ export function SessionDetailsPopover({
   const [branchesOpen, setBranchesOpen] = useState(false);
   const [branchQuery, setBranchQuery] = useState("");
   const [switchingBranch, setSwitchingBranch] = useState("");
+  const [commitMenuOpen, setCommitMenuOpen] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
 
   const [apps, setApps] = useState<api.OpenApp[]>([]);
@@ -111,6 +112,7 @@ export function SessionDetailsPopover({
         e.preventDefault();
         if (appsOpen) { setAppsOpen(false); return; }
         if (branchesOpen) { setBranchesOpen(false); return; }
+        if (commitMenuOpen) { setCommitMenuOpen(false); return; }
         onClose();
       }
     };
@@ -120,7 +122,7 @@ export function SessionDetailsPopover({
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [anchorRef, appsOpen, branchesOpen, onClose]);
+  }, [anchorRef, appsOpen, branchesOpen, commitMenuOpen, onClose]);
 
   const preferredApp = useMemo(
     () => apps.find((a) => a.id === appChoice) ?? apps.find((a) => a.kind === "editor") ?? apps[0] ?? null,
@@ -218,14 +220,15 @@ export function SessionDetailsPopover({
     return branches.filter((b) => b.name.toLowerCase().includes(q));
   }, [branches, branchQuery]);
 
-  const forkSource = cur?.forkedFrom ? s.sessions[cur.forkedFrom] : null;
+  const rawParent = cur?.forkedFrom ? s.sessions[cur.forkedFrom] : null;
+  const visibleParent = rawParent && !rawParent.archived ? { id: cur!.forkedFrom!, sess: rawParent } : null;
   const childSessions = useMemo(() => {
     if (!sessionId) return [];
     return Object.entries(s.sessions)
       .filter(([id, sess]) => id !== sessionId && !sess.archived && sess.forkedFrom === sessionId)
       .sort((a, b) => (b[1].lastTs || b[1].ts) - (a[1].lastTs || a[1].ts));
   }, [sessionId, s.rev]);
-  const hasRelationships = !!(cur?.forkedFrom || childSessions.length > 0);
+  const hasRelationships = !!(visibleParent || childSessions.length > 0);
 
   const todos = cur ? dockTodos(cur.msgs, !!cur.running) : [];
   const todoDone = todos.filter((t) => t.status === "completed").length;
@@ -279,25 +282,27 @@ export function SessionDetailsPopover({
             </div>
 
             {preferredApp && (
-              <div className="sd-open-wrap">
-                <div className="sd-row">
+              <div className="sd-split-wrap">
+                <div className={"sd-split-row" + (appsOpen ? " open" : "")}>
                   <button
                     type="button"
-                    className="sd-row-main"
+                    className="sd-split-main"
                     title={S.files.openIn(preferredApp.name)}
                     onClick={() => launchApp(preferredApp)}
                   >
                     <span className="sd-row-icon"><AppGlyph app={preferredApp} /></span>
                     <span className="sd-row-label">{S.files.openIn(preferredApp.name)}</span>
                   </button>
+                  <span className="sd-split-sep" aria-hidden="true" />
                   <button
                     type="button"
-                    className={"sd-icon-btn" + (appsOpen ? " on" : "")}
+                    className={"sd-split-caret" + (appsOpen ? " open" : "")}
                     aria-haspopup="menu"
                     aria-expanded={appsOpen}
                     aria-label={S.files.openInMore}
                     onClick={() => {
                       setBranchesOpen(false);
+                      setCommitMenuOpen(false);
                       setAppsOpen((v) => !v);
                     }}
                   >
@@ -339,156 +344,137 @@ export function SessionDetailsPopover({
           </section>
         )}
 
-        {/* Block 2: Direct Git branch + branch code & changes (no section title) */}
+        {/* Block 2: Version Control — 3 aligned T3 Code rows: Branch / Commit & Push / Changes */}
         {workspace && gitStatus && (
           <section className="sd-sec">
-            <div className="sd-row">
-              <button
-                type="button"
-                className="sd-row-main"
-                title={gitStatus.branch || S.git.detached}
-                aria-expanded={branchesOpen}
-                onClick={() => {
-                  setAppsOpen(false);
-                  setBranchesOpen((v) => !v);
-                }}
-              >
-                <span className="sd-row-icon"><IconGitBranch /></span>
-                <span className="sd-row-label sd-branch-text">{gitStatus.branch || S.git.detached}</span>
-                {gitStatus.ahead > 0 && <span className="sd-ahead">↑{gitStatus.ahead}</span>}
-                {gitStatus.behind > 0 && <span className="sd-behind">↓{gitStatus.behind}</span>}
-              </button>
-              <div className="sd-row-tail">
+            {/* Row 1: Branch */}
+            <div className="sd-split-wrap">
+              <div className={"sd-split-row" + (branchesOpen ? " open" : "")}>
                 <button
                   type="button"
-                  className="sd-icon-btn has-hint hint-end hint-below"
-                  data-hint={S.chat.detailsViewBranchCode}
-                  aria-label={S.chat.detailsViewBranchCode}
-                  disabled={diffLoading}
-                  onClick={() => void openBranchCode(gitStatus.branch)}
+                  className="sd-split-main"
+                  title={gitStatus.branch || S.git.detached}
+                  aria-expanded={branchesOpen}
+                  onClick={() => {
+                    setAppsOpen(false);
+                    setCommitMenuOpen(false);
+                    setBranchesOpen((v) => !v);
+                  }}
                 >
-                  <IconFileCode />
+                  <span className="sd-row-icon"><IconGitBranch /></span>
+                  <span className="sd-row-label sd-branch-text">{gitStatus.branch || S.git.detached}</span>
+                  {gitStatus.ahead > 0 && <span className="sd-ahead">↑{gitStatus.ahead}</span>}
+                  {gitStatus.behind > 0 && <span className="sd-behind">↓{gitStatus.behind}</span>}
                 </button>
+                <span className="sd-split-sep" aria-hidden="true" />
                 <button
                   type="button"
-                  className={"sd-icon-btn" + (branchesOpen ? " on" : "")}
+                  className={"sd-split-caret" + (branchesOpen ? " open" : "")}
                   aria-label={S.chat.detailsSwitchBranch}
                   aria-expanded={branchesOpen}
                   onClick={() => {
                     setAppsOpen(false);
+                    setCommitMenuOpen(false);
                     setBranchesOpen((v) => !v);
                   }}
                 >
                   <IconChevronDown />
                 </button>
               </div>
+
+              {branchesOpen && (
+                <div className="sd-sublist sd-branches">
+                  {branches.length > 6 && (
+                    <input
+                      type="search"
+                      className="sd-branch-search"
+                      value={branchQuery}
+                      placeholder={S.chat.detailsSearchBranches}
+                      onChange={(e) => setBranchQuery(e.target.value)}
+                      autoFocus
+                    />
+                  )}
+                  <div className="sd-branch-list">
+                    {filteredBranches.map((b) => (
+                      <div key={b.name} className={"sd-branch-item" + (b.current ? " active" : "")}>
+                        <button
+                          type="button"
+                          className="sd-branch-pick"
+                          disabled={!!switchingBranch}
+                          onClick={() => void handleCheckout(b.name)}
+                        >
+                          <span className="sd-sub-check">{b.current ? <IconTick /> : null}</span>
+                          <span className="sd-row-label">{b.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="sd-icon-btn"
+                          title={S.chat.detailsViewBranchCode}
+                          aria-label={`${S.chat.detailsViewBranchCode}: ${b.name}`}
+                          disabled={diffLoading}
+                          onClick={() => void openBranchCode(b.name)}
+                        >
+                          <IconDiff />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {branchesOpen && (
-              <div className="sd-sublist sd-branches">
-                {branches.length > 6 && (
-                  <input
-                    type="search"
-                    className="sd-branch-search"
-                    value={branchQuery}
-                    placeholder={S.chat.detailsSearchBranches}
-                    onChange={(e) => setBranchQuery(e.target.value)}
-                    autoFocus
-                  />
-                )}
-                <div className="sd-branch-list">
-                  {filteredBranches.map((b) => (
-                    <div key={b.name} className={"sd-branch-item" + (b.current ? " active" : "")}>
-                      <button
-                        type="button"
-                        className="sd-branch-pick"
-                        disabled={!!switchingBranch}
-                        onClick={() => void handleCheckout(b.name)}
-                      >
-                        <span className="sd-sub-check">{b.current ? <IconTick /> : null}</span>
-                        <span className="sd-row-label">{b.name}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="sd-icon-btn"
-                        title={S.chat.detailsViewBranchCode}
-                        aria-label={`${S.chat.detailsViewBranchCode}: ${b.name}`}
-                        disabled={diffLoading}
-                        onClick={() => void openBranchCode(b.name)}
-                      >
-                        <IconDiff />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            {/* Row 2: Commit & Push (default primary action) */}
+            <CommitBar
+              root={gitStatus.root}
+              files={commitFiles}
+              menuOpen={commitMenuOpen}
+              onMenuOpenChange={(next) => {
+                if (next) {
+                  setAppsOpen(false);
+                  setBranchesOpen(false);
+                }
+                setCommitMenuOpen(next);
+              }}
+              onCommitted={() => void refreshGit()}
+            />
 
-            {(changes.length > 0 || gitStatus.ahead > 0) && (
-              <div className="sd-git-actions">
-                <CommitBar root={gitStatus.root} files={commitFiles} onCommitted={() => void refreshGit()} />
-                {changes.length > 0 && (
-                  <button
-                    type="button"
-                    className="sd-diff-pill"
-                    disabled={diffLoading}
-                    onClick={() => void openWorkingDiff()}
-                  >
-                    <IconDiff />
-                    <span>{changes.length}</span>
-                    {totalAdded > 0 && <span className="add">+{totalAdded}</span>}
-                    {totalRemoved > 0 && <span className="del">-{totalRemoved}</span>}
-                  </button>
-                )}
-              </div>
-            )}
-
-            {changes.length > 0 && (
-              <div className="sd-changes">
-                {changes.slice(0, 20).map((ch) => (
-                  <button
-                    key={ch.path}
-                    type="button"
-                    className="sd-change-row"
-                    title={ch.path}
-                    onClick={() => void openWorkingDiff(ch.path)}
-                  >
-                    <span className={"sd-change-st st-" + (ch.status === "?" ? "u" : ch.status.toLowerCase())}>
-                      {ch.status}
-                    </span>
-                    <span className="sd-change-path">{ch.path}</span>
-                    <span className="sd-change-counts">
-                      {ch.added > 0 && <span className="add">+{ch.added}</span>}
-                      {ch.removed > 0 && <span className="del">-{ch.removed}</span>}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+            {/* Row 3: Changes (+N -M) */}
+            <button
+              type="button"
+              className="sd-row-full"
+              disabled={diffLoading}
+              title={changes.length > 0 ? `${S.git.changes} (${changes.length})` : S.git.changes}
+              onClick={() => void (changes.length > 0 ? openWorkingDiff() : openBranchCode(gitStatus.branch))}
+            >
+              <span className="sd-row-icon"><IconDiff /></span>
+              <span className="sd-row-label">{S.git.changes}</span>
+              <span className="sd-changes-totals">
+                <span className={"sd-cnt" + (totalAdded > 0 ? " add" : "")}>+{totalAdded}</span>
+                <span className={"sd-cnt" + (totalRemoved > 0 ? " del" : "")}>-{totalRemoved}</span>
+              </span>
+            </button>
           </section>
         )}
 
-        {/* Block 3: Session relationships (parent / children) */}
+        {/* Block 3: Session relationships (shown only when parent or children exist) */}
         {hasRelationships && (
           <section className="sd-sec">
             <div className="sd-sec-label">{S.chat.detailsRelationships}</div>
-            {cur?.forkedFrom && (
+            {visibleParent && (
               <button
                 type="button"
                 className="sd-rel-row"
-                disabled={!forkSource}
                 onClick={() => {
-                  if (!forkSource) return;
-                  switchTo(cur.forkedFrom!);
+                  switchTo(visibleParent.id);
                   onClose();
                 }}
               >
                 <span className="sd-rel-icon">
                   <IconCornerUpLeft />
-                  {forkSource?.running && <span className="sd-rel-dot" aria-hidden="true" />}
+                  {visibleParent.sess.running && <span className="sd-rel-dot" aria-hidden="true" />}
                 </span>
-                <span className="sd-row-label">{forkSource?.title || cur.forkedFrom}</span>
-                {forkSource?.running && (
+                <span className="sd-row-label">{visibleParent.sess.title}</span>
+                {visibleParent.sess.running && (
                   <span className="sd-rel-meta">
                     <IconGitBranch />
                     <span>{S.chat.detailsRunning}</span>

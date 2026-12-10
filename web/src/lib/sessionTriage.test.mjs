@@ -56,10 +56,20 @@ test("computeSnoozeUntil produces strictly future timestamps for all presets", (
   assert.equal(tonightLate.getHours(), 20);
 });
 
-test("formatSnoozeRemaining formats compact zh and en spans", () => {
+test("formatSnoozeRemaining formats compact zh and en spans without seconds", () => {
   const now = Date.UTC(2026, 11, 9, 12, 0, 0);
+  // Sub-minute stays at 1 minute (never shows seconds)
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 20_000).toISOString(), now, "zh"), "1分钟");
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 20_000).toISOString(), now, "en"), "1m");
   assert.equal(mod.formatSnoozeRemaining(new Date(now + 45 * 60_000).toISOString(), now, "en"), "45m");
-  assert.equal(mod.formatSnoozeRemaining(new Date(now + 45 * 60_000).toISOString(), now, "zh"), "45分");
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 45 * 60_000).toISOString(), now, "zh"), "45分钟");
+  // Exact 1h (and minor jitter around 1h) must show 1小时 / 1h, never 2时
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 3600_000).toISOString(), now, "zh"), "1小时");
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 3600_000).toISOString(), now, "en"), "1h");
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 3615_000).toISOString(), now, "zh"), "1小时");
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 3585_000).toISOString(), now, "zh"), "1小时");
+  // Tomorrow 9am (~19h13m diff) rounds to nearest hour
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + (19 * 60 + 13) * 60_000).toISOString(), now, "zh"), "19小时");
   assert.equal(mod.formatSnoozeRemaining(new Date(now + 3 * 3600_000).toISOString(), now, "en"), "3h");
   assert.equal(mod.formatSnoozeRemaining(new Date(now + 72 * 3600_000).toISOString(), now, "zh"), "3天");
 });
@@ -96,4 +106,11 @@ test("hasDraftContent ignores whitespace-only input and detects text or pending 
   assert.equal(mod.hasDraftContent("   \n\t ", 0), false);
   assert.equal(mod.hasDraftContent("fix sidebar", 0), true);
   assert.equal(mod.hasDraftContent("", 1), true);
+});
+
+test("shouldShowDraftIndicator only highlights inactive sessions with a parked draft", () => {
+  assert.equal(mod.shouldShowDraftIndicator("s1", "s1", true), false);
+  assert.equal(mod.shouldShowDraftIndicator("s1", "s2", true), true);
+  assert.equal(mod.shouldShowDraftIndicator("s1", "s2", false), false);
+  assert.equal(mod.shouldShowDraftIndicator("", "s2", true), false);
 });

@@ -276,7 +276,8 @@ class TestACPHandlers:
         assert result["protocolVersion"] == 1
         assert result["agentCapabilities"]["loadSession"] is True
         assert result["agentInfo"]["name"] == "agentica"
-        assert result["authMethods"] == []
+        assert len(result["authMethods"]) == 1
+        assert result["authMethods"][0]["type"] == "terminal"
         assert handlers._initialized is True
 
     def test_initialize_is_version_1_even_for_older_clients(self, handlers):
@@ -810,6 +811,98 @@ class TestT3CodeACPCompatibility:
             prompt_resp = await _read()
             assert prompt_resp["id"] == 3
             assert prompt_resp["result"]["stopReason"] == "cancelled"
+
+            _send({"jsonrpc": "2.0", "method": "exit"})
+            await srv_task
+        finally:
+            client_out.close()
+            client_in.close()
+            server._protocol._in.close()
+            server._protocol._out.close()
+
+    def test_initialize_advertises_terminal_auth_method_and_cli_accepts_setup_variants(self, monkeypatch):
+        from agentica.cli.args import parse_args
+
+        handlers = ACPHandlers(protocol=Mock())
+        result = handlers.handle_initialize({"protocolVersion": 1})
+        methods = result["authMethods"]
+        assert len(methods) == 1
+        assert methods[0]["id"] == "agentica-setup"
+        assert methods[0]["type"] == "terminal"
+        assert methods[0]["args"] == ["--setup"]
+        assert methods[0]["_meta"]["terminal-auth"]["args"] == ["setup"]
+
+        for argv in (
+            ["agentica", "setup"],
+            ["agentica", "--setup"],
+            ["agentica", "acp", "setup"],
+            ["agentica", "acp", "--setup"],
+        ):
+            monkeypatch.setattr(sys, "argv", argv)
+            parsed = parse_args()
+            assert parsed is not None and parsed.command == "setup"
+
+        monkeypatch.setattr(sys, "argv", ["agentica", "acp"])
+        assert parse_args() is None
+
+    @pytest.mark.asyncio
+    async def test_unauthenticated_authenticate_and_prompt_return_auth_required(self, tmp_path, monkeypatch):
+        import asyncio
+        from agentica.acp.server import ACPServer
+        from agentica.model.defaults import _PROVIDER_ENV_VARS
+
+        # Isolate HOME and clear all provider API keys so no profile or env key is visible.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / ".agentica"))
+        for primary, fallback in _PROVIDER_ENV_VARS.values():
+            monkeypatch.delenv(primary, raising=False)
+            if fallback:
+                monkeypatch.delenv(fallback, raising=False)
+        for extra in ("AGENTICA_MODEL_API_KEY", "AZURE_OPENAI_API_KEY", "OLLAMA_HOST"):
+            monkeypatch.delenv(extra, raising=False)
+
+        in_r, in_w = os.pipe()
+        out_r, out_w = os.pipe()
+        server = ACPServer(session_dir=str(tmp_path / "sessions"))
+        server._protocol = ACPProtocolHandler(
+            in_stream=os.fdopen(in_r, "r", encoding="utf-8", buffering=1),
+            out_stream=os.fdopen(out_w, "w", encoding="utf-8", buffering=1),
+        )
+        server._handlers._protocol = server._protocol
+        client_in = os.fdopen(out_r, "r", encoding="utf-8", buffering=1)
+        client_out = os.fdopen(in_w, "w", encoding="utf-8", buffering=1)
+
+        def _send(obj):
+            client_out.write(json.dumps(obj) + "\n")
+            client_out.flush()
+
+        async def _read():
+            line = await asyncio.get_running_loop().run_in_executor(None, client_in.readline)
+            return json.loads(line)
+
+        server._running = True
+        srv_task = asyncio.create_task(server._run_async())
+        try:
+            _send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+            init_resp = await _read()
+            assert init_resp["result"]["authMethods"][0]["type"] == "terminal"
+
+            _send({"jsonrpc": "2.0", "id": 2, "method": "authenticate", "params": {"methodId": "agentica-setup"}})
+            auth_resp = await _read()
+            assert auth_resp["error"]["code"] == ACPErrorCode.AUTH_REQUIRED
+
+            _send({"jsonrpc": "2.0", "id": 3, "method": "session/new", "params": {"cwd": str(tmp_path)}})
+            new_resp = await _read()
+            sid = new_resp["result"]["sessionId"]
+
+            _send({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "session/prompt",
+                "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "hello"}]},
+            })
+            prompt_resp = await _read()
+            assert prompt_resp["error"]["code"] == ACPErrorCode.AUTH_REQUIRED
 
             _send({"jsonrpc": "2.0", "method": "exit"})
             await srv_task

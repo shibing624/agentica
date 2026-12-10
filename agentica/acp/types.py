@@ -23,6 +23,7 @@ class ACPMethod(str, Enum):
     """ACP Standard Methods"""
     # Lifecycle
     INITIALIZE = "initialize"
+    AUTHENTICATE = "authenticate"
     SHUTDOWN = "shutdown"
     EXIT = "exit"
     PING = "ping"  # Health check: returns {"status": "ok", "version": ...}
@@ -195,6 +196,29 @@ class ACPInitializeParams:
         )
 
 
+def default_auth_methods() -> List[Dict[str, Any]]:
+    """Terminal-based onboarding advertised to ACP clients and the ACP Registry."""
+    return [
+        {
+            "id": "agentica-setup",
+            "name": "Configure provider & API key",
+            "description": (
+                "Run `agentica setup` in terminal to configure your LLM provider, "
+                "model, and API key in ~/.agentica/config.yaml"
+            ),
+            "type": "terminal",
+            "args": ["--setup"],
+            "_meta": {
+                "terminal-auth": {
+                    "command": "agentica",
+                    "args": ["setup"],
+                    "label": "Agentica Setup",
+                }
+            },
+        }
+    ]
+
+
 @dataclass
 class ACPInitializeResult:
     """ACP Initialize Result (protocol version 1)"""
@@ -209,7 +233,7 @@ class ACPInitializeResult:
         "name": "agentica",
         "version": __version__,
     })
-    authMethods: List[Dict[str, Any]] = field(default_factory=list)
+    authMethods: List[Dict[str, Any]] = field(default_factory=default_auth_methods)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -244,3 +268,14 @@ class ACPErrorCode:
     INVALID_PARAMS = -32602
     INTERNAL_ERROR = -32603
     SERVER_ERROR_START = -32000
+    AUTH_REQUIRED = -32000
+
+
+class ACPError(Exception):
+    """Structured JSON-RPC error raised by ACP method handlers."""
+
+    def __init__(self, code: int, message: str, data: Any = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data

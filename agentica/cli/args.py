@@ -24,13 +24,16 @@ CLI_MODEL_PROVIDERS = (
 
 
 def parse_args():
+    # `agentica setup`, `agentica --setup`, `agentica acp setup`, `agentica acp --setup`
+    # all launch the interactive provider/API key onboarding wizard.
+    if len(sys.argv) > 1 and sys.argv[1] in ("setup", "--setup"):
+        return argparse.Namespace(command="setup")
+
     # Check if running in ACP mode (special handling)
     if len(sys.argv) > 1 and sys.argv[1] == "acp":
+        if len(sys.argv) > 2 and sys.argv[2] in ("setup", "--setup"):
+            return argparse.Namespace(command="setup")
         return None  # Signal to run in ACP mode
-
-    # `agentica setup` — re-run the model provider onboarding wizard.
-    if len(sys.argv) > 1 and sys.argv[1] == "setup":
-        return argparse.Namespace(command="setup")
 
     # `agentica doctor` — run the environment health check and exit.
     if len(sys.argv) > 1 and sys.argv[1] == "doctor":
