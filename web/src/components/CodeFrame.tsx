@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type MouseEvent, type ReactNode,
 } from "react";
 import { HIGHLIGHT_LIMIT, highlightToHtml, splitHighlightedHtmlLines } from "../lib/highlight";
@@ -18,12 +18,23 @@ type Bars = {
 
 const MIN_THUMB = 24;
 
-function CodeScroll({ html, wrap }: { html: string; wrap: boolean }) {
+function CodeScroll({
+  html, wrap, lineNumbers = false, revealLine, revealEndLine, revealNonce = 0, active = true,
+}: {
+  html: string;
+  wrap: boolean;
+  lineNumbers?: boolean;
+  revealLine?: number;
+  revealEndLine?: number;
+  revealNonce?: number;
+  active?: boolean;
+}) {
   const scroller = useRef<HTMLPreElement>(null);
   const [bars, setBars] = useState<Bars>({ v: false, h: false, top: 0, height: 0, left: 0, width: 0 });
   // One object per html: a fresh `{__html}` makes React rewrite the block's
   // innerHTML on every render, and each scroll-bar update is a render.
   const markup = useMemo(() => ({ __html: html }), [html]);
+  const lastRevealedKey = useRef("");
 
   const sync = useCallback(() => {
     const el = scroller.current;
@@ -61,6 +72,41 @@ function CodeScroll({ html, wrap }: { html: string; wrap: boolean }) {
       el.removeEventListener("scroll", sync);
     };
   }, [html, wrap, sync]);
+
+  // Highlight and center `revealLine` inside the code scroller once visible.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const codeEl = el?.querySelector("code");
+    if (!el || !codeEl) return;
+    const lines = codeEl.children;
+    for (let i = 0; i < lines.length; i++) {
+      lines[i]?.classList.remove("revealed");
+    }
+    if (!lineNumbers || !revealLine || revealLine < 1 || lines.length === 0) return;
+    const start = Math.min(revealLine, lines.length);
+    const end = revealEndLine && revealEndLine > start ? Math.min(revealEndLine, lines.length) : start;
+    for (let i = start - 1; i < end; i++) {
+      lines[i]?.classList.add("revealed");
+    }
+    const key = `${html.length}:${start}:${end}:${revealNonce}`;
+    const scrollToTarget = () => {
+      if (!active || el.clientHeight <= 0) return false;
+      const target = lines[start - 1] as HTMLElement | undefined;
+      if (!target) return false;
+      if (lastRevealedKey.current === key) return true;
+      lastRevealedKey.current = key;
+      const elRect = el.getBoundingClientRect();
+      const rowRect = target.getBoundingClientRect();
+      el.scrollTop = Math.max(0, el.scrollTop + (rowRect.top - elRect.top) - (el.clientHeight - rowRect.height) / 2);
+      return true;
+    };
+    if (scrollToTarget()) return;
+    const ro = new ResizeObserver(() => {
+      if (scrollToTarget()) ro.disconnect();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [html, lineNumbers, revealLine, revealEndLine, revealNonce, active]);
 
   const jump = (axis: "x" | "y", e: MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest(".sb-thumb")) return;
@@ -132,6 +178,10 @@ export function CodeFrame({
   lineNumbers = false,
   wrap = false,
   pane = false,
+  revealLine,
+  revealEndLine,
+  revealNonce,
+  active = true,
 }: {
   code: string;
   language?: string;
@@ -140,6 +190,10 @@ export function CodeFrame({
   wrap?: boolean;
   /** Flush edge-to-edge sidebar document preview style (dsh `CodeBody`). */
   pane?: boolean;
+  revealLine?: number;
+  revealEndLine?: number;
+  revealNonce?: number;
+  active?: boolean;
 }) {
   const S = useStrings();
   const [copied, setCopied] = useState(false);
@@ -187,7 +241,15 @@ export function CodeFrame({
           {copied ? <IconTick /> : <IconCopy />}
         </button>
       </div>
-      <CodeScroll html={html} wrap={wrap} />
+      <CodeScroll
+        html={html}
+        wrap={wrap}
+        lineNumbers={lineNumbers}
+        revealLine={revealLine}
+        revealEndLine={revealEndLine}
+        revealNonce={revealNonce}
+        active={active}
+      />
     </div>
   );
 }

@@ -126,6 +126,44 @@ def test_http_list_preview_upload_and_escape(client):
     assert set(st.json()["existing"]) == {"note.md", "new.py"}
 
 
+def test_stat_and_resolve_nested_and_prefixed_paths(client):
+    c, tmp_path = client
+    root = tmp_path / "ai_sales"
+    (root / "prompts").mkdir(parents=True)
+    (root / "prompts" / "sales_after.md").write_text("# after\n")
+    (root / "pkg_a").mkdir(parents=True)
+    (root / "pkg_a" / "config.py").write_text("A = 1\n")
+    (root / "pkg_b").mkdir(parents=True)
+    (root / "pkg_b" / "config.py").write_text("B = 2\n")
+    (root / "nested" / "deep").mkdir(parents=True)
+    (root / "nested" / "deep" / "report.py").write_text("R = 3\n")
+
+    # 1. Redundant leading workspace folder prefix (`ai_sales/prompts/sales_after.md` inside `.../ai_sales`)
+    #    and unique nested suffix (`deep/report.py`, `sales_after.md`) resolve cleanly;
+    #    ambiguous bare name (`config.py`) is not guessed by stat.
+    st = c.post("/api/workspace/stat", json={
+        "root": str(root),
+        "paths": ["ai_sales/prompts/sales_after.md", "deep/report.py", "config.py", "missing.py"],
+    })
+    assert st.status_code == 200
+    assert set(st.json()["existing"]) == {"prompts/sales_after.md", "nested/deep/report.py"}
+
+    # 2. Explicit /api/workspace/resolve: unique nested match -> resolved
+    r1 = c.get("/api/workspace/resolve", params={"root": str(root), "path": "sales_after.md"})
+    assert r1.status_code == 200
+    assert r1.json() == {"resolved": "prompts/sales_after.md", "candidates": ["prompts/sales_after.md"]}
+
+    # 3. Redundant workspace folder prefix -> resolved
+    r2 = c.get("/api/workspace/resolve", params={"root": str(root), "path": "ai_sales/prompts/sales_after.md"})
+    assert r2.status_code == 200
+    assert r2.json() == {"resolved": "prompts/sales_after.md", "candidates": ["prompts/sales_after.md"]}
+
+    # 4. Ambiguous match -> resolved is None, candidates lists all matches for picker
+    r3 = c.get("/api/workspace/resolve", params={"root": str(root), "path": "config.py"})
+    assert r3.status_code == 200
+    assert r3.json() == {"resolved": None, "candidates": ["pkg_a/config.py", "pkg_b/config.py"]}
+
+
 def test_download_preserves_the_unicode_attachment_name(client):
     c, root = client
     name = "源包 初稿.tar.gz"

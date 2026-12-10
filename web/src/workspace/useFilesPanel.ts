@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { getState, setState, useAppState, showToast } from "../store";
 import { uid } from "../lib/format";
+import { splitFilePathPosition } from "../lib/filePath";
 import { useStrings } from "../i18n";
 import { browserNavigationUrl } from "../lib/browserUrl";
 import {
@@ -252,16 +253,33 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
   }, [width]);
 
   const browsePath = useCallback((path: string) => {
-    const key = fileKey(path);
+    const pos = splitFilePathPosition(path);
+    const key = fileKey(pos.path);
+    const existing = stateRef.current.tabs.find((t) => t.key === key && t.kind === "file");
+    const revealNonce = (existing?.kind === "file" ? (existing.revealNonce ?? 0) : 0) + 1;
     setTabReloads((prev) => ({ ...prev, [key]: (prev[key] || 0) + 1 }));
     updateRecord((rec) => {
-      const next = openTab({ tabs: rec.tabs, active: rec.active }, { key, kind: "file", path });
+      const tab: PanelTab = {
+        key,
+        kind: "file",
+        path: pos.path,
+        ...(pos.line !== undefined ? { line: pos.line, revealNonce } : {}),
+        ...(pos.endLine !== undefined ? { endLine: pos.endLine } : {}),
+      };
+      const next = openTab({ tabs: rec.tabs, active: rec.active }, tab);
       return { ...rec, open: true, tabs: next.tabs, active: next.active, preferredActive: undefined };
     });
   }, [updateRecord]);
 
   const replacePreview = useCallback((path: string) => {
-    update((record) => replaceTab(record, record.active, { key: fileKey(path), kind: "file", path }));
+    const pos = splitFilePathPosition(path);
+    update((record) => replaceTab(record, record.active, {
+      key: fileKey(pos.path),
+      kind: "file",
+      path: pos.path,
+      ...(pos.line !== undefined ? { line: pos.line, revealNonce: 1 } : {}),
+      ...(pos.endLine !== undefined ? { endLine: pos.endLine } : {}),
+    }));
   }, [update]);
 
   const openSkill = useCallback((name: string) => {

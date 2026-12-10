@@ -3,24 +3,24 @@
  * changed, with its +/- counts) over the selected file's diff, drawn like
  * dsh's FileDiff: a hunk header per hunk, old/new line numbers, red/green rows
  * with a marker bar, unified or side-by-side, wrap on or off. Supports
- * line-level inline review comments (click or Shift+click range), file-level
- * Reviewed state keyed by diff fingerprint, and deterministic send-back.
+ * line-level inline review comments (click or Shift+click range) with
+ * deterministic send-back to the agent.
  */
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconCheck, IconChevronDown, IconExternal, IconFileCode, IconFinder,
+  IconChevronDown, IconExternal, IconFileCode, IconFinder,
   IconNowrap, IconPencil, IconPlus, IconSend, IconSplit, IconTrash, IconWrap,
 } from "../icons";
 import {
-  diffFileFingerprint, formatDiffComments, type DiffComment, type DiffCommentSide,
+  formatDiffComments, type DiffComment, type DiffCommentSide,
 } from "../lib/diffComments";
 import {
-  diffCounts, hunkHeader, hunkRows, oneSided, renderedEdits, splitRows,
+  diffCounts, hunkHeader, hunkRows, renderedEdits, splitRows,
   MAX_RENDERED_LINES, type DiffHunk, type FileEdits,
 } from "../lib/fileDiff";
-import { expandHomePath } from "../lib/filePath";
+import { resolveHostPath } from "../lib/filePath";
 import { getState, showToast } from "../store";
 
 const SPLIT_KEY = "ag_diff_split";
@@ -287,11 +287,10 @@ function Counts({ edits }: { edits: DiffHunk[][] }) {
 
 /** dsh's review selector: the selected file's path, a menu of every changed file. */
 function FileSelect({
-  files, path, reviewedSet, commentCounts, onSelect,
+  files, path, commentCounts, onSelect,
 }: {
   files: FileEdits[];
   path: string;
-  reviewedSet: Set<string>;
   commentCounts: Record<string, number>;
   onSelect: (path: string) => void;
 }) {
@@ -316,17 +315,12 @@ function FileSelect({
       {open && (
         <div className="rv-menu" role="menu">
           {files.map((f) => {
-            const fp = diffFileFingerprint(f);
-            const done = reviewedSet.has(fp);
             const count = commentCounts[f.path] || 0;
             return (
               <button key={f.path} type="button" role="menuitemradio" aria-checked={f.path === path}
                       className={"rv-item" + (f.path === path ? " on" : "")} title={f.path}
                       onClick={() => { onSelect(f.path); setOpen(false); }}>
-                <span className="rv-item-path">
-                  {done && <span className="rv-done-dot" aria-hidden="true"><IconCheck /></span>}
-                  {f.path}
-                </span>
+                <span className="rv-item-path">{f.path}</span>
                 {count > 0 && <span className="rv-comment-badge">{count}</span>}
                 <Counts edits={f.edits} />
               </button>
@@ -352,50 +346,35 @@ export function DiffView({
 }) {
   const S = useStrings();
   const D = S.files;
-  const canGit = true;
-  const [splitPref, toggleSplit] = useStoredFlag(SPLIT_KEY);
+  const [split, toggleSplit] = useStoredFlag(SPLIT_KEY);
   const [wrap, toggleWrap] = useStoredFlag(WRAP_KEY);
 
   const storageBase = `ag_diff_review:${root}:${turn}`;
   const commentsKey = `${storageBase}:comments`;
-  const reviewedKey = `${storageBase}:reviewed`;
 
   const [comments, setComments] = useState<DiffComment[]>(() => readSessionJson<DiffComment[]>(commentsKey, []));
-  const [reviewed, setReviewed] = useState<string[]>(() => readSessionJson<string[]>(reviewedKey, []));
   const [draft, setDraft] = useState<DraftAnchor | null>(null);
   const [draftText, setDraftText] = useState("");
 
   useEffect(() => {
     setComments(readSessionJson<DiffComment[]>(commentsKey, []));
-    setReviewed(readSessionJson<string[]>(reviewedKey, []));
     setDraft(null);
     setDraftText("");
-  }, [commentsKey, reviewedKey]);
+  }, [commentsKey]);
 
   useEffect(() => {
     try { sessionStorage.setItem(commentsKey, JSON.stringify(comments)); } catch { /* ignore quota */ }
   }, [commentsKey, comments]);
 
-  useEffect(() => {
-    try { sessionStorage.setItem(reviewedKey, JSON.stringify(reviewed)); } catch { /* ignore quota */ }
-  }, [reviewedKey, reviewed]);
-
   const currentFile = files.find((f) => f.path === path) ?? files[0];
+  const targetPath = currentFile?.path ?? path;
   const edits = currentFile?.edits ?? [];
-  const currentFp = useMemo(() => (currentFile ? diffFileFingerprint(currentFile) : ""), [currentFile]);
-  const reviewedSet = useMemo(() => new Set(reviewed), [reviewed]);
-  const isReviewed = !!currentFp && reviewedSet.has(currentFp);
 
   const commentCounts = useMemo(() => {
     const out: Record<string, number> = {};
     for (const c of comments) out[c.path] = (out[c.path] || 0) + 1;
     return out;
   }, [comments]);
-
-  const toggleReviewed = () => {
-    if (!currentFp) return;
-    setReviewed((prev) => (prev.includes(currentFp) ? prev.filter((x) => x !== currentFp) : [...prev, currentFp]));
-  };
 
   const handlePickLine = (
     editIdx: number,
@@ -497,34 +476,36 @@ export function DiffView({
     }
   };
 
-  // Only additions (a new file) or only deletions: one column, whatever was picked.
-  const split = splitPref && !oneSided(edits);
   const shown = useMemo(() => renderedEdits(edits), [edits]);
-  const abs = expandHomePath(root.replace(/\/+$/, "") + "/" + path, getState().serverHome);
-  const open = (app: "finder" | "reveal") => {
-    void (app === "reveal" ? api.revealPathApi(abs) : api.openPathApi(abs, "finder"))
-      .then(({ ok }) => { if (!ok) showToast(S.chat.openFailed, 2500); });
+  const abs = resolveHostPath(targetPath, root, getState().serverHome);
+  const open = (app: "editor" | "reveal") => {
+    const launch = (hostPath: string) =>
+      app === "reveal" ? api.revealPathApi(hostPath) : api.openPathApi(hostPath, "editor");
+    void launch(abs).then(async ({ ok, status, data }) => {
+      if (ok) return;
+      if (status === 404) {
+        const res = await api.resolveWorkspacePath(root, targetPath);
+        if (res.ok && res.data?.resolved) {
+          const resolvedAbs = resolveHostPath(res.data.resolved, root, getState().serverHome);
+          const retry = await launch(resolvedAbs);
+          if (retry.ok) return;
+          showToast((retry.data as any)?.detail || S.chat.openFailed, 2500);
+          return;
+        }
+      }
+      showToast((data as any)?.detail || S.chat.openFailed, 2500);
+    });
   };
   return (
     <div className="ws-browser fd-root">
       <div className="ws-preview-bar">
         {files.length > 1
-          ? <FileSelect files={files} path={path} reviewedSet={reviewedSet} commentCounts={commentCounts} onSelect={onSelect} />
-          : <span className="ws-preview-name rv-single" title={path}>{path}</span>}
+          ? <FileSelect files={files} path={targetPath} commentCounts={commentCounts} onSelect={onSelect} />
+          : <span className="ws-preview-name rv-single" title={targetPath}>{targetPath}</span>}
         <span className="rv-counts"><Counts edits={edits} /></span>
         <div className="pv-actions">
-          <button
-            type="button"
-            className={"fd-reviewed-btn" + (isReviewed ? " on" : "")}
-            aria-pressed={isReviewed}
-            title={D.diffMarkReviewed}
-            onClick={toggleReviewed}
-          >
-            <IconCheck />
-            <span>{D.diffReviewed}</span>
-          </button>
-          <button type="button" className={"pv-icon" + (splitPref ? " on" : "")} aria-pressed={splitPref}
-                  title={splitPref ? D.diffUnified : D.diffSplit} aria-label={D.diffSplit} onClick={toggleSplit}>
+          <button type="button" className={"pv-icon" + (split ? " on" : "")} aria-pressed={split}
+                  title={split ? D.diffUnified : D.diffSplit} aria-label={D.diffSplit} onClick={toggleSplit}>
             <IconSplit />
           </button>
           <button type="button" className={"pv-icon" + (wrap ? " on" : "")} aria-pressed={wrap}
@@ -532,11 +513,11 @@ export function DiffView({
             {wrap ? <IconNowrap /> : <IconWrap />}
           </button>
           <button type="button" className="pv-icon" title={D.diffOpenFile} aria-label={D.diffOpenFile}
-                  onClick={() => onOpenFile(path)}>
+                  onClick={() => onOpenFile(targetPath)}>
             <IconFileCode />
           </button>
-          <button type="button" className="pv-icon" title={S.chat.openExternal} aria-label={S.chat.openExternal}
-                  onClick={() => open("finder")}>
+          <button type="button" className="pv-icon" title={D.openInEditor} aria-label={D.openInEditor}
+                  onClick={() => open("editor")}>
             <IconExternal />
           </button>
           <button type="button" className="pv-icon" title={S.chat.revealInFolder} aria-label={S.chat.revealInFolder}

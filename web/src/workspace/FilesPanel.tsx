@@ -266,6 +266,9 @@ export function FilesPanel({
                       root={panel.scope?.root ?? root}
                       scope={panel.scope ?? undefined}
                       path={tab.path}
+                      line={tab.line}
+                      endLine={tab.endLine}
+                      revealNonce={tab.revealNonce}
                       onOpenFile={panel.browsePath}
                       onNavigateFolder={navigateFolder}
                       allowNativeOpen={panel.canTerminal}
@@ -275,8 +278,8 @@ export function FilesPanel({
                     />
                   </Suspense>
                 )}
-                {tab.kind === "review" && root && (
-                  <DiffView root={root} turn={tab.turn} files={tab.files} path={tab.path}
+                {tab.kind === "review" && (panel.scope?.root || root) && (
+                  <DiffView root={panel.scope?.root ?? root} turn={tab.turn} files={tab.files} path={tab.path}
                             onSelect={(path) => panel.selectReviewFile(tab.key, path)} onOpenFile={panel.browsePath}
                             onInsertReview={onInsertReview} onSendReview={onSendReview} />
                 )}

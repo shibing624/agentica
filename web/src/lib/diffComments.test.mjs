@@ -71,11 +71,3 @@ test("formatDiffComments ignores blank comments and returns empty string when no
     "",
   );
 });
-
-test("diffFileFingerprint is stable for identical hunks and changes when lines change", () => {
-  const f1 = { path: "a.py", edits: [[{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+b"] }]] };
-  const f2 = { path: "a.py", edits: [[{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+b"] }]] };
-  const f3 = { path: "a.py", edits: [[{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+c"] }]] };
-  assert.equal(C.diffFileFingerprint(f1), C.diffFileFingerprint(f2));
-  assert.notEqual(C.diffFileFingerprint(f1), C.diffFileFingerprint(f3));
-});

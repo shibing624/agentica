@@ -28,10 +28,21 @@ def _account(request: Request) -> str:
     return request.state.principal.user_id
 
 
-def _binder(request: Request, session_id: str) -> tuple[WorktreeBinder, object, str]:
+def _binder(
+    request: Request, session_id: str, requested_work_dir: str = "",
+) -> tuple[WorktreeBinder, object, str]:
     service = deps.get_agent_service()
     owner = _account(request)
-    work_dir = service.get_session_work_dir(session_id, owner)
+    bound_dir = service.session_workspace_dir(session_id, owner)
+    if bound_dir:
+        work_dir = bound_dir
+    elif requested_work_dir.strip():
+        candidate = Path(requested_work_dir.strip()).expanduser().resolve()
+        if not candidate.is_dir():
+            raise HTTPException(status_code=400, detail=f"Work dir does not exist: {requested_work_dir}")
+        work_dir = str(candidate)
+    else:
+        work_dir = service.get_session_work_dir(session_id, owner)
     binder = WorktreeBinder(agent_config={"work_dir": work_dir})
     return binder, service, owner
 
@@ -50,16 +61,27 @@ def _entry_dict(entry) -> dict:
     }
 
 
+def _find_bind_target(cwd: str, name: str):
+    entry = worktrees.find(cwd, name)
+    if entry is not None:
+        return entry
+    for candidate in worktrees.list_worktrees(cwd):
+        if candidate.name == name or candidate.path == name:
+            return candidate
+    return None
+
+
 class WorktreeRequest(BaseModel):
     session_id: str
     action: str = Field(default="status")
     name: str = ""
     base: str = ""
+    work_dir: str = ""
 
 
 @router.get("")
-async def list_worktrees(session_id: str, request: Request):
-    binder, _service, _owner = _binder(request, session_id)
+async def list_worktrees(session_id: str, request: Request, work_dir: str = ""):
+    binder, _service, _owner = _binder(request, session_id, work_dir)
     try:
         return {
             "work_dir": binder.work_dir(),
@@ -72,7 +94,7 @@ async def list_worktrees(session_id: str, request: Request):
 
 @router.post("")
 async def worktree_action(body: WorktreeRequest, request: Request):
-    binder, service, owner = _binder(request, body.session_id)
+    binder, service, owner = _binder(request, body.session_id, body.work_dir)
     action = body.action.strip().casefold()
     name = body.name.strip()
     base = body.base.strip() or None
@@ -88,7 +110,7 @@ async def worktree_action(body: WorktreeRequest, request: Request):
                 raise WorktreeError("a worktree name is required")
             if live_turn.active(body.session_id, owner) or service.is_session_active(body.session_id, owner):
                 raise HTTPException(status_code=409, detail="Cannot change the workspace while this session is running")
-            entry = worktrees.find(binder.work_dir(), name)
+            entry = _find_bind_target(binder.work_dir(), name)
             if entry is None:
                 raise WorktreeError(f"no worktree named {name!r}")
             path = Path(entry.path).expanduser().resolve()
@@ -108,6 +130,7 @@ async def worktree_action(body: WorktreeRequest, request: Request):
             output = binder.remove(name)
         else:
             raise WorktreeError(f"unknown worktree action {action!r}")
-        return {"ok": True, "output": output, "work_dir": service.get_session_work_dir(body.session_id, owner)}
+        effective = service.session_workspace_dir(body.session_id, owner) or binder.work_dir()
+        return {"ok": True, "output": output, "work_dir": effective}
     except WorktreeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

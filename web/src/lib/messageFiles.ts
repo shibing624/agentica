@@ -1,6 +1,7 @@
 import { fileEditsOf, type FileEdit } from "./fileEdits";
 import {
-  extractFilePaths, extractToolPaths, isAbsOrHomePath, isFilePathLike, normalizeMentionedPath, toWorkspaceRelative,
+  extractFilePaths, extractToolPaths, formatFilePathPosition, isAbsOrHomePath, isFilePathLike,
+  normalizeMentionedPath, splitFilePathPosition, toWorkspaceRelative,
 } from "./filePath";
 
 const MAX_DIR_PREFIXES = 12;
@@ -86,6 +87,8 @@ export type InlineFileMatch = {
   path: string;
   /** Full display path for hover tooltip (`title`). */
   title: string;
+  line?: number;
+  endLine?: number;
 };
 
 export type InlineFileMentionResolver = {
@@ -151,25 +154,42 @@ export function createInlineFileMentionResolver({
   return {
     resolve(token: string): InlineFileMatch | undefined {
       if (!token || /\s/.test(token)) return undefined;
+      const pos = splitFilePathPosition(token);
+      const bareToken = pos.path;
       const matches = new Set<string>();
-      const stripped = token.replace(/^\.\//, "");
-      if (canonicalSet.has(token)) matches.add(token);
+      const stripped = bareToken.replace(/^\.\//, "");
+      const wsName = workspace ? basenameOfPath(workspace.replace(/[\\/]+$/, "")) : "";
+      const withoutWsPrefix = wsName && stripped.startsWith(wsName + "/")
+        ? stripped.slice(wsName.length + 1)
+        : "";
+      if (canonicalSet.has(bareToken)) matches.add(bareToken);
       if (canonicalSet.has(stripped)) matches.add(stripped);
-      const normalized = normalizeMentionedPath(token, workspace);
+      if (withoutWsPrefix && canonicalSet.has(withoutWsPrefix)) matches.add(withoutWsPrefix);
+      const normalized = normalizeMentionedPath(bareToken, workspace);
       if (normalized !== null && canonicalSet.has(normalized)) matches.add(normalized);
-      const aliased = rawAliases.get(token);
+      const aliased = rawAliases.get(bareToken);
       if (aliased) {
         for (const p of aliased) matches.add(p);
       }
-      const isSubpath = stripped.includes("/");
-      for (const p of canonical) {
-        if (isSubpath ? p.endsWith("/" + stripped) : basenameOfPath(p) === stripped) {
-          matches.add(p);
+      const trySuffix = (needle: string) => {
+        const isSubpath = needle.includes("/");
+        for (const p of canonical) {
+          if (isSubpath ? p.endsWith("/" + needle) : basenameOfPath(p) === needle) {
+            matches.add(p);
+          }
         }
-      }
+      };
+      trySuffix(stripped);
+      if (withoutWsPrefix && matches.size === 0) trySuffix(withoutWsPrefix);
       if (matches.size !== 1) return undefined;
       const path = matches.values().next().value!;
-      return { path, title: absDisplayPath(workspace, path) };
+      const titleBase = absDisplayPath(workspace, path);
+      return {
+        path,
+        title: pos.line ? formatFilePathPosition({ path: titleBase, line: pos.line, column: pos.column, endLine: pos.endLine }) : titleBase,
+        ...(pos.line ? { line: pos.line } : {}),
+        ...(pos.endLine ? { endLine: pos.endLine } : {}),
+      };
     },
   };
 }
@@ -191,7 +211,8 @@ export function mentionedFileCandidates(
   const editsSet = new Set(edits.map((e) => e.path));
   const seen = new Set(editsSet);
   const pushCandidate = (item: string) => {
-    const rel = normalizeMentionedPath(item, workspace);
+    const clean = splitFilePathPosition(item).path;
+    const rel = normalizeMentionedPath(clean, workspace);
     if (rel === null || seen.has(rel)) return;
     seen.add(rel);
     out.push(rel);

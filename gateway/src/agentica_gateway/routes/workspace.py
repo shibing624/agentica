@@ -30,6 +30,7 @@ from ..workspace_files import (
     read_preview_text,
     require_relative_path,
     resolve_existing,
+    resolve_path_candidates,
     resolve_root,
     resolve_write,
     search_workspace,
@@ -177,6 +178,26 @@ async def workspace_content(
         media_type=content_type_for(name, inline=not download, path=target),
         filename=name if download else None,
     )
+
+
+@router.get("/api/workspace/resolve")
+async def workspace_resolve(
+    request: Request,
+    root: str | None = Query(None),
+    path: str = Query(...),
+    session_id: str | None = Query(None),
+    binding: str | None = Query(None),
+):
+    try:
+        resolved_root = _root(request, root, session_id, binding, path)
+    except WorkspacePathError as e:
+        _raise(e)
+        return
+    try:
+        return await asyncio.to_thread(resolve_path_candidates, resolved_root, path)
+    except WorkspacePathError as e:
+        _raise(e)
+        return
 
 
 @router.post("/api/workspace/stat")

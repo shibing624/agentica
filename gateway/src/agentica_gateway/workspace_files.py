@@ -217,19 +217,188 @@ def _mtime_iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def stat_existing(root: str, paths: list[str]) -> list[str]:
-    found: list[str] = []
+# Heavy/generated directories skipped when resolving nested relative file paths.
+_SKIP_WALK_DIRS = frozenset({
+    ".git", "node_modules", "__pycache__", ".venv", "venv",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".next", ".nuxt",
+    "dist", "build", "target", ".tox", ".eggs", ".idea", ".vscode",
+})
+
+
+def _clean_rel_candidate(rel: str) -> str | None:
+    """Normalize a relative POSIX path for suffix lookup; return None if unsafe."""
+    s = rel.strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    s = s.rstrip("/")
+    if not s or s.startswith("/") or s.startswith("~") or "\x00" in s:
+        return None
+    parts = s.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return s
+
+
+def _strip_root_prefix(base: Path, clean_rel: str) -> str | None:
+    """When ``clean_rel`` starts with the workspace folder name itself (e.g.
+    ``ai_sales/prompts/a.md`` inside ``/repo/ai_sales``), return the tail."""
+    prefix = base.name + "/"
+    if clean_rel.startswith(prefix) and len(clean_rel) > len(prefix):
+        return clean_rel[len(prefix):]
+    return None
+
+
+def _walk_suffix_matches(
+    base: Path,
+    needles: list[str],
+    *,
+    max_examined: int = 20_000,
+    timeout_seconds: float = 0.8,
+    max_per_needle: int = 12,
+) -> dict[str, list[str]]:
+    """Bounded workspace walk matching each normalized relative ``needle`` by
+    exact path or ``/<needle>`` suffix (or basename when ``needle`` has no ``/``)."""
+    by_basename: dict[str, list[str]] = {}
+    hits: dict[str, list[str]] = {}
+    for needle in needles:
+        bn = needle.rsplit("/", 1)[-1].casefold()
+        by_basename.setdefault(bn, []).append(needle)
+        hits[needle] = []
+
+    pending = [base]
+    examined = 0
+    deadline = monotonic() + timeout_seconds
+    while pending:
+        parent = pending.pop()
+        try:
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    if examined >= max_examined or monotonic() >= deadline:
+                        return {k: sorted(v) for k, v in hits.items()}
+                    examined += 1
+                    if entry.name in _SKIP_WALK_DIRS or entry.is_symlink():
+                        continue
+                    target = Path(entry.path)
+                    if entry.is_dir(follow_symlinks=False):
+                        if target.resolve() == target:
+                            pending.append(target)
+                    elif entry.is_file(follow_symlinks=False):
+                        cands = by_basename.get(entry.name.casefold())
+                        if not cands:
+                            continue
+                        rel_posix = target.relative_to(base).as_posix()
+                        rel_cf = rel_posix.casefold()
+                        for needle in cands:
+                            bucket = hits[needle]
+                            if len(bucket) >= max_per_needle:
+                                continue
+                            n_cf = needle.casefold()
+                            if "/" in needle:
+                                if rel_cf == n_cf or rel_cf.endswith("/" + n_cf):
+                                    bucket.append(rel_posix)
+                            else:
+                                bucket.append(rel_posix)
+        except (OSError, RuntimeError):
+            continue
+    return {k: sorted(v) for k, v in hits.items()}
+
+
+def resolve_path_candidates(root: str, rel: str) -> dict:
+    """Resolve a possibly nested or root-prefixed relative path inside ``root``.
+
+    Returns ``{"resolved": str | None, "candidates": list[str]}``:
+    - Exact file match -> ``resolved = rel``.
+    - Stripping redundant workspace folder prefix -> ``resolved = tail``.
+    - Bounded suffix scan -> ``resolved`` when unique (len == 1), otherwise
+      ``candidates`` lists all matches so the UI can prompt the user.
+    """
+    base = resolve_root(root)
+    clean = _clean_rel_candidate(rel)
+    if clean is None:
+        return {"resolved": None, "candidates": []}
+
+    # 1. Exact path inside root
+    try:
+        exact = resolve_existing(root, clean)
+        if exact.is_file():
+            rel_posix = exact.relative_to(base).as_posix()
+            return {"resolved": rel_posix, "candidates": [rel_posix]}
+    except WorkspacePathError:
+        pass
+
+    # 2. Redundant leading workspace folder prefix (e.g. `ai_sales/a.md` inside `.../ai_sales`)
+    stripped = _strip_root_prefix(base, clean)
+    if stripped:
+        try:
+            direct = resolve_existing(root, stripped)
+            if direct.is_file():
+                rel_posix = direct.relative_to(base).as_posix()
+                return {"resolved": rel_posix, "candidates": [rel_posix]}
+        except WorkspacePathError:
+            pass
+
+    # 3. Bounded suffix search for files nested inside subdirectories
+    search_needles = [clean]
+    if stripped:
+        search_needles.append(stripped)
+    found_map = _walk_suffix_matches(base, search_needles, timeout_seconds=1.5)
+    candidates: list[str] = []
     seen: set[str] = set()
+    for needle in search_needles:
+        for item in found_map.get(needle, []):
+            if item not in seen:
+                seen.add(item)
+                candidates.append(item)
+    resolved = candidates[0] if len(candidates) == 1 else None
+    return {"resolved": resolved, "candidates": candidates}
+
+
+def stat_existing(root: str, paths: list[str]) -> list[str]:
+    base = resolve_root(root)
+    found: list[str] = []
+    found_set: set[str] = set()
+    seen: set[str] = set()
+    unmatched_needles: list[str] = []
+
+    def _add(rel_path: str) -> None:
+        if rel_path not in found_set:
+            found_set.add(rel_path)
+            found.append(rel_path)
+
     for rel in paths:
         if not rel or rel in seen:
             continue
         seen.add(rel)
         try:
             p = resolve_existing(root, rel)
+            if p.is_file():
+                _add(rel)
+                continue
         except WorkspacePathError:
+            pass
+
+        clean = _clean_rel_candidate(rel)
+        if clean is None:
             continue
-        if p.is_file():
-            found.append(rel)
+        stripped = _strip_root_prefix(base, clean)
+        if stripped:
+            try:
+                p2 = resolve_existing(root, stripped)
+                if p2.is_file():
+                    _add(p2.relative_to(base).as_posix())
+                    continue
+            except WorkspacePathError:
+                pass
+        unmatched_needles.append(clean)
+
+    if unmatched_needles:
+        # Single bounded walk resolves nested paths only when the suffix match is unique.
+        matches = _walk_suffix_matches(base, unmatched_needles, timeout_seconds=0.5, max_per_needle=2)
+        for needle in unmatched_needles:
+            hits = matches.get(needle, [])
+            if len(hits) == 1:
+                _add(hits[0])
+
     return found
 
 

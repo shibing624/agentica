@@ -32,6 +32,9 @@ class FakeAgentService:
     def get_session_work_dir(self, session_id: str, owner: str) -> str:
         return self.work_dirs.get((session_id, owner), self.root)
 
+    def session_workspace_dir(self, session_id: str, owner: str):
+        return self.work_dirs.get((session_id, owner))
+
     def set_session_work_dir(self, session_id: str, work_dir: str, owner: str) -> None:
         self.work_dirs[(session_id, owner)] = work_dir
 
@@ -95,3 +98,34 @@ def test_worktree_bind_refuses_to_change_a_running_session(gateway_repo, monkeyp
     response = client.post("/api/worktrees", json={"session_id": "s1", "action": "bind", "name": "feature-x"})
     assert response.status_code == 409
     assert service.get_session_work_dir("s1", "alice") == str(root)
+
+
+def test_worktree_uses_requested_project_work_dir_for_unbound_draft_and_can_bind_back_to_main(gateway_repo, tmp_path: Path):
+    client, root, service = gateway_repo
+    # Simulate server default (service.root) pointing to an unrelated directory (e.g. Home)
+    fake_home = tmp_path.parent / f"{tmp_path.name}-home"
+    fake_home.mkdir()
+    service.root = str(fake_home)
+
+    listed = client.get("/api/worktrees", params={"session_id": "draft-1", "work_dir": str(root)})
+    assert listed.status_code == 200
+    assert listed.json()["work_dir"] == str(root.resolve())
+    main_name = listed.json()["worktrees"][0]["name"]
+
+    created = client.post("/api/worktrees", json={
+        "session_id": "draft-1", "action": "new", "name": "feat-y", "work_dir": str(root),
+    })
+    assert created.status_code == 200
+
+    bound = client.post("/api/worktrees", json={
+        "session_id": "draft-1", "action": "bind", "name": "feat-y", "work_dir": str(root),
+    })
+    assert bound.status_code == 200
+    assert bound.json()["work_dir"] == str((root / ".worktrees" / "feat-y").resolve())
+
+    # Bind back to the main checkout
+    back = client.post("/api/worktrees", json={
+        "session_id": "draft-1", "action": "bind", "name": main_name, "work_dir": str(root),
+    })
+    assert back.status_code == 200
+    assert back.json()["work_dir"] == str(root.resolve())

@@ -3,9 +3,10 @@ import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
   IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconFinder,
-  IconFolder, IconFork, IconGitBranch, IconLaptop, IconSplit, IconTerminal, IconTick,
+  IconFolder, IconFork, IconGitBranch, IconLaptop, IconTerminal, IconTick,
 } from "../icons";
 import { parseFileDiffs, type FileEdits } from "../lib/fileDiff";
+import { isAbsOrHomePath, toWorkspaceRelative } from "../lib/filePath";
 import { dockTodos } from "../lib/workActivity";
 import { switchTo } from "../sessions";
 import { getState, projectNameForDir, setState, showToast, useAppState } from "../store";
@@ -141,6 +142,15 @@ export function SessionDetailsPopover({
     });
   };
 
+  const resolveGitPath = (gitRel: string): string => {
+    if (isAbsOrHomePath(gitRel)) return gitRel;
+    const gitRoot = gitStatus?.root?.replace(/\/+$/, "");
+    const ws = workspace.replace(/\/+$/, "");
+    if (!gitRoot || gitRoot === ws) return gitRel;
+    const abs = `${gitRoot}/${gitRel}`;
+    return toWorkspaceRelative(abs, ws) ?? abs;
+  };
+
   const openWorkingDiff = async (focusPath?: string) => {
     if (!workspace || diffLoading) return;
     setDiffLoading(true);
@@ -152,14 +162,15 @@ export function SessionDetailsPopover({
     }
     const parsed = parseFileDiffs(res.data.diff || "");
     const edits: FileEdits[] = parsed.length
-      ? parsed.map((f) => ({ path: f.path, edits: [f.hunks] }))
-      : (gitStatus?.changes || []).map((c) => ({ path: c.path, edits: [] }));
+      ? parsed.map((f) => ({ path: resolveGitPath(f.path), edits: [f.hunks] }))
+      : (gitStatus?.changes || []).map((c) => ({ path: resolveGitPath(c.path), edits: [] }));
     if (!edits.length) {
       onOpenFiles();
       onClose();
       return;
     }
-    const target = focusPath && edits.some((f) => f.path === focusPath) ? focusPath : edits[0].path;
+    const resolvedFocus = focusPath ? resolveGitPath(focusPath) : undefined;
+    const target = resolvedFocus && edits.some((f) => f.path === resolvedFocus) ? resolvedFocus : edits[0].path;
     onOpenDiff(edits, target);
     onClose();
   };
@@ -177,7 +188,7 @@ export function SessionDetailsPopover({
     if (res.ok && res.data?.diff) {
       const parsed = parseFileDiffs(res.data.diff);
       if (parsed.length) {
-        const edits: FileEdits[] = parsed.map((f) => ({ path: f.path, edits: [f.hunks] }));
+        const edits: FileEdits[] = parsed.map((f) => ({ path: resolveGitPath(f.path), edits: [f.hunks] }));
         onOpenDiff(edits, edits[0].path);
         onClose();
         return;
@@ -271,11 +282,19 @@ export function SessionDetailsPopover({
                     data-hint={S.chat.detailsWorktrees}
                     aria-label={S.chat.detailsWorktrees}
                     onClick={() => {
-                      setState({ worktreePanel: { ...getState().worktreePanel, open: true } });
+                      setState({
+                        worktreePanel: {
+                          ...getState().worktreePanel,
+                          open: true,
+                          state: null,
+                          output: "",
+                          error: "",
+                        },
+                      });
                       onClose();
                     }}
                   >
-                    <IconSplit />
+                    <IconFork />
                   </button>
                 )}
               </div>

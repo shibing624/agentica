@@ -92,8 +92,58 @@ export function classifyPreviewTarget(name: string): PreviewTargetKind {
 
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:\//;
+const POSITION_SUFFIX_RE = /:(\d+)(?::(\d+)|-(\d+))?$/;
+const POSITION_HASH_RE = /^#L(\d+)(?:C(\d+)|-L?(\d+))?$/i;
+const INLINE_HASH_POSITION_RE = /#L(\d+)(?:C(\d+)|-L?(\d+))?$/i;
+const POSIX_HOST_ROOTS = [
+  "/Users/", "/home/", "/tmp/", "/var/", "/etc/", "/opt/",
+  "/private/", "/Volumes/", "/root/", "/workspace/", "/workspaces/",
+];
 const MAX_PATH_LEN = 512;
 const FILE_ARG_KEYS = ["file_path", "path", "target_file", "file"];
+
+export type FilePathPosition = {
+  path: string;
+  line?: number;
+  column?: number;
+  endLine?: number;
+};
+
+/** Split trailing `:line[:col | -endLine]` or `#Lline[Ccol | -L?endLine]` from a file reference. */
+export function splitFilePathPosition(raw: string, hash = ""): FilePathPosition {
+  const trimmed = raw.trim();
+  if (!trimmed) return { path: trimmed };
+  let base = trimmed;
+  let hashPart = hash;
+  if (!hashPart) {
+    const hm = INLINE_HASH_POSITION_RE.exec(base);
+    if (hm) {
+      hashPart = hm[0];
+      base = base.slice(0, -hm[0].length);
+    }
+  }
+  // Avoid treating `http://host:8080` or bare `C:12` (no slash) as a line suffix.
+  const sm = !URL_SCHEME_RE.test(base) ? POSITION_SUFFIX_RE.exec(base) : null;
+  const validSuffix = sm !== null && sm.index > 0 && !/^[A-Za-z]$/.test(base.slice(0, sm.index));
+  const match = (validSuffix ? sm : null) ?? POSITION_HASH_RE.exec(hashPart);
+  if (!match?.[1]) return { path: trimmed };
+  const line = Number.parseInt(match[1], 10);
+  const column = match[2] ? Number.parseInt(match[2], 10) : undefined;
+  const endLine = match[3] ? Number.parseInt(match[3], 10) : undefined;
+  const cleanPath = validSuffix ? base.slice(0, -sm![0].length) : base;
+  return {
+    path: cleanPath,
+    ...(line > 0 ? { line } : {}),
+    ...(column && column > 0 ? { column } : {}),
+    ...(line > 0 && endLine && endLine > line ? { endLine } : {}),
+  };
+}
+
+export function formatFilePathPosition(pos: FilePathPosition): string {
+  if (!pos.line) return pos.path;
+  if (pos.endLine && pos.endLine > pos.line) return `${pos.path}:${pos.line}-${pos.endLine}`;
+  return `${pos.path}:${pos.line}${pos.column ? `:${pos.column}` : ""}`;
+}
 
 /**
  * Decode a structured `file:` / `computer:` URL into the local path it names.
@@ -109,7 +159,29 @@ export function parseLocalFileUrl(href: string): string | null {
   try { decoded = decodeURIComponent(url.pathname); } catch { return null; }
   if (!decoded.startsWith("/") || decoded.startsWith("//") || decoded.endsWith("/") || decoded.includes("\0")) return null;
   const withoutSlash = decoded.slice(1);
-  return WINDOWS_DRIVE_ROOT.test(withoutSlash) || withoutSlash.startsWith("~/") ? withoutSlash : decoded;
+  const filePath = WINDOWS_DRIVE_ROOT.test(withoutSlash) || withoutSlash.startsWith("~/") ? withoutSlash : decoded;
+  if (!url.hash) return filePath;
+  const pos = splitFilePathPosition(filePath, url.hash);
+  return pos.line ? formatFilePathPosition(pos) : filePath;
+}
+
+/**
+ * Detect bare filesystem links in Markdown anchors like `[a.ts:10](/Users/me/a.ts:10)`
+ * or `[a.ts](src/a.ts#L10)` without capturing web URLs, `#anchors`, or SPA routes.
+ */
+export function isLocalFilesystemLinkTarget(href: string): boolean {
+  const s = href.trim();
+  if (!s || s.startsWith("#") || s.startsWith("//") || /\s/.test(s) || s.includes("\0")) return false;
+  if (URL_SCHEME_RE.test(s) || /^[a-z][a-z0-9+.-]*:/i.test(s) && !WINDOWS_DRIVE_ROOT.test(s)) return false;
+  const pos = splitFilePathPosition(s);
+  if (!pos.path) return false;
+  if (pos.path.startsWith("~/") || WINDOWS_DRIVE_ROOT.test(pos.path)) {
+    return pos.line !== undefined || isFilePathLike(pos.path);
+  }
+  if (POSIX_HOST_ROOTS.some((prefix) => pos.path.startsWith(prefix))) {
+    return pos.line !== undefined || isFilePathLike(pos.path);
+  }
+  return !pos.path.startsWith("/") && isFilePathLike(s);
 }
 
 /** Recognize absolute paths on the gateway, regardless of the browser's OS. */
@@ -170,7 +242,8 @@ export function isFilePathLike(text: string): boolean {
   if (s.length === 0 || s.length > 200) return false;
   if (/\s/.test(s)) return false;
   if (URL_SCHEME_RE.test(s) || s.startsWith("www.")) return false;
-  const m = /\.([A-Za-z0-9]{1,8})$/.exec(s);
+  const clean = splitFilePathPosition(s).path;
+  const m = /\.([A-Za-z0-9]{1,8})$/.exec(clean);
   if (!m) return false;
   const ext = m[1]!.toLowerCase();
   if (/^\d+$/.test(ext)) return false;

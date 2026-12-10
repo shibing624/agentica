@@ -709,6 +709,7 @@ export function resolvedTheme(raw: string) {
 /** Theme is applied on <html> so it covers every route, not just the chat page. */
 export function applyTheme(raw: string) {
   document.documentElement.dataset.theme = resolvedTheme(raw);
+  document.documentElement.dataset.themeMode = raw;
 }
 
 export function setTheme(raw: string) {

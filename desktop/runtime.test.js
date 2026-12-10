@@ -619,6 +619,23 @@ test("cli-shim inspectCommand and uninstallCommand manage only Agentica Desktop 
   assert.equal(fs.existsSync(foreign), true);
 });
 
+test("desktop theme helpers resolve nativeTheme source and opaque window backgrounds", () => {
+  const {
+    WINDOW_BG_DARK,
+    WINDOW_BG_LIGHT,
+    resolveNativeThemeSource,
+    windowBackgroundColor,
+  } = require("./util");
+  assert.equal(resolveNativeThemeSource("dark"), "dark");
+  assert.equal(resolveNativeThemeSource("DARK"), "dark");
+  assert.equal(resolveNativeThemeSource("light"), "light");
+  assert.equal(resolveNativeThemeSource("auto"), "system");
+  assert.equal(resolveNativeThemeSource("system"), "system");
+  assert.equal(resolveNativeThemeSource(""), "system");
+  assert.equal(windowBackgroundColor(true), WINDOW_BG_DARK);
+  assert.equal(windowBackgroundColor(false), WINDOW_BG_LIGHT);
+});
+
 test("dev-bundle-name module loads without mutating on import and runs prestart cleanly", () => {
   const devBundle = require("./scripts/dev-bundle-name");
   assert.equal(devBundle.NAME, "Agentica");

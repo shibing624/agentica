@@ -135,3 +135,35 @@ test("inline file mention resolver matches unique subpath suffixes and subdir-sc
   assert.equal(resolver.resolve("run_math_loop.py")?.path, "rsi_closed_loop/scripts/run_math_loop.py");
   assert.equal(resolver.resolve("scripts/dup.py"), undefined, "ambiguous subpath suffix stays inert");
 });
+
+test("createInlineFileMentionResolver strips a redundant leading workspace folder prefix", () => {
+  const ws = "/Users/xuming/Codes/ai_sales";
+  const resolver = M.createInlineFileMentionResolver({
+    edits: [],
+    steps: [],
+    mentioned: ["prompts/sales_after.md"],
+    workspace: ws,
+  });
+  assert.equal(resolver.resolve("ai_sales/prompts/sales_after.md")?.path, "prompts/sales_after.md");
+  assert.equal(resolver.resolve("prompts/sales_after.md")?.path, "prompts/sales_after.md");
+});
+
+test("createInlineFileMentionResolver strips :line / #L suffixes while returning target line metadata", () => {
+  const resolver = M.createInlineFileMentionResolver({
+    edits: [],
+    steps: [],
+    mentioned: ["web/src/workspace/WorkspaceBrowser.tsx", "agentica/acp/handlers.py"],
+    workspace: "/Users/xuming/Documents/Codes/agentica",
+  });
+  assert.deepEqual(resolver.resolve("WorkspaceBrowser.tsx:161"), {
+    path: "web/src/workspace/WorkspaceBrowser.tsx",
+    title: "/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx:161",
+    line: 161,
+  });
+  assert.deepEqual(resolver.resolve("agentica/acp/handlers.py#L42-L50"), {
+    path: "agentica/acp/handlers.py",
+    title: "/Users/xuming/Documents/Codes/agentica/agentica/acp/handlers.py:42-50",
+    line: 42,
+    endLine: 50,
+  });
+});

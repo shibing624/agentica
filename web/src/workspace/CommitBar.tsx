@@ -318,14 +318,18 @@ export function CommitBar({
     else setLocalMenu(next);
   };
   const [dialog, setDialog] = useState<null | { kind: "commit"; push: boolean } | { kind: "pr" }>(null);
+  const canCommit = files.length > 0;
   return (
     <>
       <div className="sd-split-wrap">
-        <div className={"sd-split-row" + (menu ? " open" : "")}>
+        <div className={"sd-split-row" + (menu ? " open" : "") + (!canCommit ? " disabled" : "")}>
           <button
             type="button"
             className="sd-split-main"
+            disabled={!canCommit}
+            title={!canCommit ? G.noChangesToCommit : undefined}
             onClick={() => {
+              if (!canCommit) return;
               setMenu(false);
               setDialog({ kind: "commit", push: true });
             }}
@@ -351,6 +355,7 @@ export function CommitBar({
               type="button"
               role="menuitem"
               className="sd-sub-item"
+              disabled={!canCommit}
               onClick={() => { setMenu(false); setDialog({ kind: "commit", push: true }); }}
             >
               <span className="sd-row-icon"><IconUpload /></span>
@@ -360,6 +365,7 @@ export function CommitBar({
               type="button"
               role="menuitem"
               className="sd-sub-item"
+              disabled={!canCommit}
               onClick={() => { setMenu(false); setDialog({ kind: "commit", push: false }); }}
             >
               <span className="sd-row-icon"><IconGitCommit /></span>

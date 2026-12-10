@@ -1,8 +1,7 @@
 /**
- * Inline diff review comments and file-level reviewed identity (Orca-style
- * deterministic review payload with code excerpts to resist line-number drift).
+ * Inline diff review comments (deterministic review payload with code excerpts
+ * to resist line-number drift when sent back to the agent).
  */
-import type { FileEdits } from "./fileDiff";
 
 export type DiffCommentSide = "new" | "old";
 
@@ -65,29 +64,4 @@ export function formatDiffComments(comments: DiffComment[]): string {
   });
 
   return "Please address the following code review comments:\n\n" + blocks.join("\n\n---\n\n");
-}
-
-/** Deterministic fingerprint of one file's diff hunks so "Reviewed" resets
- *  automatically if the file's diff changes in a later round. */
-export function diffFileFingerprint(file: FileEdits): string {
-  let h = 0x811c9dc5;
-  const feed = (s: string) => {
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
-    }
-  };
-  feed(file.path);
-  feed("\0");
-  for (const hunks of file.edits) {
-    feed("|");
-    for (const hunk of hunks) {
-      feed(`@@-${hunk.oldStart},${hunk.oldLines}+${hunk.newStart},${hunk.newLines}@@`);
-      for (const line of hunk.lines) {
-        feed("\n");
-        feed(line);
-      }
-    }
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
 }

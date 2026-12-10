@@ -340,6 +340,14 @@ export const closeTerminal = (id: string) =>
 export const statWorkspaceFiles = (target: WorkspaceTarget, paths: string[]) =>
   postJson<{ existing: string[] }>("/api/workspace/stat", { ...workspaceParams(target), paths });
 
+export const resolveWorkspacePath = (target: WorkspaceTarget, path: string) => {
+  const params = new URLSearchParams({ path });
+  for (const [k, v] of Object.entries(workspaceParams(target))) {
+    if (v !== undefined) params.set(k, v);
+  }
+  return request<{ resolved: string | null; candidates: string[] }>(`/api/workspace/resolve?${params.toString()}`);
+};
+
 export async function uploadWorkspaceFile(file: File, target: WorkspaceTarget, dir: string) {
   const fd = new FormData();
   fd.append("file", file);
@@ -561,17 +569,22 @@ export type WorktreeState = {
   output?: string;
 };
 
-export const getWorktrees = (sessionId: string) =>
-  request<WorktreeState>(`/api/worktrees?session_id=${encodeURIComponent(sessionId)}`);
+export const getWorktrees = (sessionId: string, workDir?: string) => {
+  const params = new URLSearchParams({ session_id: sessionId });
+  if (workDir) params.set("work_dir", workDir);
+  return request<WorktreeState>(`/api/worktrees?${params.toString()}`);
+};
 
 export const postWorktree = (
   sessionId: string,
   action: "status" | "new" | "bind" | "merge" | "remove",
   name = "",
   base = "",
+  workDir = "",
 ) => postJson<{ ok: boolean; output: string; work_dir: string }>("/api/worktrees", {
   session_id: sessionId,
   action,
   name,
   base,
+  work_dir: workDir,
 });

@@ -15,6 +15,22 @@ function restartDelayMs(attempt) {
   return Math.min(1000 * 2 ** attempt, 8000);
 }
 
+/** Matches `--bg` in `web/src/style.css` so native window gutters match the page during fast resize. */
+const WINDOW_BG_DARK = "#151517";
+const WINDOW_BG_LIGHT = "#ffffff";
+
+/** Map app theme preference (`auto`/`system`/`light`/`dark`) to Electron `nativeTheme.themeSource`. */
+function resolveNativeThemeSource(rawTheme) {
+  const v = String(rawTheme || "").trim().toLowerCase();
+  if (v === "dark" || v === "light") return v;
+  return "system";
+}
+
+/** Opaque window background color for the resolved dark/light state. */
+function windowBackgroundColor(shouldUseDarkColors) {
+  return shouldUseDarkColors ? WINDOW_BG_DARK : WINDOW_BG_LIGHT;
+}
+
 /**
  * A run that stayed up this long is healthy: the restart budget resets, so a
  * crash days later starts a fresh 1s/2s/4s ladder instead of immediately
@@ -185,6 +201,8 @@ function hardenWebview(webPreferences, params) {
 
 module.exports = {
   BROWSER_PARTITION,
+  WINDOW_BG_DARK,
+  WINDOW_BG_LIGHT,
   collectFinishedCronNotifications,
   formatCronNotification,
   formatTurnNotification,
@@ -192,7 +210,9 @@ module.exports = {
   isBrowsableUrl,
   MAX_GATEWAY_RESTARTS,
   HEALTHY_AFTER_MS,
+  resolveNativeThemeSource,
   restartDelayMs,
+  windowBackgroundColor,
   isAppUrl,
   parsePort,
   iconPath,

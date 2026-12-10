@@ -53,7 +53,7 @@ const { canSelfUpdate, checkForUpdatesInteractive, startUpdates } = require("./u
 const { keepVisiblePosition, readWindowState, writeWindowState } = require("./window-state");
 const { desktopStatePaths, waitForChat } = require("./smoke");
 const {
-  BROWSER_PARTITION, HEALTHY_AFTER_MS, MAX_GATEWAY_RESTARTS, collectFinishedCronNotifications, formatCronNotification, formatTurnNotification, hardenWebview, iconPath, isAppUrl, isBrowsableUrl, restartDelayMs,
+  BROWSER_PARTITION, HEALTHY_AFTER_MS, MAX_GATEWAY_RESTARTS, collectFinishedCronNotifications, formatCronNotification, formatTurnNotification, hardenWebview, iconPath, isAppUrl, isBrowsableUrl, resolveNativeThemeSource, restartDelayMs, windowBackgroundColor,
 } = require("./util");
 
 const log = (msg) => console.log(`[desktop] ${msg}`);
@@ -94,6 +94,64 @@ let quitting = false;
 let sessionEnding = false;
 let stopping = null;
 let restarts = 0;
+let prefsThemeListenerInstalled = false;
+
+function applyWindowBackground() {
+  if (win && !win.isDestroyed()) {
+    win.setBackgroundColor(windowBackgroundColor(nativeTheme.shouldUseDarkColors));
+  }
+}
+
+function applyThemePreference(rawTheme) {
+  const nextSource = resolveNativeThemeSource(rawTheme);
+  if (nativeTheme.themeSource !== nextSource) {
+    nativeTheme.themeSource = nextSource;
+  }
+  applyWindowBackground();
+}
+
+async function syncThemeFromRenderer() {
+  if (!win || win.isDestroyed() || !isAppUrl(win.webContents.getURL(), origin)) return;
+  try {
+    const rawTheme = await win.webContents.executeJavaScript(
+      `document.documentElement.dataset.themeMode || document.documentElement.dataset.theme || localStorage.getItem("ag_theme") || "auto"`,
+    );
+    applyThemePreference(rawTheme);
+  } catch {
+    /* ignore transient navigation or teardown */
+  }
+}
+
+async function syncInitialThemeFromGateway(record) {
+  if (!record || !record.url) return;
+  try {
+    const headers = await gatewayAuthHeaders();
+    const resp = await fetch(`${record.url}/api/prefs`, {
+      headers,
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && typeof data.theme === "string") {
+      applyThemePreference(data.theme);
+    }
+  } catch {
+    /* best-effort before first paint; did-finish-load syncs again */
+  }
+}
+
+function installPrefsThemeListener() {
+  if (prefsThemeListenerInstalled) return;
+  prefsThemeListenerInstalled = true;
+  session.defaultSession.webRequest.onCompleted(
+    { urls: ["*://*/api/prefs*"] },
+    (details) => {
+      if (details.method === "PUT" && isAppUrl(details.url, origin)) {
+        void syncThemeFromRenderer();
+      }
+    },
+  );
+}
 
 function fatal(context, err) {
   if (smoke) {
@@ -121,18 +179,15 @@ function createWindow() {
     minWidth: 720,
     minHeight: 480,
     title: "Agentica",
-    // macOS: no title bar, traffic lights inset into the sidebar, and a
-    // translucent sidebar over the system material. The page paints the chat
-    // column itself, so the window background has to be transparent there.
+    // Opaque theme-matched background prevents white gutters when dragging the
+    // window edge rapidly on macOS, Windows, and Linux.
+    backgroundColor: windowBackgroundColor(nativeTheme.shouldUseDarkColors),
     ...(mac
       ? {
           titleBarStyle: "hiddenInset",
           trafficLightPosition: { x: 16, y: 18 },
-          vibrancy: "sidebar",
-          visualEffectState: "active",
-          backgroundColor: "#00000000",
         }
-      : { backgroundColor: nativeTheme.shouldUseDarkColors ? "#0a0a0a" : "#ffffff" }),
+      : {}),
     show: false,
     ...(icon ? { icon } : {}),
     webPreferences: {
@@ -175,6 +230,7 @@ function createWindow() {
     lastTurnTitle = "";
     win.webContents.setZoomLevel(0);
     markFullScreen();
+    void syncThemeFromRenderer();
     void refreshDockMenu(true);
   });
   win.webContents.on("page-title-updated", () => {
@@ -264,6 +320,7 @@ async function startGatewayAndWindow() {
   const record = await gateway.ensure();
   origin = record.url;
   await installSession(record);
+  await syncInitialThemeFromGateway(record);
 
   // A run that survives a minute is healthy: reset the budget so a crash days
   // later gets a fresh ladder rather than the cap left over from this morning.
@@ -311,6 +368,7 @@ async function handleGatewayExit(code) {
 }
 
 function showSetupWindow() {
+  const dark = nativeTheme.shouldUseDarkColors;
   const w = new BrowserWindow({
     width: 520,
     height: 220,
@@ -318,7 +376,7 @@ function showSetupWindow() {
     resizable: false,
     minimizable: false,
     maximizable: false,
-    backgroundColor: "#ffffff",
+    backgroundColor: windowBackgroundColor(dark),
     show: true,
     ...(icon ? { icon } : {}),
     webPreferences: {
@@ -327,11 +385,13 @@ function showSetupWindow() {
       sandbox: true,
     },
   });
+  const fg = dark ? "#f9fafb" : "#1a1a1a";
+  const sub = dark ? "#cfd3d6" : "#444";
   const html = `<!doctype html>
 <html><head><meta charset="utf-8"></head>
-<body style="margin:0;padding:36px 40px;font:15px/1.45 system-ui,-apple-system,sans-serif;color:#1a1a1a">
+<body style="margin:0;padding:36px 40px;font:15px/1.45 system-ui,-apple-system,sans-serif;color:${fg};background:${windowBackgroundColor(dark)}">
   <h1 style="font-size:18px;margin:0 0 10px">Installing Agentica</h1>
-  <p style="margin:0;color:#444">No Python gateway on this machine. Downloading a one-time runtime (uv + Python 3.12 + agentica). The window opens when it is ready.</p>
+  <p style="margin:0;color:${sub}">No Python gateway on this machine. Downloading a one-time runtime (uv + Python 3.12 + agentica). The window opens when it is ready.</p>
 </body></html>`;
   w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
   return w;
@@ -963,6 +1023,8 @@ if (!app.requestSingleInstanceLock()) {
       ...(!app.isPackaged && fs.existsSync(iconPath()) ? { iconPath: iconPath() } : {}),
     });
     session.fromPartition(BROWSER_PARTITION).setPermissionRequestHandler((_contents, _permission, done) => done(false));
+    installPrefsThemeListener();
+    nativeTheme.on("updated", applyWindowBackground);
     installMenu();
     installDockIcon();
     void refreshDockMenu(false);

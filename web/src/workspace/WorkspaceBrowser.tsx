@@ -13,7 +13,7 @@ import { CodeFrame, MarkdownCode } from "../components/CodeFrame";
 import { useStrings } from "../i18n";
 import { fmtFileSize } from "../lib/format";
 import { languageFromFilename, HIGHLIGHT_LIMIT } from "../lib/highlight";
-import { classifyPreviewTarget, expandHomePath, joinWorkspacePath, splitExternalTarget, toWorkspaceRelative } from "../lib/filePath";
+import { classifyPreviewTarget, expandHomePath, formatFilePathPosition, joinWorkspacePath, splitExternalTarget, splitFilePathPosition, toWorkspaceRelative } from "../lib/filePath";
 import { GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
 import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
 import { expandWorkspaceAncestors, toggleWorkspaceDirectory } from "../lib/panelTabs";
@@ -31,10 +31,12 @@ const EXTERNAL_REF_RE = /^[a-z][a-z0-9+.-]*:/i;
 type Entry = { name: string; kind: "dir" | "file"; sizeBytes: number; mtime?: string };
 type Preview = {
   path: string;
+  resolvedRel?: string;
   name: string;
-  kind: "code" | "text" | "md" | "table" | "workbook" | "image" | "html" | "pdf" | "unsupported";
+  kind: "code" | "text" | "md" | "table" | "workbook" | "image" | "html" | "pdf" | "unsupported" | "missing" | "ambiguous";
   content?: string;
   truncated?: boolean;
+  candidates?: string[];
   version: number;
 };
 
@@ -112,8 +114,10 @@ const MarkdownDoc = memo(function MarkdownDoc({
       if (href.startsWith("#") || EXTERNAL_REF_RE.test(href)) {
         return <a href={href} title={title} target={EXTERNAL_REF_RE.test(href) ? "_blank" : undefined} rel="noreferrer">{children}</a>;
       }
-      const target = resolveRelative(dirOf(docPath), href);
-      const openPath = isExternal ? splitExternalTarget(target, root).absPath : target;
+      const pos = splitFilePathPosition(href);
+      const target = resolveRelative(dirOf(docPath), pos.path);
+      const cleanOpen = isExternal ? splitExternalTarget(target, root).absPath : target;
+      const openPath = formatFilePathPosition({ path: cleanOpen, line: pos.line, endLine: pos.endLine });
       return <a href={api.workspaceContentUrl(scope ?? root, target)} title={title} onClick={(e) => { e.preventDefault(); onOpenFile(openPath); }}>{children}</a>;
     },
     table: ({ children }: { children?: React.ReactNode }) => <div className="md-table"><table>{children}</table></div>,
@@ -130,11 +134,14 @@ const MarkdownDoc = memo(function MarkdownDoc({
 const BASE_MD_REHYPE = [rehypeRaw];
 
 export function FilePreview({
-  root, scope, path: filePath, onOpenFile, onNavigateFolder, allowNativeOpen = true, showFileMenu = false, active = true, revision = "",
+  root, scope, path: filePath, line, endLine, revealNonce = 0, onOpenFile, onNavigateFolder, allowNativeOpen = true, showFileMenu = false, active = true, revision = "",
 }: {
   root: string;
   scope?: api.WorkspaceScope;
   path: string;
+  line?: number;
+  endLine?: number;
+  revealNonce?: number;
   onOpenFile: (path: string) => void;
   onNavigateFolder?: (dirPath: string) => void;
   allowNativeOpen?: boolean;
@@ -153,29 +160,75 @@ export function FilePreview({
   const seq = useRef(0);
   const loadedTargetRef = useRef("");
   const loadedRevisionRef = useRef("");
-  const relative = scope && toWorkspaceRelative(filePath, scope.root.replaceAll("\\", "/"));
-  const { targetRoot, targetRel, absPath: resolvedAbsPath, isExternal } = splitExternalTarget(relative || filePath, root);
+  const parsedPos = splitFilePathPosition(filePath);
+  const cleanFilePath = parsedPos.path;
+  const targetLine = line ?? parsedPos.line;
+  const targetEndLine = endLine ?? parsedPos.endLine;
+  const relative = scope && toWorkspaceRelative(cleanFilePath, scope.root.replaceAll("\\", "/"));
+  const { targetRoot, targetRel, absPath: resolvedAbsPath, isExternal } = splitExternalTarget(relative || cleanFilePath, root);
   const target = !isExternal && scope ? scope : targetRoot;
-  const targetKey = `${filePath}\0${typeof target === "string" ? target : target.binding}\0${targetRel}`;
+  const targetKey = `${cleanFilePath}\0${typeof target === "string" ? target : target.binding}\0${targetRel}`;
+  const lineRef = useRef(targetLine);
+  lineRef.current = targetLine;
 
   /** `keepMode` is a refresh: same file, same view. */
   const load = useCallback(async (keepMode: boolean) => {
-    const name = filePath.includes("/") ? filePath.slice(filePath.lastIndexOf("/") + 1) : filePath;
+    const name = cleanFilePath.includes("/") ? cleanFilePath.slice(cleanFilePath.lastIndexOf("/") + 1) : cleanFilePath;
     const targetKind = classifyPreviewTarget(name);
     const nonce = ++seq.current;
     const present = (p: Preview) => { if (nonce === seq.current) setPreview(p); };
-    if (targetKind === "image") { present({ path: filePath, name, kind: "image", version: nonce }); return; }
-    if (targetKind === "pdf") { present({ path: filePath, name, kind: "pdf", version: nonce }); return; }
-    if (targetKind === "workbook") { present({ path: filePath, name, kind: "workbook", version: nonce }); return; }
-    if (targetKind === "unsupported") { present({ path: filePath, name, kind: "unsupported", version: nonce }); return; }
-    const { ok, data } = await api.fetchWorkspacePreview(target, targetRel);
+    if (targetKind === "unsupported") { present({ path: cleanFilePath, name, kind: "unsupported", version: nonce }); return; }
+    if (targetKind === "image" || targetKind === "pdf" || targetKind === "workbook") {
+      if (!isExternal) {
+        const res = await api.resolveWorkspacePath(target, targetRel);
+        if (nonce !== seq.current) return;
+        if (res.ok && res.data) {
+          if (res.data.resolved) {
+            present({ path: cleanFilePath, resolvedRel: res.data.resolved, name, kind: targetKind, version: nonce });
+            return;
+          }
+          if (res.data.candidates.length > 1) {
+            present({ path: cleanFilePath, name, kind: "ambiguous", candidates: res.data.candidates, version: nonce });
+            return;
+          }
+          if (res.data.candidates.length === 0) {
+            present({ path: cleanFilePath, name, kind: "missing", version: nonce });
+            return;
+          }
+        }
+      }
+      present({ path: cleanFilePath, name, kind: targetKind, version: nonce });
+      return;
+    }
+    let activeRel = targetRel;
+    let resp = await api.fetchWorkspacePreview(target, activeRel);
     if (nonce !== seq.current) return;
-    if (!ok || !data) { present({ path: filePath, name, kind: "unsupported", version: nonce }); return; }
-    const content = data.content || "";
+    if (!resp.ok && resp.status === 404 && !isExternal) {
+      const resolved = await api.resolveWorkspacePath(target, targetRel);
+      if (nonce !== seq.current) return;
+      if (resolved.ok && resolved.data) {
+        if (resolved.data.resolved) {
+          activeRel = resolved.data.resolved;
+          resp = await api.fetchWorkspacePreview(target, activeRel);
+          if (nonce !== seq.current) return;
+        } else if (resolved.data.candidates.length > 1) {
+          present({ path: cleanFilePath, name, kind: "ambiguous", candidates: resolved.data.candidates, version: nonce });
+          return;
+        } else {
+          present({ path: cleanFilePath, name, kind: "missing", version: nonce });
+          return;
+        }
+      }
+    }
+    if (!resp.ok || !resp.data) {
+      present({ path: cleanFilePath, name, kind: resp.status === 404 ? "missing" : "unsupported", version: nonce });
+      return;
+    }
+    const content = resp.data.content || "";
     if (!keepMode) {
       setMode(
         targetKind === "md"
-          ? (content.length > HIGHLIGHT_LIMIT ? "code" : "markdown")
+          ? (lineRef.current || content.length > HIGHLIGHT_LIMIT ? "code" : "markdown")
           : targetKind === "html"
             ? "web"
             : targetKind === "table"
@@ -186,14 +239,21 @@ export function FilePreview({
       );
     }
     present({
-      path: filePath,
+      path: cleanFilePath,
+      resolvedRel: activeRel !== targetRel ? activeRel : undefined,
       name,
       kind: targetKind,
       content,
-      truncated: !!data.truncated,
+      truncated: !!resp.data.truncated,
       version: nonce,
     });
-  }, [filePath, target, targetRel]);
+  }, [cleanFilePath, isExternal, target, targetRel]);
+
+  useEffect(() => {
+    if (targetLine && preview?.kind === "md" && mode === "markdown") {
+      setMode("code");
+    }
+  }, [targetLine, revealNonce, preview?.kind]);
 
   useEffect(() => {
     const action = planPreviewLoad(
@@ -208,10 +268,14 @@ export function FilePreview({
 
   if (!preview) return <div className="ws-browser"><p className="ws-muted">{S.common.loading}</p></div>;
 
-  const baseSrc = api.workspaceContentUrl(target, targetRel);
+  const effectiveRel = preview.resolvedRel ?? targetRel;
+  const effectiveAbsPath = preview.resolvedRel && !isExternal
+    ? splitExternalTarget(preview.resolvedRel, root).absPath
+    : resolvedAbsPath;
+  const baseSrc = api.workspaceContentUrl(target, effectiveRel);
   const src = preview.version > 1 ? `${baseSrc}&_v=${preview.version}` : baseSrc;
-  const dl = api.workspaceContentUrl(target, targetRel, true);
-  const absPath = expandHomePath(isExternal ? preview.path : resolvedAbsPath, getState().serverHome);
+  const dl = api.workspaceContentUrl(target, effectiveRel, true);
+  const absPath = expandHomePath(isExternal ? preview.path : effectiveAbsPath, getState().serverHome);
   const hasText = preview.content !== undefined;
   const modes: ViewMode[] = preview.kind === "md" ? ["markdown", "code", "text"]
     : preview.kind === "html" ? ["web", "code", "text"]
@@ -228,7 +292,8 @@ export function FilePreview({
   };
   const cleanWorkspaceRoot = (scope?.root ?? root).replace(/[\\/]+$/, "");
   const workspaceName = cleanWorkspaceRoot.split(/[\\/]/).at(-1) || cleanWorkspaceRoot || "Workspace";
-  const crumbPath = !isExternal ? targetRel : preview.path;
+  const crumbPath = !isExternal ? effectiveRel : preview.path;
+  const fileExists = preview.kind !== "missing" && preview.kind !== "ambiguous";
   return (
     <div className="ws-browser">
       <div className="ws-preview-bar">
@@ -239,12 +304,12 @@ export function FilePreview({
           onNavigateFolder={onNavigateFolder}
           onOpenFile={onOpenFile}
           renderCurrentFile={(label) => (
-            showFileMenu && (typeof target !== "string" || allowNativeOpen) ? (
+            fileExists && showFileMenu && (typeof target !== "string" || allowNativeOpen) ? (
               <FileContextMenu
-                path={filePath}
-                source={{ target, path: targetRel }}
+                path={effectiveRel}
+                source={{ target, path: effectiveRel }}
                 canOpenHost={allowNativeOpen}
-                onOpenSidebar={() => onOpenFile(filePath)}
+                onOpenSidebar={() => onOpenFile(effectiveRel)}
               >
                 <span className="ws-crumb-file-trigger" tabIndex={0}>{label}</span>
               </FileContextMenu>
@@ -259,8 +324,8 @@ export function FilePreview({
           onToggleWrap={supportsWrap ? () => setWrap((v) => !v) : undefined}
           onRefresh={refresh}
           refreshing={refreshing}
-          absPath={allowNativeOpen ? absPath : undefined}
-          downloadHref={dl}
+          absPath={allowNativeOpen && fileExists ? absPath : undefined}
+          downloadHref={fileExists ? dl : undefined}
           downloadName={preview.name}
         />
       </div>
@@ -277,7 +342,7 @@ export function FilePreview({
           <iframe key={preview.version} srcDoc={preview.content} title={preview.name} sandbox="allow-scripts" />
         )}
         {view === "markdown" && (
-          <MarkdownDoc root={targetRoot} scope={!isExternal ? scope : undefined} path={targetRel} content={preview.content || ""} isExternal={isExternal} onOpenFile={onOpenFile} />
+          <MarkdownDoc root={targetRoot} scope={!isExternal ? scope : undefined} path={effectiveRel} content={preview.content || ""} isExternal={isExternal} onOpenFile={onOpenFile} />
         )}
         {view === "code" && (
           <CodeFrame
@@ -287,11 +352,34 @@ export function FilePreview({
             lineNumbers
             wrap={wrap}
             pane
+            revealLine={targetLine}
+            revealEndLine={targetEndLine}
+            revealNonce={revealNonce}
+            active={active}
           />
         )}
-        {view === "text" && <PlainText text={preview.content || ""} wrap={wrap} />}
+        {view === "text" && <PlainText text={preview.content || ""} wrap={wrap} revealLine={targetLine} revealNonce={revealNonce} active={active} />}
         {preview.truncated && view && <p className="ws-trunc">{S.files.previewTruncated}</p>}
         {preview.kind === "unsupported" && <p className="ws-muted">{S.files.previewUnsupported}</p>}
+        {preview.kind === "missing" && <p className="ws-muted">{S.files.previewNotFound(preview.path)}</p>}
+        {preview.kind === "ambiguous" && preview.candidates && (
+          <div className="pv-candidates">
+            <p className="pv-candidates-title">{S.files.previewMultipleMatches(preview.path)}</p>
+            <div className="pv-candidates-list">
+              {preview.candidates.map((cand) => (
+                <button
+                  key={cand}
+                  type="button"
+                  className="pv-candidate-btn"
+                  onClick={() => onOpenFile(formatFilePathPosition({ path: cand, line: targetLine, endLine: targetEndLine }))}
+                >
+                  <FileTypeIcon path={cand} size={15} />
+                  <span>{cand}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

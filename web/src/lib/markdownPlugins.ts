@@ -2,7 +2,7 @@ import remarkGfm from "remark-gfm";
 import type { PluggableList } from "unified";
 import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
 import { workspaceContentUrl, type WorkspaceScope } from "../api";
-import { isAbsOrHomePath, parseLocalFileUrl, splitExternalTarget, toWorkspaceRelative } from "./filePath";
+import { isAbsOrHomePath, isLocalFilesystemLinkTarget, parseLocalFileUrl, splitExternalTarget, toWorkspaceRelative } from "./filePath";
 
 const HTML_BR_RE = /^(?:<br\s*\/?>\s*)+$/i;
 const SINGLE_BR_RE = /<br\s*\/?>/gi;
@@ -58,6 +58,8 @@ export const markdownUrlTransform: UrlTransform = (url, key, node) => {
   if (!safe && ((key === "href" && node.tagName === "a") || (key === "src" && node.tagName === "img"))) {
     const path = parseLocalFileUrl(url);
     if (path !== null) localFilePaths.set(node, path);
+  } else if (safe && key === "href" && node.tagName === "a" && isLocalFilesystemLinkTarget(url)) {
+    localFilePaths.set(node, url.trim());
   }
   return safe || undefined;
 };

@@ -9,7 +9,7 @@ import type { FileEdits } from "./fileDiff";
 export type PanelTab =
   | { key: "files"; kind: "files" }
   | { key: "guide"; kind: "guide" }
-  | { key: string; kind: "file"; path: string }
+  | { key: string; kind: "file"; path: string; line?: number; endLine?: number; revealNonce?: number }
   | { key: string; kind: "skill"; name: string }
   /** One round's edits (dsh's review tab): every file the reply changed,
    *  `path` the one on screen; the header's selector switches between them. */
@@ -70,7 +70,14 @@ const AGENT_BROWSER_ID = "agent";
 /** Open a tab, or focus it if one with the same key is already open. New tabs
  *  go right after the active one, as in a browser. */
 export function openTab(state: TabsState, tab: PanelTab): TabsState {
-  if (state.tabs.some((t) => t.key === tab.key)) return { ...state, active: tab.key };
+  const existing = state.tabs.find((t) => t.key === tab.key);
+  if (existing) {
+    if (tab.kind === "file" && existing.kind === "file" && tab.line !== undefined) {
+      const tabs = state.tabs.map((t) => (t === existing ? { ...existing, line: tab.line, endLine: tab.endLine, revealNonce: tab.revealNonce } : t));
+      return { tabs, active: tab.key };
+    }
+    return { ...state, active: tab.key };
+  }
   const at = state.tabs.findIndex((t) => t.key === state.active);
   const tabs = [...state.tabs];
   tabs.splice(at < 0 ? tabs.length : at + 1, 0, tab);
@@ -198,6 +205,12 @@ export function serializeSessionPanel(record: SessionPanelRecord): string {
   const tabs = record.tabs
     .filter((t) => t.kind !== "terminal" && t.kind !== "guide")
     .map((t) => {
+      if (t.kind === "file") {
+        const cleanFile: PanelTab = { key: t.key, kind: "file", path: t.path };
+        if (t.line !== undefined) cleanFile.line = t.line;
+        if (t.endLine !== undefined) cleanFile.endLine = t.endLine;
+        return cleanFile;
+      }
       if (t.kind !== "browser") return t;
       // A proposal is transient; a tampered localStorage entry must not be
       // able to plant a URL that would load after a reload.
@@ -233,7 +246,15 @@ export function restoreSessionPanel(raw: string | null | undefined): SessionPane
           const key = fileKey(item.path);
           if (!seen.has(key)) {
             seen.add(key);
-            tabs.push({ key, kind: "file", path: item.path });
+            const line = typeof item.line === "number" && Number.isInteger(item.line) && item.line > 0 ? item.line : undefined;
+            const endLine = line && typeof item.endLine === "number" && Number.isInteger(item.endLine) && item.endLine > line ? item.endLine : undefined;
+            tabs.push({
+              key,
+              kind: "file",
+              path: item.path,
+              ...(line !== undefined ? { line } : {}),
+              ...(endLine !== undefined ? { endLine } : {}),
+            });
           }
         } else if (item.kind === "skill" && typeof item.name === "string" && item.name) {
           const key = skillKey(item.name);

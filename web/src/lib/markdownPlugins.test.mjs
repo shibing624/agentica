@@ -268,3 +268,63 @@ test("planPreviewLoad reloads an already-open file preview when revision changes
   assert.equal(planPreviewLoad({ targetKey, revision: "10:1:0" }, { active: true, targetKey: "other", revision: "10:1:0" }), "load");
 });
 
+test("bare local filesystem markdown links with :line open in the side panel with line position preserved", () => {
+  const md = "[WorkspaceBrowser.tsx:161](/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx:161)";
+  const html = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+    text: md,
+    streaming: false,
+    fileContext: {
+      sessionId: "s1",
+      workspace: "/Users/xuming/Documents/Codes/agentica",
+      canOpenHost: true,
+    },
+    onOpenFile() {},
+  })).replaceAll("&amp;", "&");
+  assert.match(html, /class="chat-file-link"/);
+  assert.match(html, /class="ft-icon ft-code"/);
+  assert.match(
+    html,
+    /href="\/api\/workspace\/content\?root=%2FUsers%2Fxuming%2FDocuments%2FCodes%2Fagentica%2Fweb%2Fsrc%2Fworkspace&path=WorkspaceBrowser\.tsx&download=1"/,
+  );
+  assert.doesNotMatch(html, /WorkspaceBrowser\.tsx%3A161/);
+
+  const scopedHtml = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+    text: md,
+    streaming: false,
+    fileContext: {
+      sessionId: "s1",
+      workspace: "/Users/xuming/Documents/Codes/agentica",
+      canOpenHost: true,
+      scope: { root: "/Users/xuming/Documents/Codes/agentica", session_id: "s1", binding: "b1" },
+    },
+    onOpenFile() {},
+  })).replaceAll("&amp;", "&");
+  assert.match(
+    scopedHtml,
+    /href="\/api\/workspace\/content\?session_id=s1&binding=b1&path=web%2Fsrc%2Fworkspace%2FWorkspaceBrowser\.tsx&download=1"/,
+  );
+  const memberHtml = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+    text: md,
+    streaming: false,
+    fileContext: {
+      sessionId: "s1",
+      workspace: "/Users/xuming/Documents/Codes/agentica",
+      canOpenHost: false,
+      scope: { root: "/Users/xuming/Documents/Codes/agentica", session_id: "s1", binding: "b1" },
+    },
+    onOpenFile() {},
+  }));
+  assert.match(memberHtml, /<button[^>]*class="chat-file-link"[^>]*>.*WorkspaceBrowser\.tsx:161<\/button>/);
+
+  const opened = [];
+  const link = MarkdownLink({
+    localPath: "/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx:161",
+    children: "WorkspaceBrowser.tsx:161",
+    onOpenFile: (p) => opened.push(p),
+  });
+  let prevented = false;
+  link.props.onClick({ button: 0, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(opened, ["/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx:161"]);
+});
+

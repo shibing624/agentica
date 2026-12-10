@@ -6,8 +6,9 @@ import { openPasswordDialog } from "../components/ChangePasswordDialog";
 import { getStrings, LANGS, setLang, useStrings, type Strings } from "../i18n";
 import {
   IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconCopy, IconDatabase,
-  IconExpand, IconGear, IconPlug, IconProfiles, DefaultAvatar,
+  IconExpand, IconGear, IconPlug, IconProfiles, IconSearch, DefaultAvatar,
 } from "../icons";
+import { filterArchivedSessions } from "../lib/archivedSessions";
 import { agoStr, lastQueryTs, shortenPath } from "../lib/format";
 import { FONT_SIZE_SPECS, type FontRole } from "../lib/fontSize";
 import { unarchiveSession, deleteSession, loadSessions } from "../sessions";
@@ -188,7 +189,6 @@ async function logout() {
 export function SettingsModal() {
   const s = useAppState();
   const S = useStrings();
-  const archived = Object.entries(s.sessions).filter(([, sess]) => sess.archived);
   const visibleTabs = TABS;
   const activeTab = visibleTabs.some(([id]) => id === s.settingsTab) ? s.settingsTab : visibleTabs[0][0];
   const close = () => setState({
@@ -259,26 +259,72 @@ export function SettingsModal() {
           {activeTab === "memory" && <MemoryTab />}
           {activeTab === "profiles" && <ProfilesTab />}
           {activeTab === "plugins" && <PluginsPanel />}
-          {activeTab === "archived" && (
-            <div className="settings-list">
-              {!archived.length && <div className="settings-empty">{S.settings.noArchived}</div>}
-              {archived.map(([id, sess]) => (
-                <div key={id} className="settings-item">
-                  <div className="settings-item-head">
-                    <span className="settings-name">{sess.title}</span>
-                    <div className="settings-item-actions">
-                      <button className="cron-act" onClick={() => unarchiveSession(id)}>{S.common.restore}</button>
-                      <button className="cron-act danger" onClick={() => deleteSession(id)}>{S.common.delete}</button>
-                    </div>
-                  </div>
-                  <div className="settings-item-meta">{shortenPath(sess.dir)} · {agoStr(lastQueryTs(sess), S.chat)}</div>
-                </div>
-              ))}
-            </div>
-          )}
+          {activeTab === "archived" && <ArchivedTab />}
         </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ArchivedTab() {
+  const s = useAppState();
+  const S = useStrings();
+  const [query, setQuery] = useState("");
+  const allArchived = filterArchivedSessions(s.sessions, "");
+  const filtered = query.trim() ? filterArchivedSessions(s.sessions, query) : allArchived;
+  return (
+    <div className="settings-list">
+      {allArchived.length > 0 && (
+        <div className="settings-search-row">
+          <div className="settings-search">
+            <IconSearch />
+            <input
+              type="text"
+              aria-label={S.settings.searchArchived}
+              placeholder={S.settings.searchArchived}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label={S.common.close}
+                onClick={() => setQuery("")}
+              >
+                <IconClose />
+              </button>
+            )}
+          </div>
+          <span className="settings-search-count">
+            {query.trim() ? `${filtered.length} / ${allArchived.length}` : String(allArchived.length)}
+          </span>
+        </div>
+      )}
+      {!allArchived.length && <div className="settings-empty">{S.settings.noArchived}</div>}
+      {allArchived.length > 0 && !filtered.length && (
+        <div className="settings-empty">{S.settings.noArchivedMatch}</div>
+      )}
+      {filtered.map(([id, sess]) => (
+        <div key={id} className="settings-item">
+          <div className="settings-item-head">
+            <span className="settings-name">{sess.title}</span>
+            <div className="settings-item-actions">
+              <button className="cron-act" onClick={() => unarchiveSession(id)}>{S.common.restore}</button>
+              <button className="cron-act danger" onClick={() => deleteSession(id)}>{S.common.delete}</button>
+            </div>
+          </div>
+          <div className="settings-item-meta">{shortenPath(sess.dir)} · {agoStr(lastQueryTs(sess), S.chat)}</div>
+        </div>
+      ))}
     </div>
   );
 }

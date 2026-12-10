@@ -4,7 +4,7 @@ import { MarkdownCode } from "./CodeFrame";
 import { PreviewableImage } from "./ImageLightbox";
 import { ChatFileLink, type ChatFileContext } from "./ChatFileLink";
 import { workspaceContentUrl } from "../api";
-import { classifyPreviewTarget, splitExternalTarget } from "../lib/filePath";
+import { classifyPreviewTarget, splitExternalTarget, splitFilePathPosition } from "../lib/filePath";
 import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
 import type { InlineFileMentionResolver } from "../lib/messageFiles";
 import {
@@ -46,8 +46,9 @@ type MarkdownLinkProps = MarkdownAnchorProps & {
 export function MarkdownLink({ href, title, children, localPath, onOpenFile, fileContext }: MarkdownLinkProps) {
   if (localPath === undefined) return href ? <a href={href} title={title}>{children}</a> : <>{children}</>;
   if (fileContext) return <ChatFileLink path={localPath} context={fileContext} title={title} onOpenFile={onOpenFile}>{children}</ChatFileLink>;
-  const { targetRoot, targetRel } = splitExternalTarget(localPath, "");
-  const preview = onOpenFile && classifyPreviewTarget(localPath) !== "unsupported"
+  const cleanPath = splitFilePathPosition(localPath).path;
+  const { targetRoot, targetRel } = splitExternalTarget(cleanPath, "");
+  const preview = onOpenFile && classifyPreviewTarget(cleanPath) !== "unsupported"
     ? (e: MouseEvent<HTMLAnchorElement>) => {
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
@@ -92,7 +93,7 @@ function InlineOrBlockCode({
     if (hit) {
       return (
         <code className={className}>
-          <ChatFileLink path={hit.path} title={hit.title} context={fileContext} onOpenFile={onOpenFile}>
+          <ChatFileLink path={hit.path} title={hit.title} line={hit.line} endLine={hit.endLine} context={fileContext} onOpenFile={onOpenFile}>
             {children}
           </ChatFileLink>
         </code>

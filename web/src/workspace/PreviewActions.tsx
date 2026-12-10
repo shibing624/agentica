@@ -3,7 +3,7 @@
  * download, and an "open with" split button (text editor; the menu adds the
  * default app and "show in folder"). Shared by the workspace file preview and SKILL.md.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
@@ -144,9 +144,35 @@ export function PreviewActions({
 }
 
 /** Plain text in the sidebar preview (dsh `TextBody`: flush on pane background, controllable wrap). */
-export function PlainText({ text, wrap = true }: { text: string; wrap?: boolean }) {
+export function PlainText({
+  text, wrap = true, revealLine, revealNonce = 0, active = true,
+}: {
+  text: string;
+  wrap?: boolean;
+  revealLine?: number;
+  revealNonce?: number;
+  active?: boolean;
+}) {
   const S = useStrings();
   const [copied, setCopied] = useState(false);
+  const preRef = useRef<HTMLPreElement>(null);
+  useLayoutEffect(() => {
+    const el = preRef.current;
+    if (!el || !revealLine || revealLine < 1) return;
+    const scrollToTarget = () => {
+      if (!active || el.clientHeight <= 0) return false;
+      const total = text.split("\n").length;
+      const ratio = Math.min(revealLine - 1, Math.max(0, total - 1)) / Math.max(1, total);
+      el.scrollTop = Math.max(0, ratio * el.scrollHeight - el.clientHeight / 2);
+      return true;
+    };
+    if (scrollToTarget()) return;
+    const ro = new ResizeObserver(() => {
+      if (scrollToTarget()) ro.disconnect();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text, revealLine, revealNonce, active]);
   return (
     <div className={"pv-plain" + (wrap ? " wrap" : "")} data-code-wrap={wrap}>
       <button
@@ -163,7 +189,7 @@ export function PlainText({ text, wrap = true }: { text: string; wrap?: boolean 
       >
         {copied ? <IconTick /> : <IconCopy />}
       </button>
-      <pre>{text}</pre>
+      <pre ref={preRef}>{text}</pre>
     </div>
   );
 }

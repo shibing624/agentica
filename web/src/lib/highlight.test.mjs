@@ -152,3 +152,32 @@ test("resolveHostPath and expandHomePath produce absolute paths for relative, ho
     "/Users/xuming/notes.md",
   );
 });
+
+test("splitFilePathPosition parses :line, :line:col, :line-endLine, and #L fragments without breaking URLs or Windows drives", () => {
+  assert.deepEqual(
+    FP.splitFilePathPosition("/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx:161"),
+    { path: "/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx", line: 161 },
+  );
+  assert.deepEqual(
+    FP.splitFilePathPosition("src/app.ts:42:7"),
+    { path: "src/app.ts", line: 42, column: 7 },
+  );
+  assert.deepEqual(
+    FP.splitFilePathPosition("src/app.ts:10-24"),
+    { path: "src/app.ts", line: 10, endLine: 24 },
+  );
+  assert.deepEqual(
+    FP.splitFilePathPosition("C:/repo/file.py#L18-L30"),
+    { path: "C:/repo/file.py", line: 18, endLine: 30 },
+  );
+  assert.deepEqual(
+    FP.splitFilePathPosition("http://localhost:8080"),
+    { path: "http://localhost:8080" },
+  );
+  assert.equal(FP.isFilePathLike("WorkspaceBrowser.tsx:161"), true);
+  assert.equal(FP.isFilePathLike("src/app.py:42:5"), true);
+  assert.equal(FP.parseLocalFileUrl("file:///repo/app.py#L42"), "/repo/app.py:42");
+  assert.equal(FP.isLocalFilesystemLinkTarget("/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx:161"), true);
+  assert.equal(FP.isLocalFilesystemLinkTarget("https://example.com/app.py:42"), false);
+  assert.equal(FP.isLocalFilesystemLinkTarget("/chat/session-1"), false);
+});

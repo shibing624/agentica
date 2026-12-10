@@ -207,3 +207,23 @@ test("the close-tab chord is Cmd+Alt+W on a Mac and Ctrl+Alt+W elsewhere", () =>
   assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, altKey: false }), false);
   assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, code: "KeyQ" }), false);
 });
+
+test("openTab on an existing file tab updates line reveal metadata when line is specified", () => {
+  let st = T.openTab(T.initialTabs(), { key: T.fileKey("src/a.ts"), kind: "file", path: "src/a.ts", line: 10, revealNonce: 1 });
+  st = T.openTab(st, { key: T.fileKey("src/b.ts"), kind: "file", path: "src/b.ts" });
+  st = T.openTab(st, { key: T.fileKey("src/a.ts"), kind: "file", path: "src/a.ts", line: 42, endLine: 48, revealNonce: 2 });
+  assert.deepEqual(keys(st), ["files", "file:src/a.ts", "file:src/b.ts"]);
+  assert.equal(st.active, "file:src/a.ts");
+  assert.deepEqual(st.tabs[1], {
+    key: "file:src/a.ts",
+    kind: "file",
+    path: "src/a.ts",
+    line: 42,
+    endLine: 48,
+    revealNonce: 2,
+  });
+  const restored = T.restoreSessionPanel(T.serializeSessionPanel({ ...T.initialSessionPanel(), tabs: st.tabs, active: st.active }));
+  assert.equal(restored.tabs[1].line, 42);
+  assert.equal(restored.tabs[1].endLine, 48);
+  assert.equal(restored.tabs[1].revealNonce, undefined);
+});
