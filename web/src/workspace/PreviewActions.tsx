@@ -3,7 +3,7 @@
  * download, and an "open with" split button (text editor; the menu adds the
  * default app and "show in folder"). Shared by the workspace file preview and SKILL.md.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
@@ -31,7 +31,7 @@ export function useDismiss(open: boolean, close: () => void) {
 }
 
 export function PreviewActions({
-  modes, mode, onMode, wrap, onToggleWrap, onRefresh, refreshing, absPath, downloadHref, downloadName,
+  modes, mode, onMode, wrap, onToggleWrap, onRefresh, refreshing, absPath, downloadHref, downloadName, endAction,
 }: {
   modes: ViewMode[];
   mode: ViewMode;
@@ -45,6 +45,8 @@ export function PreviewActions({
   absPath?: string;
   downloadHref?: string;
   downloadName?: string;
+  /** Optional control anchored at the far right of the preview bar (e.g. file-tree toggle). */
+  endAction?: ReactNode;
 }) {
   const S = useStrings();
   const P = S.files;
@@ -139,6 +141,7 @@ export function PreviewActions({
           )}
         </div>
       )}
+      {endAction}
     </div>
   );
 }

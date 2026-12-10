@@ -5,7 +5,7 @@
  * rendered Markdown) use CodeFrame.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import Markdown, { type ExtraProps } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import * as api from "../api";
@@ -134,7 +134,7 @@ const MarkdownDoc = memo(function MarkdownDoc({
 const BASE_MD_REHYPE = [rehypeRaw];
 
 export function FilePreview({
-  root, scope, path: filePath, line, endLine, revealNonce = 0, onOpenFile, onNavigateFolder, allowNativeOpen = true, showFileMenu = false, active = true, revision = "",
+  root, scope, path: filePath, line, endLine, revealNonce = 0, onOpenFile, onNavigateFolder, allowNativeOpen = true, showFileMenu = false, active = true, revision = "", endAction,
 }: {
   root: string;
   scope?: api.WorkspaceScope;
@@ -148,6 +148,7 @@ export function FilePreview({
   showFileMenu?: boolean;
   active?: boolean;
   revision?: string;
+  endAction?: ReactNode;
 }) {
   const S = useStrings();
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -266,7 +267,29 @@ export function FilePreview({
     void load(action === "reload");
   }, [active, targetKey, revision, load]);
 
-  if (!preview) return <div className="ws-browser"><p className="ws-muted">{S.common.loading}</p></div>;
+  const cleanWorkspaceRoot = (scope?.root ?? root).replace(/[\\/]+$/, "");
+  const workspaceName = cleanWorkspaceRoot.split(/[\\/]/).at(-1) || cleanWorkspaceRoot || "Workspace";
+
+  if (!preview) {
+    return (
+      <div className="ws-browser">
+        <div className="ws-preview-bar">
+          <FileBreadcrumbs
+            scope={!isExternal ? scope : undefined}
+            projectName={workspaceName}
+            relativePath={!isExternal ? targetRel : cleanFilePath}
+            onNavigateFolder={onNavigateFolder}
+            onOpenFile={onOpenFile}
+            renderCurrentFile={(label) => label}
+          />
+          {endAction && <div className="pv-actions">{endAction}</div>}
+        </div>
+        <div className="ws-preview-body">
+          <p className="ws-muted">{S.common.loading}</p>
+        </div>
+      </div>
+    );
+  }
 
   const effectiveRel = preview.resolvedRel ?? targetRel;
   const effectiveAbsPath = preview.resolvedRel && !isExternal
@@ -290,8 +313,6 @@ export function FilePreview({
     setRefreshKey((k) => k + 1);
     void load(true).finally(() => setRefreshing(false));
   };
-  const cleanWorkspaceRoot = (scope?.root ?? root).replace(/[\\/]+$/, "");
-  const workspaceName = cleanWorkspaceRoot.split(/[\\/]/).at(-1) || cleanWorkspaceRoot || "Workspace";
   const crumbPath = !isExternal ? effectiveRel : preview.path;
   const fileExists = preview.kind !== "missing" && preview.kind !== "ambiguous";
   return (
@@ -327,6 +348,7 @@ export function FilePreview({
           absPath={allowNativeOpen && fileExists ? absPath : undefined}
           downloadHref={fileExists ? dl : undefined}
           downloadName={preview.name}
+          endAction={endAction}
         />
       </div>
       <div className={"ws-preview-body" + (view === "code" || view === "text" ? " source" : "")

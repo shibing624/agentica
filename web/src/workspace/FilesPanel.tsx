@@ -1,5 +1,5 @@
 import * as ContextMenu from "@radix-ui/react-context-menu";
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   FileTypeIcon, IconClose, IconCompass, IconDiff, IconExitFullscreen, IconFileTree, IconFullscreen, IconGlobe, IconPlus, IconSidebarRight, IconTerminal,
 } from "../icons";
@@ -142,7 +142,7 @@ export function FilesPanel({
   const activeTab = panel.tabs.find((tab) => tab.key === panel.active);
   const onPreview = activeTab?.kind === "file";
   const onFiles = panel.active === "files";
-  const sideTree = onPreview && showTree;
+  const sideTree = onPreview && Boolean(panel.scope) && showTree;
   useLayoutEffect(() => {
     const el = content.current;
     if (!shown || !sideTree || !el) return;
@@ -234,12 +234,6 @@ export function FilesPanel({
                   <IconPlus />
                 </button>
               )}
-              {onPreview && panel.scope && (
-                <button type="button" className="ib" ref={treeToggle} title={treeLabel} aria-label={treeLabel}
-                        aria-controls={treeId} aria-expanded={sideTree} onClick={() => setShowTree(!showTree)}>
-                  <IconFileTree />
-                </button>
-              )}
               <button type="button" className="ib" onClick={() => panel.setFullscreen(!panel.fullscreen)}
                       title={panel.fullscreen ? S.files.exitFullscreen : S.files.fullscreen}
                       aria-label={panel.fullscreen ? S.files.exitFullscreen : S.files.fullscreen}>
@@ -253,7 +247,13 @@ export function FilesPanel({
           </div>
           {/* Every tab stays mounted while it is open, so switching does not
               refetch a file or drop a terminal's screen. */}
-          <div className="ws-panel-content" ref={content}>
+          <div
+            className="ws-panel-content"
+            ref={content}
+            style={sideTree && treeLayout.mode === "beside"
+              ? ({ "--ws-side-tree-width": `${treeLayout.width}px` } as CSSProperties)
+              : undefined}
+          >
           {panel.tabs.filter((tab) => tab.kind !== "files").map((tab) => {
             const active = tab.key === panel.active;
             const scopedKey = `${panel.sessionKey}:${tab.key}`;
@@ -275,11 +275,26 @@ export function FilesPanel({
                       active={shown && active}
                       revision={`${panel.previewRevision ?? panel.revision ?? ""}:${panel.tabReloads?.[tab.key] ?? 0}`}
                       showFileMenu
+                      endAction={panel.scope ? (
+                        <button
+                          type="button"
+                          className={"pv-icon" + (sideTree ? " on" : "")}
+                          ref={active ? treeToggle : undefined}
+                          title={treeLabel}
+                          aria-label={treeLabel}
+                          aria-controls={treeId}
+                          aria-expanded={sideTree}
+                          aria-pressed={sideTree}
+                          onClick={() => setShowTree((v) => !v)}
+                        >
+                          <IconFileTree />
+                        </button>
+                      ) : undefined}
                     />
                   </Suspense>
                 )}
                 {tab.kind === "review" && (panel.scope?.root || root) && (
-                  <DiffView root={panel.scope?.root ?? root} turn={tab.turn} files={tab.files} path={tab.path}
+                  <DiffView root={panel.scope?.root ?? root} scope={panel.scope ?? undefined} turn={tab.turn} files={tab.files} path={tab.path}
                             onSelect={(path) => panel.selectReviewFile(tab.key, path)} onOpenFile={panel.browsePath}
                             onInsertReview={onInsertReview} onSendReview={onSendReview} />
                 )}

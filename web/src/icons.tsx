@@ -703,3 +703,15 @@ export const IconSplitVertical = () => (
     <line x1="2" y1="8" x2="14" y2="8" />
   </S>
 );
+export const IconUnfoldVertical = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5 6.2L8 3.2L11 6.2" />
+    <path d="M5 9.8L8 12.8L11 9.8" />
+  </S>
+);
+export const IconFoldVertical = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5 3.6L8 6.6L11 3.6" />
+    <path d="M5 12.4L8 9.4L11 12.4" />
+  </S>
+);

@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **右侧文件预览区文件树按钮与侧栏文件树下移至第二行（对齐 T3 Code 编排）**：将「展开 / 收起文件树」按钮从顶部标签栏（`.files-panel-head`）移至第二行文件预览栏（`.ws-preview-bar`）的最右侧，与文件路径面包屑及预览操作按钮处于同一行；侧边文件树（`.ws-tree-column.side`）在 `beside` / `overlay` / `fill` 三种模式下统一从第二行下方起始（`top: var(--ws-preview-bar-height)`），采用贴边分割线停靠样式，顶部的 `.ws-preview-bar` 保持全宽不再被文件树挤压（`web/src/workspace/FilesPanel.tsx`、`web/src/workspace/WorkspaceBrowser.tsx`、`web/src/workspace/PreviewActions.tsx`、`web/src/style.css`）。
+
+- **右侧 Diff 视图支持展开未变更行（借鉴 T3 Code）**：在代码块顶部、hunk 之间与底部渲染紧凑的未变更行分隔条（`.fd-gap`），支持每次按 20 行向上/向下展开或一键展开该区间全部未变更代码，同时工具栏新增「展开全部未变更行 / 收起未变更行」快捷按钮；展开后的上下文行保留真实新旧行号并支持点击添加行内批注，加载文件内容前执行 `verifyFileMatchesHunks()` 行内容校验（借鉴 T3 Code `reproducesPatch`）确保历史过期 diff 不会错位拼接（`web/src/lib/fileDiff.ts`、`web/src/workspace/DiffView.tsx`、`web/src/workspace/FilesPanel.tsx`、`web/src/icons.tsx`、`web/src/style.css`、`web/src/i18n.ts`）。测试 `web/src/lib/fileDiff.test.mjs`。
+
 - **修复 Desktop App 深色主题缩放窗口右侧露白闪烁并新增设置归档会话搜索**：
   1. **消除 Desktop 端深色主题快速拖拽缩放右侧露白**（`desktop/main.js`、`desktop/util.js`、`web/src/main.tsx`、`web/src/store.ts`、`web/src/style.css`）：移除 macOS `BrowserWindow` 透明底色与 `vibrancy` 导致的右侧未重绘透明间隙（统一使用主题对应的不透明窗口背景 `#151517` / `#ffffff`，并覆盖 `showSetupWindow()`），在启动读取 `/api/prefs`、`did-finish-load` 与 `PUT /api/prefs` 时即时同步 `nativeTheme.themeSource` 与 `win.setBackgroundColor()`，同步去掉 macOS `html/body` 透明底色并在首帧前应用主题。测试 `desktop/runtime.test.js`。
   2. **设置-归档页新增归档会话搜索定位**（`web/src/panels/SettingsModal.tsx`、`web/src/lib/archivedSessions.ts`、`web/src/i18n.ts`、`web/src/style.css`）：归档会话按最近活跃倒序排列，支持按标题、工作目录路径、会话 ID（及空格分隔多关键词）实时过滤，展示匹配计数、一键清空（按 `Esc` 优先清空搜索框）及空匹配提示。测试 `web/src/lib/archivedSessions.test.mjs`。

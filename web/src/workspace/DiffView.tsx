@@ -10,17 +10,20 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconChevronDown, IconExternal, IconFileCode, IconFinder,
-  IconNowrap, IconPencil, IconPlus, IconSend, IconSplit, IconTrash, IconWrap,
+  IconChevronDown, IconChevronUp, IconExternal, IconFileCode, IconFinder,
+  IconFoldVertical, IconNowrap, IconPencil, IconPlus, IconSend, IconSplit,
+  IconTrash, IconUnfoldVertical, IconWrap,
 } from "../icons";
 import {
   formatDiffComments, type DiffComment, type DiffCommentSide,
 } from "../lib/diffComments";
 import {
-  diffCounts, hunkHeader, hunkRows, renderedEdits, splitRows,
-  MAX_RENDERED_LINES, type DiffHunk, type FileEdits,
+  computeDiffGaps, diffCounts, expandGapState, hunkHeader, hunkRows, renderedEdits,
+  sliceGapRows, splitFileLines, splitRows, verifyFileMatchesHunks,
+  EXPAND_STEP, MAX_RENDERED_LINES, type DiffGap, type DiffHunk, type DiffRow,
+  type FileEdits, type GapExpansion,
 } from "../lib/fileDiff";
-import { resolveHostPath } from "../lib/filePath";
+import { resolveHostPath, splitExternalTarget } from "../lib/filePath";
 import { getState, showToast } from "../store";
 
 const SPLIT_KEY = "ag_diff_split";
@@ -135,14 +138,10 @@ function CommentCard({
   );
 }
 
-function Hunk({
-  path, editIdx, hunkIdx, hunk, split, comments, draft, draftText,
-  onPickLine, onSaveDraft, onCancelDraft, onEditComment, onDeleteComment,
-}: {
+type LineHandlers = {
   path: string;
   editIdx: number;
   hunkIdx: number;
-  hunk: DiffHunk;
   split: boolean;
   comments: DiffComment[];
   draft: DraftAnchor | null;
@@ -156,6 +155,179 @@ function Hunk({
   onCancelDraft: () => void;
   onEditComment: (c: DiffComment, editIdx: number, hunkIdx: number) => void;
   onDeleteComment: (id: string) => void;
+};
+
+/** Expanded unchanged context rows (top/bottom of a gap), sharing full inline comment support. */
+function ContextRows({ rows, ...ctx }: LineHandlers & { rows: DiffRow[] }) {
+  const D = useStrings().files;
+  if (!rows.length) return null;
+  const {
+    path, editIdx, hunkIdx, split, comments, draft, draftText,
+    onPickLine, onSaveDraft, onCancelDraft, onEditComment, onDeleteComment,
+  } = ctx;
+
+  const excerptFor = (start: number, end: number, side: DiffCommentSide): string[] => {
+    const lo = Math.min(start, end);
+    const hi = Math.max(start, end);
+    const out: string[] = [];
+    for (const r of rows) {
+      const no = side === "old" ? r.old : r.new;
+      if (no != null && no >= lo && no <= hi) out.push(r.text);
+    }
+    return out;
+  };
+
+  const inDraft = (no: number | null) => {
+    if (!draft || draft.path !== path || draft.editIdx !== editIdx || draft.hunkIdx !== hunkIdx) return false;
+    if (draft.side !== "new" || no == null) return false;
+    return no >= Math.min(draft.startLine, draft.endLine) && no <= Math.max(draft.startLine, draft.endLine);
+  };
+
+  const draftHere = draft
+    && draft.path === path
+    && draft.editIdx === editIdx
+    && draft.hunkIdx === hunkIdx
+    ? draft
+    : null;
+  const draftAnchorLine = draftHere ? Math.max(draftHere.startLine, draftHere.endLine) : null;
+
+  const commentsAt = (no: number | null) =>
+    no == null
+      ? []
+      : comments.filter((c) => c.path === path && c.side === "new" && Math.max(c.startLine, c.endLine) === no);
+
+  return (
+    <>
+      {rows.map((row) => {
+        const lineNo = row.new ?? null;
+        const clickable = lineNo != null;
+        const sel = clickable && inDraft(lineNo);
+        const rowComments = commentsAt(lineNo);
+        const showDraft = !!draftHere && draftHere.side === "new" && draftAnchorLine === lineNo;
+        return (
+          <Fragment key={lineNo ?? row.old}>
+            {split ? (
+              <div className="fd-split">
+                {[row.old, row.new].map((no, sideIdx) => (
+                  <span
+                    key={sideIdx}
+                    className={"fd-cell fd-context" + (clickable ? " clickable" : "") + (sel ? " selected" : "")}
+                    title={clickable ? D.diffAddComment : undefined}
+                    onClick={clickable ? (e) => onPickLine(editIdx, hunkIdx, "new", lineNo, excerptFor, e.shiftKey) : undefined}
+                  >
+                    <span className="fd-no">{no ?? ""}</span>
+                    <span className="fd-text">{row.text}</span>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div
+                className={"fd-line fd-context" + (clickable ? " clickable" : "") + (sel ? " selected" : "")}
+                title={clickable ? D.diffAddComment : undefined}
+                onClick={clickable ? (e) => onPickLine(editIdx, hunkIdx, "new", lineNo, excerptFor, e.shiftKey) : undefined}
+              >
+                <span className="fd-no">
+                  {clickable && <span className="fd-add-mark" aria-hidden="true"><IconPlus /></span>}
+                  {row.old ?? ""}
+                </span>
+                <span className="fd-no">{row.new ?? ""}</span>
+                <span className="fd-sign">{" "}</span>
+                <span className="fd-text">{row.text}</span>
+              </div>
+            )}
+            {rowComments.map((c) => (
+              <CommentCard key={c.id} comment={c}
+                           onEdit={(cm) => onEditComment(cm, editIdx, hunkIdx)}
+                           onDelete={onDeleteComment} />
+            ))}
+            {showDraft && draftHere && (
+              <CommentEditor anchor={draftHere} initial={draftText} onSave={onSaveDraft} onCancel={onCancelDraft} />
+            )}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+/** Quiet t3code-style hunk separator bar to reveal hidden unchanged lines. */
+function GapBar({
+  gap, remaining, hunkMeta, onExpand,
+}: {
+  gap: DiffGap;
+  remaining: number;
+  hunkMeta?: string;
+  onExpand: (dir: "down" | "up" | "all") => void;
+}) {
+  const D = useStrings().files;
+  if (remaining <= 0) return null;
+  const small = remaining <= EXPAND_STEP;
+  return (
+    <div className="fd-gap" role="group" aria-label={D.diffUnmodifiedLines(remaining)}>
+      <div className="fd-gap-actions">
+        {gap.position === "top" && (
+          small ? (
+            <button type="button" className="fd-gap-btn" onClick={() => onExpand("all")}>
+              <IconChevronUp /><span>{D.diffExpandGapAll(remaining)}</span>
+            </button>
+          ) : (
+            <>
+              <button type="button" className="fd-gap-btn" onClick={() => onExpand("up")}>
+                <IconChevronUp /><span>{D.diffExpandUp(EXPAND_STEP)}</span>
+              </button>
+              <button type="button" className="fd-gap-btn muted" onClick={() => onExpand("all")}>
+                <IconUnfoldVertical /><span>{D.diffExpandGapAll(remaining)}</span>
+              </button>
+            </>
+          )
+        )}
+        {gap.position === "middle" && (
+          small ? (
+            <button type="button" className="fd-gap-btn" onClick={() => onExpand("all")}>
+              <IconUnfoldVertical /><span>{D.diffExpandGapAll(remaining)}</span>
+            </button>
+          ) : (
+            <>
+              <button type="button" className="fd-gap-btn" onClick={() => onExpand("down")}>
+                <IconChevronDown /><span>{D.diffExpandDown(EXPAND_STEP)}</span>
+              </button>
+              <button type="button" className="fd-gap-btn muted" onClick={() => onExpand("all")}>
+                <IconUnfoldVertical /><span>{D.diffUnmodifiedLines(remaining)}</span>
+              </button>
+              <button type="button" className="fd-gap-btn" onClick={() => onExpand("up")}>
+                <IconChevronUp /><span>{D.diffExpandUp(EXPAND_STEP)}</span>
+              </button>
+            </>
+          )
+        )}
+        {gap.position === "bottom" && (
+          small ? (
+            <button type="button" className="fd-gap-btn" onClick={() => onExpand("all")}>
+              <IconChevronDown /><span>{D.diffExpandGapAll(remaining)}</span>
+            </button>
+          ) : (
+            <>
+              <button type="button" className="fd-gap-btn" onClick={() => onExpand("down")}>
+                <IconChevronDown /><span>{D.diffExpandDown(EXPAND_STEP)}</span>
+              </button>
+              <button type="button" className="fd-gap-btn muted" onClick={() => onExpand("all")}>
+                <IconUnfoldVertical /><span>{D.diffExpandGapAll(remaining)}</span>
+              </button>
+            </>
+          )
+        )}
+      </div>
+      {hunkMeta && <span className="fd-gap-meta">{hunkMeta}</span>}
+    </div>
+  );
+}
+
+function Hunk({
+  path, editIdx, hunkIdx, hunk, split, showHeader = true, comments, draft, draftText,
+  onPickLine, onSaveDraft, onCancelDraft, onEditComment, onDeleteComment,
+}: LineHandlers & {
+  hunk: DiffHunk;
+  showHeader?: boolean;
 }) {
   const D = useStrings().files;
   const uRows = useMemo(() => hunkRows(hunk), [hunk]);
@@ -195,7 +367,7 @@ function Hunk({
 
   return (
     <section className="fd-hunk">
-      <div className="fd-hunk-head">{hunkHeader(hunk)}</div>
+      {showHeader && <div className="fd-hunk-head">{hunkHeader(hunk)}</div>}
       {split
         ? sRows.map((row, i) => {
           const leftComments = row.left?.kind === "del" ? commentsAt("old", row.left.no) : [];
@@ -333,9 +505,10 @@ function FileSelect({
 }
 
 export function DiffView({
-  root, turn, files, path, onSelect, onOpenFile, onInsertReview, onSendReview,
+  root, scope, turn, files, path, onSelect, onOpenFile, onInsertReview, onSendReview,
 }: {
   root: string;
+  scope?: api.WorkspaceScope;
   turn: number;
   files: FileEdits[];
   path: string;
@@ -355,6 +528,8 @@ export function DiffView({
   const [comments, setComments] = useState<DiffComment[]>(() => readSessionJson<DiffComment[]>(commentsKey, []));
   const [draft, setDraft] = useState<DraftAnchor | null>(null);
   const [draftText, setDraftText] = useState("");
+  const [fileLines, setFileLines] = useState<string[] | null>(null);
+  const [expansions, setExpansions] = useState<Record<string, GapExpansion>>({});
 
   useEffect(() => {
     setComments(readSessionJson<DiffComment[]>(commentsKey, []));
@@ -369,6 +544,32 @@ export function DiffView({
   const currentFile = files.find((f) => f.path === path) ?? files[0];
   const targetPath = currentFile?.path ?? path;
   const edits = currentFile?.edits ?? [];
+
+  // Load current file lines once per selected file to support expanding unchanged lines.
+  useEffect(() => {
+    let cancelled = false;
+    setFileLines(null);
+    setExpansions({});
+    if (!targetPath || !root) return;
+    const { targetRoot, targetRel, isExternal } = splitExternalTarget(targetPath, root);
+    const target: api.WorkspaceTarget = !isExternal && scope ? scope : targetRoot;
+    void (async () => {
+      let resp = await api.fetchWorkspacePreview(target, targetRel);
+      if (cancelled) return;
+      if (!resp.ok && resp.status === 404 && !isExternal) {
+        const res = await api.resolveWorkspacePath(target, targetRel);
+        if (cancelled) return;
+        if (res.ok && res.data?.resolved) {
+          resp = await api.fetchWorkspacePreview(target, res.data.resolved);
+          if (cancelled) return;
+        }
+      }
+      if (resp.ok && resp.data && typeof resp.data.content === "string") {
+        setFileLines(splitFileLines(resp.data.content));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [root, scope, targetPath]);
 
   const commentCounts = useMemo(() => {
     const out: Record<string, number> = {};
@@ -477,6 +678,53 @@ export function DiffView({
   };
 
   const shown = useMemo(() => renderedEdits(edits), [edits]);
+
+  const editGaps = useMemo(() => {
+    if (!fileLines || fileLines.length === 0) return shown.edits.map(() => null as Map<number, DiffGap> | null);
+    return shown.edits.map((hunks) => {
+      if (!verifyFileMatchesHunks(hunks, fileLines)) return null;
+      const map = new Map<number, DiffGap>();
+      for (const g of computeDiffGaps(hunks, fileLines.length)) map.set(g.index, g);
+      return map;
+    });
+  }, [shown.edits, fileLines]);
+
+  const { hasExpandableGaps, anyRemainingHidden } = useMemo(() => {
+    let hasAny = false;
+    let remainingAny = false;
+    editGaps.forEach((gapMap, eIdx) => {
+      if (!gapMap) return;
+      gapMap.forEach((gap, gIdx) => {
+        hasAny = true;
+        const exp = expansions[`${eIdx}:${gIdx}`];
+        const total = gap.newEnd - gap.newStart + 1;
+        const shownCount = (exp?.fromTop ?? 0) + (exp?.fromBottom ?? 0);
+        if (shownCount < total) remainingAny = true;
+      });
+    });
+    return { hasExpandableGaps: hasAny, anyRemainingHidden: remainingAny };
+  }, [editGaps, expansions]);
+
+  const expandGap = (eIdx: number, gap: DiffGap, dir: "down" | "up" | "all") => {
+    const key = `${eIdx}:${gap.index}`;
+    setExpansions((prev) => ({ ...prev, [key]: expandGapState(gap, prev[key], dir) }));
+  };
+
+  const toggleAllUnchanged = () => {
+    if (!anyRemainingHidden) {
+      setExpansions({});
+      return;
+    }
+    const next: Record<string, GapExpansion> = {};
+    editGaps.forEach((gapMap, eIdx) => {
+      if (!gapMap) return;
+      gapMap.forEach((gap, gIdx) => {
+        next[`${eIdx}:${gIdx}`] = expandGapState(gap, undefined, "all");
+      });
+    });
+    setExpansions(next);
+  };
+
   const abs = resolveHostPath(targetPath, root, getState().serverHome);
   const open = (app: "editor" | "reveal") => {
     const launch = (hostPath: string) =>
@@ -484,7 +732,7 @@ export function DiffView({
     void launch(abs).then(async ({ ok, status, data }) => {
       if (ok) return;
       if (status === 404) {
-        const res = await api.resolveWorkspacePath(root, targetPath);
+        const res = await api.resolveWorkspacePath(scope ?? root, targetPath);
         if (res.ok && res.data?.resolved) {
           const resolvedAbs = resolveHostPath(res.data.resolved, root, getState().serverHome);
           const retry = await launch(resolvedAbs);
@@ -504,6 +752,18 @@ export function DiffView({
           : <span className="ws-preview-name rv-single" title={targetPath}>{targetPath}</span>}
         <span className="rv-counts"><Counts edits={edits} /></span>
         <div className="pv-actions">
+          {hasExpandableGaps && (
+            <button
+              type="button"
+              className={"pv-icon" + (!anyRemainingHidden ? " on" : "")}
+              aria-pressed={!anyRemainingHidden}
+              title={anyRemainingHidden ? D.diffExpandAll : D.diffCollapseAll}
+              aria-label={anyRemainingHidden ? D.diffExpandAll : D.diffCollapseAll}
+              onClick={toggleAllUnchanged}
+            >
+              {anyRemainingHidden ? <IconUnfoldVertical /> : <IconFoldVertical />}
+            </button>
+          )}
           <button type="button" className={"pv-icon" + (split ? " on" : "")} aria-pressed={split}
                   title={split ? D.diffUnified : D.diffSplit} aria-label={D.diffSplit} onClick={toggleSplit}>
             <IconSplit />
@@ -546,29 +806,64 @@ export function DiffView({
       )}
       <div className={"fd-body" + (wrap ? " wrap" : "")} data-view={split ? "split" : "unified"}>
         {shown.truncated && <p className="fd-note">{D.diffTruncated(MAX_RENDERED_LINES)}</p>}
-        {shown.edits.map((hunks, e) => (
-          <div key={e} className="fd-edit">
-            {shown.edits.length > 1 && <div className="fd-edit-head">{D.diffEdit(e + 1, shown.edits.length)}</div>}
-            {hunks.map((h, i) => (
-              <Hunk
-                key={i}
-                path={path}
-                editIdx={e}
-                hunkIdx={i}
-                hunk={h}
-                split={split}
-                comments={comments}
-                draft={draft}
-                draftText={draftText}
-                onPickLine={handlePickLine}
-                onSaveDraft={handleSaveDraft}
-                onCancelDraft={() => { setDraft(null); setDraftText(""); }}
-                onEditComment={handleEditComment}
-                onDeleteComment={handleDeleteComment}
-              />
-            ))}
-          </div>
-        ))}
+        {shown.edits.map((hunks, e) => {
+          const gapMap = editGaps[e];
+          const expandable = gapMap !== null && fileLines !== null;
+          const renderGap = (gIdx: number, meta?: string) => {
+            if (!expandable || !gapMap) return null;
+            const gap = gapMap.get(gIdx);
+            if (!gap) return null;
+            const { topRows, remaining, bottomRows } = sliceGapRows(gap, expansions[`${e}:${gIdx}`], fileLines);
+            const shared = {
+              path: targetPath,
+              editIdx: e,
+              hunkIdx: -(gIdx + 1),
+              split,
+              comments,
+              draft,
+              draftText,
+              onPickLine: handlePickLine,
+              onSaveDraft: handleSaveDraft,
+              onCancelDraft: () => { setDraft(null); setDraftText(""); },
+              onEditComment: handleEditComment,
+              onDeleteComment: handleDeleteComment,
+            };
+            return (
+              <Fragment key={`gap-${gIdx}`}>
+                <ContextRows {...shared} rows={topRows} />
+                <GapBar gap={gap} remaining={remaining} hunkMeta={meta} onExpand={(dir) => expandGap(e, gap, dir)} />
+                <ContextRows {...shared} rows={bottomRows} />
+              </Fragment>
+            );
+          };
+          return (
+            <div key={e} className="fd-edit">
+              {shown.edits.length > 1 && <div className="fd-edit-head">{D.diffEdit(e + 1, shown.edits.length)}</div>}
+              {hunks.map((h, i) => (
+                <Fragment key={i}>
+                  {expandable && renderGap(i, hunkHeader(h))}
+                  <Hunk
+                    path={targetPath}
+                    editIdx={e}
+                    hunkIdx={i}
+                    hunk={h}
+                    split={split}
+                    showHeader={!expandable}
+                    comments={comments}
+                    draft={draft}
+                    draftText={draftText}
+                    onPickLine={handlePickLine}
+                    onSaveDraft={handleSaveDraft}
+                    onCancelDraft={() => { setDraft(null); setDraftText(""); }}
+                    onEditComment={handleEditComment}
+                    onDeleteComment={handleDeleteComment}
+                  />
+                </Fragment>
+              ))}
+              {expandable && renderGap(hunks.length)}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

@@ -138,6 +138,169 @@ export function oneSided(edits: DiffHunk[][]): boolean {
 /** Cap on drawn lines per file (dsh's MAX_RENDERED_LINES). */
 export const MAX_RENDERED_LINES = 5000;
 
+/** Lines revealed per click when expanding an unchanged gap (mirrors t3code/GitHub). */
+export const EXPAND_STEP = 20;
+
+export type DiffGapPosition = "top" | "middle" | "bottom";
+
+export type DiffGap = {
+  /** 0 = before hunk 0, i = between hunk i-1 and hunk i, hunks.length = after last hunk. */
+  index: number;
+  /** First hidden line in the new file (1-based, inclusive). */
+  newStart: number;
+  /** Last hidden line in the new file (1-based, inclusive). */
+  newEnd: number;
+  /** Line offset: `oldNo = newNo - delta`. */
+  delta: number;
+  position: DiffGapPosition;
+};
+
+export type GapExpansion = {
+  /** Lines expanded from the top of the gap (immediately after the preceding hunk). */
+  fromTop: number;
+  /** Lines expanded from the bottom of the gap (immediately before the following hunk). */
+  fromBottom: number;
+};
+
+/** Split file text into 0-indexed lines matching diff line numbering. */
+export function splitFileLines(content: string): string[] {
+  if (!content) return [];
+  const raw = content.replace(/\r\n?/g, "\n").split("\n");
+  if (raw.length > 0 && raw[raw.length - 1] === "") raw.pop();
+  return raw;
+}
+
+function hunkFirstLine(start: number, count: number): number {
+  return count === 0 ? start + 1 : start;
+}
+
+function hunkAfterLine(start: number, count: number): number {
+  return count === 0 ? start + 1 : start + count;
+}
+
+function sameCodeLine(a: string | undefined, b: string | undefined): boolean {
+  if (a === undefined || b === undefined) return false;
+  if (a === b) return true;
+  return a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
+}
+
+/**
+ * Verify that `fileLines` (current file on disk) matches every hunk's new-side
+ * lines at their recorded line numbers, mirroring t3code's `reproducesPatch`
+ * guard so stale historical diffs never display shifted unchanged context.
+ */
+export function verifyFileMatchesHunks(hunks: DiffHunk[], fileLines: readonly string[]): boolean {
+  if (!hunks.length || !fileLines.length) return false;
+  for (const h of hunks) {
+    let newNo = h.newStart;
+    for (const line of h.lines) {
+      if (line[0] === "-") continue;
+      if (newNo < 1 || newNo > fileLines.length) return false;
+      if (!sameCodeLine(line.slice(1), fileLines[newNo - 1])) return false;
+      newNo++;
+    }
+  }
+  return true;
+}
+
+/**
+ * Compute all unchanged-line gaps (top, between hunks, bottom) for one edit's
+ * sorted hunks given the total line count of the new file.
+ */
+export function computeDiffGaps(hunks: DiffHunk[], totalNewLines: number): DiffGap[] {
+  if (!hunks.length || totalNewLines <= 0) return [];
+  const gaps: DiffGap[] = [];
+
+  const firstNew = hunkFirstLine(hunks[0]!.newStart, hunks[0]!.newLines);
+  const firstOld = hunkFirstLine(hunks[0]!.oldStart, hunks[0]!.oldLines);
+  if (firstNew > 1) {
+    gaps.push({
+      index: 0,
+      newStart: 1,
+      newEnd: Math.min(firstNew - 1, totalNewLines),
+      delta: firstNew - firstOld,
+      position: "top",
+    });
+  }
+
+  for (let i = 1; i < hunks.length; i++) {
+    const prev = hunks[i - 1]!;
+    const next = hunks[i]!;
+    const prevNewAfter = hunkAfterLine(prev.newStart, prev.newLines);
+    const prevOldAfter = hunkAfterLine(prev.oldStart, prev.oldLines);
+    const nextNewFirst = hunkFirstLine(next.newStart, next.newLines);
+    if (nextNewFirst > prevNewAfter) {
+      gaps.push({
+        index: i,
+        newStart: prevNewAfter,
+        newEnd: Math.min(nextNewFirst - 1, totalNewLines),
+        delta: prevNewAfter - prevOldAfter,
+        position: "middle",
+      });
+    }
+  }
+
+  const last = hunks[hunks.length - 1]!;
+  const lastNewAfter = hunkAfterLine(last.newStart, last.newLines);
+  const lastOldAfter = hunkAfterLine(last.oldStart, last.oldLines);
+  if (lastNewAfter <= totalNewLines) {
+    gaps.push({
+      index: hunks.length,
+      newStart: lastNewAfter,
+      newEnd: totalNewLines,
+      delta: lastNewAfter - lastOldAfter,
+      position: "bottom",
+    });
+  }
+
+  return gaps;
+}
+
+/** Slice a gap into expanded top context rows, remaining hidden count, and expanded bottom context rows. */
+export function sliceGapRows(
+  gap: DiffGap,
+  expansion: GapExpansion | undefined,
+  fileLines: readonly string[],
+): { topRows: DiffRow[]; remaining: number; bottomRows: DiffRow[] } {
+  const total = Math.max(0, gap.newEnd - gap.newStart + 1);
+  const fromTop = Math.min(total, Math.max(0, expansion?.fromTop ?? 0));
+  const fromBottom = Math.min(total - fromTop, Math.max(0, expansion?.fromBottom ?? 0));
+  const remaining = total - fromTop - fromBottom;
+
+  const makeRow = (newNo: number): DiffRow => ({
+    kind: "context",
+    old: newNo - gap.delta,
+    new: newNo,
+    text: fileLines[newNo - 1] ?? "",
+  });
+
+  const topRows: DiffRow[] = [];
+  for (let i = 0; i < fromTop; i++) topRows.push(makeRow(gap.newStart + i));
+
+  const bottomRows: DiffRow[] = [];
+  const bottomStart = gap.newEnd - fromBottom + 1;
+  for (let i = 0; i < fromBottom; i++) bottomRows.push(makeRow(bottomStart + i));
+
+  return { topRows, remaining, bottomRows };
+}
+
+/** Advance a gap's expansion state by `step` lines down/up or expand the entire gap. */
+export function expandGapState(
+  gap: DiffGap,
+  cur: GapExpansion | undefined,
+  dir: "down" | "up" | "all",
+  step = EXPAND_STEP,
+): GapExpansion {
+  const total = Math.max(0, gap.newEnd - gap.newStart + 1);
+  const fromTop = Math.min(total, Math.max(0, cur?.fromTop ?? 0));
+  const fromBottom = Math.min(total - fromTop, Math.max(0, cur?.fromBottom ?? 0));
+  if (dir === "all") return { fromTop: total, fromBottom: 0 };
+  if (dir === "down") {
+    return { fromTop: Math.min(total - fromBottom, fromTop + step), fromBottom };
+  }
+  return { fromTop, fromBottom: Math.min(total - fromTop, fromBottom + step) };
+}
+
 /** The edits to draw, cut at `max` lines in total. */
 export function renderedEdits(edits: DiffHunk[][], max = MAX_RENDERED_LINES): { edits: DiffHunk[][]; truncated: boolean } {
   let budget = max;
