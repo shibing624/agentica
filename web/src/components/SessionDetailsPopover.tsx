@@ -2,21 +2,41 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconCheck, IconCopy, IconDiff, IconFork, IconHandoff, IconRefresh, IconSplit,
+  IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconFileCode,
+  IconFinder, IconFolder, IconFork, IconGitBranch, IconLaptop, IconSplit, IconTerminal,
+  IconTick,
 } from "../icons";
-import { fmtCost, fmtDurationMs, fmtN } from "../lib/format";
 import { parseFileDiffs, type FileEdits } from "../lib/fileDiff";
 import { dockTodos } from "../lib/workActivity";
 import { switchTo } from "../sessions";
-import { cachedSessionModel } from "../sessionModel";
-import { getState, setState, showToast, useAppState } from "../store";
+import { getState, projectNameForDir, setState, showToast, useAppState } from "../store";
 import { CommitBar } from "../workspace/CommitBar";
-import { cachedSessionUsage, prefetchSessionUsage, sessionRingPercent } from "./ContextUsageTip";
+
+const APP_CHOICE_KEY = "ag_open_in_app";
+
+function AppGlyph({ app }: { app: api.OpenApp }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return app.kind === "terminal" ? <IconTerminal /> : app.kind === "files" ? <IconFinder /> : <IconFolder />;
+  }
+  return (
+    <img
+      className="sd-app-icon"
+      src={api.openAppIconUrl(app.id)}
+      alt=""
+      width={15}
+      height={15}
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
+  );
+}
 
 /**
- * Session details popover card (t3code ThreadDetailsPanel style):
- * workspace & Open-in apps, Git branch + Commit/Push/PR + uncommitted diff list,
- * model/context usage + quick handoff, lineage, and todo progress.
+ * High-density session details popover (t3code ThreadDetailsPanel style):
+ * workspace row + split Open-in picker, direct Git branch selector / code diff /
+ * Commit & Push / PR controls (no redundant headers or model/context block),
+ * and session relationships.
  */
 export function SessionDetailsPopover({
   anchorRef,
@@ -24,16 +44,14 @@ export function SessionDetailsPopover({
   workspace,
   onClose,
   onOpenDiff,
-  onCompact,
-  compacting,
+  onOpenFiles,
 }: {
   anchorRef: { current: HTMLElement | null };
   sessionId: string | null;
   workspace: string;
   onClose: () => void;
   onOpenDiff: (files: FileEdits[], path: string) => void;
-  onCompact: () => void;
-  compacting: boolean;
+  onOpenFiles: () => void;
 }) {
   const s = useAppState();
   const S = useStrings();
@@ -41,36 +59,44 @@ export function SessionDetailsPopover({
   const cur = sessionId ? s.sessions[sessionId] : null;
 
   const [gitStatus, setGitStatus] = useState<api.GitStatus | null>(null);
-  const [gitError, setGitError] = useState("");
-  const [gitLoading, setGitLoading] = useState(false);
+  const [branches, setBranches] = useState<api.GitBranchEntry[]>([]);
+  const [branchesOpen, setBranchesOpen] = useState(false);
+  const [branchQuery, setBranchQuery] = useState("");
+  const [switchingBranch, setSwitchingBranch] = useState("");
   const [diffLoading, setDiffLoading] = useState(false);
+
   const [apps, setApps] = useState<api.OpenApp[]>([]);
+  const [appChoice, setAppChoice] = useState(() => localStorage.getItem(APP_CHOICE_KEY) || "cursor");
+  const [appsOpen, setAppsOpen] = useState(false);
 
   const refreshGit = useCallback(async () => {
     if (!workspace) {
       setGitStatus(null);
-      setGitError("");
+      setBranches([]);
       return;
     }
-    setGitLoading(true);
-    setGitError("");
-    const res = await api.gitStatusApi(workspace, []);
-    setGitLoading(false);
-    if (res.ok && res.data) {
-      setGitStatus(res.data);
+    const [stRes, brRes] = await Promise.all([
+      api.gitStatusApi(workspace, []),
+      api.gitBranchesApi(workspace),
+    ]);
+    if (stRes.ok && stRes.data) {
+      setGitStatus(stRes.data);
     } else {
       setGitStatus(null);
-      setGitError(String((res.data as any)?.detail || ""));
+    }
+    if (brRes.ok && brRes.data?.branches) {
+      setBranches(brRes.data.branches);
+    } else {
+      setBranches([]);
     }
   }, [workspace]);
 
   useEffect(() => {
     void refreshGit();
-    if (sessionId) void prefetchSessionUsage(sessionId);
     void api.fetchOpenApps().then(({ ok, data }) => {
       if (ok && data?.apps) setApps(data.apps);
     });
-  }, [refreshGit, sessionId]);
+  }, [refreshGit]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -83,6 +109,8 @@ export function SessionDetailsPopover({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !document.querySelector(".dp-overlay")) {
         e.preventDefault();
+        if (appsOpen) { setAppsOpen(false); return; }
+        if (branchesOpen) { setBranchesOpen(false); return; }
         onClose();
       }
     };
@@ -92,7 +120,24 @@ export function SessionDetailsPopover({
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [anchorRef, onClose]);
+  }, [anchorRef, appsOpen, branchesOpen, onClose]);
+
+  const preferredApp = useMemo(
+    () => apps.find((a) => a.id === appChoice) ?? apps.find((a) => a.kind === "editor") ?? apps[0] ?? null,
+    [apps, appChoice],
+  );
+
+  const launchApp = (app: api.OpenApp) => {
+    setAppsOpen(false);
+    void api.openPathApi(workspace, app.id).then(({ ok }) => {
+      if (!ok) {
+        showToast(S.chat.openFailed, 2500);
+        return;
+      }
+      localStorage.setItem(APP_CHOICE_KEY, app.id);
+      setAppChoice(app.id);
+    });
+  };
 
   const openWorkingDiff = async (focusPath?: string) => {
     if (!workspace || diffLoading) return;
@@ -108,7 +153,8 @@ export function SessionDetailsPopover({
       ? parsed.map((f) => ({ path: f.path, edits: [f.hunks] }))
       : (gitStatus?.changes || []).map((c) => ({ path: c.path, edits: [] }));
     if (!edits.length) {
-      showToast(S.chat.detailsNoChanges, 2500);
+      onOpenFiles();
+      onClose();
       return;
     }
     const target = focusPath && edits.some((f) => f.path === focusPath) ? focusPath : edits[0].path;
@@ -116,92 +162,305 @@ export function SessionDetailsPopover({
     onClose();
   };
 
+  const openBranchCode = async (branchName?: string) => {
+    if (!workspace || diffLoading) return;
+    const isCurrent = !branchName || branchName === gitStatus?.branch;
+    if (isCurrent && (gitStatus?.changes?.length || 0) > 0) {
+      await openWorkingDiff();
+      return;
+    }
+    setDiffLoading(true);
+    const res = await api.gitBranchDiffApi(workspace, branchName || "");
+    setDiffLoading(false);
+    if (res.ok && res.data?.diff) {
+      const parsed = parseFileDiffs(res.data.diff);
+      if (parsed.length) {
+        const edits: FileEdits[] = parsed.map((f) => ({ path: f.path, edits: [f.hunks] }));
+        onOpenDiff(edits, edits[0].path);
+        onClose();
+        return;
+      }
+    }
+    onOpenFiles();
+    onClose();
+  };
+
+  const handleCheckout = async (name: string) => {
+    if (!workspace || switchingBranch) return;
+    if (name === gitStatus?.branch) {
+      setBranchesOpen(false);
+      return;
+    }
+    setSwitchingBranch(name);
+    const res = await api.gitCheckoutApi(workspace, name);
+    setSwitchingBranch("");
+    if (!res.ok) {
+      showToast((res.data as any)?.detail || S.chat.detailsSwitchFailed, 3500);
+      return;
+    }
+    showToast(S.chat.detailsSwitchedBranch(name), 2200);
+    setBranchesOpen(false);
+    setBranchQuery("");
+    void refreshGit();
+  };
+
+  const workspaceLabel = workspace ? projectNameForDir(workspace) : "";
   const changes = gitStatus?.changes ?? [];
+  const totalAdded = useMemo(() => changes.reduce((sum, c) => sum + (c.added || 0), 0), [changes]);
+  const totalRemoved = useMemo(() => changes.reduce((sum, c) => sum + (c.removed || 0), 0), [changes]);
   const commitFiles: FileEdits[] = useMemo(
     () => (gitStatus?.changed || []).map((p) => ({ path: p, edits: [] })),
     [gitStatus?.changed],
   );
+  const filteredBranches = useMemo(() => {
+    const q = branchQuery.trim().toLowerCase();
+    if (!q) return branches;
+    return branches.filter((b) => b.name.toLowerCase().includes(q));
+  }, [branches, branchQuery]);
 
-  const chatModel = sessionId ? (s.sessionModel?.id === sessionId ? s.sessionModel : cachedSessionModel(sessionId)) : null;
-  const activeProfile = chatModel?.profile || (!sessionId ? s.pendingModel : "") || s.serverProfile || s.profilesData.active;
-  const modelLabel = chatModel
-    ? `${chatModel.provider}/${chatModel.model}`
-    : `${s.serverProvider}/${s.serverModel}`;
-  const usage = sessionId ? cachedSessionUsage(sessionId) : undefined;
-  const ctxPct = sessionId ? sessionRingPercent(sessionId, cur || null) : null;
+  const forkSource = cur?.forkedFrom ? s.sessions[cur.forkedFrom] : null;
+  const childSessions = useMemo(() => {
+    if (!sessionId) return [];
+    return Object.entries(s.sessions)
+      .filter(([id, sess]) => id !== sessionId && !sess.archived && sess.forkedFrom === sessionId)
+      .sort((a, b) => (b[1].lastTs || b[1].ts) - (a[1].lastTs || a[1].ts));
+  }, [sessionId, s.rev]);
+  const hasRelationships = !!(cur?.forkedFrom || childSessions.length > 0);
+
   const todos = cur ? dockTodos(cur.msgs, !!cur.running) : [];
   const todoDone = todos.filter((t) => t.status === "completed").length;
-  const forkSource = cur?.forkedFrom ? s.sessions[cur.forkedFrom] : null;
 
   return (
     <div ref={ref} className="sd-pop" role="dialog" aria-label={S.chat.sessionDetails}>
-      <div className="sd-head">
-        <span className="sd-title">{S.chat.sessionDetails}</span>
-        <div className="sd-head-acts">
-          {workspace && (
-            <button
-              type="button"
-              className="sd-icon-btn"
-              title={S.common.refresh}
-              aria-label={S.common.refresh}
-              onClick={() => void refreshGit()}
-            >
-              <IconRefresh />
-            </button>
-          )}
-        </div>
-      </div>
-
       <div className="sd-body">
-        {/* Workspace & Open in */}
+        {/* Block 1: Workspace + Open in app */}
         {workspace && (
           <section className="sd-sec">
-            <div className="sd-sec-head">
-              <span>{S.chat.detailsWorkspace}</span>
-              {sessionId && (
-                <button
-                  type="button"
-                  className="sd-link-btn"
-                  onClick={() => {
-                    setState({ worktreePanel: { ...getState().worktreePanel, open: true } });
-                    onClose();
-                  }}
-                >
-                  <IconSplit />
-                  <span>{S.chat.detailsWorktrees}</span>
-                </button>
-              )}
-            </div>
-            <div className="sd-path-row">
-              <span className="sd-path" title={workspace}>{workspace}</span>
+            <div className="sd-row">
               <button
                 type="button"
-                className="sd-icon-btn"
-                title={S.files.copyPath}
-                aria-label={S.files.copyPath}
+                className="sd-row-main"
+                title={workspace}
                 onClick={() => {
                   void navigator.clipboard.writeText(workspace).then(() => showToast(S.common.copied));
                 }}
               >
-                <IconCopy />
+                <span className="sd-row-icon"><IconLaptop /></span>
+                <span className="sd-row-label">{workspaceLabel}</span>
               </button>
-            </div>
-            {apps.length > 0 && (
-              <div className="sd-apps">
-                {apps.slice(0, 5).map((app) => (
+              <div className="sd-row-tail">
+                <button
+                  type="button"
+                  className="sd-icon-btn has-hint hint-end hint-below"
+                  data-hint={S.chat.detailsBrowseFiles}
+                  aria-label={S.chat.detailsBrowseFiles}
+                  onClick={() => {
+                    onOpenFiles();
+                    onClose();
+                  }}
+                >
+                  <IconFolder />
+                </button>
+                {sessionId && gitStatus && (
                   <button
-                    key={app.id}
                     type="button"
-                    className="sd-app-chip"
-                    title={`${S.chat.detailsOpenIn} ${app.name}`}
+                    className="sd-icon-btn has-hint hint-end hint-below"
+                    data-hint={S.chat.detailsWorktrees}
+                    aria-label={S.chat.detailsWorktrees}
                     onClick={() => {
-                      void api.openPathApi(workspace, app.id).then(({ ok }) => {
-                        if (!ok) showToast(S.chat.openFailed, 2500);
-                      });
+                      setState({ worktreePanel: { ...getState().worktreePanel, open: true } });
+                      onClose();
                     }}
                   >
-                    <img src={api.openAppIconUrl(app.id)} alt="" width={14} height={14} />
-                    <span>{app.name}</span>
+                    <IconSplit />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {preferredApp && (
+              <div className="sd-open-wrap">
+                <div className="sd-row">
+                  <button
+                    type="button"
+                    className="sd-row-main"
+                    title={S.files.openIn(preferredApp.name)}
+                    onClick={() => launchApp(preferredApp)}
+                  >
+                    <span className="sd-row-icon"><AppGlyph app={preferredApp} /></span>
+                    <span className="sd-row-label">{S.files.openIn(preferredApp.name)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={"sd-icon-btn" + (appsOpen ? " on" : "")}
+                    aria-haspopup="menu"
+                    aria-expanded={appsOpen}
+                    aria-label={S.files.openInMore}
+                    onClick={() => {
+                      setBranchesOpen(false);
+                      setAppsOpen((v) => !v);
+                    }}
+                  >
+                    <IconChevronDown />
+                  </button>
+                </div>
+                {appsOpen && (
+                  <div className="sd-sublist" role="menu">
+                    {apps.map((app) => (
+                      <button
+                        key={app.id}
+                        type="button"
+                        role="menuitem"
+                        className={"sd-sub-item" + (app.id === preferredApp.id ? " active" : "")}
+                        onClick={() => launchApp(app)}
+                      >
+                        <span className="sd-row-icon"><AppGlyph app={app} /></span>
+                        <span className="sd-row-label">{app.name}</span>
+                        {app.id === preferredApp.id && <span className="sd-sub-check"><IconTick /></span>}
+                      </button>
+                    ))}
+                    <div className="sd-sub-sep" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sd-sub-item"
+                      onClick={() => {
+                        setAppsOpen(false);
+                        void navigator.clipboard.writeText(workspace).then(() => showToast(S.common.copied));
+                      }}
+                    >
+                      <span className="sd-row-icon"><IconCopy /></span>
+                      <span className="sd-row-label">{S.files.copyFolderPath}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Block 2: Direct Git branch + branch code & changes (no section title) */}
+        {workspace && gitStatus && (
+          <section className="sd-sec">
+            <div className="sd-row">
+              <button
+                type="button"
+                className="sd-row-main"
+                title={gitStatus.branch || S.git.detached}
+                aria-expanded={branchesOpen}
+                onClick={() => {
+                  setAppsOpen(false);
+                  setBranchesOpen((v) => !v);
+                }}
+              >
+                <span className="sd-row-icon"><IconGitBranch /></span>
+                <span className="sd-row-label sd-branch-text">{gitStatus.branch || S.git.detached}</span>
+                {gitStatus.ahead > 0 && <span className="sd-ahead">↑{gitStatus.ahead}</span>}
+                {gitStatus.behind > 0 && <span className="sd-behind">↓{gitStatus.behind}</span>}
+              </button>
+              <div className="sd-row-tail">
+                <button
+                  type="button"
+                  className="sd-icon-btn has-hint hint-end hint-below"
+                  data-hint={S.chat.detailsViewBranchCode}
+                  aria-label={S.chat.detailsViewBranchCode}
+                  disabled={diffLoading}
+                  onClick={() => void openBranchCode(gitStatus.branch)}
+                >
+                  <IconFileCode />
+                </button>
+                <button
+                  type="button"
+                  className={"sd-icon-btn" + (branchesOpen ? " on" : "")}
+                  aria-label={S.chat.detailsSwitchBranch}
+                  aria-expanded={branchesOpen}
+                  onClick={() => {
+                    setAppsOpen(false);
+                    setBranchesOpen((v) => !v);
+                  }}
+                >
+                  <IconChevronDown />
+                </button>
+              </div>
+            </div>
+
+            {branchesOpen && (
+              <div className="sd-sublist sd-branches">
+                {branches.length > 6 && (
+                  <input
+                    type="search"
+                    className="sd-branch-search"
+                    value={branchQuery}
+                    placeholder={S.chat.detailsSearchBranches}
+                    onChange={(e) => setBranchQuery(e.target.value)}
+                    autoFocus
+                  />
+                )}
+                <div className="sd-branch-list">
+                  {filteredBranches.map((b) => (
+                    <div key={b.name} className={"sd-branch-item" + (b.current ? " active" : "")}>
+                      <button
+                        type="button"
+                        className="sd-branch-pick"
+                        disabled={!!switchingBranch}
+                        onClick={() => void handleCheckout(b.name)}
+                      >
+                        <span className="sd-sub-check">{b.current ? <IconTick /> : null}</span>
+                        <span className="sd-row-label">{b.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="sd-icon-btn"
+                        title={S.chat.detailsViewBranchCode}
+                        aria-label={`${S.chat.detailsViewBranchCode}: ${b.name}`}
+                        disabled={diffLoading}
+                        onClick={() => void openBranchCode(b.name)}
+                      >
+                        <IconDiff />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(changes.length > 0 || gitStatus.ahead > 0) && (
+              <div className="sd-git-actions">
+                <CommitBar root={gitStatus.root} files={commitFiles} onCommitted={() => void refreshGit()} />
+                {changes.length > 0 && (
+                  <button
+                    type="button"
+                    className="sd-diff-pill"
+                    disabled={diffLoading}
+                    onClick={() => void openWorkingDiff()}
+                  >
+                    <IconDiff />
+                    <span>{changes.length}</span>
+                    {totalAdded > 0 && <span className="add">+{totalAdded}</span>}
+                    {totalRemoved > 0 && <span className="del">-{totalRemoved}</span>}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {changes.length > 0 && (
+              <div className="sd-changes">
+                {changes.slice(0, 20).map((ch) => (
+                  <button
+                    key={ch.path}
+                    type="button"
+                    className="sd-change-row"
+                    title={ch.path}
+                    onClick={() => void openWorkingDiff(ch.path)}
+                  >
+                    <span className={"sd-change-st st-" + (ch.status === "?" ? "u" : ch.status.toLowerCase())}>
+                      {ch.status}
+                    </span>
+                    <span className="sd-change-path">{ch.path}</span>
+                    <span className="sd-change-counts">
+                      {ch.added > 0 && <span className="add">+{ch.added}</span>}
+                      {ch.removed > 0 && <span className="del">-{ch.removed}</span>}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -209,165 +468,75 @@ export function SessionDetailsPopover({
           </section>
         )}
 
-        {/* Git status, Commit & Push, and uncommitted Diffs */}
-        {workspace && (
+        {/* Block 3: Session relationships (parent / children) */}
+        {hasRelationships && (
           <section className="sd-sec">
-            <div className="sd-sec-head">
-              <span>{S.chat.detailsChanges}</span>
-              {gitStatus && changes.length > 0 && (
-                <button
-                  type="button"
-                  className="sd-link-btn"
-                  disabled={diffLoading}
-                  onClick={() => void openWorkingDiff()}
-                >
-                  <IconDiff />
-                  <span>{S.chat.detailsViewAllDiff}</span>
-                </button>
-              )}
-            </div>
-            {gitLoading && !gitStatus ? (
-              <div className="sd-muted">{S.common.loading}</div>
-            ) : gitStatus ? (
-              <>
-                <div className="sd-git-bar">
-                  <div className="sd-branch" title={gitStatus.root}>
-                    <span className="sd-branch-name">{gitStatus.branch || S.git.detached}</span>
-                    {gitStatus.upstream && <span className="sd-upstream">→ {gitStatus.upstream}</span>}
-                    {gitStatus.ahead > 0 && <span className="sd-ahead">↑{gitStatus.ahead}</span>}
-                    {gitStatus.behind > 0 && <span className="sd-behind">↓{gitStatus.behind}</span>}
-                  </div>
-                  <CommitBar root={gitStatus.root} files={commitFiles} onCommitted={() => void refreshGit()} />
-                </div>
-                {changes.length > 0 ? (
-                  <div className="sd-changes">
-                    {changes.slice(0, 30).map((ch) => (
-                      <button
-                        key={ch.path}
-                        type="button"
-                        className="sd-change-row"
-                        title={ch.path}
-                        onClick={() => void openWorkingDiff(ch.path)}
-                      >
-                        <span className={"sd-change-st st-" + (ch.status === "?" ? "u" : ch.status.toLowerCase())}>
-                          {ch.status}
-                        </span>
-                        <span className="sd-change-path">{ch.path}</span>
-                        <span className="sd-change-counts">
-                          {ch.added > 0 && <span className="add">+{ch.added}</span>}
-                          {ch.removed > 0 && <span className="del">-{ch.removed}</span>}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="sd-muted">{S.chat.detailsNoChanges}</div>
+            <div className="sd-sec-label">{S.chat.detailsRelationships}</div>
+            {cur?.forkedFrom && (
+              <button
+                type="button"
+                className="sd-rel-row"
+                disabled={!forkSource}
+                onClick={() => {
+                  if (!forkSource) return;
+                  switchTo(cur.forkedFrom!);
+                  onClose();
+                }}
+              >
+                <span className="sd-rel-icon">
+                  <IconCornerUpLeft />
+                  {forkSource?.running && <span className="sd-rel-dot" aria-hidden="true" />}
+                </span>
+                <span className="sd-row-label">{forkSource?.title || cur.forkedFrom}</span>
+                {forkSource?.running && (
+                  <span className="sd-rel-meta">
+                    <IconGitBranch />
+                    <span>{S.chat.detailsRunning}</span>
+                  </span>
                 )}
-              </>
-            ) : (
-              <div className="sd-muted">{gitError || S.chat.detailsNotGitRepo}</div>
+              </button>
             )}
+            {childSessions.map(([cid, csess]) => (
+              <button
+                key={cid}
+                type="button"
+                className="sd-rel-row"
+                onClick={() => {
+                  switchTo(cid);
+                  onClose();
+                }}
+              >
+                <span className="sd-rel-icon">
+                  <IconFork />
+                  {csess.running && <span className="sd-rel-dot" aria-hidden="true" />}
+                </span>
+                <span className="sd-row-label">{csess.title}</span>
+                {csess.running && (
+                  <span className="sd-rel-meta">
+                    <IconGitBranch />
+                    <span>{S.chat.detailsRunning}</span>
+                  </span>
+                )}
+              </button>
+            ))}
           </section>
         )}
 
-        {/* Model & Context */}
-        <section className="sd-sec">
-          <div className="sd-sec-head">
-            <span>{S.chat.detailsContext}</span>
-            {sessionId && cur && cur.msgs.length > 0 && (
-              <button
-                type="button"
-                className="sd-link-btn"
-                disabled={compacting || !!cur.running}
-                onClick={() => {
-                  onClose();
-                  onCompact();
-                }}
-              >
-                <IconHandoff />
-                <span>{S.chat.detailsCompactNow}</span>
-              </button>
-            )}
-          </div>
-          <div className="sd-kv">
-            <span>{activeProfile || "default"}</span>
-            <code>{modelLabel}</code>
-          </div>
-          {ctxPct !== null && (
-            <div className="sd-ctx">
-              <div className="sd-ctx-bar">
-                <span className="sd-ctx-fill" style={{ width: `${Math.min(100, Math.max(0, ctxPct))}%` }} />
-              </div>
-              <span className="sd-ctx-pct">{ctxPct}%</span>
-            </div>
-          )}
-          {(usage || cur) && (
-            <div className="sd-stats-grid">
-              <div className="sd-stat">
-                <span>Tokens</span>
-                <strong>{fmtN((usage?.input_tokens ?? cur?.tokIn ?? 0) + (usage?.output_tokens ?? cur?.tokOut ?? 0))}</strong>
-              </div>
-              {usage?.stats?.rounds != null && (
-                <div className="sd-stat">
-                  <span>{S.chat.detailsUsage}</span>
-                  <strong>{usage.stats.rounds} / {usage.stats.steps}</strong>
-                </div>
-              )}
-              {(usage?.cost_usd ?? cur?.costUsd ?? 0) > 0 && (
-                <div className="sd-stat">
-                  <span>Cost</span>
-                  <strong>{fmtCost(usage?.cost_usd ?? cur?.costUsd ?? 0)}</strong>
-                </div>
-              )}
-              {(usage?.stats?.llm_ms ?? 0) > 0 && (
-                <div className="sd-stat">
-                  <span>LLM</span>
-                  <strong>{fmtDurationMs(usage!.stats!.llm_ms)}</strong>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-
-        {/* Lineage / Tasks */}
-        {(cur?.forkedFrom || todos.length > 0) && (
+        {/* Block 4: Tasks (only when active) */}
+        {todos.length > 0 && (
           <section className="sd-sec">
-            {cur?.forkedFrom && (
-              <div className="sd-lineage">
-                <IconFork />
-                <span>{S.chat.forkedFromDivider}:</span>
-                {forkSource ? (
-                  <button
-                    type="button"
-                    className="sd-link-btn"
-                    onClick={() => {
-                      switchTo(cur.forkedFrom!);
-                      onClose();
-                    }}
-                  >
-                    {forkSource.title}
-                  </button>
-                ) : (
-                  <code>{cur.forkedFrom}</code>
-                )}
-              </div>
-            )}
-            {todos.length > 0 && (
-              <div className="sd-todos">
-                <div className="sd-sec-head">
-                  <span>{S.chat.detailsTasks}</span>
-                  <span>{todoDone}/{todos.length}</span>
+            <div className="sd-sec-label sd-sec-label-split">
+              <span>{S.chat.detailsTasks}</span>
+              <span>{todoDone}/{todos.length}</span>
+            </div>
+            <div className="sd-todo-list">
+              {todos.slice(0, 6).map((t, i) => (
+                <div key={i} className={"sd-todo-item " + t.status}>
+                  <span className="sd-todo-mark">{t.status === "completed" ? <IconCheck /> : "•"}</span>
+                  <span>{t.content}</span>
                 </div>
-                <div className="sd-todo-list">
-                  {todos.slice(0, 6).map((t, i) => (
-                    <div key={i} className={"sd-todo-item " + t.status}>
-                      <span className="sd-todo-mark">{t.status === "completed" ? <IconCheck /> : "•"}</span>
-                      <span>{t.content}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+              ))}
+            </div>
           </section>
         )}
       </div>

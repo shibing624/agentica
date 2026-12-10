@@ -403,3 +403,52 @@ def test_git_status_empty_files_lists_repo_changes_and_working_diff(client, tmp_
     assert "+line2" in diff_text
     assert "diff -- b.txt" in diff_text
     assert "+hello" in diff_text
+
+
+def test_git_branches_checkout_and_branch_diff(client, tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "app.py").write_text("print('v1')\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    subprocess.run(["git", "checkout", "-b", "feat/demo"], cwd=repo, check=True, capture_output=True)
+    (repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "feat change"], cwd=repo, check=True, capture_output=True)
+
+    br = client.post("/api/git/branches", json={"cwd": str(repo)})
+    assert br.status_code == 200, br.text
+    bdata = br.json()
+    assert bdata["current"] == "feat/demo"
+    assert bdata["defaultBranch"] == "main"
+    names = [b["name"] for b in bdata["branches"]]
+    assert "feat/demo" in names and "main" in names
+
+    # Branch diff of feat/demo vs main shows the feature commit.
+    bd = client.post("/api/git/branch_diff", json={"cwd": str(repo), "branch": "feat/demo"})
+    assert bd.status_code == 200, bd.text
+    assert "diff -- app.py" in bd.json()["diff"]
+    assert "+print('v2')" in bd.json()["diff"]
+
+    # Switch back to main via API.
+    co = client.post("/api/git/checkout", json={"cwd": str(repo), "branch": "main"})
+    assert co.status_code == 200, co.text
+    assert co.json()["branch"] == "main"
+
+    # Reject flag-like and unknown branch names.
+    bad = client.post("/api/git/checkout", json={"cwd": str(repo), "branch": "--force"})
+    assert bad.status_code == 400
+    missing = client.post("/api/git/checkout", json={"cwd": str(repo), "branch": "no-such-branch"})
+    assert missing.status_code == 404
+
+    # Branch diff on main itself falls back to showing the latest commit on main.
+    main_diff = client.post("/api/git/branch_diff", json={"cwd": str(repo), "branch": "main"})
+    assert main_diff.status_code == 200, main_diff.text
+    assert "diff -- app.py" in main_diff.json()["diff"]
+    assert "+print('v1')" in main_diff.json()["diff"]

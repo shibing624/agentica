@@ -16,9 +16,12 @@ from ..git_ops import (
     COMMIT_MESSAGE_PROMPT,
     PR_DRAFT_PROMPT,
     GitError,
+    branch_diff,
+    checkout_branch,
     commit,
     create_pr,
     diff_for_message,
+    list_branches,
     parse_pr_draft,
     pr_context_for_draft,
     pr_status,
@@ -42,6 +45,17 @@ class GitCommit(GitFiles):
 
 class GitPrStatusRequest(BaseModel):
     cwd: str
+
+
+class GitCheckoutRequest(BaseModel):
+    cwd: str
+    branch: str
+
+
+class GitBranchDiffRequest(BaseModel):
+    cwd: str
+    branch: str = ""
+    base: str = ""
 
 
 class GitPrDraftRequest(BaseModel):
@@ -73,6 +87,30 @@ async def git_status(body: GitFiles):
 async def git_diff(body: GitFiles):
     try:
         return await asyncio.to_thread(working_diff, body.cwd, body.files)
+    except GitError as e:
+        _raise(e)
+
+
+@router.post("/api/git/branches")
+async def git_branches(body: GitPrStatusRequest):
+    try:
+        return await asyncio.to_thread(list_branches, body.cwd)
+    except GitError as e:
+        _raise(e)
+
+
+@router.post("/api/git/checkout")
+async def git_checkout(body: GitCheckoutRequest):
+    try:
+        return await asyncio.to_thread(checkout_branch, body.cwd, body.branch)
+    except GitError as e:
+        _raise(e)
+
+
+@router.post("/api/git/branch_diff")
+async def git_branch_diff(body: GitBranchDiffRequest):
+    try:
+        return await asyncio.to_thread(branch_diff, body.cwd, body.branch, body.base)
     except GitError as e:
         _raise(e)
 

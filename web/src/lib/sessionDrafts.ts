@@ -19,6 +19,16 @@ function normDir(dir: string) {
 }
 
 /**
+ * True when a session is a brand-new, unsent local draft ("New Chat") that has
+ * no messages and no server-side log yet. Forking or archiving such a draft is
+ * meaningless and must stay disabled in menus and row controls.
+ */
+export function isDraftSession(sess: Pick<DraftSession, "msgs" | "running" | "sizeBytes" | "userCount"> | null | undefined): boolean {
+  if (!sess) return true;
+  return !sess.running && sess.msgs.length === 0 && !sess.sizeBytes && !sess.userCount;
+}
+
+/**
  * Ids of unsent "New Chat" rows in this workspace, newest first.
  *
  * Only local drafts qualify: a server session has `sizeBytes` / `userCount`

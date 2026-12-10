@@ -22,6 +22,7 @@ import {
 } from "../store";
 import { deleteWorkspace, renameWorkspace } from "../workspaces";
 import { isImeKey } from "../lib/ime";
+import { isDraftSession } from "../lib/sessionDrafts";
 import { SessionActionMenu } from "./SessionActionMenu";
 
 type EnrichedRow = { id: string; session: Session; state: TriageState };
@@ -290,9 +291,6 @@ export function SessionTree() {
                 {session.title}
               </span>
             )}
-            {editingSession !== id && session.gitBranch && (
-              <span className="s-branch" title={session.gitBranch}>{session.gitBranch}</span>
-            )}
           </div>
           {editingSession !== id && automatedSessions.has(id) && (
             <span className="s-auto-mark" title={S.automation.sessionMark}><IconClock /></span>
@@ -342,10 +340,12 @@ export function SessionTree() {
                       }}>
                 <IconMore />
               </button>
-              <button type="button" className="db" title={S.chat.archiveSession} aria-label={S.chat.archiveSession}
-                      onClick={(e) => { e.stopPropagation(); archiveSession(id); }}>
-                <IconArchive />
-              </button>
+              {!isDraftSession(session) && (
+                <button type="button" className="db" title={S.chat.archiveSession} aria-label={S.chat.archiveSession}
+                        onClick={(e) => { e.stopPropagation(); archiveSession(id); }}>
+                  <IconArchive />
+                </button>
+              )}
               <button type="button" className={"db" + (session.pinned ? " on" : "")}
                       title={session.pinned ? S.chat.unpinSession : S.chat.pinSession}
                       aria-label={session.pinned ? S.chat.unpinSession : S.chat.pinSession} aria-pressed={!!session.pinned}
@@ -577,6 +577,7 @@ export function SessionTree() {
           id={rowMenu.id}
           anchor={rowMenu.anchor}
           pinned={!!s.sessions[rowMenu.id].pinned}
+          isDraft={isDraftSession(s.sessions[rowMenu.id])}
           gitBranch={s.sessions[rowMenu.id].gitBranch}
           dir={s.sessions[rowMenu.id].projectDir || s.sessions[rowMenu.id].dir}
           onClose={() => setRowMenu(null)}

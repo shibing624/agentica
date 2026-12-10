@@ -133,15 +133,8 @@ def status(cwd: str, files: List[str]) -> Dict:
     }
 
 
-def working_diff(cwd: str, files: List[str]) -> Dict[str, Any]:
-    """Working-tree diff formatted as ``diff -- <path>`` blocks for DiffView."""
-    root = repo_root(cwd)
-    rels = _repo_paths(root, files) if files else []
-    has_head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode == 0
-    diff_args = ["diff", "-U3", "--no-color", "HEAD"] if has_head else ["diff", "-U3", "--no-color", "--cached"]
-    if rels:
-        diff_args.extend(["--", *rels])
-    raw = _git(root, *diff_args, check=False).stdout
+def _format_git_diff_blocks(raw: str) -> List[str]:
+    """Convert raw `git diff` output into `diff -- <path>` blocks for DiffView."""
     blocks: List[str] = []
     cur_lines: List[str] = []
     cur_path = ""
@@ -171,6 +164,19 @@ def working_diff(cwd: str, files: List[str]) -> Dict[str, Any]:
             cur_lines.append(line)
     if cur_path and cur_lines:
         blocks.append("\n".join([f"diff -- {cur_path}", *cur_lines]))
+    return blocks
+
+
+def working_diff(cwd: str, files: List[str]) -> Dict[str, Any]:
+    """Working-tree diff formatted as ``diff -- <path>`` blocks for DiffView."""
+    root = repo_root(cwd)
+    rels = _repo_paths(root, files) if files else []
+    has_head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode == 0
+    diff_args = ["diff", "-U3", "--no-color", "HEAD"] if has_head else ["diff", "-U3", "--no-color", "--cached"]
+    if rels:
+        diff_args.extend(["--", *rels])
+    raw = _git(root, *diff_args, check=False).stdout
+    blocks = _format_git_diff_blocks(raw)
 
     untracked_args = ["ls-files", "--others", "--exclude-standard"]
     if rels:
@@ -193,6 +199,83 @@ def working_diff(cwd: str, files: List[str]) -> Dict[str, Any]:
             "\n".join([f"diff -- {rel}", f"@@ -0,0 +1,{len(hunk_lines)} @@", *hunk_lines])
         )
     return {"root": str(root), "diff": "\n".join(blocks)}
+
+
+def list_branches(cwd: str) -> Dict[str, Any]:
+    """Local branches sorted by most recent commit, with current and default branch."""
+    root = repo_root(cwd)
+    current_raw = _git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+    current = "" if current_raw == "HEAD" else current_raw
+    default_branch = default_base_branch(root)
+    proc = _git(
+        root,
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname:short)\t%(HEAD)",
+        "refs/heads",
+        check=False,
+    )
+    items: List[Dict[str, Any]] = []
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 1)
+        name = parts[0].strip()
+        if not name:
+            continue
+        is_current = (len(parts) > 1 and parts[1].strip() == "*") or (name == current)
+        items.append({"name": name, "current": is_current})
+    return {
+        "root": str(root),
+        "current": current,
+        "defaultBranch": default_branch,
+        "branches": items,
+    }
+
+
+def checkout_branch(cwd: str, branch: str) -> Dict[str, Any]:
+    """Switch the repository checkout to an existing local branch."""
+    name = branch.strip()
+    if not name or name.startswith("-"):
+        raise GitError(400, "invalid branch name")
+    root = repo_root(cwd)
+    if _git(root, "check-ref-format", "--branch", name, check=False).returncode != 0:
+        raise GitError(400, f"invalid branch name: {name}")
+    if _git(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}", check=False).returncode != 0:
+        raise GitError(404, f"branch not found: {name}")
+    _git(root, "checkout", name)
+    return {"root": str(root), "branch": name}
+
+
+def branch_diff(cwd: str, branch: str = "", base: str = "") -> Dict[str, Any]:
+    """Branch diff formatted as ``diff -- <path>`` blocks for DiffView.
+
+    Compares ``branch`` (default: current HEAD) against ``base`` (default: repo
+    default branch). When inspecting the default branch itself, falls back to
+    the latest commit's patch so users can still inspect code on that branch.
+    """
+    root = repo_root(cwd)
+    current_raw = _git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+    current = "" if current_raw == "HEAD" else current_raw
+    target = branch.strip() or current or "HEAD"
+    if target.startswith("-"):
+        raise GitError(400, "invalid branch name")
+    if target != "HEAD" and _git(root, "rev-parse", "--verify", "--quiet", target, check=False).returncode != 0:
+        raise GitError(404, f"branch not found: {target}")
+    effective_base = base.strip() or default_base_branch(root)
+    raw = ""
+    if effective_base and target != effective_base:
+        compare_ref = _compare_ref(root, effective_base)
+        raw = _git(root, "diff", "-U3", "--no-color", f"{compare_ref}...{target}", check=False).stdout
+    if not raw.strip():
+        raw = _git(root, "show", "--format=", "-U3", "--no-color", target, check=False).stdout
+    blocks = _format_git_diff_blocks(raw)
+    return {
+        "root": str(root),
+        "branch": target,
+        "base": effective_base,
+        "diff": "\n".join(blocks),
+    }
 
 
 def diff_for_message(cwd: str, files: List[str]) -> str:

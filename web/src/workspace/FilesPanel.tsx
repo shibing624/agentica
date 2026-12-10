@@ -134,6 +134,11 @@ export function FilesPanel({
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const drag = useRef<{ x: number; width: number; final: number } | null>(null);
   const [showTree, setShowTree] = useState(false);
+  const [focusFolder, setFocusFolder] = useState<{ path: string; nonce: number } | null>(null);
+  const navigateFolder = (dirPath: string) => {
+    setShowTree(true);
+    setFocusFolder((prev) => ({ path: dirPath, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
   const activeTab = panel.tabs.find((tab) => tab.key === panel.active);
   const onPreview = activeTab?.kind === "file";
   const onFiles = panel.active === "files";
@@ -262,6 +267,7 @@ export function FilesPanel({
                       scope={panel.scope ?? undefined}
                       path={tab.path}
                       onOpenFile={panel.browsePath}
+                      onNavigateFolder={navigateFolder}
                       allowNativeOpen={panel.canTerminal}
                       active={shown && active}
                       revision={`${panel.previewRevision ?? panel.revision ?? ""}:${panel.tabReloads?.[tab.key] ?? 0}`}
@@ -334,6 +340,7 @@ export function FilesPanel({
                 <WorkspaceBrowser key={`${panel.accountId}:${panel.sessionKey}:${panel.scope.binding}`} scope={panel.scope}
                                   accountId={panel.accountId} revision={panel.revision}
                                   active={shown && (onFiles || sideTree)} currentFile={currentFile}
+                                  focusFolder={focusFolder}
                                   projectDir={panel.projectDir} onOpenFile={sideTree ? panel.replacePreview : panel.browsePath} />
               </Suspense>
             ) : <p className="ws-muted">{panel.scopeError ? S.files.loadFailed : panel.sessionKey && root ? S.common.loading : S.files.noRoot}</p>}

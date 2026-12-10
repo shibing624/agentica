@@ -35,7 +35,7 @@ import {
   Logo, IconPlus, IconClose, IconBook, IconAsk, IconAuto, IconSidebarRight,
   IconAllowAll, IconSend, IconStop, IconCopy, IconArrowDown, IconPencil,
   IconChevronDown, IconThumbUp, IconThumbDown, IconFork, IconSpinner,
-  IconCheck, IconTrash, IconQueue, IconSearch, IconHandoff, IconSessionDetails, IconPanelBottom,
+  IconCheck, IconTrash, IconQueue, IconSearch, IconCompact, IconSessionDetails, IconPanelBottom,
 } from "../icons";
 import {
   bump, dequeueApproval, dequeueQuestion, enqueueApproval, enqueueQuestion, getState,
@@ -69,6 +69,7 @@ import { WorktreePanel } from "../components/WorktreePanel";
 import type { FileEdits } from "../lib/fileDiff";
 import { useFilesPanel } from "../workspace/useFilesPanel";
 import { isImeKey } from "../lib/ime";
+import { isDraftSession } from "../lib/sessionDrafts";
 import { parseQuestionRequest, type QuestionAnswer } from "../lib/questionComposer";
 import { browserNavigationUrl } from "../lib/browserUrl";
 
@@ -661,6 +662,7 @@ export function ChatPage() {
                   id={s.curSess}
                   anchor={headerMenu.anchor}
                   pinned={!!cur.pinned}
+                  isDraft={isDraftSession(cur)}
                   gitBranch={cur.gitBranch}
                   dir={cur.projectDir || cur.dir}
                   onClose={() => setHeaderMenu(null)}
@@ -685,7 +687,7 @@ export function ChatPage() {
                     className={"ib has-hint hint-end hint-below" + (detailsOpen ? " on" : "")}
                     aria-pressed={detailsOpen}
                     aria-expanded={detailsOpen}
-                    data-hint={S.chat.toggleDetails}
+                    data-hint={detailsOpen ? undefined : S.chat.toggleDetails}
                     aria-label={S.chat.toggleDetails}
                     onClick={() => setDetailsOpen((v) => !v)}
                   >
@@ -697,20 +699,15 @@ export function ChatPage() {
                       sessionId={s.curSess}
                       workspace={workspace}
                       onClose={() => setDetailsOpen(false)}
-                      onOpenDiff={(diffFiles, focusPath) => files.openReview(0, diffFiles, focusPath)}
-                      onCompact={() => {
-                        if (!s.curSess) return;
-                        if (isCompacting(s.curSess)) {
-                          showToast(S.chat.compactWait);
-                          return;
-                        }
-                        if (isBusy(s.curSess)) {
-                          enqueueMessage(s.curSess, "/compact", []);
-                          return;
-                        }
-                        void runCompact(s.curSess, "");
+                      onOpenDiff={(diffFiles, focusPath) => {
+                        if (!s.curSess && workspace) createSession(workspace);
+                        files.openReview(0, diffFiles, focusPath);
                       }}
-                      compacting={compacting}
+                      onOpenFiles={() => {
+                        if (!s.curSess && workspace) createSession(workspace);
+                        files.setOpen(true);
+                        files.activate("files");
+                      }}
                     />
                   )}
                 </div>
@@ -1422,7 +1419,7 @@ function SearchJump({ sessionId, msgCount, areaRef, onLeaveFollow }: {
   return null;
 }
 
-/** Centered context handoff divider; clicking opens the rendered session notes drawer. */
+/** Centered context compaction divider; clicking opens the rendered session notes drawer. */
 function CompactCard({ c, onOpenFile, fileContext }: { c: NonNullable<ChatMsg["compact"]>; onOpenFile?: (path: string) => void; fileContext?: ChatFileContext }) {
   const S = useStrings();
   const [open, setOpen] = useState(false);
@@ -1430,7 +1427,7 @@ function CompactCard({ c, onOpenFile, fileContext }: { c: NonNullable<ChatMsg["c
     return (
       <TimelineSystemDivider
         icon={<IconSpinner />}
-        label={S.chat.contextHandoffPending}
+        label={S.chat.compactRunning}
       />
     );
   }
@@ -1442,11 +1439,10 @@ function CompactCard({ c, onOpenFile, fileContext }: { c: NonNullable<ChatMsg["c
   return (
     <div className={"compact-wrap" + (open ? " open" : "")}>
       <TimelineSystemDivider
-        icon={<IconHandoff />}
-        label={S.chat.contextHandoff}
-        detail={summaryDetail}
+        icon={<IconCompact />}
+        label={summaryDetail}
         expanded={open}
-        actionLabel={S.chat.contextHandoff}
+        actionLabel={summaryDetail}
         onAction={() => setOpen(!open)}
       />
       {open && (

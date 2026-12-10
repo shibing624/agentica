@@ -11,6 +11,7 @@ import { ProjectBadge } from "../components/ProjectBadge";
 import { SessionActionMenu } from "../components/SessionActionMenu";
 import { RenameInput } from "../components/SessionTree";
 import { TaskCard } from "../components/TaskCard";
+import { isDraftSession } from "../lib/sessionDrafts";
 import type { TaskResult } from "../lib/workActivity";
 
 const ChatMarkdown = lazy(() => import("../components/ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
@@ -253,6 +254,10 @@ export function TracesPage() {
                       setHeaderMenu(null);
                       if (sess) setTitleEditing(true);
                     }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setHeaderMenu({ anchor: new DOMRect(e.clientX, e.clientY, 0, 0) });
+                    }}
                   >
                     <span className="tb-chat-title">{sessTitle}</span>
                     <span className="tb-title-chev" aria-hidden="true"><IconChevronDown /></span>
@@ -265,6 +270,7 @@ export function TracesPage() {
                 id={sessionId}
                 anchor={headerMenu.anchor}
                 pinned={!!sess.pinned}
+                isDraft={isDraftSession(sess)}
                 gitBranch={sess.gitBranch}
                 dir={sess.projectDir || sess.dir}
                 onClose={() => setHeaderMenu(null)}

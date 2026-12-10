@@ -506,9 +506,21 @@ export type GitStatus = {
   ignored: string[];
   changes?: GitFileChange[];
 };
+export type GitBranchEntry = { name: string; current: boolean };
+export type GitBranchesResult = {
+  root: string;
+  current: string;
+  defaultBranch: string;
+  branches: GitBranchEntry[];
+};
 export const gitStatusApi = (cwd: string, files: string[]) => postJson<GitStatus>("/api/git/status", { cwd, files });
 export const gitDiffApi = (cwd: string, files: string[] = []) =>
   postJson<{ root: string; diff: string }>("/api/git/diff", { cwd, files });
+export const gitBranchesApi = (cwd: string) => postJson<GitBranchesResult>("/api/git/branches", { cwd });
+export const gitCheckoutApi = (cwd: string, branch: string) =>
+  postJson<{ root: string; branch: string }>("/api/git/checkout", { cwd, branch });
+export const gitBranchDiffApi = (cwd: string, branch = "", base = "") =>
+  postJson<{ root: string; branch: string; base: string; diff: string }>("/api/git/branch_diff", { cwd, branch, base });
 export const gitMessageApi = (cwd: string, files: string[]) => postJson<{ message: string }>("/api/git/message", { cwd, files });
 export const gitCommitApi = (cwd: string, files: string[], message: string, push: boolean) =>
   postJson<{ sha: string; files: string[]; pushed: boolean; pushError?: string }>("/api/git/commit", { cwd, files, message, push });

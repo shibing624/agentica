@@ -10,7 +10,7 @@ const vite = await createServer({
   logLevel: "silent",
   server: { middlewareMode: true },
 });
-const { emptyChatIds, localOnlySessionIds } = await vite.ssrLoadModule("/src/lib/sessionDrafts.ts");
+const { emptyChatIds, isDraftSession, localOnlySessionIds } = await vite.ssrLoadModule("/src/lib/sessionDrafts.ts");
 after(() => vite.close());
 
 const draft = (over = {}) => ({
@@ -56,4 +56,16 @@ test("a refresh keeps an unsent draft the catalog cannot list, and drops what th
   };
   const kept = localOnlySessionIds(local, new Set(["listed"]), new Set(["deletedHere"]));
   assert.deepEqual(kept.sort(), ["draft", "firstTurn"]);
+});
+
+test("isDraftSession detects unsent New Chat drafts so menus can disable fork and archive", () => {
+  assert.equal(isDraftSession(null), true);
+  assert.equal(isDraftSession(draft()), true);
+  assert.equal(isDraftSession(draft({ title: "New Chat", msgs: [] })), true);
+  // Even a renamed local draft with zero messages and no server log cannot be forked/archived.
+  assert.equal(isDraftSession(draft({ title: "Custom title" })), true);
+  assert.equal(isDraftSession(draft({ msgs: [{ role: "user", content: "hi" }] })), false);
+  assert.equal(isDraftSession(draft({ sizeBytes: 128 })), false);
+  assert.equal(isDraftSession(draft({ userCount: 1 })), false);
+  assert.equal(isDraftSession(draft({ running: true })), false);
 });

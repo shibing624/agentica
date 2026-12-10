@@ -15,17 +15,17 @@ test("projectToneColor is deterministic per project name", () => {
   assert.match(projectToneColor("agentica"), /^#[0-9a-f]{6}$/);
 });
 
-test("formatModelSwitchEndpoint formats provider badges and readable labels", () => {
+test("formatModelSwitchEndpoint formats provider badges and concise model labels", () => {
   assert.deepEqual(
     formatModelSwitchEndpoint({ provider: "deepseek", model: "deepseek-v4-flash", profile: "deepseek-v4-flash" }),
     { code: "DS", color: "#3b82f6", label: "deepseek-v4-flash" },
   );
   assert.deepEqual(
     formatModelSwitchEndpoint({ provider: "openai", model: "hy4", profile: "hy4" }),
-    { code: "OA", color: "#10a37f", label: "hy4 (openai/hy4)" },
+    { code: "OA", color: "#10a37f", label: "hy4" },
   );
   assert.deepEqual(
     formatModelSwitchEndpoint({ provider: "anthropic", model: "claude-sonnet-4-5", profile: "fast", effort: "high" }),
-    { code: "AN", color: "#d97757", label: "fast (anthropic/claude-sonnet-4-5) · high" },
+    { code: "AN", color: "#d97757", label: "claude-sonnet-4-5 · high" },
   );
 });

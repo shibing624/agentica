@@ -621,3 +621,40 @@ export const IconPanelBottom = () => (
     <line x1="1.5" y1="9.5" x2="14.5" y2="9.5" />
   </S>
 );
+export const IconLaptop = () => (
+  <S strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="2.75" y="3" width="10.5" height="7.5" rx="1.2" />
+    <path d="M1.5 12.5h13" />
+  </S>
+);
+export const IconGitBranch = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="4.5" cy="3.5" r="1.5" />
+    <circle cx="11.5" cy="5" r="1.5" />
+    <circle cx="4.5" cy="12.5" r="1.5" />
+    <path d="M4.5 5v6M11.5 6.5c0 2.4-2.1 3.5-7 3.5" />
+  </S>
+);
+export const IconCornerUpLeft = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.5 4L3.5 7l3 3" />
+    <path d="M12.5 12.5V9a2 2 0 00-2-2h-7" />
+  </S>
+);
+export const IconArrowLeft = () => (
+  <S strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12.5 8h-9M7 4.5L3.5 8 7 11.5" />
+  </S>
+);
+export const IconSplitHorizontal = () => (
+  <S strokeWidth="1.3" strokeLinejoin="round">
+    <rect x="2" y="2.5" width="12" height="11" rx="1.6" />
+    <line x1="8" y1="2.5" x2="8" y2="13.5" />
+  </S>
+);
+export const IconSplitVertical = () => (
+  <S strokeWidth="1.3" strokeLinejoin="round">
+    <rect x="2" y="2.5" width="12" height="11" rx="1.6" />
+    <line x1="2" y1="8" x2="14" y2="8" />
+  </S>
+);

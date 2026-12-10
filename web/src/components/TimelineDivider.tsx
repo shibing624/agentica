@@ -83,7 +83,7 @@ export function ForkTimelineDivider({
   );
 }
 
-/** Centered model-switch indicator (`[DS] deepseek-v4-flash -> [OA] hy4 (openai/hy4)`). */
+/** Centered model-switch indicator (`切换模型 · model1 -> model2`). */
 export function ModelSwitchDivider({
   from,
   to,
@@ -91,11 +91,13 @@ export function ModelSwitchDivider({
   from: ModelSwitchEndpoint;
   to: ModelSwitchEndpoint;
 }) {
+  const S = useStrings();
   const a = formatModelSwitchEndpoint(from);
   const b = formatModelSwitchEndpoint(to);
   return (
     <TimelineSystemDivider>
       <span className="tl-model-pair">
+        <span className="tl-divider-label">{S.chat.modelSwitched}</span>
         <span className="tl-model-ep">
           <span className="tl-provider-badge" style={{ color: a.color }} aria-hidden="true">{a.code}</span>
           <span className="tl-model-name">{a.label}</span>

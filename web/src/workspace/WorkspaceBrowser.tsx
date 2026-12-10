@@ -22,6 +22,7 @@ import { FileContextMenu } from "../components/FileContextMenu";
 import { askConfirm, getState, showToast } from "../store";
 import { FileTypeIcon, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconFinder, IconFolder, IconRefresh, IconSearch, IconTerminal, IconUpload } from "../icons";
 import { PlainText, PreviewActions, type ViewMode } from "./PreviewActions";
+import { FileBreadcrumbs } from "./FileBreadcrumbs";
 import { SheetView } from "./SheetView";
 import { PreviewableImage } from "../components/ImageLightbox";
 
@@ -129,12 +130,13 @@ const MarkdownDoc = memo(function MarkdownDoc({
 const BASE_MD_REHYPE = [rehypeRaw];
 
 export function FilePreview({
-  root, scope, path: filePath, onOpenFile, allowNativeOpen = true, showFileMenu = false, active = true, revision = "",
+  root, scope, path: filePath, onOpenFile, onNavigateFolder, allowNativeOpen = true, showFileMenu = false, active = true, revision = "",
 }: {
   root: string;
   scope?: api.WorkspaceScope;
   path: string;
   onOpenFile: (path: string) => void;
+  onNavigateFolder?: (dirPath: string) => void;
   allowNativeOpen?: boolean;
   showFileMenu?: boolean;
   active?: boolean;
@@ -224,21 +226,31 @@ export function FilePreview({
     setRefreshKey((k) => k + 1);
     void load(true).finally(() => setRefreshing(false));
   };
-  const slashIdx = preview.path.lastIndexOf("/");
-  const pathDir = slashIdx >= 0 ? preview.path.slice(0, slashIdx + 1) : "";
-  const pathFile = slashIdx >= 0 ? preview.path.slice(slashIdx + 1) : preview.path;
-  const fileLabel = <span className="ws-preview-name" title={preview.path} tabIndex={showFileMenu ? 0 : undefined}>
-    {pathDir && <span className="ws-preview-dir">{pathDir}</span>}
-    <span className="ws-preview-base">{pathFile}</span>
-  </span>;
+  const cleanWorkspaceRoot = (scope?.root ?? root).replace(/[\\/]+$/, "");
+  const workspaceName = cleanWorkspaceRoot.split(/[\\/]/).at(-1) || cleanWorkspaceRoot || "Workspace";
+  const crumbPath = !isExternal ? targetRel : preview.path;
   return (
     <div className="ws-browser">
       <div className="ws-preview-bar">
-        <FileTypeIcon path={preview.name} size={15} className="ws-preview-type-icon" />
-        {showFileMenu && (typeof target !== "string" || allowNativeOpen) ? (
-          <FileContextMenu path={filePath} source={{ target, path: targetRel }} canOpenHost={allowNativeOpen}
-                           onOpenSidebar={() => onOpenFile(filePath)}>{fileLabel}</FileContextMenu>
-        ) : fileLabel}
+        <FileBreadcrumbs
+          scope={!isExternal ? scope : undefined}
+          projectName={workspaceName}
+          relativePath={crumbPath}
+          onNavigateFolder={onNavigateFolder}
+          onOpenFile={onOpenFile}
+          renderCurrentFile={(label) => (
+            showFileMenu && (typeof target !== "string" || allowNativeOpen) ? (
+              <FileContextMenu
+                path={filePath}
+                source={{ target, path: targetRel }}
+                canOpenHost={allowNativeOpen}
+                onOpenSidebar={() => onOpenFile(filePath)}
+              >
+                <span className="ws-crumb-file-trigger" tabIndex={0}>{label}</span>
+              </FileContextMenu>
+            ) : label
+          )}
+        />
         <PreviewActions
           modes={modes}
           mode={view ?? "code"}
@@ -292,14 +304,16 @@ type DirectoryProps = {
   expanded: string[];
   selected: string;
   currentFile: string | null;
+  revealDir: string | null;
   onCurrentRow: (row: HTMLButtonElement | null) => void;
+  onRevealDirRow: (row: HTMLButtonElement | null) => void;
   revision: string;
   toggle: (path: string) => void;
   onOpenFile: (path: string) => void;
 };
 
 function DirectoryChildren(props: DirectoryProps) {
-  const { scope, path, active, expanded, selected, currentFile, onCurrentRow, revision, toggle, onOpenFile } = props;
+  const { scope, path, active, expanded, selected, currentFile, revealDir, onCurrentRow, onRevealDirRow, revision, toggle, onOpenFile } = props;
   const S = useStrings();
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -323,12 +337,13 @@ function DirectoryChildren(props: DirectoryProps) {
         const directory = entry.kind === "dir";
         const open = directory && expanded.includes(child);
         const current = !directory && child === currentFile;
+        const isRevealDir = directory && child === revealDir;
         return (
           <li key={child}>
             <div className={"ws-tree-row" + (current || directory && selected === child ? " selected" : "")}>
               <FileContextMenu path={child} source={{ target: scope, path: child }} canOpenHost={true}
                                directory={directory} onOpenSidebar={() => onOpenFile(child)}>
-                <button type="button" className="ws-row" ref={active && current ? onCurrentRow : undefined}
+                <button type="button" className="ws-row" ref={active && current ? onCurrentRow : (active && isRevealDir ? onRevealDirRow : undefined)}
                         title={child} aria-expanded={directory ? open : undefined} aria-current={current ? true : undefined}
                         onClick={() => directory ? toggle(child) : onOpenFile(child)}>
                   <span className="ws-tree-caret" aria-hidden="true">
@@ -352,13 +367,14 @@ function DirectoryChildren(props: DirectoryProps) {
 
 /** One tree for a scoped session, shared by the Files page and its previews. */
 export function WorkspaceBrowser({
-  scope, accountId, active, revision, currentFile, projectDir, onOpenFile,
+  scope, accountId, active, revision, currentFile, focusFolder, projectDir, onOpenFile,
 }: {
   scope: api.WorkspaceScope;
   accountId: string;
   active: boolean;
   revision: string;
   currentFile: string | null;
+  focusFolder?: { path: string; nonce: number } | null;
   projectDir: string;
   onOpenFile: (path: string) => void;
 }) {
@@ -379,6 +395,8 @@ export function WorkspaceBrowser({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<{ paths: string[]; truncated: boolean; failed?: boolean } | null>(null);
   const [reveal, setReveal] = useState<string | null>(null);
+  const [revealDir, setRevealDir] = useState<string | null>(null);
+  const lastFocusNonce = useRef<number>(0);
   const currentRow = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -429,6 +447,27 @@ export function WorkspaceBrowser({
     row.scrollIntoView({ block: "nearest", inline: "nearest" });
     setReveal(null);
   }, [reveal, currentFile]);
+  const onRevealDirRow = useCallback((row: HTMLButtonElement | null) => {
+    if (!row || !revealDir) return;
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    setRevealDir(null);
+  }, [revealDir]);
+  useLayoutEffect(() => {
+    if (!active || !focusFolder || focusFolder.nonce === lastFocusNonce.current) return;
+    lastFocusNonce.current = focusFolder.nonce;
+    setQuery("");
+    setResults(null);
+    setReveal(null);
+    const dir = focusFolder.path;
+    setPath(dir);
+    if (!dir) {
+      setRevealDir(null);
+      if (scroll.current) scroll.current.scrollTop = 0;
+      return;
+    }
+    setExpanded((previous) => expandWorkspaceAncestors(previous, `${dir}/_`));
+    setRevealDir(dir);
+  }, [active, focusFolder]);
   useEffect(() => {
     const list = scroll.current;
     if (!list || !active || !currentFile || query.trim()) return;
@@ -538,7 +577,8 @@ export function WorkspaceBrowser({
       }}>
         <div ref={content} hidden={!!query.trim()}>
           <DirectoryChildren scope={scope} path="" active={active && !query.trim()} expanded={expanded} selected={path}
-                             currentFile={currentFile} onCurrentRow={onCurrentRow}
+                             currentFile={currentFile} revealDir={revealDir}
+                             onCurrentRow={onCurrentRow} onRevealDirRow={onRevealDirRow}
                              revision={`${revision}:${reloadTick}`} onOpenFile={onOpenFile} toggle={(next) => {
               const opens = !expanded.includes(next);
               setExpanded((value) => toggleWorkspaceDirectory(value, next).slice(0, 128));

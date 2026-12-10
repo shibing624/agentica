@@ -19,6 +19,7 @@ export function SessionActionMenu({
   id,
   anchor,
   pinned,
+  isDraft = false,
   gitBranch,
   dir,
   onClose,
@@ -28,6 +29,8 @@ export function SessionActionMenu({
   id: string;
   anchor: DOMRect;
   pinned: boolean;
+  /** Unsent local draft ("New Chat"): fork and archive are disabled. */
+  isDraft?: boolean;
   gitBranch?: string;
   dir?: string;
   onClose: () => void;
@@ -56,7 +59,7 @@ export function SessionActionMenu({
     const left = Math.min(Math.max(8, anchor.left), window.innerWidth - w - 8);
     setPos({ left, top });
     if (!showSnooze) {
-      el.querySelector<HTMLButtonElement>(".p-menu-item")?.focus({ preventScroll: true });
+      el.querySelector<HTMLButtonElement>(".p-menu-item:not(:disabled)")?.focus({ preventScroll: true });
     }
   }, [anchor, showSnooze]);
 
@@ -72,7 +75,8 @@ export function SessionActionMenu({
       }
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
       e.preventDefault();
-      const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>(".p-menu-item") || [])];
+      const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>(".p-menu-item:not(:disabled)") || [])];
+      if (!items.length) return;
       const at = items.indexOf(document.activeElement as HTMLButtonElement);
       const next = (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
       items[next]?.focus();
@@ -173,7 +177,14 @@ export function SessionActionMenu({
       <button type="button" role="menuitem" className="p-menu-item" onClick={run(onRename)}>
         <IconPencil /><span>{S.chat.rename}</span>
       </button>
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => { void forkSession(id); })}>
+      <button
+        type="button"
+        role="menuitem"
+        className="p-menu-item"
+        disabled={isDraft}
+        aria-disabled={isDraft}
+        onClick={run(() => { if (!isDraft) void forkSession(id); })}
+      >
         <IconFork /><span>{S.chat.forkSession}</span>
       </button>
       <button
@@ -187,7 +198,14 @@ export function SessionActionMenu({
         <IconCopyOutline /><span>{S.chat.copySessionId}</span>
       </button>
       <div className="p-menu-sep" role="separator" />
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => archiveSession(id))}>
+      <button
+        type="button"
+        role="menuitem"
+        className="p-menu-item"
+        disabled={isDraft}
+        aria-disabled={isDraft}
+        onClick={run(() => { if (!isDraft) archiveSession(id); })}
+      >
         <IconArchive /><span>{S.chat.archiveSession}</span>
       </button>
       <button type="button" role="menuitem" className="p-menu-item danger" onClick={run(() => deleteSession(id))}>

@@ -83,12 +83,7 @@ export function formatModelSwitchEndpoint(ep: {
   const code = meta?.code || projectMonogram(provider || profile || model || "AG");
   const color = meta?.color || projectToneColor(provider || profile || model);
 
-  let base = model || profile || provider || "—";
-  if (profile && model && profile !== model) {
-    base = provider ? `${profile} (${provider}/${model})` : `${profile} (${model})`;
-  } else if (provider && model && !model.toLowerCase().includes(pKey)) {
-    base = `${model} (${provider}/${model})`;
-  }
+  const base = model || profile || provider || "—";
   const label = effort ? `${base} · ${effort}` : base;
   return { code, color, label };
 }
