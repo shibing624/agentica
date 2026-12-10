@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStrings } from "../i18n";
 import {
-  IconArchive, IconCheck, IconClock, IconCopyOutline, IconFork, IconPencil, IconPin, IconPlus, IconSearch, IconTrash,
+  IconArchive, IconCheck, IconCopyOutline, IconFork, IconPencil, IconPin, IconPlus, IconSearch, IconSnooze, IconTrash,
 } from "../icons";
 import { computeSnoozeUntil, isSnoozeActive, type SnoozePreset } from "../lib/sessionTriage";
 import {
@@ -127,7 +127,7 @@ export function SessionActionMenu({
       </button>
       {isSnoozed ? (
         <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => snoozeSession(id, null))}>
-          <IconClock /><span>{S.chat.unsnoozeSession}</span>
+          <IconSnooze /><span>{S.chat.unsnoozeSession}</span>
         </button>
       ) : (
         <>
@@ -138,7 +138,7 @@ export function SessionActionMenu({
             aria-expanded={showSnooze}
             onClick={() => setShowSnooze((v) => !v)}
           >
-            <IconClock /><span>{S.chat.snoozeSession}</span>
+            <IconSnooze /><span>{S.chat.snoozeSession}</span>
           </button>
           {showSnooze && (
             <div className="s-menu-snooze" role="group" aria-label={S.chat.snoozeSession}>

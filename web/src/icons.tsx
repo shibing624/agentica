@@ -70,6 +70,17 @@ export const IconClock = () => (
     <path d="M2.7 3.2l1.9 1.7M13.3 3.2l-1.9 1.7M6.2 1.5h3.6" />
   </S>
 );
+export const IconSnooze = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12.6 9.8A5 5 0 016.2 3.4a5.4 5.4 0 106.4 6.4z" />
+    <path d="M10.4 2.4h2.8l-2.8 3h2.8" />
+  </S>
+);
+export const IconFilter = () => (
+  <S strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2.5 4h11M4.5 8h7M6.5 12h3" />
+  </S>
+);
 export const IconPlug = () => (
   <S strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
     <path d="M8 14.7v-3.3" />

@@ -5,20 +5,20 @@ import { agoStr, lastQueryTs, sessionSideStatus } from "../lib/format";
 import { collectNeedsYou } from "../lib/needsYou";
 import { collapseSessionRows, sessionMatches, sessionSourceBadge, sessionSourceTitle, type SessionContentHit } from "../lib/sessionRows";
 import {
-  computeTriageCounts, formatSnoozeRemaining, matchesTriageFilter, resolveTriageState,
-  type TriageFilter, type TriageState,
+  computeTriageCounts, formatSnoozeRemaining, matchesTriageFilter, resolveRowLeadingMarks, resolveTriageState,
+  type TriageState,
 } from "../lib/sessionTriage";
 import {
   archiveSession, loadSessions, newChatInDir, openSessionAtTurn,
   pinSession, renameSession, searchAllSessionsContent, sessionPath, settleSession, switchTo, syncSessionStatus,
 } from "../sessions";
 import {
-  IconArchive, IconCheck, IconChevronRight, IconClock, IconFolder, IconLayers, IconMore, IconPencil,
-  IconFinder, IconFolderOpen, IconPin, IconPlus, IconSpinner, IconTrash,
+  IconArchive, IconCheck, IconChevronRight, IconClock, IconClose, IconFolder, IconLayers, IconMore, IconPencil,
+  IconFinder, IconFolderOpen, IconPin, IconPlus, IconSnooze, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
 import {
-  getState, normDir, projectIdForDir, projectNameForDir, setState, showToast, useAppState, type Session,
+  getState, normDir, projectIdForDir, projectNameForDir, sessionHasComposerDraft, setState, showToast, useAppState, type Session,
 } from "../store";
 import { deleteWorkspace, renameWorkspace } from "../workspaces";
 import { isImeKey } from "../lib/ime";
@@ -50,7 +50,7 @@ export function SessionTree() {
   const nav = useNavigate();
   const { pathname, search } = useLocation();
   const q = s.sidebarSearch.trim();
-  const [triageFilter, setTriageFilter] = useState<TriageFilter>("active");
+  const triageFilter = s.triageFilter;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -228,13 +228,15 @@ export function SessionTree() {
     if (pathname !== "/chat") nav("/chat");
   };
 
-  const filterPills: Array<{ key: TriageFilter; label: string; count: number; show: boolean }> = [
-    { key: "active", label: S.chat.triageActive, count: triageCounts.active, show: true },
-    { key: "needs_you", label: S.chat.triageNeedsYou, count: triageCounts.needs_you, show: triageCounts.needs_you > 0 || triageFilter === "needs_you" },
-    { key: "working", label: S.chat.triageWorking, count: triageCounts.working, show: triageCounts.working > 0 || triageFilter === "working" },
-    { key: "snoozed", label: S.chat.triageSnoozed, count: triageCounts.snoozed, show: true },
-    { key: "settled", label: S.chat.triageSettled, count: triageCounts.settled, show: true },
-  ];
+  const activeFilterMeta = triageFilter === "needs_you"
+    ? { label: S.chat.triageNeedsYou, count: triageCounts.needs_you, icon: <span className="needs-you-dot" aria-hidden="true" />, cls: " alert" }
+    : triageFilter === "working"
+      ? { label: S.chat.triageWorking, count: triageCounts.working, icon: <IconSpinner />, cls: "" }
+      : triageFilter === "snoozed"
+        ? { label: S.chat.triageSnoozed, count: triageCounts.snoozed, icon: <IconSnooze />, cls: "" }
+        : triageFilter === "settled"
+          ? { label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck />, cls: "" }
+          : null;
 
   const renderSessionRow = ({ id, session, state }: EnrichedRow) => {
     const side = sessionSideStatus({
@@ -248,11 +250,18 @@ export function SessionTree() {
     const shown = hits ? (showAll ? hits : hits.slice(0, HITS_PREVIEW)) : [];
     const isSettled = state === "settled";
     const isSnoozed = state === "snoozed";
+    const hasDraft = sessionHasComposerDraft(id);
+    const leading = resolveRowLeadingMarks({
+      side,
+      pinned: !!session.pinned,
+      automated: automatedSessions.has(id),
+    });
     return (
       <div key={id} className="s-item-block">
         <div
           className={"s-item"
             + (id === s.curSess ? " active" : "")
+            + (hasDraft ? " has-draft" : "")
             + (session.pinned ? " pinned" : "")
             + (isSettled ? " settled" : "")
             + (isSnoozed ? " snoozed" : "")
@@ -272,11 +281,35 @@ export function SessionTree() {
             }
           }}
         >
-          {/* dsh's leading status slot: running spinner / unread dot
-              sit before the title; the time stays on the right. */}
-          {editingSession !== id && side !== "idle" && (
-            <span className={"s-lead " + side} title={side === "busy" ? S.chat.sessionBusy : S.chat.sessionUnread}>
-              {side === "busy" && <IconSpinner />}
+          {/* Left gutter: live status (busy / unread) takes priority; when idle,
+              pinned or automation identity marks occupy this slot so titles stay
+              vertically aligned and right-side hover actions never collide. */}
+          {editingSession !== id && leading.gutter && (
+            <span
+              className={"s-lead " + leading.gutter}
+              title={
+                leading.gutter === "busy" ? S.chat.sessionBusy
+                  : leading.gutter === "unread" ? S.chat.sessionUnread
+                    : leading.gutter === "pinned" ? S.chat.pinnedTip
+                      : S.automation.sessionMark
+              }
+            >
+              {leading.gutter === "busy" && <IconSpinner />}
+              {leading.gutter === "pinned" && <IconPin filled />}
+              {leading.gutter === "automated" && <IconClock />}
+            </span>
+          )}
+          {editingSession !== id && leading.inlineMarks.length > 0 && (
+            <span className="s-prefix">
+              {leading.inlineMarks.map((mark) => (
+                <span
+                  key={mark}
+                  className={"s-prefix-mark " + mark}
+                  title={mark === "pinned" ? S.chat.pinnedTip : S.automation.sessionMark}
+                >
+                  {mark === "pinned" ? <IconPin filled /> : <IconClock />}
+                </span>
+              ))}
             </span>
           )}
           <div className="s-main">
@@ -292,12 +325,9 @@ export function SessionTree() {
               </span>
             )}
           </div>
-          {editingSession !== id && automatedSessions.has(id) && (
-            <span className="s-auto-mark" title={S.automation.sessionMark}><IconClock /></span>
-          )}
           {editingSession !== id && isSnoozed && session.snoozedUntil && (
             <span className="s-snooze-badge" title={new Date(session.snoozedUntil).toLocaleString()}>
-              <IconClock />
+              <IconSnooze />
               <span>{formatSnoozeRemaining(session.snoozedUntil, nowMs, s.lang)}</span>
             </span>
           )}
@@ -315,9 +345,6 @@ export function SessionTree() {
           )}
           {editingSession !== id && !isSnoozed && (
             <span className="mt">{agoStr(lastQueryTs(session), S.chat)}</span>
-          )}
-          {editingSession !== id && session.pinned && (
-            <span className="s-pin-mark" title={S.chat.pinnedTip}><IconPin filled /></span>
           )}
           {editingSession !== id && (
             <div className="s-actions">
@@ -394,21 +421,20 @@ export function SessionTree() {
           <button type="button" onClick={() => void loadSessions()}>{S.common.refresh}</button>
         </div>
       )}
-      {!q && (
-        <div className="triage-bar" role="tablist" aria-label="Session status filter">
-          {filterPills.filter((p) => p.show).map((p) => (
-            <button
-              key={p.key}
-              type="button"
-              role="tab"
-              aria-selected={triageFilter === p.key}
-              className={"triage-pill" + (triageFilter === p.key ? " on" : "") + (p.key === "needs_you" ? " alert" : "")}
-              onClick={() => setTriageFilter(p.key)}
-            >
-              <span>{p.label}</span>
-              {p.count > 0 && <span className="triage-count">{p.count}</span>}
-            </button>
-          ))}
+      {!q && activeFilterMeta && (
+        <div className={"triage-active-bar" + activeFilterMeta.cls} role="status">
+          <span className="triage-active-icon">{activeFilterMeta.icon}</span>
+          <span className="triage-active-label">{activeFilterMeta.label}</span>
+          <span className="triage-active-count">{activeFilterMeta.count}</span>
+          <button
+            type="button"
+            className="triage-active-clear"
+            title={S.chat.triageClear}
+            aria-label={S.chat.triageClear}
+            onClick={() => setState({ triageFilter: "active" })}
+          >
+            <IconClose />
+          </button>
         </div>
       )}
       {!q && triageFilter === "active" && needsYou.length > 0 && (
@@ -549,7 +575,7 @@ export function SessionTree() {
                   onClick={() => setFoldOpen((f) => ({ ...f, [snoozeFoldKey]: !snoozedOpen }))}
                 >
                   <IconChevronRight />
-                  <IconClock />
+                  <IconSnooze />
                   <span>{S.chat.foldedSnoozed(g.snoozed.length)}</span>
                 </button>
                 {snoozedOpen && g.snoozed.map(renderSessionRow)}

@@ -131,3 +131,32 @@ export function formatSnoozeRemaining(
   const diffDay = Math.ceil(diffHr / 24);
   return lang === "zh" ? `${diffDay}天` : `${diffDay}d`;
 }
+
+export type LeadingGutterKind = "busy" | "unread" | "pinned" | "automated" | null;
+export type InlineLeadingMark = "pinned" | "automated";
+
+/**
+ * Places session identity marks (`pinned`, `automated`) on the left side of a
+ * sidebar row without colliding with the live status slot (`busy` / `unread`).
+ * When the row is idle, the primary mark occupies the left gutter so titles
+ * remain vertically aligned; when busy or unread occupies the gutter, identity
+ * marks sit inline immediately before the title.
+ */
+export function resolveRowLeadingMarks(opts: {
+  side: "busy" | "unread" | "idle";
+  pinned: boolean;
+  automated: boolean;
+}): { gutter: LeadingGutterKind; inlineMarks: InlineLeadingMark[] } {
+  const marks: InlineLeadingMark[] = [];
+  if (opts.pinned) marks.push("pinned");
+  if (opts.automated) marks.push("automated");
+  if (opts.side !== "idle") {
+    return { gutter: opts.side, inlineMarks: marks };
+  }
+  const [first, ...rest] = marks;
+  return { gutter: first ?? null, inlineMarks: rest };
+}
+
+export function hasDraftContent(text: string | undefined, fileCount: number | undefined): boolean {
+  return !!(text && text.trim().length > 0) || (fileCount || 0) > 0;
+}

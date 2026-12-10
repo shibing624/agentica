@@ -63,3 +63,37 @@ test("formatSnoozeRemaining formats compact zh and en spans", () => {
   assert.equal(mod.formatSnoozeRemaining(new Date(now + 3 * 3600_000).toISOString(), now, "en"), "3h");
   assert.equal(mod.formatSnoozeRemaining(new Date(now + 72 * 3600_000).toISOString(), now, "zh"), "3天");
 });
+
+test("resolveRowLeadingMarks places pin and automation icons on the left without colliding with busy/unread", () => {
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: false, automated: false }), {
+    gutter: null,
+    inlineMarks: [],
+  });
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: true, automated: false }), {
+    gutter: "pinned",
+    inlineMarks: [],
+  });
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: false, automated: true }), {
+    gutter: "automated",
+    inlineMarks: [],
+  });
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: true, automated: true }), {
+    gutter: "pinned",
+    inlineMarks: ["automated"],
+  });
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "busy", pinned: true, automated: true }), {
+    gutter: "busy",
+    inlineMarks: ["pinned", "automated"],
+  });
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "unread", pinned: false, automated: true }), {
+    gutter: "unread",
+    inlineMarks: ["automated"],
+  });
+});
+
+test("hasDraftContent ignores whitespace-only input and detects text or pending files", () => {
+  assert.equal(mod.hasDraftContent("", 0), false);
+  assert.equal(mod.hasDraftContent("   \n\t ", 0), false);
+  assert.equal(mod.hasDraftContent("fix sidebar", 0), true);
+  assert.equal(mod.hasDraftContent("", 1), true);
+});

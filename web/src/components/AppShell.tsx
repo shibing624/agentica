@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import * as api from "../api";
@@ -8,6 +8,7 @@ import {
 } from "../data";
 import { useStrings } from "../i18n";
 import { fmtN, fmtTime } from "../lib/format";
+import { computeTriageCounts, type TriageFilter } from "../lib/sessionTriage";
 import { primeSettings } from "../lib/settingsModal";
 const SettingsModal = lazy(() => import("../panels/SettingsModal").then((m) => ({ default: m.SettingsModal })));
 import {
@@ -15,7 +16,7 @@ import {
   pollSessionsPulse, prefetchSessionTranscript, sessionPath, switchTo, syncFromServer,
 } from "../sessions";
 import {
-  Logo, IconPlus, IconSearch, IconClose, IconClock, IconPlug,
+  Logo, IconPlus, IconSearch, IconClose, IconClock, IconPlug, IconFilter, IconSnooze, IconCheck, IconTick,
   IconSidebar, IconArchive, IconGear, IconProfiles, IconLogout,
   IconChat, IconDatabase, IconFolderPlus, IconDownload, IconSpinner, DefaultAvatar,
 } from "../icons";
@@ -193,9 +194,42 @@ export function AppShell({
 
   const usage = accountUsage(s.sessions);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const asideRef = useRef<HTMLElement | null>(null);
   const showSearch = active === "chat" || active === "traces";
+
+  const triageCounts = useMemo(
+    () => computeTriageCounts(s.sessions, s.streams),
+    [s.rev, filterOpen],
+  );
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (filterRef.current && !filterRef.current.contains(e.target as Node)) setFilterOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFilterOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [filterOpen]);
+
+  const triageOptions: Array<{
+    key: Exclude<TriageFilter, "active">;
+    label: string;
+    count: number;
+    icon: React.ReactNode;
+  }> = [
+    { key: "needs_you", label: S.chat.triageNeedsYou, count: triageCounts.needs_you, icon: <span className="needs-you-dot" aria-hidden="true" /> },
+    { key: "working", label: S.chat.triageWorking, count: triageCounts.working, icon: triageCounts.working > 0 ? <IconSpinner /> : <span className="triage-idle-ring" aria-hidden="true" /> },
+    { key: "snoozed", label: S.chat.triageSnoozed, count: triageCounts.snoozed, icon: <IconSnooze /> },
+    { key: "settled", label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck /> },
+  ];
 
   // On <html> so every page (chat topbar, trace page, automations) can clear the
   // floating seat without each one reading the store for it.
@@ -276,6 +310,61 @@ export function AppShell({
         <div className="side-section">
           <span className="side-section-title">{S.workspace.title}</span>
           <div className="side-section-actions">
+            <div className="side-filter-wrap" ref={filterRef}>
+              <button
+                type="button"
+                className={"ib sm side-filter-btn" + (s.triageFilter !== "active" || filterOpen ? " on" : "")}
+                title={S.chat.triageFilter}
+                aria-label={S.chat.triageFilter}
+                aria-haspopup="menu"
+                aria-expanded={filterOpen}
+                onClick={() => setFilterOpen((v) => !v)}
+              >
+                <IconFilter />
+                {s.triageFilter !== "active" && <span className="side-filter-dot" aria-hidden="true" />}
+              </button>
+              {filterOpen && (
+                <div className="p-menu triage-menu" role="menu" aria-label={S.chat.triageFilter}>
+                  {triageOptions.map((opt) => {
+                    const selected = s.triageFilter === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        className={"p-menu-item triage-menu-item" + (selected ? " on" : "")}
+                        onClick={() => {
+                          setState({ triageFilter: selected ? "active" : opt.key });
+                          setFilterOpen(false);
+                        }}
+                      >
+                        <span className="triage-menu-icon">{opt.icon}</span>
+                        <span className="triage-menu-label">{opt.label}</span>
+                        <span className="triage-menu-count">{opt.count}</span>
+                        <span className="triage-menu-check">{selected ? <IconTick /> : null}</span>
+                      </button>
+                    );
+                  })}
+                  {s.triageFilter !== "active" && (
+                    <>
+                      <div className="p-menu-sep" role="separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="p-menu-item triage-menu-clear"
+                        onClick={() => {
+                          setState({ triageFilter: "active" });
+                          setFilterOpen(false);
+                        }}
+                      >
+                        <IconClose /><span>{S.chat.triageClear}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
             {showSearch && (
               <button className={"ib sm" + (searchOpen || s.sidebarSearch ? " on" : "")}
                       title={S.nav.search} onClick={() => setSearchOpen((v) => !v)}>

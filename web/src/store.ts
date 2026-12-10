@@ -9,6 +9,7 @@ import {
 } from "./lib/fontSize";
 import { normalizeApprovalMode } from "./lib/approvalMode";
 import type { QuestionRequest } from "./lib/questionComposer";
+import { hasDraftContent, type TriageFilter } from "./lib/sessionTriage";
 
 /** Ordered stream of one assistant turn (text interleaves with tool groups). */
 export type MsgPart =
@@ -360,6 +361,8 @@ export type AppState = {
   /** This account's automations, for the sidebar badge and the chat links. */
   cronJobs: Automation[];
   sidebarSearch: string;
+  /** Sidebar triage filter; `"active"` is the default unfiltered view. */
+  triageFilter: TriageFilter;
   /** Jump target inside the open chat when the user clicks a search match or steps prev/next. */
   chatSearchTarget: { sessionId: string; query: string; turn: number; role?: "user" | "assistant"; seq: number } | null;
   /** List CLI/SDK sessions too (account pref; off keeps web history separate). */
@@ -528,6 +531,7 @@ const state: AppState = {
   profileForm: null,
   cronJobs: [],
   sidebarSearch: "",
+  triageFilter: "active",
   chatSearchTarget: null,
   showCliSessions: false,
   sessionsLoading: false,
@@ -574,6 +578,16 @@ function swapComposerDraft() {
   composerDrafts.delete(next);
   state.inputText = incoming?.text ?? "";
   state.pendingFiles = incoming?.files ?? [];
+}
+
+/** True when a session has unsent query text or attached files in the composer. */
+export function sessionHasComposerDraft(sessionId: string): boolean {
+  if (!sessionId) return false;
+  if (state.curSess === sessionId) {
+    return hasDraftContent(state.inputText, state.pendingFiles.length);
+  }
+  const parked = composerDrafts.get(sessionId);
+  return !!parked && hasDraftContent(parked.text, parked.files.length);
 }
 
 export function bump() {
