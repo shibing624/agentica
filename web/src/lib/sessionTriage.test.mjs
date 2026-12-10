@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "vite";
+
+const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
+const mod = await vite.ssrLoadModule("/src/lib/sessionTriage.ts");
+
+test.after(async () => {
+  await vite.close();
+});
+
+test("resolveTriageState prioritizes live needs_you > working > snoozed > settled > active", () => {
+  const now = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const future = new Date(now + 3600_000).toISOString();
+  const past = new Date(now - 60_000).toISOString();
+
+  assert.equal(mod.resolveTriageState({ settledAt: past, pendingApproval: "execute" }, undefined, now), "needs_you");
+  assert.equal(mod.resolveTriageState({ snoozedUntil: future, running: true }, undefined, now), "working");
+  assert.equal(mod.resolveTriageState({ snoozedUntil: future, backgroundJobs: 2 }, undefined, now), "working");
+  assert.equal(mod.resolveTriageState({ snoozedUntil: future }, undefined, now), "snoozed");
+  assert.equal(mod.resolveTriageState({ snoozedUntil: past }, undefined, now), "active");
+  assert.equal(mod.resolveTriageState({ settledAt: past }, undefined, now), "settled");
+  assert.equal(mod.resolveTriageState({}, undefined, now), "active");
+});
+
+test("computeTriageCounts aggregates buckets and skips archived", () => {
+  const now = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const future = new Date(now + 7200_000).toISOString();
+  const sessions = {
+    s1: { title: "A", msgs: [], ts: 1, pendingApproval: "execute" },
+    s2: { title: "B", msgs: [], ts: 2, running: true },
+    s3: { title: "C", msgs: [], ts: 3 },
+    s4: { title: "D", msgs: [], ts: 4, snoozedUntil: future },
+    s5: { title: "E", msgs: [], ts: 5, settledAt: new Date(now - 1000).toISOString() },
+    s6: { title: "F", msgs: [], ts: 6, archived: true, pendingApproval: "execute" },
+  };
+  const counts = mod.computeTriageCounts(sessions, {}, now);
+  assert.deepEqual(counts, {
+    active: 3,
+    needs_you: 1,
+    working: 1,
+    snoozed: 1,
+    settled: 1,
+  });
+});
+
+test("computeSnoozeUntil produces strictly future timestamps for all presets", () => {
+  const now = new Date(2026, 11, 9, 14, 0, 0); // Wed 14:00 local
+  for (const preset of ["1h", "tonight", "tomorrow", "next_week"]) {
+    const iso = mod.computeSnoozeUntil(preset, now);
+    assert.ok(Date.parse(iso) > now.getTime(), `${preset} should be > now`);
+  }
+  const late = new Date(2026, 11, 9, 19, 45, 0);
+  const tonightLate = new Date(mod.computeSnoozeUntil("tonight", late));
+  assert.equal(tonightLate.getDate(), 10);
+  assert.equal(tonightLate.getHours(), 20);
+});
+
+test("formatSnoozeRemaining formats compact zh and en spans", () => {
+  const now = Date.UTC(2026, 11, 9, 12, 0, 0);
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 45 * 60_000).toISOString(), now, "en"), "45m");
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 45 * 60_000).toISOString(), now, "zh"), "45分");
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 3 * 3600_000).toISOString(), now, "en"), "3h");
+  assert.equal(mod.formatSnoozeRemaining(new Date(now + 72 * 3600_000).toISOString(), now, "zh"), "3天");
+});

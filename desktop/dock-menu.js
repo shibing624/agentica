@@ -33,6 +33,8 @@ const LABELS = {
 
 /** Running marker. U+2022 sits at text height; the black circle U+25CF read as a blob. */
 const RUNNING_MARK = "• ";
+/** Needs-attention marker (pending approval or question). */
+const ATTENTION_MARK = "! ";
 
 function labelsFor(lang) {
   return String(lang || "zh").toLowerCase().startsWith("zh") ? LABELS.zh : LABELS.en;
@@ -60,16 +62,46 @@ function sessionTimestampMs(row) {
   return Number.isFinite(ts) ? ts : 0;
 }
 
+function parseSnoozeMs(row) {
+  if (!row || typeof row !== "object" || !row.snoozed_until) return 0;
+  const ms = Date.parse(String(row.snoozed_until));
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function isRowSnoozed(row, nowMs = Date.now()) {
+  if (!row || typeof row !== "object") return false;
+  if (row.needs_attention || row.running) return false;
+  const until = parseSnoozeMs(row);
+  if (until > 0) return until > nowMs;
+  return Boolean(row.snoozed);
+}
+
+function isRowSettled(row) {
+  if (!row || typeof row !== "object") return false;
+  if (row.needs_attention || row.running) return false;
+  return Boolean(row.settled || row.settled_at);
+}
+
 /**
- * Pick the top non-archived sessions for the Dock menu:
- * running sessions first, then most recently active.
+ * Pick the top non-archived, active sessions for the Dock menu:
+ * needs-attention first, then running, then most recently active.
+ * Excludes settled and actively snoozed sessions.
  */
-function selectRecentSessions(rows, limit = DEFAULT_RECENT_LIMIT) {
+function selectRecentSessions(rows, limit = DEFAULT_RECENT_LIMIT, nowMs = Date.now()) {
   if (!Array.isArray(rows) || limit <= 0) return [];
   return rows
-    .filter((r) => r && typeof r.session_id === "string" && r.session_id && !r.archived)
+    .filter((r) => (
+      r
+      && typeof r.session_id === "string"
+      && r.session_id
+      && !r.archived
+      && !isRowSettled(r)
+      && !isRowSnoozed(r, nowMs)
+    ))
     .slice()
     .sort((a, b) => {
+      const attnDiff = Number(Boolean(b.needs_attention)) - Number(Boolean(a.needs_attention));
+      if (attnDiff !== 0) return attnDiff;
       const runDiff = Number(Boolean(b.running)) - Number(Boolean(a.running));
       if (runDiff !== 0) return runDiff;
       return sessionTimestampMs(b) - sessionTimestampMs(a);
@@ -81,11 +113,71 @@ function formatSessionLabel(row, maxTitleChars = MAX_TITLE_CHARS) {
   const rawTitle = (row && row.name ? String(row.name) : "").replace(/\s+/g, " ").trim() || "Chat";
   const title = clipText(rawTitle, maxTitleChars);
   const folder = folderName(row && row.work_dir ? row.work_dir : "");
-  const prefix = row && row.running ? RUNNING_MARK : "";
+  const prefix = row && row.needs_attention
+    ? ATTENTION_MARK
+    : row && row.running
+      ? RUNNING_MARK
+      : "";
   const suffix = folder && folder.toLowerCase() !== rawTitle.toLowerCase()
     ? ` — ${clipText(folder, MAX_FOLDER_CHARS)}`
     : "";
   return `${prefix}${title}${suffix}`;
+}
+
+/**
+ * High-signal Dock badge count: sessions waiting on user approval/question,
+ * manually marked unread, or recently woken from a snooze.
+ */
+function computeDockBadgeCount(rows, nowMs = Date.now(), wokeIds = null) {
+  if (!Array.isArray(rows)) return 0;
+  let count = 0;
+  for (const r of rows) {
+    if (!r || typeof r.session_id !== "string" || !r.session_id || r.archived) continue;
+    if (isRowSnoozed(r, nowMs) || isRowSettled(r)) continue;
+    const isWoken = Boolean(wokeIds && wokeIds.has(r.session_id));
+    if (r.needs_attention || r.marked_unread || isWoken) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Track snoozed sessions across polls and emit items once their snooze deadline
+ * elapses so Desktop can surface a native wake-up notification.
+ *
+ * @param {Array<object>} rows
+ * @param {{ tracked: Map<string, number>, notified: Set<string> }} state
+ * @param {number} [nowMs]
+ */
+function collectWokenSnoozedSessions(rows, state, nowMs = Date.now()) {
+  if (!Array.isArray(rows) || !state) return [];
+  const woken = [];
+  for (const r of rows) {
+    if (!r || typeof r.session_id !== "string" || !r.session_id || r.archived || isRowSettled(r)) continue;
+    const sid = r.session_id;
+    const until = parseSnoozeMs(r);
+    if (until > nowMs) {
+      state.tracked.set(sid, until);
+      continue;
+    }
+    const deadline = until > 0 ? until : (state.tracked.get(sid) || 0);
+    if (deadline > 0 && deadline <= nowMs) {
+      const key = `${sid}:${deadline}`;
+      state.tracked.delete(sid);
+      if (!state.notified.has(key)) {
+        state.notified.add(key);
+        const name = (r.name ? String(r.name) : "").replace(/\s+/g, " ").trim() || "Chat";
+        woken.push({ sessionId: sid, name, deadline });
+      }
+    }
+  }
+  return woken;
+}
+
+function formatSnoozeWakeNotification({ name, lang = "zh" }) {
+  const isZh = String(lang || "zh").toLowerCase().startsWith("zh");
+  const title = isZh ? "稍后处理已到期" : "Snoozed conversation is ready";
+  const body = clipText(name || "Chat", 60);
+  return { title, body };
 }
 
 /**
@@ -158,7 +250,12 @@ module.exports = {
   MAX_TITLE_CHARS,
   clipText,
   folderName,
+  isRowSnoozed,
+  isRowSettled,
   selectRecentSessions,
   formatSessionLabel,
   buildDockMenuTemplate,
+  computeDockBadgeCount,
+  collectWokenSnoozedSessions,
+  formatSnoozeWakeNotification,
 };

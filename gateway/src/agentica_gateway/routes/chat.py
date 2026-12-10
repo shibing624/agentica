@@ -834,6 +834,30 @@ async def pin_session(
     return {"status": "pinned" if body.pinned else "unpinned", "session_id": session_id}
 
 
+class OrganizeRequest(BaseModel):
+    action: str
+    snoozed_until: Optional[str] = None
+
+
+@router.post("/api/sessions/{session_id}/organize")
+async def organize_session(
+    session_id: str,
+    body: OrganizeRequest,
+    request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    """Organize/triage a session: settle, unsettle, snooze, unsnooze, mark_unread, mark_read, pin, unpin, archive, unarchive."""
+    try:
+        return svc.organize_session(
+            session_id,
+            body.action,
+            snoozed_until=body.snoozed_until,
+            owner=_account(request),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 class SessionModelRequest(BaseModel):
     profile: str
     reasoning_effort_override: Optional[str] = None

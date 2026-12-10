@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStrings } from "../i18n";
 import {
-  IconArchive, IconCopyOutline, IconFork, IconPencil, IconPin, IconPlus, IconSearch, IconTrash,
+  IconArchive, IconCheck, IconClock, IconCopyOutline, IconFork, IconPencil, IconPin, IconPlus, IconSearch, IconTrash,
 } from "../icons";
+import { computeSnoozeUntil, isSnoozeActive, type SnoozePreset } from "../lib/sessionTriage";
 import {
-  archiveSession, deleteSession, forkSession, newChatInDir, pinSession, switchTo,
+  archiveSession, deleteSession, forkSession, markSessionUnread, newChatInDir,
+  pinSession, settleSession, snoozeSession, switchTo,
 } from "../sessions";
 import { getState, showToast } from "../store";
 import { openPageFind } from "./PageFind";
@@ -34,10 +36,15 @@ export function SessionActionMenu({
 }) {
   const S = useStrings();
   const ref = useRef<HTMLDivElement>(null);
+  const [showSnooze, setShowSnooze] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number }>({
     left: anchor.left,
     top: anchor.bottom + 4,
   });
+
+  const sess = getState().sessions[id];
+  const isSettled = !!sess?.settledAt;
+  const isSnoozed = isSnoozeActive(sess?.snoozedUntil);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -48,8 +55,10 @@ export function SessionActionMenu({
     const top = below + h > window.innerHeight - 8 ? Math.max(8, anchor.top - h - 4) : below;
     const left = Math.min(Math.max(8, anchor.left), window.innerWidth - w - 8);
     setPos({ left, top });
-    el.querySelector<HTMLButtonElement>(".p-menu-item")?.focus({ preventScroll: true });
-  }, [anchor]);
+    if (!showSnooze) {
+      el.querySelector<HTMLButtonElement>(".p-menu-item")?.focus({ preventScroll: true });
+    }
+  }, [anchor, showSnooze]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -102,8 +111,53 @@ export function SessionActionMenu({
     onAfterNavigate?.();
   };
 
+  const handleSnoozePreset = (preset: SnoozePreset) => () => {
+    onClose();
+    snoozeSession(id, computeSnoozeUntil(preset));
+  };
+
   return (
     <div ref={ref} className="p-menu s-menu" role="menu" style={{ left: pos.left, top: pos.top }}>
+      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => settleSession(id, !isSettled))}>
+        <IconCheck /><span>{isSettled ? S.chat.unsettleSession : S.chat.settleSession}</span>
+      </button>
+      {isSnoozed ? (
+        <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => snoozeSession(id, null))}>
+          <IconClock /><span>{S.chat.unsnoozeSession}</span>
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className={"p-menu-item" + (showSnooze ? " on" : "")}
+            aria-expanded={showSnooze}
+            onClick={() => setShowSnooze((v) => !v)}
+          >
+            <IconClock /><span>{S.chat.snoozeSession}</span>
+          </button>
+          {showSnooze && (
+            <div className="s-menu-snooze" role="group" aria-label={S.chat.snoozeSession}>
+              <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("1h")}>
+                <span>{S.chat.snooze1h}</span>
+              </button>
+              <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("tonight")}>
+                <span>{S.chat.snoozeTonight}</span>
+              </button>
+              <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("tomorrow")}>
+                <span>{S.chat.snoozeTomorrow}</span>
+              </button>
+              <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("next_week")}>
+                <span>{S.chat.snoozeNextWeek}</span>
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => markSessionUnread(id))}>
+        <span className="s-menu-dot" aria-hidden="true" /><span>{S.chat.markUnread}</span>
+      </button>
+      <div className="p-menu-sep" role="separator" />
       <button type="button" role="menuitem" className="p-menu-item" onClick={run(handleFind)}>
         <IconSearch /><span>{S.chat.findInSession}</span>
       </button>

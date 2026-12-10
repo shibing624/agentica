@@ -2670,3 +2670,32 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 .term-drawer-body{flex:1;min-height:0;position:relative;display:flex}
 .term-drawer-pane{flex:1;min-width:0;min-height:0;display:flex}
 .term-drawer-pane[hidden]{display:none}
+
+/* ===== SESSION TRIAGE (T3 Code-inspired Active / Needs you / Working / Snoozed / Done) ===== */
+.triage-bar{display:flex;align-items:center;gap:4px;padding:4px 8px 8px;overflow-x:auto;scrollbar-width:none}
+.triage-bar::-webkit-scrollbar{display:none}
+.triage-pill{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:var(--hair) solid var(--border);border-radius:999px;background:transparent;color:var(--fg2);font:500 11px/1 var(--sans);cursor:pointer;white-space:nowrap;flex-shrink:0;transition:background var(--t),color var(--t),border-color var(--t)}
+.triage-pill:hover{background:var(--hover);color:var(--fg)}
+.triage-pill.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.triage-pill.alert:not(.on){border-color:color-mix(in srgb,#d97706 45%,var(--border));color:#b45309}
+[data-theme="dark"] .triage-pill.alert:not(.on){color:#fbbf24}
+.triage-count{font:600 10px/1 var(--mono);opacity:.8}
+
+.s-fold-group{margin-top:2px}
+.s-fold-toggle{display:flex;align-items:center;gap:5px;width:100%;height:26px;padding:0 10px 0 18px;border:none;border-radius:6px;background:transparent;color:var(--fg3);font:500 11.5px/1 var(--sans);cursor:pointer;text-align:left}
+.s-fold-toggle:hover{background:var(--hover);color:var(--fg2)}
+.s-fold-toggle svg{width:12px;height:12px;flex-shrink:0;transition:transform .15s ease}
+.s-fold-toggle.open svg:first-child{transform:rotate(90deg)}
+
+.s-item.settled .ti{color:var(--fg3)}
+.s-snooze-badge{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;padding:1px 5px;border-radius:4px;background:var(--bg3);color:var(--fg3);font:10px/1.3 var(--mono)}
+.s-snooze-badge svg{width:10px;height:10px}
+.s-item:hover .s-snooze-badge,.s-item.menu-open .s-snooze-badge,.s-item:focus-within .s-snooze-badge{display:none}
+
+.s-menu-snooze{display:flex;flex-direction:column;padding:2px 0 4px 18px;border-left:1.5px solid var(--border);margin:2px 6px 4px 14px}
+.p-menu-item.sub{height:26px;font-size:12px;color:var(--fg2)}
+.s-menu-dot{display:inline-block;width:7px;height:7px;margin:0 3px;border-radius:50%;background:var(--accent);flex-shrink:0}
+
+.toast.has-action{display:inline-flex;align-items:center;gap:12px;pointer-events:auto;padding-right:10px}
+.toast-act{border:none;border-radius:6px;padding:4px 9px;background:color-mix(in srgb,var(--bg) 18%,transparent);color:var(--bg);font:600 12px/1 var(--sans);cursor:pointer}
+.toast-act:hover{background:color-mix(in srgb,var(--bg) 28%,transparent)}

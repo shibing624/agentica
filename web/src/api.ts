@@ -98,6 +98,14 @@ export const searchSessionsApi = (
 export const deleteSessionApi = (id: string) => request(`/api/sessions/${id}`, { method: "DELETE" });
 export const archiveSessionApi = (id: string) => request(`/api/sessions/${id}/archive`, { method: "POST" });
 export const pinSessionApi = (id: string, pinned: boolean) => postJson(`/api/sessions/${id}/pin`, { pinned });
+export type OrganizeAction =
+  | "settle" | "unsettle"
+  | "snooze" | "unsnooze"
+  | "mark_unread" | "mark_read"
+  | "pin" | "unpin"
+  | "archive" | "unarchive";
+export const organizeSessionApi = (id: string, action: OrganizeAction, snoozedUntil?: string) =>
+  postJson(`/api/sessions/${id}/organize`, snoozedUntil ? { action, snoozed_until: snoozedUntil } : { action });
 /** The model one chat runs on (its own pick, else its project's default). */
 export type SessionModel = {
   session_id: string; profile: string; source: "session" | "project" | "default";
