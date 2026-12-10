@@ -177,6 +177,8 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 .p-icon svg{width:14px;height:14px}
 .p-busy{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;color:var(--accent)}
 .p-busy svg{width:12px;height:12px;display:block}
+.p-pin{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;color:var(--fg3)}
+.p-pin svg{width:11.5px;height:11.5px;display:block}
 .p-title-text{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .p-tools{display:flex;align-items:center;gap:2px;flex-shrink:0}
 .p-more,.p-add{width:22px;height:22px;border:none;background:transparent;color:var(--fg3);border-radius:5px;cursor:pointer;display:none;align-items:center;justify-content:center;flex-shrink:0}

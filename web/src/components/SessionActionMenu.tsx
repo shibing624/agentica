@@ -4,6 +4,7 @@ import {
   IconArchive, IconCheck, IconCopyOutline, IconFork, IconPencil, IconPin, IconPinOff, IconPlus, IconSearch, IconSnooze, IconTrash,
 } from "../icons";
 import { computeSnoozeUntil, isSnoozeActive, type SnoozePreset } from "../lib/sessionTriage";
+import { computeFixedMenuPos } from "../lib/workspaceUi";
 import {
   archiveSession, deleteSession, forkSession, markSessionUnread, newChatInDir,
   pinSession, settleSession, snoozeSession, switchTo,
@@ -52,11 +53,13 @@ export function SessionActionMenu({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const h = el.offsetHeight;
-    const w = el.offsetWidth;
-    const below = anchor.bottom + 4;
-    const top = below + h > window.innerHeight - 8 ? Math.max(8, anchor.top - h - 4) : below;
-    const left = Math.min(Math.max(8, anchor.left), window.innerWidth - w - 8);
+    const { left, top } = computeFixedMenuPos(
+      anchor,
+      el.offsetWidth,
+      el.offsetHeight,
+      window.innerWidth,
+      window.innerHeight,
+    );
     setPos({ left, top });
     if (!showSnooze) {
       el.querySelector<HTMLButtonElement>(".p-menu-item:not(:disabled)")?.focus({ preventScroll: true });

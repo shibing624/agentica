@@ -53,7 +53,7 @@ export const savePrefsApi = (body: {
   font_size?: number;
   code_font_size?: number;
   terminal_font_size?: number;
-  workspaces?: Array<{ dir: string; name?: string }>;
+  workspaces?: Array<{ dir: string; name?: string; pinned?: boolean }>;
 }) => putJson("/api/prefs", body);
 export const fetchProfiles = () => request("/api/profiles");
 export const fetchProviders = () => request("/api/providers");

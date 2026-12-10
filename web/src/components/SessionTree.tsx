@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { getStrings, useStrings } from "../i18n";
 import { agoStr, lastQueryTs, sessionSideStatus } from "../lib/format";
@@ -20,9 +20,10 @@ import * as api from "../api";
 import {
   getState, normDir, projectIdForDir, projectNameForDir, sessionHasComposerDraft, setState, showToast, useAppState, type Session,
 } from "../store";
-import { deleteWorkspace, renameWorkspace } from "../workspaces";
+import { pinWorkspace, removeWorkspace, renameWorkspace } from "../workspaces";
 import { isImeKey } from "../lib/ime";
 import { isDraftSession } from "../lib/sessionDrafts";
+import { computeFixedMenuPos, sortWorkspaceGroups } from "../lib/workspaceUi";
 import { SessionActionMenu } from "./SessionActionMenu";
 
 type EnrichedRow = { id: string; session: Session; state: TriageState };
@@ -31,6 +32,7 @@ type Group = {
   id: string;
   name: string;
   dir: string;
+  pinned: boolean;
   sessions: EnrichedRow[];
   snoozed: EnrichedRow[];
   settled: EnrichedRow[];
@@ -55,7 +57,12 @@ export function SessionTree() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [foldOpen, setFoldOpen] = useState<Record<string, boolean>>({});
-  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [workspaceMenu, setWorkspaceMenu] = useState<{
+    id: string;
+    anchor: DOMRect;
+    trigger?: HTMLElement | null;
+  } | null>(null);
+  const [workspaceMenuPos, setWorkspaceMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [editingSession, setEditingSession] = useState<string | null>(null);
@@ -98,10 +105,15 @@ export function SessionTree() {
     };
   }, [q]);
 
-  const labels = useMemo(() => {
-    const m: Record<string, string> = {};
-    for (const w of s.workspaces) if (w.name) m[projectIdForDir(w.dir)] = w.name;
-    return m;
+  const { labels, pinnedPids } = useMemo(() => {
+    const labelMap: Record<string, string> = {};
+    const pinnedSet = new Set<string>();
+    for (const w of s.workspaces) {
+      const pid = projectIdForDir(w.dir);
+      if (w.name) labelMap[pid] = w.name;
+      if (w.pinned) pinnedSet.add(pid);
+    }
+    return { labels: labelMap, pinnedPids: pinnedSet };
   }, [s.workspaces]);
 
   // Always measure against live wall-clock time on render (while `nowMs` ticks
@@ -117,7 +129,9 @@ export function SessionTree() {
   const groups = useMemo(() => {
     const by: Record<string, Group> = {};
     const ensureGroup = (pid: string, name: string, dir: string) => {
-      if (!by[pid]) by[pid] = { id: pid, name, dir: normDir(dir), sessions: [], snoozed: [], settled: [] };
+      if (!by[pid]) {
+        by[pid] = { id: pid, name, dir: normDir(dir), pinned: pinnedPids.has(pid), sessions: [], snoozed: [], settled: [] };
+      }
       return by[pid];
     };
     for (const [id, sess] of Object.entries(s.sessions)) {
@@ -151,7 +165,7 @@ export function SessionTree() {
         if (by[pid]) continue;
         const name = w.name || projectNameForDir(w.dir);
         if (q && !name.toLocaleLowerCase().includes(q.toLocaleLowerCase())) continue;
-        by[pid] = { id: pid, name, dir: normDir(w.dir), sessions: [], snoozed: [], settled: [] };
+        by[pid] = { id: pid, name, dir: normDir(w.dir), pinned: !!w.pinned, sessions: [], snoozed: [], settled: [] };
       }
     }
     const sortRows = (list: EnrichedRow[]) => {
@@ -168,9 +182,8 @@ export function SessionTree() {
       const all = [...g.sessions, ...g.snoozed, ...g.settled];
       return all.length ? Math.min(...all.map((x) => x.session.ts)) : Date.now();
     };
-    grouped.sort((a, b) => first(b) - first(a));
-    return grouped;
-  }, [s.rev, s.sidebarSearch, contentHits, triageFilter, nowMs]);
+    return sortWorkspaceGroups(grouped, first);
+  }, [s.rev, s.sidebarSearch, contentHits, triageFilter, nowMs, labels, pinnedPids]);
 
   const needsYou = useMemo(
     () => collectNeedsYou(s.sessions, s.streams),
@@ -178,19 +191,62 @@ export function SessionTree() {
   );
 
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const activeWorkspaceMenuGroup = workspaceMenu
+    ? groups.find((item) => item.id === workspaceMenu.id) ?? null
+    : null;
+
+  useLayoutEffect(() => {
+    if (!workspaceMenu || !activeWorkspaceMenuGroup) return;
+    const el = menuRef.current;
+    if (!el) return;
+    const { left, top } = computeFixedMenuPos(
+      workspaceMenu.anchor,
+      el.offsetWidth,
+      el.offsetHeight,
+      window.innerWidth,
+      window.innerHeight,
+    );
+    setWorkspaceMenuPos({ left, top });
+    el.querySelector<HTMLButtonElement>(".p-menu-item:not(:disabled)")?.focus({ preventScroll: true });
+  }, [workspaceMenu, activeWorkspaceMenuGroup?.id]);
+
   useEffect(() => {
-    if (!menuFor) return;
+    if (!workspaceMenu) return;
+    const close = () => setWorkspaceMenu(null);
     const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuFor(null);
+      const target = e.target as Node;
+      if (menuRef.current?.contains(target)) return;
+      if (workspaceMenu.trigger?.contains(target)) return;
+      close();
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuFor(null); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        return;
+      }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>(".p-menu-item:not(:disabled)") || [])];
+      if (!items.length) return;
+      const at = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus();
+    };
+    const onScroll = (e: Event) => {
+      if (!menuRef.current?.contains(e.target as Node)) close();
+    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", close);
     };
-  }, [menuFor]);
+  }, [workspaceMenu]);
 
   const commitRename = (g: Group) => {
     const text = renameText;
@@ -277,6 +333,7 @@ export function SessionTree() {
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
+            setWorkspaceMenu(null);
             setRowMenu({ id, anchor: new DOMRect(e.clientX, e.clientY, 0, 0) });
           }}
           onKeyDown={(e) => {
@@ -506,7 +563,16 @@ export function SessionTree() {
         const settledOpen = !!foldOpen[settledFoldKey];
         return (
           <section className="p-group" key={g.id}>
-            <div className={"p-head" + (active ? " workspace-active" : "") + (menuFor === g.id ? " menu-open" : "")}>
+            <div
+              className={"p-head" + (active ? " workspace-active" : "") + (workspaceMenu?.id === g.id ? " menu-open" : "")}
+              onContextMenu={(e) => {
+                if (renaming === g.id) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setRowMenu(null);
+                setWorkspaceMenu({ id: g.id, anchor: new DOMRect(e.clientX, e.clientY, 0, 0) });
+              }}
+            >
               <button type="button" className={"p-caret" + (shut ? "" : " open")} title={g.name}
                       aria-label={shut ? S.chat.expandProject : S.chat.collapseProject}
                       onClick={() => setCollapsed((c) => ({ ...c, [g.id]: !c[g.id] }))}>
@@ -529,6 +595,9 @@ export function SessionTree() {
                   <div className="p-title">
                     <span className="p-icon">{active ? <IconFolderOpen /> : <IconFolder />}</span>
                     <span className="p-title-text">{g.name}</span>
+                    {g.pinned && (
+                      <span className="p-pin" title={S.workspace.pinnedTip}><IconPin filled /></span>
+                    )}
                     {/* Folded project: a running session inside is invisible, so the
                         header carries dsh's busy spinner in its place. */}
                     {busyWhileShut && (
@@ -539,36 +608,28 @@ export function SessionTree() {
               )}
               {renaming !== g.id && (
                 <div className="p-tools">
-                  <div className="p-menu-wrap" ref={menuFor === g.id ? menuRef : undefined}>
-                    <button type="button" className="p-more" title={S.workspace.more} aria-haspopup="menu"
-                            aria-expanded={menuFor === g.id}
-                            onClick={(e) => { e.stopPropagation(); setMenuFor(menuFor === g.id ? null : g.id); }}>
-                      <IconMore />
-                    </button>
-                    {menuFor === g.id && (
-                      <div className="p-menu" role="menu">
-                        {s.serverPlatform === "darwin" && (
-                          <button type="button" role="menuitem" className="p-menu-item"
-                                  onClick={() => {
-                                    setMenuFor(null);
-                                    void api.revealPathApi(g.dir).then(({ ok, data }) => {
-                                      if (!ok) showToast((data as any)?.detail || S.workspace.revealFailed, 2500);
-                                    });
-                                  }}>
-                            <IconFinder /><span>{S.workspace.revealInFinder}</span>
-                          </button>
-                        )}
-                        <button type="button" role="menuitem" className="p-menu-item"
-                                onClick={() => { setMenuFor(null); setRenameText(g.name); setRenaming(g.id); }}>
-                          <IconPencil /><span>{S.workspace.rename}</span>
-                        </button>
-                        <button type="button" role="menuitem" className="p-menu-item danger"
-                                onClick={() => { setMenuFor(null); deleteWorkspace(g.dir, g.name); }}>
-                          <IconTrash /><span>{S.workspace.delete}</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <button
+                    type="button"
+                    className="p-more"
+                    title={S.workspace.more}
+                    aria-haspopup="menu"
+                    aria-expanded={workspaceMenu?.id === g.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setRowMenu(null);
+                      if (workspaceMenu?.id === g.id) {
+                        setWorkspaceMenu(null);
+                        return;
+                      }
+                      setWorkspaceMenu({
+                        id: g.id,
+                        anchor: e.currentTarget.getBoundingClientRect(),
+                        trigger: e.currentTarget,
+                      });
+                    }}
+                  >
+                    <IconMore />
+                  </button>
                   <button type="button" className="p-add" title={S.chat.newInProject}
                           onClick={(e) => { e.stopPropagation(); addIn(g.dir); }}>
                     <IconPlus />
@@ -617,6 +678,69 @@ export function SessionTree() {
           </section>
         );
       })}
+      {activeWorkspaceMenuGroup && (() => {
+        const g = activeWorkspaceMenuGroup;
+        return (
+          <div
+            ref={menuRef}
+            className="p-menu s-menu"
+            role="menu"
+            style={{ left: workspaceMenuPos.left, top: workspaceMenuPos.top }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="p-menu-item"
+              onClick={() => {
+                setWorkspaceMenu(null);
+                void pinWorkspace(g.dir, !g.pinned);
+              }}
+            >
+              {g.pinned ? <IconPinOff /> : <IconPin />}
+              <span>{g.pinned ? S.workspace.unpin : S.workspace.pin}</span>
+            </button>
+            {s.serverPlatform === "darwin" && (
+              <button
+                type="button"
+                role="menuitem"
+                className="p-menu-item"
+                onClick={() => {
+                  setWorkspaceMenu(null);
+                  void api.revealPathApi(g.dir).then(({ ok, data }) => {
+                    if (!ok) showToast((data as any)?.detail || S.workspace.revealFailed, 2500);
+                  });
+                }}
+              >
+                <IconFinder /><span>{S.workspace.revealInFinder}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className="p-menu-item"
+              onClick={() => {
+                setWorkspaceMenu(null);
+                setRenameText(g.name);
+                setRenaming(g.id);
+              }}
+            >
+              <IconPencil /><span>{S.workspace.rename}</span>
+            </button>
+            <div className="p-menu-sep" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              className="p-menu-item danger"
+              onClick={() => {
+                setWorkspaceMenu(null);
+                removeWorkspace(g.dir, g.name);
+              }}
+            >
+              <IconTrash /><span>{S.workspace.remove}</span>
+            </button>
+          </div>
+        );
+      })()}
       {rowMenu && s.sessions[rowMenu.id] && (
         <SessionActionMenu
           id={rowMenu.id}

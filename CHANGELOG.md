@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **优化左侧边栏工作区右键菜单、向上自适应展开、移除提示与工作区置顶**：
+  1. **支持工作区右键打开菜单**：在左侧边栏任意工作区标题行（`.p-head`）点击鼠标右键即可打开与点击 `⋯` 相同的操作菜单（`web/src/components/SessionTree.tsx`）。
+  2. **「删除工作区」改为「移除工作区」并优化提示文案**：菜单项、确认弹窗与 Toast 均统一为「移除工作区 / Remove workspace」，明确区分有/无对话记录的提示并强调「磁盘上的文件夹和文件将保留」（`web/src/workspaces.ts`、`web/src/i18n.ts`）。
+  3. **底部工作区菜单向上展开防遮挡**：工作区操作菜单改为视口感知的 `position: fixed` 定位（共享 `computeFixedMenuPos()`），当靠近侧栏底部空间不足时自动向上展开，避免被底部裁切或遮挡（`web/src/lib/workspaceUi.ts`、`web/src/components/{SessionTree,SessionActionMenu}.tsx`）。
+  4. **支持工作区置顶**：后端 `prefs.workspaces` 新增持久化字段 `pinned`（`gateway/src/agentica_gateway/routes/settings.py`），工作区菜单新增「置顶工作区 / 取消置顶」（`pinWorkspace()`），已置顶工作区固定排在列表顶部并显示图钉徽标，且重命名与置顶互不覆盖（`web/src/{workspaces,store,api}.ts`、`web/src/components/SessionTree.tsx`、`web/src/style.css`）。测试 `web/src/lib/sidebarUi.test.mjs`、`tests/gateway/test_gateway_workspaces.py`。
+
 - **右侧文件预览区文件树按钮与侧栏文件树下移至第二行（对齐 T3 Code 编排）**：将「展开 / 收起文件树」按钮从顶部标签栏（`.files-panel-head`）移至第二行文件预览栏（`.ws-preview-bar`）的最右侧，与文件路径面包屑及预览操作按钮处于同一行；侧边文件树（`.ws-tree-column.side`）在 `beside` / `overlay` / `fill` 三种模式下统一从第二行下方起始（`top: var(--ws-preview-bar-height)`），采用贴边分割线停靠样式，顶部的 `.ws-preview-bar` 保持全宽不再被文件树挤压（`web/src/workspace/FilesPanel.tsx`、`web/src/workspace/WorkspaceBrowser.tsx`、`web/src/workspace/PreviewActions.tsx`、`web/src/style.css`）。
 
 - **右侧 Diff 视图支持展开未变更行（借鉴 T3 Code）**：在代码块顶部、hunk 之间与底部渲染紧凑的未变更行分隔条（`.fd-gap`），支持每次按 20 行向上/向下展开或一键展开该区间全部未变更代码，同时工具栏新增「展开全部未变更行 / 收起未变更行」快捷按钮；展开后的上下文行保留真实新旧行号并支持点击添加行内批注，加载文件内容前执行 `verifyFileMatchesHunks()` 行内容校验（借鉴 T3 Code `reproducesPatch`）确保历史过期 diff 不会错位拼接（`web/src/lib/fileDiff.ts`、`web/src/workspace/DiffView.tsx`、`web/src/workspace/FilesPanel.tsx`、`web/src/icons.tsx`、`web/src/style.css`、`web/src/i18n.ts`）。测试 `web/src/lib/fileDiff.test.mjs`。

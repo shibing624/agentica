@@ -9,11 +9,11 @@ import {
 
 /**
  * Workspace actions. A workspace is a directory: sessions belong to it through
- * their work dir, so adding one only registers the folder (and a label), and
- * "delete" removes the sessions under it — never the folder on disk.
+ * their work dir, so adding one only registers the folder (and a label/pin),
+ * and removing one clears its sidebar entry and chats — never the folder on disk.
  */
 
-type Entry = { dir: string; name?: string };
+type Entry = { dir: string; name?: string; pinned?: boolean };
 
 async function saveWorkspaces(next: Entry[]): Promise<{ ok: boolean; detail: string }> {
   const { ok, data } = await api.savePrefsApi({ workspaces: next });
@@ -74,10 +74,25 @@ export async function renameWorkspace(dir: string, name: string) {
   const known = getState().workspaces;
   const exists = known.some((w) => normDir(w.dir) === key);
   const next = exists
-    ? known.map((w) => (normDir(w.dir) === key ? { dir: w.dir, ...(label ? { name: label } : {}) } : w))
+    ? known.map((w) => (normDir(w.dir) === key
+      ? { dir: w.dir, ...(label ? { name: label } : {}), ...(w.pinned ? { pinned: true } : {}) }
+      : w))
     : [...known, { dir: key, ...(label ? { name: label } : {}) }];
   const res = await saveWorkspaces(next);
   if (!res.ok) showToast(res.detail || S().workspace.renameFailed, 3000);
+}
+
+export async function pinWorkspace(dir: string, pinned: boolean) {
+  const key = normDir(dir);
+  const known = getState().workspaces;
+  const exists = known.some((w) => normDir(w.dir) === key);
+  const next = exists
+    ? known.map((w) => (normDir(w.dir) === key
+      ? { dir: w.dir, ...(w.name ? { name: w.name } : {}), ...(pinned ? { pinned: true } : {}) }
+      : w))
+    : [...known, { dir: key, ...(pinned ? { pinned: true } : {}) }];
+  const res = await saveWorkspaces(next);
+  if (!res.ok) showToast(res.detail || S().workspace.pinFailed, 3000);
 }
 
 function S() { return getStrings(); }
@@ -86,19 +101,19 @@ function workspaceLabel(key: string) {
   return getState().workspaces.find((w) => normDir(w.dir) === key)?.name || projectNameForDir(key);
 }
 
-export function deleteWorkspace(dir: string, name: string) {
+export function removeWorkspace(dir: string, name: string) {
   const T = getStrings();
   const key = normDir(dir);
   const st = getState();
   const ids = Object.entries(st.sessions)
-    .filter(([, s]) => !s.archived && normDir(s.dir) === key)
+    .filter(([, s]) => !s.archived && normDir(s.projectDir || s.dir) === key)
     .map(([id]) => id);
   const busy = ids.some((id) => st.sessions[id].running || st.streams[id] || st.goalRuns[id] || st.commandRuns[id]);
   if (busy) { showToast(T.workspace.busy, 3000); return; }
   askConfirm({
-    title: T.workspace.deleteTitle,
-    msg: T.workspace.deleteMsg(name, ids.length),
-    okLabel: T.workspace.deleteOk,
+    title: T.workspace.removeTitle,
+    msg: T.workspace.removeMsg(name, ids.length),
+    okLabel: T.workspace.removeOk,
     onOk: async () => {
       const results = await Promise.all(ids.map((id) => api.deleteSessionApi(id)));
       const failed = results.filter((r) => !r.ok).length;
@@ -114,7 +129,7 @@ export function deleteWorkspace(dir: string, name: string) {
       saveSessions();
       bump();
       await saveWorkspaces(cur.workspaces.filter((w) => normDir(w.dir) !== key));
-      showToast(failed ? T.workspace.deletePartial(failed) : T.workspace.deleted, failed ? 3500 : 1800);
+      showToast(failed ? T.workspace.removePartial(failed) : T.workspace.removed, failed ? 3500 : 1800);
     },
   });
 }

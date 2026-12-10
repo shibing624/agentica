@@ -325,12 +325,12 @@ _MAX_WORKSPACE_NAME = 80
 
 
 def _clean_workspaces(raw: Any) -> list:
-    """Sidebar workspaces the user added or renamed: ``[{"dir", "name"?}]``.
+    """Sidebar workspaces the user added, renamed, or pinned: ``[{"dir", "name"?, "pinned"?}]``.
 
     A workspace is a directory; sessions group under it by their work dir. An
     entry exists here only when it carries something the session list cannot
-    derive — a folder added before its first chat, or a display name. Names are
-    labels, never a rename of the folder on disk.
+    derive — a folder added before its first chat, a display name, or a pin
+    state. Names are labels, never a rename of the folder on disk.
     """
     if not isinstance(raw, list):
         return []
@@ -346,10 +346,12 @@ def _clean_workspaces(raw: Any) -> list:
         if d in seen:
             continue
         seen.add(d)
-        entry = {"dir": d}
+        entry: dict[str, Any] = {"dir": d}
         name = item.get("name")
         if isinstance(name, str) and name.strip():
             entry["name"] = name.strip()[:_MAX_WORKSPACE_NAME]
+        if item.get("pinned") is True:
+            entry["pinned"] = True
         out.append(entry)
         if len(out) >= _MAX_WORKSPACES:
             break

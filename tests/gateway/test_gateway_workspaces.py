@@ -30,17 +30,37 @@ def home(tmp_path, monkeypatch):
 
 def test_clean_workspaces_dedupes_trims_and_drops_junk():
     cleaned = settings_routes._clean_workspaces([
-        {"dir": "/a/b/", "name": "  Alpha  "},
+        {"dir": "/a/b/", "name": "  Alpha  ", "pinned": True},
         {"dir": "/a/b"},
         {"dir": "  "},
         {"dir": 3},
         "nope",
-        {"dir": "/c", "name": "x" * 500},
+        {"dir": "/c", "name": "x" * 500, "pinned": False},
+        {"dir": "/d", "pinned": "yes"},
     ])
-    assert cleaned[0] == {"dir": "/a/b", "name": "Alpha"}
-    assert len(cleaned) == 2
+    assert cleaned[0] == {"dir": "/a/b", "name": "Alpha", "pinned": True}
+    assert len(cleaned) == 3
     assert len(cleaned[1]["name"]) == settings_routes._MAX_WORKSPACE_NAME
+    assert "pinned" not in cleaned[1]
+    assert cleaned[2] == {"dir": "/d"}
     assert settings_routes._clean_workspaces("not a list") == []
+
+
+@pytest.mark.asyncio
+async def test_pin_and_unpin_workspace_preserves_name(home):
+    folder = home / "proj"
+    folder.mkdir()
+    await settings_routes.put_prefs(_request({"workspaces": [{"dir": str(folder), "name": "Core"}]}))
+
+    pinned = await settings_routes.put_prefs(
+        _request({"workspaces": [{"dir": str(folder), "name": "Core", "pinned": True}]})
+    )
+    assert pinned["workspaces"] == [{"dir": str(folder), "name": "Core", "pinned": True}]
+
+    unpinned = await settings_routes.put_prefs(
+        _request({"workspaces": [{"dir": str(folder), "name": "Core"}]})
+    )
+    assert unpinned["workspaces"] == [{"dir": str(folder), "name": "Core"}]
 
 
 @pytest.mark.asyncio

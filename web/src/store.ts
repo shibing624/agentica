@@ -317,10 +317,10 @@ export type AppState = {
   sidebarCollapsed: boolean;
   /** Expanded sidebar width in px; dragged by the handle, remembered per browser. */
   sidebarWidth: number;
-  /** Folders the user added or renamed. A workspace is a directory; sessions
-   *  group under it by work dir, so this only carries what sessions cannot:
-   *  an empty folder and a display name. Mirrors `prefs.workspaces`. */
-  workspaces: Array<{ dir: string; name?: string }>;
+  /** Folders the user added, renamed, or pinned. A workspace is a directory;
+   *  sessions group under it by work dir, so this carries what sessions cannot:
+   *  an empty folder, a display name, and pin state. Mirrors `prefs.workspaces`. */
+  workspaces: Array<{ dir: string; name?: string; pinned?: boolean }>;
   workspaceAdd: { open: boolean; value: string };
   theme: string;
   /** UI language. Lives here rather than in i18n.ts so a component reading

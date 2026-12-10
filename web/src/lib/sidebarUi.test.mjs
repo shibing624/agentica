@@ -19,6 +19,7 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const { SIDEBAR_MIN, SIDEBAR_DEFAULT, resolveSidebarDrag } = await vite.ssrLoadModule("/src/store.ts");
+const { computeFixedMenuPos, sortWorkspaceGroups } = await vite.ssrLoadModule("/src/lib/workspaceUi.ts");
 after(() => vite.close());
 
 test("sidebar timestamp uses dsh's smaller 10px step", async () => {
@@ -98,4 +99,50 @@ test("sidebar omits per-project session counters and the global recent/all scope
   assert.match(api, /\/api\/sessions\?scope=all/);
   assert.match(api, /\/api\/sessions\/search\?q=.*&scope=all/);
   assert.doesNotMatch(sessions, /sessionScope/);
+});
+
+test("computeFixedMenuPos opens downward when room allows and flips upward near the sidebar bottom", () => {
+  const topAnchor = { left: 210, top: 120, right: 232, bottom: 142, width: 22, height: 22 };
+  const down = computeFixedMenuPos(topAnchor, 184, 150, 1280, 800);
+  assert.equal(down.placement, "below");
+  assert.equal(down.top, 146);
+  assert.equal(down.left, 210);
+
+  const bottomAnchor = { left: 210, top: 740, right: 232, bottom: 762, width: 22, height: 22 };
+  const up = computeFixedMenuPos(bottomAnchor, 184, 150, 1280, 800);
+  assert.equal(up.placement, "above");
+  assert.equal(up.top, 586);
+  assert.equal(up.left, 210);
+
+  const rightEdgeAnchor = { left: 1240, top: 760, right: 1262, bottom: 782, width: 22, height: 22 };
+  const clamped = computeFixedMenuPos(rightEdgeAnchor, 184, 150, 1280, 800);
+  assert.equal(clamped.placement, "above");
+  assert.equal(clamped.left, 1280 - 184 - 8);
+});
+
+test("sortWorkspaceGroups keeps pinned workspaces above unpinned ones", () => {
+  const groups = [
+    { id: "a", pinned: false, ts: 300 },
+    { id: "b", pinned: true, ts: 100 },
+    { id: "c", pinned: false, ts: 200 },
+    { id: "d", pinned: true, ts: 250 },
+  ];
+  const sorted = sortWorkspaceGroups(groups, (g) => g.ts);
+  assert.deepEqual(sorted.map((g) => g.id), ["d", "b", "a", "c"]);
+});
+
+test("workspace headers support right-click menu, pin action, and remove-workspace wording", async () => {
+  const [tree, i18n, workspaces] = await Promise.all([
+    read("web/src/components/SessionTree.tsx"),
+    read("web/src/i18n.ts"),
+    read("web/src/workspaces.ts"),
+  ]);
+  assert.match(tree, /className=\{"p-head"[\s\S]*?onContextMenu=/);
+  assert.match(tree, /pinWorkspace\(g\.dir, !g\.pinned\)/);
+  assert.match(tree, /removeWorkspace\(g\.dir, g\.name\)/);
+  assert.match(workspaces, /export async function pinWorkspace/);
+  assert.match(workspaces, /export function removeWorkspace/);
+  assert.match(i18n, /remove: "移除工作区"/);
+  assert.match(i18n, /磁盘上的文件夹和文件将保留/);
+  assert.match(i18n, /pin: "置顶工作区"/);
 });

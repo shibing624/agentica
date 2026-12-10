@@ -105,13 +105,19 @@ const en = {
     rename: "Rename",
     renamePrompt: "Workspace name",
     renameFailed: "Could not rename the workspace",
-    delete: "Delete workspace",
-    deleteTitle: "Delete workspace",
-    deleteMsg: (name: string, n: number) =>
-      `Remove "${name}" from the sidebar and delete its ${n} chat${n === 1 ? "" : "s"}? The folder on disk is not touched.`,
-    deleteOk: "Delete",
-    deleted: "Workspace deleted",
-    deletePartial: (n: number) => `Workspace removed, but ${n} chat${n === 1 ? "" : "s"} could not be deleted`,
+    pin: "Pin workspace",
+    unpin: "Unpin workspace",
+    pinnedTip: "Pinned workspace",
+    pinFailed: "Could not update workspace pin",
+    remove: "Remove workspace",
+    removeTitle: "Remove workspace",
+    removeMsg: (name: string, n: number) =>
+      n > 0
+        ? `Remove workspace "${name}" from the sidebar and clear its ${n} chat${n === 1 ? "" : "s"}? The folder and files on disk will be kept.`
+        : `Remove workspace "${name}" from the sidebar? The folder and files on disk will be kept.`,
+    removeOk: "Remove",
+    removed: "Workspace removed",
+    removePartial: (n: number) => `Workspace removed, but ${n} chat${n === 1 ? "" : "s"} could not be cleared`,
     busy: "Stop the running chats in this workspace first",
     more: "Workspace actions",
     revealInFinder: "Show in Finder",
@@ -1311,13 +1317,19 @@ const zh: Strings = {
     rename: "重命名",
     renamePrompt: "工作区名称",
     renameFailed: "重命名失败",
-    delete: "删除工作区",
-    deleteTitle: "删除工作区",
-    deleteMsg: (name: string, n: number) =>
-      `从侧栏移除「${name}」，并删除其中 ${n} 个对话？磁盘上的文件夹不会被动。`,
-    deleteOk: "删除",
-    deleted: "工作区已删除",
-    deletePartial: (n: number) => `工作区已移除，但有 ${n} 个对话删除失败`,
+    pin: "置顶工作区",
+    unpin: "取消置顶",
+    pinnedTip: "已置顶工作区",
+    pinFailed: "更新工作区置顶状态失败",
+    remove: "移除工作区",
+    removeTitle: "移除工作区",
+    removeMsg: (name: string, n: number) =>
+      n > 0
+        ? `移除工作区「${name}」并清理其中 ${n} 个对话记录？磁盘上的文件夹和文件将保留。`
+        : `移除工作区「${name}」？磁盘上的文件夹和文件将保留。`,
+    removeOk: "移除",
+    removed: "工作区已移除",
+    removePartial: (n: number) => `工作区已移除，但有 ${n} 个对话清理失败`,
     busy: "请先停止该工作区里正在运行的对话",
     more: "工作区操作",
     revealInFinder: "在 Finder 中显示",
