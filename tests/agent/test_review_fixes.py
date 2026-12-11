@@ -4,6 +4,7 @@
 import asyncio
 import json
 import re
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,6 +13,7 @@ import pytest
 from agentica.agent.config import SandboxConfig
 from agentica.compression.manager import CompressionManager
 from agentica.agent.hooks import ConversationArchiveHooks
+from agentica.utils import background_loop
 from agentica.workspace import Workspace
 
 
@@ -296,6 +298,47 @@ class TestArchiveConcurrencyLock:
         lock1 = ws._get_archive_lock(tmp_path / "a.md")
         lock2 = ws._get_archive_lock(tmp_path / "b.md")
         assert lock1 is not lock2
+
+    def test_get_archive_lock_is_thread_lock(self, tmp_path):
+        """Archive lock must be a threading.Lock so it is safe across event loops."""
+        ws = Workspace(path=str(tmp_path / "ws"))
+        lock = ws._get_archive_lock(tmp_path / "test.md")
+        assert isinstance(lock, type(threading.Lock()))
+
+    def test_archive_conversation_concurrent_across_event_loops(self, tmp_path):
+        """Concurrent archive writes from main loop and background_loop must not deadlock or lose data."""
+        ws = Workspace(path=str(tmp_path / "ws"), user_id="u1")
+
+        async def _drive() -> str:
+            bg_futures = [
+                background_loop.submit(
+                    ws.archive_conversation(
+                        [{"role": "user", "content": f"bg-msg-{i}"}],
+                        session_id=f"bg-{i}",
+                    )
+                )
+                for i in range(15)
+            ]
+            main_coros = [
+                ws.archive_conversation(
+                    [{"role": "user", "content": f"main-msg-{i}"}],
+                    session_id=f"main-{i}",
+                )
+                for i in range(15)
+            ]
+            main_paths = await asyncio.wait_for(asyncio.gather(*main_coros), timeout=5.0)
+            bg_paths = await asyncio.wait_for(
+                asyncio.gather(*(asyncio.wrap_future(f) for f in bg_futures)),
+                timeout=5.0,
+            )
+            assert set(main_paths) == set(bg_paths)
+            return main_paths[0]
+
+        archive_path = asyncio.run(_drive())
+        content = Path(archive_path).read_text(encoding="utf-8")
+        for i in range(15):
+            assert f"main-msg-{i}" in content
+            assert f"bg-msg-{i}" in content
 
 
 # =========================================================================

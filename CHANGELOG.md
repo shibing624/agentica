@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **修复 `Workspace.archive_conversation` 跨事件循环共用 `asyncio.Lock` 导致记忆抽取死锁/超时的问题**：此前 `Workspace._archive_locks` 按文件缓存 `asyncio.Lock`，主对话事件循环（`ConversationArchiveHooks`、`flush_pending`）与后台线程事件循环（`MemoryExtractHooks` 通过 `background_loop.submit` 调用 `_archive_extract_evidence`）并发写入同一归档文件时会共用同一把 `asyncio.Lock`，触发跨事件循环 `RuntimeError` 或释放后无法唤醒另一事件循环 waiter 的死锁，导致记忆抽取持续超时。现改用 `threading.Lock`（配合 `_archive_locks_guard` 保护字典），并将整段读改写下沉到同步辅助方法 `_archive_append` 通过 `asyncio.to_thread` 执行，锁不再跨 `await` 持有，也不绑定任何事件循环（`agentica/workspace.py`）。测试 `tests/agent/test_review_fixes.py`。
+
 - **优化左侧边栏工作区右键菜单、向上自适应展开、移除提示与工作区置顶**：
   1. **支持工作区右键打开菜单**：在左侧边栏任意工作区标题行（`.p-head`）点击鼠标右键即可打开与点击 `⋯` 相同的操作菜单（`web/src/components/SessionTree.tsx`）。
   2. **「删除工作区」改为「移除工作区」并优化提示文案**：菜单项、确认弹窗与 Toast 均统一为「移除工作区 / Remove workspace」，明确区分有/无对话记录的提示并强调「磁盘上的文件夹和文件将保留」（`web/src/workspaces.ts`、`web/src/i18n.ts`）。

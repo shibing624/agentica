@@ -169,8 +169,9 @@ class Workspace:
         self.config = config or WorkspaceConfig()
         # Default to 'default' user if not specified
         self._user_id = user_id if user_id else self.DEFAULT_USER_ID
-        # Per-file locks for concurrent archive writes
-        self._archive_locks: Dict[str, asyncio.Lock] = {}
+        # Per-file thread locks for concurrent archive writes across event loops
+        self._archive_locks: Dict[str, threading.Lock] = {}
+        self._archive_locks_guard = threading.Lock()
         # Guards the (_user_id, _user_initialized) tuple so it flips
         # atomically when set_user() is called. Does NOT protect against
         # caller-side races (write captures old user_id then set_user
@@ -1335,17 +1336,38 @@ class Workspace:
         """Get current user's conversation archive directory."""
         return self._get_user_path() / self.config.conversations_dir
 
-    def _get_archive_lock(self, filepath: Path) -> asyncio.Lock:
-        """Get or create a per-file asyncio.Lock for serializing archive writes."""
+    def _get_archive_lock(self, filepath: Path) -> threading.Lock:
+        """Get or create a per-file threading.Lock for serializing archive writes.
+
+        Uses ``threading.Lock`` rather than ``asyncio.Lock`` because
+        ``archive_conversation`` is invoked from both the main turn event loop
+        (``ConversationArchiveHooks``, ``flush_pending``) and the process-wide
+        ``background_loop`` thread (``MemoryExtractHooks``). Sharing an
+        ``asyncio.Lock`` across event loops either raises ``RuntimeError`` or
+        deadlocks when one loop releases without waking waiters on another loop.
+        """
         key = str(filepath)
-        # Use setdefault for atomic get-or-create (W-01 fix)
-        return self._archive_locks.setdefault(key, asyncio.Lock())
+        with self._archive_locks_guard:
+            lock = self._archive_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._archive_locks[key] = lock
+            return lock
+
+    @staticmethod
+    def _archive_append(filepath: Path, archive_text: str, lock: threading.Lock) -> None:
+        """Atomically append ``archive_text`` to ``filepath`` under ``lock``."""
+        with lock:
+            existing = filepath.read_text(encoding="utf-8").strip() if filepath.exists() else ""
+            new_content = f"{existing}{archive_text}".strip() if existing else archive_text.strip()
+            filepath.write_text(new_content, encoding="utf-8")
 
     async def archive_conversation(self, messages: List[Dict], session_id: Optional[str] = None) -> str:
         """Archive a conversation to daily Markdown file.
 
         Messages are appended to users/{user_id}/conversations/YYYY-MM-DD.md.
-        Uses per-file locking to prevent concurrent write-write races.
+        Uses per-file thread locking inside a worker thread so writes serialize
+        safely across event loops without holding a lock across ``await``.
 
         Args:
             messages: List of message dicts with 'role' and 'content' keys
@@ -1381,14 +1403,10 @@ class Workspace:
 
         archive_text = "".join(lines)
 
-        # Use per-file lock to serialize concurrent writes
+        # Offload the locked read-modify-write into a worker thread so the lock
+        # is never held across an await and works across multiple event loops.
         lock = self._get_archive_lock(filepath)
-        async with lock:
-            existing = ""
-            if filepath.exists():
-                existing = (await async_read_text(filepath)).strip()
-            new_content = f"{existing}{archive_text}".strip() if existing else archive_text.strip()
-            await async_write_text(filepath, new_content)
+        await asyncio.to_thread(self._archive_append, filepath, archive_text, lock)
 
         return str(filepath)
 

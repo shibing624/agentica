@@ -83,10 +83,10 @@ class TestWorkspaceArchiveLocks(unittest.TestCase):
     def test_get_archive_lock_same_file(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             ws = Workspace(path=tmpdir)
-            # Access internal lock mechanism if exposed
-            key = "2026-04-04.md"
-            ws._archive_locks[key] = asyncio.Lock()
-            self.assertIs(ws._archive_locks[key], ws._archive_locks[key])
+            path = Path(tmpdir) / "2026-04-04.md"
+            lock1 = ws._get_archive_lock(path)
+            lock2 = ws._get_archive_lock(path)
+            self.assertIs(lock1, lock2)
 
 
 class TestWorkspaceArchiveRedaction(unittest.TestCase):
