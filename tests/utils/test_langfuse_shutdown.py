@@ -236,6 +236,17 @@ class TestShutdownLangfuseBounded(unittest.TestCase):
             li.shutdown_langfuse_bounded(timeout=30)
             self.assertLess(time.monotonic() - t0, 1.0)
 
+    def test_pytest_disables_real_langfuse_tracing(self):
+        import os
+        import agentica.config as cfg
+        self.assertIsNone(os.environ.get("LANGFUSE_SECRET_KEY"))
+        self.assertIsNone(os.environ.get("LANGFUSE_PUBLIC_KEY"))
+        self.assertEqual(os.environ.get("LANGFUSE_TRACING_ENABLED"), "false")
+        self.assertIsNone(cfg.LANGFUSE_SECRET_KEY)
+        self.assertIsNone(cfg.LANGFUSE_PUBLIC_KEY)
+        self.assertFalse(li.is_langfuse_configured())
+        self.assertFalse(li.is_langfuse_available())
+
 
 if __name__ == "__main__":
     unittest.main()

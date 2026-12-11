@@ -45,13 +45,42 @@ import tempfile
 # any `import agentica.*`, which reads this env at import time.
 _CACHE_TMPDIR = tempfile.mkdtemp(prefix="agentica-test-cache-")
 os.environ["AGENTICA_CACHE_DIR"] = _CACHE_TMPDIR
+os.environ.setdefault("AGENTICA_DOTENV_PATH", os.path.join(_CACHE_TMPDIR, ".env"))
 atexit.register(shutil.rmtree, _CACHE_TMPDIR, ignore_errors=True)
+
+# Never let test runs (pytest fixtures / mock agents like `prefix-keep`) emit
+# traces to the developer's real Langfuse project via shell env, ~/.agentica/.env,
+# or ~/.agentica/config.yaml. Clear before importing `agentica.*` (so `env.py`
+# does not freeze them) and also clear after import in case `load_dotenv()` /
+# `apply_global_config()` populated them from CWD `.env` or `config.yaml`.
+_LANGFUSE_ENV_KEYS = (
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_BASE_URL",
+    "LANGFUSE_HOST",
+)
+for _k in _LANGFUSE_ENV_KEYS:
+    os.environ.pop(_k, None)
+os.environ["LANGFUSE_TRACING_ENABLED"] = "false"
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 from agentica.agent import Agent
+import agentica.agent.base as _agent_base_mod
+import agentica.config as _config_mod
+import agentica.config.env as _config_env_mod
+import agentica.utils.langfuse_integration as _langfuse_mod
 from agentica.model.base import Model
 from agentica.model.response import ModelResponse
+
+for _k in _LANGFUSE_ENV_KEYS:
+    os.environ.pop(_k, None)
+os.environ["LANGFUSE_TRACING_ENABLED"] = "false"
+for _mod in (_config_mod, _config_env_mod, _agent_base_mod, _langfuse_mod):
+    for _attr in ("LANGFUSE_SECRET_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_BASE_URL"):
+        if _attr in _mod.__dict__:
+            setattr(_mod, _attr, None)
+_langfuse_mod._langfuse_available = False
 
 # One session-wide root for the per-test isolation dirs. Creating a directory
 # per test is cheap; deleting one per test is not (rmtree per test added
@@ -64,6 +93,20 @@ atexit.register(shutil.rmtree, _SESSION_TEST_ROOT, ignore_errors=True)
 def _fresh_test_dir(prefix: str) -> str:
     """A unique directory under the session root (never cleaned per test)."""
     return tempfile.mkdtemp(prefix=prefix, dir=_SESSION_TEST_ROOT)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_langfuse(monkeypatch):
+    """Ensure every test runs with Langfuse disabled unless it mocks it explicitly."""
+    for key in _LANGFUSE_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("LANGFUSE_TRACING_ENABLED", "false")
+    for mod in (_config_mod, _config_env_mod, _agent_base_mod, _langfuse_mod):
+        for attr in ("LANGFUSE_SECRET_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_BASE_URL"):
+            if attr in mod.__dict__:
+                monkeypatch.setattr(mod, attr, None)
+    monkeypatch.setattr(_langfuse_mod, "_langfuse_available", False)
+    yield
 
 
 @pytest.fixture(autouse=True)
