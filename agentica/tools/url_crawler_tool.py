@@ -11,7 +11,6 @@ import hashlib
 import os
 import re
 import json
-import warnings
 from typing import Any, Dict, Optional
 from urllib.parse import ParseResult, urlparse, urljoin
 
@@ -20,6 +19,7 @@ import httpx
 from agentica.tools.base import Tool
 from agentica.config import AGENTICA_CACHE_DIR
 from agentica.utils.log import logger
+from agentica.utils.html import parse_html
 
 
 def clean_text(text: str) -> str:
@@ -83,9 +83,8 @@ class UrlCrawlerTool(Tool):
     def parse_html_to_markdown(html: str) -> str:
         """Parse HTML to markdown."""
         import markdownify
-        from bs4 import BeautifulSoup
 
-        soup = BeautifulSoup(html, "html.parser")
+        soup = parse_html(html)
         title = soup.title.string if soup.title else "No Title"
         # Remove javascript, style blocks, and hyperlinks
         for element in soup(["script", "style", "a"]):
@@ -199,17 +198,7 @@ class UrlCrawlerTool(Tool):
 
             # bs4 (~60 ms with its builders) is loaded on first crawl, not when
             # the builtin tools are imported by every agent.
-            from bs4 import BeautifulSoup
-            from bs4 import XMLParsedAsHTMLWarning
-
-            # An XML document (RSS / sitemap / XHTML) parsed as HTML is what we
-            # want here — html.parser is the lenient one and never needs lxml —
-            # but bs4 warns about the mismatch. Silence it locally so an SDK
-            # process that never called route_library_stderr_to_log() stays
-            # quiet too.
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
-                soup = BeautifulSoup(text, "html.parser")
+            soup = parse_html(text)
             for script in soup(["script", "style", "noscript", "iframe", "svg"]):
                 script.extract()
 

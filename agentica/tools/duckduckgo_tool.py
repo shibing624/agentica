@@ -12,9 +12,9 @@ from typing import Any, Dict, List, Optional, Union
 from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
-from bs4 import BeautifulSoup
 
 from agentica.tools.base import Tool
+from agentica.utils.html import parse_html
 from agentica.utils.log import logger
 
 DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
@@ -100,7 +100,7 @@ class DuckDuckGoTool(Tool):
 
     @staticmethod
     def _parse_results(html: str, max_results: int) -> List[Dict[str, str]]:
-        soup = BeautifulSoup(html, "html.parser")
+        soup = parse_html(html)
         results: List[Dict[str, str]] = []
         for element in soup.select(".result__body"):
             link = element.select_one(".result__a")

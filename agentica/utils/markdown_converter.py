@@ -21,7 +21,8 @@ from urllib.parse import parse_qs, quote, unquote, urlparse, urlunparse
 import markdownify
 from pathlib import Path
 import requests
-from bs4 import BeautifulSoup
+
+from agentica.utils.html import parse_html
 
 
 class DocumentConverterResult:
@@ -217,7 +218,7 @@ class WikipediaConverter(DocumentConverter):
         # Parse the file
         soup = None
         with open(local_path, "rt", encoding="utf-8") as fh:
-            soup = BeautifulSoup(fh.read(), "html.parser")
+            soup = parse_html(fh.read())
 
         # Remove javascript and style blocks
         for script in soup(["script", "style"]):
@@ -270,7 +271,7 @@ class YouTubeConverter(DocumentConverter):
         # Parse the file
         soup = None
         with open(local_path, "rt", encoding="utf-8") as fh:
-            soup = BeautifulSoup(fh.read(), "html.parser")
+            soup = parse_html(fh.read())
 
         # Read the meta tags
         assert soup.title is not None and soup.title.string is not None

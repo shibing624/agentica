@@ -12,7 +12,9 @@ import json
 from typing import Optional, List, Dict, Any, Union
 
 import httpx
-from bs4 import BeautifulSoup
+# Aliased: this module already defines its own async ``parse_html`` (page
+# fetcher) further down, which would otherwise shadow the bs4 helper.
+from agentica.utils.html import parse_html as parse_html_markup
 
 from agentica.tools.base import Tool
 from agentica.utils.log import logger
@@ -122,7 +124,7 @@ async def parse_html(url, rank_start=0, debug=0):
         async with httpx.AsyncClient(headers=HEADERS) as client:
             res = await client.get(url=url, follow_redirects=True)
         text = res.content.decode("utf-8", errors="replace")
-        root = BeautifulSoup(text, "lxml")
+        root = parse_html_markup(text, "lxml")
 
         list_data = []
         div_contents = root.find("div", id="content_left")
