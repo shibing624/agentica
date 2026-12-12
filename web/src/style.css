@@ -2332,6 +2332,9 @@ mark.chat-hit-mark.active{background:rgba(245,158,11,.52);color:inherit;box-shad
 .sv-goal,.sv-events p{white-space:pre-wrap;margin:0 0 4px;color:var(--fg2)}
 .sv-monitor{background:var(--bg);border:1px solid var(--border2);border-radius:7px;margin-top:7px;padding:7px 9px}
 .sv-monitor .sv-title{font-size:12px;font-weight:500}
+.sv-row[aria-expanded=true] .sv-heading,.sv-monitor .sv-heading{align-items:baseline}
+.sv-row[aria-expanded=true] .sv-title,.sv-row[aria-expanded=true] .sv-meta span,.sv-monitor .sv-title,.sv-monitor .bg-progress,.bg-item.open .bg-label{white-space:pre-wrap;overflow-wrap:anywhere;overflow:visible;text-overflow:clip;line-height:1.5}
+.sv-monitor .bg-progress{margin-top:4px}
 .sv-monitor progress{display:block;width:100%;height:5px;margin-top:6px;accent-color:var(--accent);border:0;border-radius:3px;overflow:hidden;background:var(--bg3)}
 .sv-monitor progress::-webkit-progress-bar{background:var(--bg3)}
 .sv-monitor progress::-webkit-progress-value{background:var(--accent);border-radius:3px}
@@ -2540,8 +2543,9 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 /* Conversation header: automations that run here. */
 .side-nav-item.active{background:var(--hover)}
 .bg-panel{margin:0 8px 8px 30px;border:var(--hair) solid var(--border);border-radius:8px;background:var(--bg);overflow:hidden}
-.bg-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px;border-bottom:var(--hair) solid var(--border2);font-family:var(--mono);font-size:11px;color:var(--fg3)}
-.bg-panel-cmd{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bg-panel-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 8px;padding:5px 10px;border-bottom:var(--hair) solid var(--border2);font-family:var(--mono);font-size:11px;color:var(--fg3)}
+.bg-panel-cmd{margin:0;padding:8px 10px;background:var(--bg2);border-bottom:var(--hair) solid var(--border2);color:var(--fg);font:11.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.bg-panel-cmd::before{content:"$ ";color:var(--fg3)}
 .bg-panel-acts{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
 .bg-panel-btn{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border:var(--hair) solid var(--border);border-radius:5px;background:var(--bg);color:var(--fg2);font-family:var(--sans);font-size:11px;line-height:16px;cursor:pointer}
 .bg-panel-btn svg{width:11px;height:11px}

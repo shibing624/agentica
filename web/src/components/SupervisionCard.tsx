@@ -55,6 +55,7 @@ export function SupervisionCard({ task, jobs = emptyJobs, now, onLog }: {
         {rows.map(({ monitor, job, status }) => {
           const sample = job?.telemetry;
           const label = monitor.label || job?.label || monitor.id;
+          const description = job?.label !== label && job?.label !== job?.command ? job?.label : null;
           const total = sample?.total;
           const count = sample?.completed;
           return (
@@ -67,6 +68,7 @@ export function SupervisionCard({ task, jobs = emptyJobs, now, onLog }: {
                   <IconExternal />{t.bgOpenLog}
                 </button>}
               </div>
+              {description && <p className="sv-goal">{description}</p>}
               <div className="sv-facts">
                 {label !== monitor.id && <code>{monitor.id}</code>}
                 {count != null && <span>{count}{total != null && total > 0 ? ` / ${total}` : ""}</span>}

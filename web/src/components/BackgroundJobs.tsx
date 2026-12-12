@@ -12,7 +12,6 @@ import {
   currentRequestStartMs, groupSupervision, isLiveJob, jobDuration, orderJobs, settledInRequest, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
-import { formatToolDisplay } from "../lib/toolDisplay";
 import { bump, getState, sessionViews, showToast, useAppState } from "../store";
 
 const POLL_MS = 2000;
@@ -371,8 +370,9 @@ export function BackgroundJobs({
     const statusDetail = job.status === "failed" && job.exit_code != null
       ? S.chat.bgExitCode(job.exit_code)
       : S.chat.bgStatus[job.status];
-    const cleanCmd = job.command ? formatToolDisplay("execute", { command: job.command }, cwd) : "";
-    const showCmdHeader = Boolean(cleanCmd && cleanCmd.trim() !== job.label.trim());
+    const command = job.command || "";
+    // The job API uses the command as the label when there's no description.
+    const label = isOpen && command === job.label ? job.id : job.label;
     const openableLog = job.log_path && onOpenFile
       ? normalizeMentionedPath(job.log_path, cwd || null)
       : null;
@@ -398,7 +398,7 @@ export function BackgroundJobs({
             {liveRow ? (
               <span className="bg-main">
                 <span className="bg-primary">
-                  <span className="bg-label" title={job.label}>{job.label}</span>
+                  <span className="bg-label" title={job.label}>{label}</span>
                 </span>
                 <span className="bg-secondary">
                   <span className="bg-kind">{kindText}</span>
@@ -414,7 +414,7 @@ export function BackgroundJobs({
             ) : (
               <>
                 <span className="bg-kind">{kindText}</span>
-                <span className="bg-label" title={job.label}>{job.label}</span>
+                <span className="bg-label" title={job.label}>{label}</span>
                 <span className={"bg-status " + job.status}>{statusDetail}</span>
                 <span className="bg-dur">{dur}</span>
               </>
@@ -440,9 +440,7 @@ export function BackgroundJobs({
         {isOpen && (
           <div className="bg-panel">
             <div className="bg-panel-head">
-              <span className="bg-panel-cmd" title={cleanCmd || job.label}>
-                {showCmdHeader ? `$ ${cleanCmd}` : `#${job.num} ${job.id}${job.pid ? ` · PID ${job.pid}` : ""}`}
-              </span>
+              <span>{job.id}{job.pid ? ` · PID ${job.pid}` : ""}</span>
               <span className="bg-panel-acts">
                 {openableLog && onOpenFile && (
                   <button
@@ -458,12 +456,12 @@ export function BackgroundJobs({
                     <span>{S.chat.bgOpenLog}</span>
                   </button>
                 )}
-                {(output || cleanCmd) && (
+                {(output || command) && (
                   <button
                     type="button"
                     className="bg-panel-btn"
                     onClick={() => {
-                      void navigator.clipboard.writeText(output || cleanCmd).then(() => {
+                      void navigator.clipboard.writeText(output || command).then(() => {
                         setCopied(true);
                         window.setTimeout(() => setCopied(false), 1500);
                       });
@@ -475,6 +473,7 @@ export function BackgroundJobs({
                 )}
               </span>
             </div>
+            {command && <pre className="bg-panel-cmd" aria-label={S.chat.bgCommand}>{command}</pre>}
             <pre
               className="bg-output"
               ref={outputRef}
