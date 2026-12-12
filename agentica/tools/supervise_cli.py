@@ -6,10 +6,9 @@ import json
 import sys
 from typing import Optional, Sequence, Set
 
-from agentica.supervision.store import VALID_STATUSES, get_task, list_tasks
+from agentica.supervision.store import TERMINAL_STATUSES, VALID_STATUSES, get_task, list_tasks
 
 _DEFAULT_USER = "default"
-_TERMINAL = {"completed", "failed"}
 
 
 def _parse_status_set(text: str) -> Set[str]:
@@ -50,7 +49,7 @@ def _done(args) -> int:
     task = get_task(args.task_id, args.user)
     if task is None:
         return 2
-    return 0 if task.status in _TERMINAL else 1
+    return 0 if task.status in TERMINAL_STATUSES else 1
 
 
 def _list(args) -> int:
@@ -73,7 +72,7 @@ def _parser() -> argparse.ArgumentParser:
     status = sub.add_parser(
         "status",
         help="Print a task status; exit 0 only when it matches --exit-when.",
-        epilog="For agentica watch --done: agentica supervise status sv_... --exit-when completed,failed",
+        epilog="For agentica watch --done: agentica supervise status sv_...",
     )
     status.add_argument("task_id")
     status.add_argument("--user", default=_DEFAULT_USER, help="Supervision owner (default: default)")
@@ -81,14 +80,14 @@ def _parser() -> argparse.ArgumentParser:
     status.add_argument(
         "--exit-when",
         type=_parse_status_set,
-        default=_TERMINAL,
-        help="Comma-separated statuses that make the command exit 0 (default: completed,failed)",
+        default=TERMINAL_STATUSES,
+        help="Comma-separated statuses that make the command exit 0 (default: completed,failed,stopped,killed)",
     )
     status.set_defaults(func=_status)
 
     done = sub.add_parser(
         "done",
-        help="Quiet check for watch --done: 0 when completed/failed, 1 when still active.",
+        help="Quiet check for watch --done: 0 when terminal, 1 when still active.",
     )
     done.add_argument("task_id")
     done.add_argument("--user", default=_DEFAULT_USER, help="Supervision owner (default: default)")
@@ -96,7 +95,7 @@ def _parser() -> argparse.ArgumentParser:
 
     list_cmd = sub.add_parser("list", help="List supervision tasks")
     list_cmd.add_argument("--user", default=_DEFAULT_USER, help="Supervision owner (default: default)")
-    list_cmd.add_argument("--include-done", action="store_true", help="Include completed/failed tasks")
+    list_cmd.add_argument("--include-done", action="store_true", help="Include all terminal tasks")
     list_cmd.add_argument("--limit", type=int, default=50, help="Maximum rows (default: 50)")
     list_cmd.add_argument("--json", action="store_true", help="Emit JSON")
     list_cmd.set_defaults(func=_list)

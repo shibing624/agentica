@@ -120,6 +120,7 @@ def _print_background_completion(event: BackgroundProcessCompleted) -> None:
     marker = {
         "finished": "[green]✓[/green]",
         "stopped": "[yellow]■[/yellow]",
+        "killed": "[yellow]■[/yellow]",
         "failed": "[red]✗[/red]",
     }[status]
     detail = _exit_detail(event.returncode)

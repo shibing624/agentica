@@ -1105,32 +1105,45 @@ def _watch_outcome(
     return None
 
 
-# Signals that ask a process to stop (`kill`, `pkill`, Ctrl+C). A command
-# ended by one of these was stopped, it did not fail.
-# SIGKILL is deliberately absent: it is also how the OOM killer ends a job.
-_STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
+# Popen reports -N; shells and remote result probes conventionally use 128+N.
+# Only interpret these specific shell codes. SIGKILL may also mean OOM.
+_TERMINATION_SIGNALS = {2: "SIGINT", 9: "SIGKILL", 15: "SIGTERM"}
+
+
+def _termination_signal(returncode: int) -> Optional[str]:
+    return _TERMINATION_SIGNALS.get(-returncode if returncode < 0 else returncode - 128)
 
 
 def exit_status(returncode: int) -> str:
-    """``finished`` / ``stopped`` / ``failed`` from a Popen return code.
-
-    Popen reports death-by-signal as ``-signum``.
-    """
+    """Separate requested termination signals and force kills from program errors."""
     if returncode == 0:
         return "finished"
-    if returncode < 0 and -returncode in _STOP_SIGNALS:
-        return "stopped"
+    sig = _termination_signal(returncode)
+    if sig:
+        return "killed" if sig == "SIGKILL" else "stopped"
     return "failed"
 
 
 def exit_detail(returncode: int) -> str:
     """``exit 1`` for a normal exit, ``SIGTERM`` for death by signal."""
+    sig = _termination_signal(returncode)
+    if sig:
+        return sig if returncode < 0 else f"exit {returncode} ({sig})"
     if returncode < 0:
         try:
             return signal.Signals(-returncode).name
         except ValueError:
             pass
     return f"exit {returncode}"
+
+
+def _settled_status(kind: str, code: Optional[int], outcome: str, stop_requested: bool) -> str:
+    if stop_requested or code is None:
+        return "stopped"
+    alert = _watch_outcome(kind, code, outcome)
+    if alert is not None:
+        return alert[0]
+    return "completed" if code == 0 else exit_status(code)
 
 
 #: How much of a finished job's log a report carries.
@@ -1269,22 +1282,8 @@ def background_job_view_from_process(item: BackgroundProcess) -> Dict[str, Any]:
         status = "stopped"
     elif not item.finished.is_set():
         status = "running"
-    elif item.stop_requested:
-        status = "stopped"
     else:
-        rc = item.returncode
-        if rc is None:
-            status = "stopped"
-        else:
-            outcome = _watch_outcome(item.kind, rc, item.watch_outcome)
-            if outcome is not None:
-                status = outcome[0]
-            elif rc == 0:
-                status = "completed"
-            elif exit_status(rc) == "stopped":
-                status = "stopped"
-            else:
-                status = "failed"
+        status = _settled_status(item.kind, item.returncode, item.watch_outcome, item.stop_requested)
     display_label = item.label.strip() if item.label else ""
     if not display_label:
         display_label = item.command
@@ -1376,20 +1375,9 @@ def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bo
     if finished_at is not None:
         finished_at = float(finished_at)
         kind_for_status = "watch" if is_watch else str(rec.get("kind") or "command")
-        if stop_requested or returncode is None:
-            status = "stopped"
-        else:
-            rc_int = int(returncode)
-            returncode = rc_int
-            outcome = _watch_outcome(kind_for_status, rc_int, watch_outcome)
-            if outcome is not None:
-                status = outcome[0]
-            elif rc_int == 0:
-                status = "completed"
-            elif exit_status(rc_int) == "stopped":
-                status = "stopped"
-            else:
-                status = "failed"
+        if returncode is not None:
+            returncode = int(returncode)
+        status = _settled_status(kind_for_status, returncode, watch_outcome, stop_requested)
 
     kind = str(rec.get("kind") or "command")
     raw_cmd = str(rec.get("command") or "")
@@ -2030,40 +2018,32 @@ def ingest_supervision_record(rec: Dict[str, Any], *, owner: str = "") -> bool:
                          event_id=event.id, user_id=scoped_owner or None)
             if event.kind not in {"blocked", "failed", "completed"}:
                 suppress = True
-    if rec.get("finished_at") is not None:
-        if rec.get("stop_requested"):
-            record_event(
-                task_id,
-                kind="stopped",
-                monitor_id=monitor_id,
-                summary=f"monitor {monitor_id} stopped",
-                event_id=f"watch:{monitor_id}:stopped",
-                user_id=scoped_owner or None,
-            )
-            return False
-        outcome = str(rec.get("watch_outcome") or "")
-        if outcome == "lost":
-            record_event(task_id, kind="contact_lost", monitor_id=monitor_id,
-                         event_id=f"watch:{monitor_id}:lost", user_id=scoped_owner or None)
-            return False
-        if outcome == "stalled":
-            record_event(task_id, kind="stalled", monitor_id=monitor_id,
-                         event_id=f"watch:{monitor_id}:stalled", user_id=scoped_owner or None)
-            return False
-        try:
-            code = int(rec["returncode"]) if rec.get("returncode") is not None else None
-        except (TypeError, ValueError):
-            code = None
-        if code is not None:
-            record_event(
-                task_id,
-                kind="completed" if code == 0 else "failed",
-                monitor_id=monitor_id,
-                summary=f"monitor {monitor_id} exit {code}",
-                event_id=f"watch:{monitor_id}:finished:{code}",
-                user_id=scoped_owner or None,
-            )
-    return suppress and rec.get("finished_at") is None
+    if rec.get("finished_at") is None:
+        return suppress
+    requested = bool(rec.get("stop_requested"))
+    code = int(rec["returncode"]) if rec.get("returncode") is not None else None
+    if code is None and not requested:
+        return False
+    outcome = str(rec.get("watch_outcome") or "")
+    kind = "watch" if outcome or _is_watch_record(rec) else rec.get("kind")
+    if not kind:
+        kind = next((m.kind for m in task.monitors if m.id == monitor_id), "command")
+    status = _settled_status(kind, code, outcome, requested)
+    event_kind = {"lost": "contact_lost", "unknown": "result_unknown"}.get(status, status)
+    # Stopping the observer says nothing about the remote process.
+    observer_only = kind == "watch" and outcome != "finished" and status in {"stopped", "killed"}
+    payload = {"exit_code": code, "stop_requested": requested, "observer_only": observer_only}
+    detail = exit_detail(code) if code is not None else "stop requested"
+    # Preserve the existing delivery keys across repeated sweeps and upgrades.
+    suffix = "stopped" if requested else f"finished:{code}"
+    if status in {"lost", "stalled", "unknown"}:
+        suffix = status
+    record_event(
+        task_id, kind=event_kind, monitor_id=monitor_id, payload=payload,
+        summary=f"monitor {monitor_id} {detail}", event_id=f"watch:{monitor_id}:{suffix}",
+        user_id=scoped_owner or None,
+    )
+    return False
 
 
 def ingest_supervision_records(records_dir: Optional[Path], *, owner: str = "") -> None:

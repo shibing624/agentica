@@ -2,6 +2,8 @@
 import json
 import time
 
+import pytest
+
 
 def _record(path, **overrides):
     data = {
@@ -134,6 +136,68 @@ def test_ingest_failure_does_not_block_delivery(tmp_path, monkeypatch):
     seen = []
     assert bp.deliver_undelivered_jobs(tmp_path, lambda _rec, report: seen.append(report), owner="u") == 1
     assert seen and "finished" in seen[0]
+
+
+@pytest.mark.parametrize(('code', 'status', 'detail'), [
+    (0, 'completed', 'exit 0'), (1, 'failed', 'exit 1'), (139, 'failed', 'exit 139'),
+    (-11, 'failed', 'SIGSEGV'), (-15, 'stopped', 'SIGTERM'), (143, 'stopped', 'SIGTERM'),
+    (-2, 'stopped', 'SIGINT'), (130, 'stopped', 'SIGINT'),
+    (-9, 'killed', 'SIGKILL'), (137, 'killed', 'SIGKILL'), (124, 'failed', 'exit 124'),
+])
+def test_terminal_outcome_matches_job_view_and_history(tmp_path, monkeypatch, code, status, detail):
+    from agentica.supervision.store import attach_monitor, create_task, get_task, list_tasks
+    from agentica.tools import background_processes as bp
+
+    monkeypatch.setenv('AGENTICA_HOME', str(tmp_path / 'home'))
+    task = create_task(name='run', goal='finish', session_id='s1', user_id='u')
+    attach_monitor(task.id, monitor_id='term_1', user_id='u')
+    path = tmp_path / 'term_1.json'
+    _record(path, returncode=code, watch_outcome='finished', supervision_task_id=task.id)
+    bp.ingest_supervision_records(tmp_path)
+    bp.ingest_supervision_records(tmp_path)
+    task = get_task(task.id, 'u')
+    view, = bp.load_session_job_views(tmp_path, None)
+    assert view['status'] == task.monitor_status['term_1'] == task.status == status
+    assert view['exit_code'] == code
+    assert not list_tasks(user_id='u')
+    assert len(task.events) == 3
+    event = task.events[-1]
+    assert event.kind == status and event.payload['exit_code'] == code
+    assert detail in event.summary
+
+
+def test_stop_request_overrides_sigkill_but_not_another_monitors_failure(tmp_path, monkeypatch):
+    from agentica.supervision.store import attach_monitor, create_task, get_task
+    from agentica.tools.background_processes import ingest_supervision_record
+
+    monkeypatch.setenv('AGENTICA_HOME', str(tmp_path))
+    task = create_task(name='run', goal='finish', session_id='s1', user_id='u')
+    for mid in ('term_1', 'term_2'):
+        attach_monitor(task.id, monitor_id=mid, kind='command', user_id='u')
+    rec = dict(kind='command', user_id='u', supervision_task_id=task.id, finished_at=1.0)
+    ingest_supervision_record(dict(rec, id='term_1', returncode=-9, stop_requested=True))
+    assert get_task(task.id, 'u').status == 'running'
+    ingest_supervision_record(dict(rec, id='term_2', returncode=2))
+    task = get_task(task.id, 'u')
+    assert task.status == 'failed'
+    assert task.monitor_status == {'term_1': 'stopped', 'term_2': 'failed'}
+    assert task.events[-2].payload['exit_code'] == -9
+
+
+@pytest.mark.parametrize(('code', 'outcome', 'kind'), [(124, 'unknown', 'result_unknown'),
+                                                     (-15, '', 'stopped'), (-9, '', 'killed')])
+def test_losing_the_observer_is_not_a_remote_job_result(tmp_path, monkeypatch, code, outcome, kind):
+    from agentica.supervision.store import attach_monitor, create_task, get_task
+    from agentica.tools.background_processes import ingest_supervision_record
+
+    monkeypatch.setenv('AGENTICA_HOME', str(tmp_path))
+    task = create_task(name='run', goal='finish', session_id='s1', user_id='u')
+    attach_monitor(task.id, monitor_id='term_1', user_id='u')
+    ingest_supervision_record(dict(id='term_1', kind='watch', user_id='u', supervision_task_id=task.id,
+                                   finished_at=1.0, returncode=code, watch_outcome=outcome))
+    task = get_task(task.id, 'u')
+    assert task.events[-1].kind == kind
+    assert task.status == ('running' if outcome == 'unknown' else 'paused')
 
 
 def test_watch_lost_and_stopped_do_not_mark_task_failed(tmp_path, monkeypatch):

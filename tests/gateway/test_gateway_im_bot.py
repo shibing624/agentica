@@ -571,6 +571,17 @@ class TestImBotControllerFlows:
             await task
         assert "approval=allow" in ch.sent[-1][1]
 
+    @pytest.mark.asyncio
+    async def test_ps_distinguishes_force_kill_from_failure(self, tmp_path, monkeypatch):
+        ch, svc, bot = self._question_bot(tmp_path, monkeypatch)
+        sid = bot.state_for(_msg('/ps')).session_id
+        svc.bg_jobs[sid] = [dict(id='term_1', num=1, status='killed', exit_code=137, label='train')]
+        for text in ('/ps', '1'):
+            await bot.handle(_msg(text))
+            reply = ch.sent[-1][1]
+            assert '强制终止' in reply and 'SIGKILL' in reply and '137' in reply
+            assert '失败' not in reply
+
     def _question_bot(self, tmp_path, monkeypatch):
         proj = tmp_path / "proj"
         proj.mkdir()

@@ -31,7 +31,7 @@ export function visibleJobBadgeCount(liveCount: number, settledCount: number): n
 export function groupSupervision(tasks: SupervisionTask[], cleared?: ReadonlySet<string>) {
   const active: SupervisionTask[] = [], history: SupervisionTask[] = [];
   for (const t of tasks) {
-    if (t.status === "completed" || t.status === "failed") {
+    if (["completed", "failed", "stopped", "killed"].includes(t.status)) {
       if (!cleared?.has(t.id)) history.push(t);
     } else {
       active.push(t);

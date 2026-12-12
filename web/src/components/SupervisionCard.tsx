@@ -20,7 +20,7 @@ export function SupervisionCard({ task, jobs = emptyJobs, now, onLog }: {
   const events = useMemo(() => supervisionEvents(task), [task]);
   const rows = monitorRows(task, jobs);
   const done = rows.filter(r => r.status === "completed").length;
-  const problem = rows.find(r => r.status && ["failed", "lost", "stalled", "stop_unknown", "unwatched"].includes(r.status));
+  const problem = rows.find(r => r.status && ["failed", "killed", "lost", "stalled", "unknown", "stop_unknown", "unwatched"].includes(r.status));
   const latest = events[0];
   const review = task.status === "running" && task.next_review_at_ms > 0 ? task.next_review_at_ms : 0;
   const due = review && now && now >= review;
@@ -71,6 +71,7 @@ export function SupervisionCard({ task, jobs = emptyJobs, now, onLog }: {
               {description && <p className="sv-goal">{description}</p>}
               <div className="sv-facts">
                 {label !== monitor.id && <code>{monitor.id}</code>}
+                {job?.exit_code != null && job.exit_code !== 0 && <code>{t.bgExitCode(job.exit_code)}</code>}
                 {count != null && <span>{count}{total != null && total > 0 ? ` / ${total}` : ""}</span>}
                 {status === "running" && sample?.eta_seconds != null && sample.eta_seconds > 0 && (
                   <span>{t.svEta(fmtRunDuration(sample.eta_seconds * 1000, t.runDurationUnits))}</span>

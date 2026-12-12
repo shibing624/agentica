@@ -55,9 +55,10 @@ class TestReportText:
         assert "#3 (term_3) stopped: SIGTERM after" in text
         assert "failed" not in text
 
-    def test_a_sigkill_is_still_a_failure(self):
-        # SIGKILL is also the OOM killer; it must not read as a clean stop.
-        assert "failed: SIGKILL after" in _background_result_for_agent(_event(returncode=-9))
+    def test_force_kill_is_neither_a_clean_stop_nor_a_program_error(self):
+        assert "killed: SIGKILL after" in _background_result_for_agent(_event(returncode=-9))
+        assert "killed: exit 137 (SIGKILL)" in _background_result_for_agent(_event(returncode=137))
+        assert "stopped: exit 143 (SIGTERM)" in _background_result_for_agent(_event(returncode=143))
 
     def test_the_full_command_is_never_truncated(self):
         command = "cd /very/long/path && " + " && ".join(f"step_{i}" for i in range(40))

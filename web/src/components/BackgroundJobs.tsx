@@ -367,8 +367,8 @@ export function BackgroundJobs({
     const dur = jobDuration(job, now);
     const kindText = job.kind === "watch" ? S.chat.bgWatch : S.chat.bgCommand;
     const stopText = job.kind === "watch" ? S.chat.bgStopWatch : S.chat.bgStop;
-    const statusDetail = job.status === "failed" && job.exit_code != null
-      ? S.chat.bgExitCode(job.exit_code)
+    const statusDetail = job.exit_code != null && job.exit_code !== 0
+      ? `${S.chat.bgStatus[job.status]} · ${S.chat.bgExitCode(job.exit_code)}`
       : S.chat.bgStatus[job.status];
     const command = job.command || "";
     // The job API uses the command as the label when there's no description.

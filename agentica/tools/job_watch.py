@@ -278,6 +278,9 @@ def _watch_with_outcome(spec: dict) -> Tuple[int, str]:
     if rc is None:
         _emit("[job finished, but the result probe timed out; its exit code is unknown]")
         return RESULT_UNKNOWN_EXIT, "unknown"
+    # sys.exit(-N) would turn SIGTERM into 241, not the shell's 143.
+    if rc < 0:
+        rc = 128 - rc
     _emit(f"[job finished: exit {rc}]")
     return rc, "finished"
 

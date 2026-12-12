@@ -50,6 +50,16 @@ def test_supervise_main_help_mentions_watch_usage(capsys):
     assert 'agentica watch --done' in help_text
 
 
+def test_stopped_and_killed_are_done_but_not_success(tmp_path, monkeypatch):
+    monkeypatch.setenv('AGENTICA_HOME', str(tmp_path))
+    for status in ('stopped', 'killed'):
+        task = create_task(name='exp', goal='finish', session_id='s1', user_id='default')
+        task = record_event(task.id, kind=status, user_id='default')
+        assert task.status == status
+        assert supervise_main(['done', task.id]) == 0
+        assert supervise_main(['status', task.id, '--exit-when', 'completed,failed']) == 1
+
+
 def test_agentica_supervise_done_subcommand_uses_public_cli(tmp_path, monkeypatch):
     home = str(tmp_path / 'home')
     monkeypatch.setenv('AGENTICA_HOME', home)

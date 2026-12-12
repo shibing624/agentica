@@ -180,6 +180,12 @@ def test_stall_seconds_resets_when_new_progress_lines_arrive(monkeypatch, capsys
     assert "[job finished: exit 0]" in out
 
 
+def test_result_signal_survives_the_watch_process_exit_boundary(monkeypatch):
+    for code in (-2, -9, -15):
+        _probes(monkeypatch, {"result": [(code, "")]})
+        assert watch(_spec()) == 128 - code
+
+
 def test_watch_main_registers_spec_into_record_file(tmp_path, monkeypatch):
     import json
 

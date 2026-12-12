@@ -17,6 +17,7 @@ from agentica.session.log import SessionLog, local_turn_stamp
 from agentica.live import PeerInfo, list_live_peers
 from agentica.tools.background_processes import (
     count_running_session_jobs,
+    exit_detail,
     load_session_job_views,
 )
 
@@ -716,6 +717,18 @@ class ImMenusMixin:
 
     # ── Background jobs (/ps & /stop) ──────────────────────────────────
 
+    @staticmethod
+    def _settled_job_label(job: Dict[str, Any]) -> str:
+        status = job["status"]
+        label = {
+            "completed": "已完成", "failed": "失败", "stopped": "已停止", "killed": "被强制终止",
+            "lost": "失联", "stalled": "停滞", "unknown": "结果未知", "unwatched": "未监控",
+        }.get(status, status)
+        code = job.get("exit_code")
+        if code is not None and status != "completed":
+            return f"{label}（{exit_detail(code)}）"
+        return label
+
     async def _handle_ps_command(self, state: ImChatState, arg: str) -> str:
         raw = (arg or "").strip()
         if raw:
@@ -785,10 +798,7 @@ class ImMenusMixin:
 
         def _fmt_item(idx: int, job: Dict[str, Any]) -> str:
             st = str(job.get("status") or "")
-            icon = (
-                "⚠️" if st == "stop_unknown"
-                else ("🔄" if st == "running" else ("✅" if st == "completed" else ("🛑" if st == "stopped" else "❌")))
-            )
+            icon = {"running": "🔄", "completed": "✅", "stopped": "🛑", "failed": "❌"}.get(st, "⚠️")
             end_ms = now_ms if st in ("running", "stop_unknown") else int(job.get("finished_at_ms") or job.get("started_at_ms") or now_ms)
             dur = _fmt_elapsed(max(0.0, (end_ms - int(job.get("started_at_ms") or end_ms)) / 1000.0))
             lbl = " ".join(str(job.get("label") or "").split())[:52]
@@ -798,10 +808,7 @@ class ImMenusMixin:
                 prog = str(job.get("progress") or "").strip()
                 tail = f" · 最新: {prog[:48]}" if prog else ""
                 return f"  {idx}. {icon} [#{job.get('num')} {job.get('id')}] {lbl} ({dur}){tail}"
-            code = job.get("exit_code")
-            st_txt = f"失败(exit {code})" if st == "failed" and code is not None else (
-                "已完成" if st == "completed" else ("已停止" if st == "stopped" else "失败")
-            )
+            st_txt = self._settled_job_label(job)
             return f"  {idx}. {icon} [#{job.get('num')} {job.get('id')}] {lbl} · {st_txt} ({dur})"
 
         if live:
@@ -833,13 +840,12 @@ class ImMenusMixin:
         now_ms = int(time.time() * 1000)
         end_ms = now_ms if st == "running" else int(detail.get("finished_at_ms") or detail.get("started_at_ms") or now_ms)
         dur = _fmt_elapsed(max(0.0, (end_ms - int(detail.get("started_at_ms") or end_ms)) / 1000.0))
-        st_badge = {
-            "running": f"🔄 运行中（已运行 {dur}）",
-            "stop_unknown": f"⚠️ 停止未确认，进程仍存活（已运行 {dur}）",
-            "completed": f"✅ 已完成（耗时 {dur}）",
-            "stopped": f"🛑 已停止（耗时 {dur}）",
-            "failed": f"❌ 失败 exit {detail.get('exit_code')}（耗时 {dur}）",
-        }.get(st, f"{st}（{dur}）")
+        if st == "running":
+            st_badge = f"🔄 运行中（已运行 {dur}）"
+        elif st == "stop_unknown":
+            st_badge = f"⚠️ 停止未确认，进程仍存活（已运行 {dur}）"
+        else:
+            st_badge = f"{self._settled_job_label(detail)}（耗时 {dur}）"
 
         label = str(detail.get("label") or "").strip()
         cmd = str(detail.get("command") or "").strip()

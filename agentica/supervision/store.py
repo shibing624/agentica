@@ -12,7 +12,8 @@ from uuid import uuid4
 
 from .types import MonitorRef, SupervisionEvent, SupervisionTask
 
-VALID_STATUSES = {"running", "paused", "blocked", "completed", "failed"}
+TERMINAL_STATUSES = {"completed", "failed", "stopped", "killed"}
+VALID_STATUSES = {"running", "paused", "blocked"} | TERMINAL_STATUSES
 VALID_NOTIFY = {"silent", "exception", "milestone", "digest"}
 VALID_EVENTS = {
     "created",
@@ -26,9 +27,8 @@ VALID_EVENTS = {
     "milestone",
     "metric_anomaly",
     "blocked",
-    "completed",
-    "failed",
-    "stopped",
+    "result_unknown",
+    *TERMINAL_STATUSES,
     "review_due",
     "reviewed",
 }
@@ -114,20 +114,15 @@ def _append_event(task: SupervisionTask, event: SupervisionEvent) -> bool:
     task.events.append(event)
     del task.events[:-200]
     task.updated_at_ms = max(task.updated_at_ms, event.at_ms)
-    if event.kind in {"completed", "failed", "stopped"}:
+    if event.kind in TERMINAL_STATUSES:
         if not event.monitor_id:
-            task.status = "completed" if event.kind == "completed" else "failed"
+            task.status = event.kind
         else:
-            task.monitor_status[event.monitor_id] = event.kind
-            terminal = task.monitor_status
+            task.monitor_status[event.monitor_id] = "paused" if event.payload.get("observer_only") else event.kind
             monitor_ids = {m.id for m in task.monitors}
-            if monitor_ids and monitor_ids.issubset(set(terminal)):
-                if "failed" in terminal.values():
-                    task.status = "failed"
-                elif set(terminal.values()) == {"completed"}:
-                    task.status = "completed"
-                else:
-                    task.status = "paused"
+            if monitor_ids and monitor_ids.issubset(task.monitor_status):
+                states = {task.monitor_status[mid] for mid in monitor_ids}
+                task.status = next(s for s in ("failed", "paused", "killed", "stopped", "completed") if s in states)
     elif event.kind == "blocked" and not event.monitor_id:
         task.status = "blocked"
     return True
@@ -184,7 +179,7 @@ def list_tasks(
         task = _read(path)
         if task is None:
             continue
-        if not include_done and task.status in {"completed", "failed"}:
+        if not include_done and task.status in TERMINAL_STATUSES:
             continue
         if session_id is not None and task.session_id != session_id:
             continue

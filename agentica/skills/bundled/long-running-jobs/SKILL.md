@@ -96,7 +96,7 @@ Typical sequence:
 4. Let structured watches update the task card, or add explicit events with
    `supervise(action="event", kind="milestone" | "blocked" | "resource_available", ...)`.
 5. For a task-level watcher, use `agentica supervise done sv_...` or
-   `agentica supervise status sv_... --exit-when completed,failed` in
+   `agentica supervise status sv_...` in
    `agentica watch --done`; do not import `agentica.supervision.store` in shell
    commands.
 6. When the whole goal is truly done, call `supervise(action="complete", ...)`
@@ -115,8 +115,12 @@ agentica watch --done "agentica supervise done sv_abc123def456" --progress "..."
 ```
 
 `status` exits 0 only when the task status is in `--exit-when` (default:
-`completed,failed`), exits 1 while it is still active, and exits 2 when the task
-is missing. `done` is the quiet shortcut for watch probes.
+`completed,failed,stopped,killed`), exits 1 on a non-match, and exits 2 when the
+task is missing. `done` is the quiet shortcut for watch probes. Terminal does
+not mean successful: distinguish `stopped` (requested stop, SIGINT or SIGTERM)
+from `killed` (SIGKILL, e.g. 137; check for OOM before attributing a cause)
+and `failed` (program error). Stopping only a watch pauses monitoring; it says
+nothing about the remote job. Check the event's `payload.exit_code` and logs.
 
 ## Launch so the end is checkable
 

@@ -133,7 +133,7 @@ export type BackgroundJob = {
   cwd?: string;
   log_path?: string;
   progress?: string;
-  status: "running" | "unwatched" | "stop_unknown" | "completed" | "failed" | "stopped" | "lost" | "stalled" | "unknown";
+  status: "running" | "unwatched" | "stop_unknown" | "completed" | "failed" | "stopped" | "killed" | "lost" | "stalled" | "unknown";
   telemetry?: { completed?: number; total?: number; eta_seconds?: number; heartbeat?: number; health?: "running" | "stalled" | "unreachable" };
   exit_code: number | null;
   started_at_ms: number;
@@ -144,11 +144,11 @@ export type SupervisionTask = {
   id: string;
   name: string;
   goal: string;
-  status: "running" | "paused" | "blocked" | "completed" | "failed";
+  status: "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "killed";
   notify: string;
   session_id: string;
   monitors: { id: string; kind: string; session_id?: string; label?: string }[];
-  monitor_status: Partial<Record<string, "completed" | "failed" | "stopped">>;
+  monitor_status: Partial<Record<string, "completed" | "failed" | "stopped" | "killed" | "paused">>;
   events: SupervisionEvent[];
   created_at_ms: number;
   updated_at_ms: number;

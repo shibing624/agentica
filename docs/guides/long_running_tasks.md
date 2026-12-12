@@ -130,7 +130,16 @@ agentica supervise done sv_abc123def456
 agentica watch --done 'agentica supervise done sv_abc123def456' --progress '...'
 ```
 
-`done` 在任务 `completed` / `failed` 时返回 0，仍在运行时返回 1，找不到任务时返回 2，正好符合 `agentica watch --done` 的退出码协议。`status` 可用 `--exit-when completed,failed` 自定义哪些状态返回 0。
+`done` 返回 0 表示任务已结束，不等于成功。任务未结束返回 1，找不到任务返回 2。`status` 默认终态集合是 `completed,failed,stopped,killed`，可用 `--exit-when` 指定子集：
+
+| 状态 | 含义 |
+|---|---|
+| `completed` | 正常完成（退出码 0）。 |
+| `stopped` | 已确认停止请求，或收到 SIGINT / SIGTERM（-2、-15，或 shell 约定的 130、143）。 |
+| `killed` | 无停止请求的 SIGKILL（-9 或 137）。仅凭退出码无法判断是人为强制终止还是系统内存不足。 |
+| `failed` | 其他非零退出或崩溃，例如退出码 1、SIGSEGV。 |
+
+只停止或强制终止本地 Watch 时，监控项暂停，不能据此判断远端程序已经结束。失联、停滞和结果未知也不等于程序失败。查看 `status --json` 中事件的 `payload.exit_code` 可核对退出码。
 
 ---
 

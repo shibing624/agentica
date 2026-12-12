@@ -106,6 +106,13 @@ test("supervision history stays accessible without marking it as live", () => {
   assert.equal(B.isLiveJob(job('a', 'stop_unknown', 5)), true);
 });
 
+test('stopped and force-killed tasks are history, unlike paused watches', () => {
+  const tasks = ['stopped', 'killed', 'paused'].map(status => ({ id: status, status }));
+  const { active, history } = B.groupSupervision(tasks);
+  assert.deepEqual(history.map(t => t.status), ['stopped', 'killed']);
+  assert.deepEqual(active.map(t => t.status), ['paused']);
+});
+
 test('clearing all history survives refetch without hiding active, resumed or newly finished tasks', () => {
   const history = Array.from({ length: 6 }, (_, i) => ({ id: `old-${i}`, status: i % 2 ? 'failed' : 'completed' }));
   const cleared = new Set(history.map(t => t.id));
