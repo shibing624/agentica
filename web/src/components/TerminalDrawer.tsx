@@ -4,22 +4,23 @@ import { useStrings } from "../i18n";
 import {
   IconClose, IconPlus, IconSplitHorizontal, IconSplitVertical, IconTerminal, IconTrash,
 } from "../icons";
+import {
+  addDrawerTerminal,
+  closeDrawerTerminal,
+  createEmptyDrawerState,
+  resolveDrawerLayout,
+  selectDrawerTerminal,
+  type TerminalDrawerState,
+} from "../lib/terminalDrawer";
 import { showToast } from "../store";
 import { TerminalView } from "../workspace/TerminalView";
 
-type DrawerTerm = { id: string; ordinal: number };
 type SplitDirection = "horizontal" | "vertical";
-type TerminalGroup = {
-  id: string;
-  direction: SplitDirection;
-  terminalIds: string[];
-};
 
 const HEIGHT_KEY = "ag_term_drawer_h";
 const MIN_H = 160;
 const MAX_H = 520;
 const DEFAULT_H = 240;
-const MAX_SPLITS = 4;
 
 function readDrawerHeight(): number {
   const raw = Number(localStorage.getItem(HEIGHT_KEY));
@@ -46,20 +47,16 @@ export function TerminalDrawer({
   onClose: () => void;
 }) {
   const S = useStrings();
-  const [terms, setTerms] = useState<DrawerTerm[]>([]);
-  const [groups, setGroups] = useState<TerminalGroup[]>([]);
-  const [activeId, setActiveId] = useState<string>("");
+  const [drawer, setDrawer] = useState<TerminalDrawerState>(createEmptyDrawerState);
   const [height, setHeight] = useState<number>(readDrawerHeight);
   const creatingRef = useRef(false);
+  const closingRef = useRef(false);
+  const termsRef = useRef(drawer.terms);
+  termsRef.current = drawer.terms;
   const dragRef = useRef<{ y: number; h: number } | null>(null);
 
-  const activeGroup =
-    groups.find((g) => g.terminalIds.includes(activeId))
-    ?? groups[0]
-    ?? null;
-  const activeGroupSize = activeGroup?.terminalIds.length ?? 0;
-  const splitDisabled = activeGroupSize >= MAX_SPLITS;
-  const hasSidebar = terms.length > 1;
+  const { terms, groups, activeId } = drawer;
+  const { visibleIds, splitDir, hasSidebar, splitDisabled } = resolveDrawerLayout(drawer);
 
   const spawnTerminal = useCallback(async (mode: "new" | SplitDirection = "new") => {
     if (!workspace) {
@@ -78,36 +75,18 @@ export function TerminalDrawer({
         return;
       }
       const newId = data.id;
-      setTerms((prev) => {
-        const nextOrd = prev.reduce((m, t) => Math.max(m, t.ordinal), 0) + 1;
-        return [...prev, { id: newId, ordinal: nextOrd }];
-      });
-      setGroups((prev) => {
-        if (mode === "new" || prev.length === 0) {
-          return [...prev, { id: `grp-${newId}`, direction: "horizontal", terminalIds: [newId] }];
-        }
-        const idx = prev.findIndex((g) => g.terminalIds.includes(activeId));
-        const targetIdx = idx >= 0 ? idx : prev.length - 1;
-        const target = prev[targetIdx]!;
-        if (target.terminalIds.length >= MAX_SPLITS) {
-          return [...prev, { id: `grp-${newId}`, direction: mode, terminalIds: [newId] }];
-        }
-        const next = [...prev];
-        next[targetIdx] = {
-          ...target,
-          direction: mode,
-          terminalIds: [...target.terminalIds, newId],
-        };
-        return next;
-      });
-      setActiveId(newId);
+      setDrawer((prev) => addDrawerTerminal(prev, newId, mode));
     } finally {
       creatingRef.current = false;
     }
-  }, [workspace, sessionId, activeId, S.files.noRoot, S.terminal.startFailed]);
+  }, [workspace, sessionId, S.files.noRoot, S.terminal.startFailed]);
 
   useEffect(() => {
-    if (open && terms.length === 0 && workspace) {
+    if (!open) {
+      closingRef.current = false;
+      return;
+    }
+    if (!closingRef.current && terms.length === 0 && workspace) {
       void spawnTerminal("new");
     }
   }, [open, terms.length, workspace, spawnTerminal]);
@@ -115,17 +94,12 @@ export function TerminalDrawer({
   const closeTerm = useCallback((id: string, killServer = true) => {
     if (!id) return;
     if (killServer) void api.closeTerminal(id);
-    setTerms((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      setActiveId((cur) => (cur === id ? (next[next.length - 1]?.id || "") : cur));
-      if (next.length === 0) onClose();
-      return next;
-    });
-    setGroups((prev) =>
-      prev
-        .map((g) => ({ ...g, terminalIds: g.terminalIds.filter((tid) => tid !== id) }))
-        .filter((g) => g.terminalIds.length > 0),
-    );
+    const willEmpty = termsRef.current.length <= 1 && termsRef.current.some((t) => t.id === id);
+    if (willEmpty) {
+      closingRef.current = true;
+      onClose();
+    }
+    setDrawer((prev) => closeDrawerTerminal(prev, id));
   }, [onClose]);
 
   const startResize = (e: React.MouseEvent) => {
@@ -151,8 +125,7 @@ export function TerminalDrawer({
 
   if (!terms.length && !open) return null;
 
-  const visibleIds = new Set(activeGroup?.terminalIds ?? (activeId ? [activeId] : []));
-  const splitDir: SplitDirection = activeGroup?.direction ?? "horizontal";
+  const visibleIndexById = new Map(visibleIds.map((id, idx) => [id, idx]));
   const termById = new Map(terms.map((t) => [t.id, t]));
 
   const actionButtons = (
@@ -219,15 +192,22 @@ export function TerminalDrawer({
       <div className="term-drawer-body">
         <div className={"term-split-stage " + splitDir}>
           {terms.map((tab) => {
-            const shown = visibleIds.has(tab.id);
+            const visibleOrder = visibleIndexById.get(tab.id);
+            const shown = visibleOrder !== undefined;
             const focused = tab.id === activeId;
+            const multiVisible = visibleIds.length > 1;
             return (
               <div
                 key={tab.id}
-                className={"term-drawer-pane" + (focused && visibleIds.size > 1 ? " focused" : "")}
+                className={
+                  "term-drawer-pane"
+                  + (shown && visibleOrder > 0 ? " split-sep" : "")
+                  + (multiVisible ? (focused ? " focused" : " unfocused") : "")
+                }
+                style={shown ? { order: visibleOrder } : undefined}
                 hidden={!shown}
                 onMouseDown={() => {
-                  if (activeId !== tab.id) setActiveId(tab.id);
+                  setDrawer((prev) => selectDrawerTerminal(prev, tab.id));
                 }}
               >
                 <TerminalView
@@ -243,6 +223,7 @@ export function TerminalDrawer({
         {hasSidebar && (
           <aside className="term-sidebar">
             <div className="term-sidebar-head">
+              <span className="term-sidebar-title">{S.chat.terminalDrawerTitle}</span>
               <div className="term-sidebar-acts">{actionButtons}</div>
             </div>
             <div className="term-sidebar-list" role="tablist">
@@ -258,7 +239,7 @@ export function TerminalDrawer({
                         role="tab"
                         aria-selected={active}
                         className={"term-sidebar-item" + (active ? " active" : "")}
-                        onClick={() => setActiveId(tid)}
+                        onClick={() => setDrawer((prev) => selectDrawerTerminal(prev, tid))}
                       >
                         <IconTerminal />
                         <span className="term-sidebar-label">{S.terminal.title(tab.ordinal)}</span>

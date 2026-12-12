@@ -93,7 +93,19 @@ export function TerminalView({
         if (msg.info?.cols && msg.info?.rows) xterm.resize(msg.info.cols, msg.info.rows);
         xterm.write(msg.data, () => {
           setStatus("live");
-          if (visibleRef.current && host.current?.clientWidth) { fit.current?.fit(); sendSize(); }
+          if (visibleRef.current) {
+            if (host.current?.clientWidth && host.current?.clientHeight) {
+              fit.current?.fit();
+              sendSize();
+            } else {
+              requestAnimationFrame(() => {
+                if (visibleRef.current && host.current?.clientWidth && host.current?.clientHeight) {
+                  fit.current?.fit();
+                  sendSize();
+                }
+              });
+            }
+          }
         });
       } else if (msg.type === "output") {
         xterm.write(msg.data);
@@ -136,6 +148,15 @@ export function TerminalView({
     const node = host.current;
     if (node?.clientWidth && node.clientHeight) fit.current?.fit();
     term.current?.focus();
+    const raf = requestAnimationFrame(() => {
+      if (!visibleRef.current || !node?.clientWidth || !node?.clientHeight) return;
+      fit.current?.fit();
+      if (term.current && term.current.rows > 0) {
+        term.current.refresh(0, term.current.rows - 1);
+      }
+      term.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
   }, [visible]);
 
   useEffect(() => {
