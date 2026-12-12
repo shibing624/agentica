@@ -28,10 +28,14 @@ export function visibleJobBadgeCount(liveCount: number, settledCount: number): n
   return liveCount || settledCount;
 }
 
-export function groupSupervision(tasks: SupervisionTask[]) {
+export function groupSupervision(tasks: SupervisionTask[], cleared?: ReadonlySet<string>) {
   const active: SupervisionTask[] = [], history: SupervisionTask[] = [];
   for (const t of tasks) {
-    (t.status === "completed" || t.status === "failed" ? history : active).push(t);
+    if (t.status === "completed" || t.status === "failed") {
+      if (!cleared?.has(t.id)) history.push(t);
+    } else {
+      active.push(t);
+    }
   }
   active.sort((a, b) => Number(b.status === "blocked") - Number(a.status === "blocked"));
   return { active, history };

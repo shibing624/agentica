@@ -13,7 +13,7 @@ import {
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { formatToolDisplay } from "../lib/toolDisplay";
-import { bump, getState, showToast, useAppState } from "../store";
+import { bump, getState, sessionViews, showToast, useAppState } from "../store";
 
 const POLL_MS = 2000;
 const OUTPUT_POLL_MS = 1500;
@@ -22,6 +22,34 @@ const HOVER_OPEN_MS = 150;
 const HOVER_CLOSE_MS = 140;
 
 type MenuMode = "closed" | "hover" | "pinned";
+
+// Keep event histories in memory only. The session view persists just the dismissed IDs.
+const supervisionCache = new Map<string, SupervisionTask[]>();
+const MAX_CACHED_SESSIONS = 20;
+
+function useSessionFeed<T>(
+  sessionId: string,
+  fetchList: (id: string, signal: AbortSignal) => Promise<api.ApiResult<T>>,
+  publish: (data: T) => void,
+) {
+  const [stale, setStale] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    pending.current?.abort();
+    pending.current = null;
+  }, [sessionId]);
+  const refresh = useCallback(async () => {
+    if (pending.current || document.hidden) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const { ok, data } = await fetchList(sessionId, controller.signal);
+    if (controller.signal.aborted) return;
+    pending.current = null;
+    setStale(!ok || !data);
+    if (ok && data) publish(data);
+  }, [sessionId, fetchList, publish]);
+  return { refresh, stale };
+}
 
 function publishSessionJobs(sessionId: string, list: BackgroundJob[]) {
   const st = getState();
@@ -66,11 +94,11 @@ export function BackgroundJobs({
   const pulseSeq = appState.pulseSeq;
 
   const [jobs, setJobs] = useState<BackgroundJob[]>(() => getState().bgJobsBySession[sessionId] || []);
-  const [tasks, setTasks] = useState<SupervisionTask[]>([]);
+  const cacheKey = JSON.stringify([appState.accountId, sessionId]);
+  const [tasks, setTasks] = useState<SupervisionTask[]>(() => supervisionCache.get(cacheKey) ?? []);
+  const [dismissed, setDismissed] = useState(() => new Set(sessionViews.get(sessionId)?.clearedSupervision));
   const [pane, setPane] = useState<"terminals" | "supervision" | null>(null);
   const [historyLimit, setHistoryLimit] = useState(3);
-  const [stale, setStale] = useState(false);
-  const fetching = useRef(false);
   const [mode, setMode] = useState<MenuMode>("closed");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [output, setOutput] = useState("");
@@ -107,21 +135,25 @@ export function BackgroundJobs({
     setMode(next);
   }, [clearHoverTimers]);
 
-  const refresh = useCallback(async () => {
-    if (fetching.current || document.hidden) return;
-    fetching.current = true;
-    try {
-      const [{ ok, data }, sv] = await Promise.all([api.fetchBackgroundJobs(sessionId), api.fetchSupervisionTasks(sessionId)]);
-      if (ok && data && Array.isArray(data.jobs)) {
-        setJobs(data.jobs);
-        publishSessionJobs(sessionId, data.jobs);
-      }
-      if (sv.ok && sv.data && Array.isArray(sv.data.tasks)) setTasks(sv.data.tasks);
-      setStale(!ok || !sv.ok);
-    } finally {
-      fetching.current = false;
-    }
+  const publishJobs = useCallback(({ jobs }: { jobs: BackgroundJob[] }) => {
+    setJobs(jobs);
+    publishSessionJobs(sessionId, jobs);
   }, [sessionId]);
+  const publishTasks = useCallback(({ tasks }: { tasks: SupervisionTask[] }) => {
+    supervisionCache.delete(cacheKey);
+    if (tasks.length) supervisionCache.set(cacheKey, tasks);
+    if (supervisionCache.size > MAX_CACHED_SESSIONS) {
+      supervisionCache.delete(supervisionCache.keys().next().value!);
+    }
+    setTasks(tasks);
+  }, [cacheKey]);
+  const { refresh: refreshJobs, stale: jobsStale } = useSessionFeed(sessionId, api.fetchBackgroundJobs, publishJobs);
+  const { refresh: refreshTasks, stale: tasksStale } = useSessionFeed(sessionId, api.fetchSupervisionTasks, publishTasks);
+  const stale = jobsStale || tasksStale;
+  const refresh = useCallback(() => {
+    void refreshJobs();
+    void refreshTasks();
+  }, [refreshJobs, refreshTasks]);
 
   const rows = useMemo(() => orderJobs(jobs), [jobs]);
   const live = useMemo(() => rows.filter(isLiveJob), [rows]);
@@ -131,11 +163,20 @@ export function BackgroundJobs({
     [rows, cleared, requestStart],
   );
   const hasLive = live.length > 0;
-  const { active, history } = useMemo(() => groupSupervision(tasks), [tasks]);
+  const { active, history } = useMemo(() => groupSupervision(tasks, dismissed), [tasks, dismissed]);
+  // A resumed monitor can finish again. Its next result is not dismissed.
+  useEffect(() => {
+    if (!active.some(t => dismissed.has(t.id))) return;
+    const next = new Set(dismissed);
+    for (const t of active) next.delete(t.id);
+    sessionViews.update(sessionId, { clearedSupervision: [...next] });
+    setDismissed(next);
+  }, [active, dismissed, sessionId]);
+  const svCount = active.length || history.length;
   const byId = useMemo(() => new Map(rows.map(job => [job.id, job])), [rows]);
   const terminals = visibleJobBadgeCount(live.length, settled.length);
-  const visibleCount = terminals + tasks.length;
-  const showSupervision = tasks.length > 0 && (!terminals || (pane ? pane === "supervision" : active.length > 0 || !hasLive));
+  const visibleCount = terminals + svCount;
+  const showSupervision = svCount > 0 && (!terminals || (pane ? pane === "supervision" : active.length > 0 || !hasLive));
   const running = active.some(t => t.status === "running");
 
   // Keep the selected pane in place if the last active monitor finishes mid-inspection.
@@ -302,13 +343,21 @@ export function BackgroundJobs({
     const { ok, data } = await api.stopBackgroundJobApi(sessionId, job.id);
     setStopping(null);
     if (!ok) showToast((data as any)?.detail || S.chat.bgStopFailed, 3000);
-    await refresh();
+    refresh();
+  };
+
+  const clearHistory = () => {
+    const ids = new Set([...dismissed, ...history.map(t => t.id)]);
+    sessionViews.update(sessionId, { clearedSupervision: [...ids] });
+    sessionViews.flush();
+    setDismissed(ids);
+    setHistoryLimit(3);
+    if (!active.length) setMenuMode("closed");
   };
 
   if (!visibleCount) return null;
-  const svCount = active.length || history.length;
   const triggerLabel = [
-    tasks.length ? `${S.chat.bgSupervision} · ${active.length ? svCount : `${S.chat.svHistory} ${svCount}`}` : "",
+    svCount ? `${S.chat.bgSupervision} · ${active.length ? svCount : `${S.chat.svHistory} ${svCount}`}` : "",
     terminals ? S.chat.bgCount(terminals) : "",
   ].filter(Boolean).join(" · ");
   const cwd = sess?.dir || appState.serverDir || "";
@@ -467,11 +516,11 @@ export function BackgroundJobs({
         aria-expanded={open}
         onClick={() => setMenuMode(!open || mode !== "pinned" ? "pinned" : "closed")}
       >
-        {tasks.length > 0 && <span className={"bg-counter" + (active.some(t => t.status === "blocked") ? " alert" : running ? " live" : "")}>
+        {svCount > 0 && <span className={"bg-counter" + (active.some(t => t.status === "blocked") ? " alert" : running ? " live" : "")}>
           <IconClock />{!terminals && <span>{S.chat.bgSupervision}</span>}{svCount}
         </span>}
         {terminals > 0 && <span className={"bg-counter" + (hasLive ? " live" : "")}>
-          <IconTerminal />{!tasks.length && <span>{S.chat.bgTerminals}</span>}{terminals}
+          <IconTerminal />{!svCount && <span>{S.chat.bgTerminals}</span>}{terminals}
         </span>}
       </button>
       {open && createPortal(
@@ -483,7 +532,7 @@ export function BackgroundJobs({
           onPointerLeave={hoverLeave}
           onPointerDownCapture={() => { if (mode === "hover") setMenuMode("pinned"); }}
         >
-          {tasks.length > 0 && <div className="bg-switch">
+          {svCount > 0 && <div className="bg-switch">
             {terminals ? <>
               <button type="button" aria-pressed={showSupervision} onClick={() => { setPane("supervision"); setArmed(null); }}>
                 {S.chat.bgSupervision} <span>{svCount}</span>
@@ -497,7 +546,11 @@ export function BackgroundJobs({
           {stale && <p className="sv-stale" role="status">{S.chat.bgStale}</p>}
           {showSupervision ? <ul className="bg-list" aria-label={S.chat.bgSupervision}>
             {active.map(renderSupervision)}
-            {history.length > 0 && <li className="bg-section">{S.chat.svHistory} ({history.length})</li>}
+            {history.length > 0 && <li className="bg-section settled-head">
+              <span className="bg-section-label">{S.chat.svHistory} ({history.length})</span>
+              <button type="button" className="bg-clear" onClick={clearHistory}
+                aria-label={`${S.chat.bgClear} ${S.chat.svHistory}`}>{S.chat.bgClear}</button>
+            </li>}
             {history.slice(0, historyLimit).map(renderSupervision)}
             {history.length > historyLimit && <li><button className="sv-more" type="button" onClick={() => setHistoryLimit(n => n + 10)}>
               {S.chat.showMore(Math.min(history.length - historyLimit, 10))}

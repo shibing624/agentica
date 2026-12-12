@@ -106,6 +106,17 @@ test("supervision history stays accessible without marking it as live", () => {
   assert.equal(B.isLiveJob(job('a', 'stop_unknown', 5)), true);
 });
 
+test('clearing all history survives refetch without hiding active, resumed or newly finished tasks', () => {
+  const history = Array.from({ length: 6 }, (_, i) => ({ id: `old-${i}`, status: i % 2 ? 'failed' : 'completed' }));
+  const cleared = new Set(history.map(t => t.id));
+  const { active, history: visible } = B.groupSupervision([
+    ...history, { id: 'new', status: 'failed' }, { id: 'blocked', status: 'blocked' }, { id: 'paused', status: 'paused' },
+  ], cleared);
+  assert.deepEqual(visible.map(t => t.id), ['new']);
+  assert.deepEqual(active.map(t => t.id), ['blocked', 'paused']);
+  assert.equal(B.groupSupervision([{ id: 'old-1', status: 'running' }], cleared).active.length, 1);
+});
+
 test('monitor rows respect session scope, terminal facts, and watch health', () => {
   const jobs = new Map([['term_1', { ...job('term_1', 'running', 5), telemetry: { health: 'unreachable' } }]]);
   const task = { session_id: 'a', monitor_status: {}, monitors: [{ id: 'term_1', session_id: 'b' }] };

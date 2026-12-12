@@ -154,10 +154,10 @@ export type SupervisionTask = {
   updated_at_ms: number;
   next_review_at_ms: number;
 };
-export const fetchBackgroundJobs = (id: string) =>
-  request<{ jobs: BackgroundJob[] }>(`/api/sessions/${id}/background`);
-export const fetchSupervisionTasks = (id: string) =>
-  request<{ tasks: SupervisionTask[] }>(`/api/sessions/${id}/supervision`);
+export const fetchBackgroundJobs = (id: string, signal?: AbortSignal) =>
+  request<{ jobs: BackgroundJob[] }>(`/api/sessions/${id}/background`, { signal });
+export const fetchSupervisionTasks = (id: string, signal?: AbortSignal) =>
+  request<{ tasks: SupervisionTask[] }>(`/api/sessions/${id}/supervision`, { signal });
 export const fetchBackgroundJobOutput = (id: string, jobId: string) =>
   request<BackgroundJob & { output: string; log_path: string }>(`/api/sessions/${id}/background/${jobId}/output`);
 export const stopBackgroundJobApi = (id: string, jobId: string) =>

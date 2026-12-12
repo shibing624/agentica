@@ -687,7 +687,7 @@ export function ChatPage() {
             <div className="tb-r">
               {s.curSess && (
                 <BackgroundJobs
-                  key={s.curSess}
+                  key={JSON.stringify([s.accountId, s.curSess])}
                   sessionId={s.curSess}
                   streaming={streaming}
                   onOpenFile={files.browsePath}
