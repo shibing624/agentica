@@ -50,6 +50,7 @@ from .services.agent_service import AgentService
 from .services.scheduler_service import GatewayCronRunner, GatewayScheduler
 from .services.channel_manager import ChannelManager
 from .services.im_bot import ImBotController
+from .services.im_bot.turns import send_steer_ack
 from .services.router import MessageRouter
 from .routes import auth as auth_routes, chat, settings as settings_routes, scheduler as scheduler_routes, channels, ws, plugins as plugins_routes, traces as traces_routes, workspace as workspace_routes, terminals as terminal_routes, git as git_routes, worktree as worktree_routes
 from .terminals import manager as terminal_manager
@@ -857,6 +858,7 @@ async def _steer_running_turn(session_id: str, message) -> bool:
         accepted = deps.agent_service.steer_session(session_id, text, owner=_home_account())
     if accepted:
         logger.info(f"[{message.channel.value}] steered into running turn of {session_id}")
+        await send_steer_ack(deps.channel_manager, message.channel, message.channel_id)
     return accepted
 
 

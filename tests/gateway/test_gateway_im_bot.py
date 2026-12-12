@@ -585,6 +585,70 @@ class TestImBotControllerFlows:
         )
         return ch, svc, bot
 
+    @pytest.mark.asyncio
+    async def test_steer_ack_only_for_accepted_followups(self, tmp_path, monkeypatch):
+        ch, svc, bot = self._question_bot(tmp_path, monkeypatch)
+        msg = _msg("补充一个条件")
+        sid = bot.state_for(msg).session_id
+        svc.active_sessions.add(sid)
+        await bot.handle(msg)
+        assert svc.steered == [(sid, msg.content)]
+        assert ch.sent == [(msg.channel_id, "插话已发送。")]
+        assert not svc.chat_calls
+
+        # The run closes its steering window before the next line is accepted.
+        monkeypatch.setattr(svc, "steer_session", lambda *a, **kw: False)
+        await bot.handle(_msg("下一轮"))
+        svc.active_sessions.clear()
+        await bot._turn_tasks[sid]
+        assert len(ch.sent) == 2
+        assert "done: 下一轮" in ch.sent[-1][1]
+
+    @pytest.mark.asyncio
+    async def test_fallback_steer_ack(self, tmp_path, monkeypatch):
+        from agentica_gateway import main
+
+        ch, svc, _ = self._question_bot(tmp_path, monkeypatch)
+        monkeypatch.setattr(deps, "channel_manager", FakeChannelManager(ch))
+        monkeypatch.setattr(deps, "agent_service", svc)
+        monkeypatch.setitem(main._channel_workers, "sid", asyncio.current_task())
+        msg = _msg("补充一个条件")
+        assert not await main._steer_running_turn("sid", msg)
+        assert not ch.sent
+        svc.active_sessions.add("sid")
+        assert await main._steer_running_turn("sid", msg)
+        assert ch.sent == [(msg.channel_id, "插话已发送。")]
+
+    @pytest.mark.asyncio
+    async def test_attached_steer_ack_precedes_final_answer(self, tmp_path, monkeypatch):
+        ch, svc, bot = self._question_bot(tmp_path, monkeypatch)
+        peer = peers.PeerSession(name="busy", cwd=svc.default_work_dir, session_id="cli-busy")
+        peer.publish()
+        running = True
+        server = AttachServer(
+            peer.peer_id, inject=lambda *a, **kw: "steered", is_running=lambda: running,
+            session_id=lambda: "cli-busy", answer=lambda: "最终答复", grace=5, settle=0,
+        )
+        assert server.start()
+        peer.publish(attach_socket=str(server.path))
+        try:
+            msg = _msg("补充一个条件")
+            await bot.handle(msg)
+            task = bot._turn_tasks["cli-busy"]
+            for _ in range(100):
+                if ch.sent:
+                    break
+                await asyncio.sleep(0.02)
+            assert not task.done()
+            assert ch.sent == [(msg.channel_id, "插话已发送。")]
+            running = False
+            await task
+            assert ch.sent[1:] == [(msg.channel_id, "最终答复")]
+        finally:
+            running = False
+            server.stop()
+            peer.unpublish()
+
     @staticmethod
     def _asking_turn(answers: list):
         """A turn that asks the way the gateway's ask_user_question does: through the live turn."""

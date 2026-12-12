@@ -20,6 +20,7 @@ from agentica.utils.log import logger
 from ...channels.base import Channel, ChannelType, Message
 from .. import live_turn
 from ..agent_service import ChatResult
+from ..channel_manager import ChannelManager
 from ..im_files import collect_auto_push_files, format_file_size
 from .attach import _AttachRpcClient, _read_attach_token
 from .commands import (
@@ -35,6 +36,14 @@ from .commands import (
 
 def _pkg():
     return sys.modules["agentica_gateway.services.im_bot"]
+
+
+async def send_steer_ack(manager: ChannelManager, channel: ChannelType, channel_id: str) -> None:
+    # Delivery already succeeded; a failed receipt must not trigger a retry of the input.
+    try:
+        await manager.send(channel, channel_id, "插话已发送。")
+    except Exception as exc:
+        logger.warning(f"[im_bot] steer receipt failed: {exc}")
 
 
 class ImTurnsMixin:
@@ -93,6 +102,7 @@ class ImTurnsMixin:
                 target_session_id, text, owner=uid,
             ):
                 logger.info(f"[im_bot] steered follow-up into running session {target_session_id}")
+                await send_steer_ack(self._channel_manager, state.channel, state.channel_id)
                 return
 
         q = self._queued_turns.get(target_session_id)
@@ -232,14 +242,19 @@ class ImTurnsMixin:
         done_event = asyncio.Event()
         short = _short_dir(work_dir)
 
-        async def _ack_if_slow() -> None:
+        loop = asyncio.get_running_loop()
+        steered = asyncio.Event()
+
+        async def _ack_prompt() -> None:
             try:
-                await asyncio.wait_for(done_event.wait(), timeout=ACK_DELAY_SECS)
+                await asyncio.wait_for(steered.wait(), timeout=ACK_DELAY_SECS)
             except asyncio.TimeoutError:
                 await self._reply(
                     state,
                     f"⏳ 已发送到终端 [{peer.name}] 执行中，跑完自动汇报（发 /cancel 可中止）",
                 )
+            else:
+                await send_steer_ack(self._channel_manager, state.channel, state.channel_id)
 
         async def _watch_interactions() -> None:
             seen_req_ids = set()
@@ -304,7 +319,7 @@ class ImTurnsMixin:
                     attach_peer=peer,
                 )
 
-        ack_task = asyncio.create_task(_ack_if_slow())
+        ack_task = asyncio.create_task(_ack_prompt())
         watch_task = asyncio.create_task(_watch_interactions())
         try:
             client = _AttachRpcClient(peer.attach_socket, token, timeout=620.0)
@@ -312,14 +327,18 @@ class ImTurnsMixin:
                 client.call,
                 "session/prompt",
                 {"sessionId": session_id, "prompt": text},
+                on_steered=lambda: loop.call_soon_threadsafe(steered.set),
             )
         except Exception as exc:
             await self._reply(state, f"❌ 终端 [{peer.name}] 执行异常：{exc}")
             return
         finally:
             done_event.set()
-            ack_task.cancel()
             watch_task.cancel()
+            if steered.is_set():
+                await ack_task
+            else:
+                ack_task.cancel()
             if self._agent_service is not None:
                 # The CLI records its own turns as "cli"; this one was typed in
                 # the IM channel, so that stays the latest entry point.

@@ -399,7 +399,8 @@ class AttachServer:
                     if not line.strip():
                         continue
                     response, authenticated = self._handle_line(
-                        line, authenticated
+                        line, authenticated,
+                        on_steered=lambda: self._send(client, {"jsonrpc": "2.0", "method": "agentica/steered"}),
                     )
                     if response is not None:
                         self._send(client, response)
@@ -421,7 +422,7 @@ class AttachServer:
         except OSError:
             pass
 
-    def _handle_line(self, line: bytes, authenticated: bool):
+    def _handle_line(self, line: bytes, authenticated: bool, *, on_steered: Optional[Callable[[], None]] = None):
         """Parse one request, dispatch it. Returns ``(response_or_None, authed)``."""
         try:
             request = json.loads(line.decode("utf-8"))
@@ -460,7 +461,7 @@ class AttachServer:
             authenticated = True
 
         try:
-            result = self._dispatch(method, params)
+            result = self._dispatch(method, params, on_steered=on_steered)
         except AttachError as exc:
             return self._error(request_id, exc.code, str(exc)), authenticated
         except Exception as exc:
@@ -468,7 +469,8 @@ class AttachServer:
             return self._error(request_id, ERR_INTERNAL, str(exc)), authenticated
         return self._success(request_id, result), authenticated
 
-    def _dispatch(self, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    def _dispatch(self, method: str, params: Dict[str, Any], *,
+                  on_steered: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
         if method == "ping":
             return {"status": "ok"}
         if method == "initialize":
@@ -496,7 +498,7 @@ class AttachServer:
         if method == "session/load":
             return self._load(params)
         if method == "session/prompt":
-            return self._prompt(params)
+            return self._prompt(params, on_steered=on_steered)
         if method == "session/cancel":
             self._cancel_current(params)
             return {}
@@ -549,7 +551,8 @@ class AttachServer:
                 return None
         return self._session_id or None
 
-    def _prompt(self, params: Dict[str, Any]) -> Dict[str, Any]:
+    def _prompt(self, params: Dict[str, Any], *,
+                on_steered: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
         """Inject the text and answer when the turn carrying it ends.
 
         The text reaches the agent by the same route a typed line takes
@@ -583,6 +586,9 @@ class AttachServer:
             # queues when a run is ending inside its check-then-act window, so a
             # message that looks "steered" may in fact be waiting for the next turn.
             disposition = self._inject(text, automated=automated, ticket_id=ticket_id)
+            # Older clients expect exactly one frame, the final response.
+            if disposition == "steered" and params.get("notifySteered") and on_steered:
+                on_steered()
             if disposition not in ("steered", "queued"):
                 # An injector that reports nothing usable: do not claim to know
                 # when the work ends. ``end_turn`` would be that claim, so this
@@ -827,7 +833,8 @@ class AttachClient:
         self.token = token
         self.timeout = timeout
 
-    def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def call(self, method: str, params: Optional[Dict[str, Any]] = None, *,
+             on_steered: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(self.timeout)
             sock.connect(self.sock_path)
@@ -845,6 +852,8 @@ class AttachClient:
             if method == "initialize":
                 return init_resp.get("result") or {}
 
+            if on_steered:
+                params = {**(params or {}), "notifySteered": True}
             req = {"jsonrpc": "2.0", "id": 2, "method": method, "params": params or {}}
             # Split send from receive: everything after the request is on the
             # wire means the server owns the work. A timeout waiting for the
@@ -852,7 +861,11 @@ class AttachClient:
             # injects before it waits and holds ``_prompt_lock`` for the turn.
             sock.sendall(json.dumps(req).encode("utf-8") + b"\n")
             try:
-                resp, _ = self._read_line(sock, buf)
+                resp, buf = self._read_line(sock, buf)
+                if resp.get("method") == "agentica/steered":
+                    if on_steered:
+                        on_steered()
+                    resp, _ = self._read_line(sock, buf)
             except (TimeoutError, socket.timeout) as exc:
                 raise AttachPromptTimeout(str(exc)) from exc
             if "error" in resp:
