@@ -3,6 +3,7 @@ import type { PluggableList } from "unified";
 import { extractTextWithMathFromDom } from "./pasteMath";
 
 export type MathPlugins = {
+  remarkMathCompat: PluggableList[number];
   remarkMath: PluggableList[number];
   rehypeKatex: PluggableList[number];
 };
@@ -47,11 +48,13 @@ export function loadMathPlugins(): Promise<MathPlugins> {
   if (!inflight) {
     installMathCopyHook();
     inflight = Promise.all([
+      import("./mathCompat"),
       import("remark-math"),
       import("rehype-katex"),
       import("katex/dist/katex.min.css"),
-    ]).then(([rm, rk]) => {
+    ]).then(([mc, rm, rk]) => {
       cached = {
+        remarkMathCompat: mc.remarkMathCompat as PluggableList[number],
         remarkMath: rm.default as PluggableList[number],
         rehypeKatex: rk.default as PluggableList[number],
       };

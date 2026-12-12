@@ -512,15 +512,29 @@ export function ChatPage() {
       syncJump();
     });
     ro.observe(inner);
+    ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const ta = taRef.current;
     if (!ta || (!pendingReq && pendingQuestion)) return;
+    const area = inputAreaRef.current;
+    const el = msgsRef.current;
+    const wasStick = followRef.current.stick;
+    // Hold `.input-area` height during the `"auto"` probe so `.chat` never
+    // briefly expands, clamps `scrollTop` down, and fires a false upward-scroll.
+    const prevAreaHeight = area ? area.offsetHeight : 0;
+    if (area && prevAreaHeight > 0) area.style.minHeight = `${prevAreaHeight}px`;
     ta.style.height = "auto";
     ta.style.height = Math.min(ta.scrollHeight, 220) + "px";
+    if (area) area.style.minHeight = "";
     if (skillHlRef.current) skillHlRef.current.scrollTop = ta.scrollTop;
+    if (el && wasStick && !pagingAnchorRef.current && !restoreTargetRef.current) {
+      stickToBottom(el, followRef.current);
+      saveCurrentSessionScroll();
+      syncJump();
+    }
   }, [s.inputText, !!pendingReq, !!pendingQuestion]);
 
   useEffect(() => { setSlashActive(0); }, [s.inputText]);

@@ -118,7 +118,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 }) {
   const mathPlugins = useMathPlugins(!streaming && hasMathDelimiters(text));
   const remarkPlugins = useMemo(
-    () => (mathPlugins ? [...BASE_REMARK, mathPlugins.remarkMath] : BASE_REMARK),
+    () => (mathPlugins ? [...BASE_REMARK, mathPlugins.remarkMathCompat, mathPlugins.remarkMath] : BASE_REMARK),
     [mathPlugins],
   );
   const rehypePlugins = useMemo(

@@ -92,3 +92,21 @@ test("dragging scrollbar up while live content grows still unsticks", () => {
   follow.scrolled({ scrollTop: 3800, scrollHeight: 5120, clientHeight: 800 });
   assert.equal(follow.stick, false);
 });
+
+test("stickToBottom keeps stick true when clientHeight shrinks as the composer grows", () => {
+  const follow = createStreamFollow();
+  const el = { scrollTop: 0, scrollHeight: 5000, clientHeight: 800 };
+  stickToBottom(el, follow);
+  assert.equal(follow.stick, true);
+
+  // Simulate composer auto-grow shrinking `.chat`'s clientHeight by 100px.
+  el.clientHeight = 700;
+  stickToBottom(el, follow);
+  assert.equal(follow.stick, true);
+  follow.scrolled({
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  });
+  assert.equal(follow.stick, true);
+});
