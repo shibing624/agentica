@@ -19,7 +19,7 @@
 
 | 你的目标 | 从哪里开始 |
 |---|---|
-| **在终端里写代码、查问题、跑长任务** | 1. [安装与配置](getting-started/installation.md)（`uv tool install agentica`）<br>2. [CLI 终端指南](getting-started/terminal.md)（`@文件`、`/model`、`/resume`、`/goal`、`/worktree`） |
+| **在终端里写代码、查问题、跑长任务** | 1. [安装与配置](getting-started/installation.md)（`uv tool install agentica`）<br>2. [CLI 终端指南](getting-started/terminal.md)（`@文件`、`/model`、`/resume`、`/goal`、`/worktree`）<br>3. [长程任务监控](guides/long_running_tasks.md)（`agentica watch --structured`、`supervise`） |
 | **用桌面端，打开即用** | [下载桌面版](https://shibing624.github.io/agentica/desktop/) |
 | **用网页** | [Web 与桌面端](advanced/gateway.md)（`uv tool install "agentica[gateway]"` → `agentica-gateway`） |
 | **在手机微信里遥控电脑上的会话** | [微信与 IM](advanced/im.md) |
@@ -55,6 +55,7 @@ agentica
 | [微信与 IM](advanced/im.md) | 微信扫码、手机遥控本机会话 |
 | [Schedule 提醒](getting-started/schedule.md) | 在对话或「自动化任务」里创建、修改、运行提醒 |
 | [定时任务](guides/cron_scheduler.md) | CLI `/cron` 与独立 daemon |
+| [长程任务监控](guides/long_running_tasks.md) | 后台任务、外部 Watch、`supervise` 与低频复查 |
 | [记忆与常驻规则](concepts/memory.md) | 会话历史、`MEMORY.md`、`AGENTS.md` |
 | [记忆 MCP](getting-started/memory-mcp.md) | 把外部记忆服务接到工具列表 |
 

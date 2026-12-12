@@ -14,15 +14,16 @@ runners call it with their surface-specific context:
 
 | Surface | Outlet | Shared construction |
 |---|---|---|
-| Interactive CLI | `/worktree`, `--worktree`, model `worktree` tool | `build_product_tools(surface="cli", ...)` |
-| Web / Desktop | `/worktree` panel, model `worktree` tool | `build_product_tools(surface="gateway", ...)` via gateway |
-| IM | gateway-bound session and model `worktree` tool | `build_product_tools(surface="gateway", ...)` via gateway |
+| Interactive CLI | `/worktree`, `--worktree`, model `worktree` / `cronjob` / `supervise` tools | `build_product_tools(surface="cli", ...)` |
+| Web / Desktop | `/worktree` panel, Automation page, long-running supervision card, model `worktree` / `cronjob` / `supervise` tools | `build_product_tools(surface="gateway", ...)` via gateway |
+| IM | gateway-bound session and model `worktree` / `cronjob` / `supervise` tools | `build_product_tools(surface="gateway", ...)` via gateway |
 | Headless / cron | reuse the same tool catalogue via `create_agent` (no `ask_user_question`) | `build_product_tools(surface="cli", ...)` via `cron/cli_runner.py` |
 
-Every product surface gets `WorktreeTool`. Surface-specific callbacks (for
-example entering a CLI worktree, or binding a gateway session's `work_dir`) are
-passed into the shared binder; they are not a reason to register a different
-tool set.
+Every product surface gets `WorktreeTool`, `CronTool` and `SuperviseTool`.
+Surface-specific callbacks (for example entering a CLI worktree, binding a
+gateway session's `work_dir`, or owning gateway cron/supervision records) are
+passed into the shared tools; they are not a reason to register a different tool
+set.
 
 ## One system prompt
 
@@ -56,6 +57,19 @@ own human slash command and `agentica --worktree <task>` startup flag.
 The bundled `worktree` skill is shared by all product surfaces. It says what
 every surface has, names the differences only as outlets, and forbids writing
 Python inside a product session to call `agentica.git.worktree.ensure` by hand.
+
+## Long-running supervision
+
+`supervise` is a product tool, not a separate user checklist and not the
+read-only subagent `task`. It appears on every product surface together with the
+background `execute` tool. CLI and Gateway both ingest structured `agentica
+watch --structured` telemetry from durable background records into
+`agentica.supervision`; Web/Desktop additionally expose the read-only
+`GET /api/sessions/{session_id}/supervision` outlet for the task card.
+
+The bundled `long-running-jobs` and `cron` skills describe this boundary:
+continuous monitoring goes through `agentica watch` / `supervise`, while cron is
+for clock-based recurrence or low-frequency safety review.
 
 ## Python SDK
 

@@ -67,7 +67,7 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 
 ### 2. 🤝 多任务并行，不卡住你的主对话
 
-复杂调研可以分派子任务并行推进，长命令放到后台跑并自动汇报结果，多窗口同时改同一个仓库还能自动隔离分支，互不干扰。详见 [Subagent](https://shibing624.github.io/agentica/multi-agent/subagent)。
+复杂调研可以分派子任务并行推进，长命令放到后台跑并自动汇报结果，多天实验可用 `agentica watch --structured` + `supervise` 做事件驱动监控而不是每小时唤醒模型，多窗口同时改同一个仓库还能自动隔离分支，互不干扰。详见 [Subagent](https://shibing624.github.io/agentica/multi-agent/subagent) 与 [长程任务监控](https://shibing624.github.io/agentica/guides/long_running_tasks)。
 
 ### 3. 🧬 越用越懂你，聊再久也不忘事
 
@@ -85,7 +85,7 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 |---|---|---|---|
 | **产品形态** | ✅ Desktop App + CLI + 本地 Web + 手机 IM | CLI / IDE | CLI |
 | **模型选择** | ✅ 多厂商自由切换（国产 / 海外 / 本地 Ollama） | 仅 Claude | 仅 OpenAI |
-| **多会话组队协作** | ✅ 子任务 + 后台进程 + Worktree 分支隔离 | ❌ | ❌ |
+| **多会话组队协作** | ✅ 子任务 + 后台进程 + 长程监控 + Worktree 分支隔离 | ❌ | ❌ |
 | **长期记忆与自进化技能** | ✅ 自动记忆 + 经验沉淀为 Skill | ❌ | ❌ |
 | **SDK 二次开发** | ✅ Python SDK (`agentica`) + npm (`@agentica-ai/sdk`) | 部分（绑定 Claude） | ❌ |
 | **开源协议** | ✅ Apache 2.0 | ❌ | ✅ |
@@ -95,7 +95,7 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 ## 文档与示例
 
 - **完整文档站**：**https://shibing624.github.io/agentica**
-- **快速入口**：[下载桌面版](https://shibing624.github.io/agentica/desktop/) · [安装与配置](https://shibing624.github.io/agentica/getting-started/installation) · [Web 与桌面端](https://shibing624.github.io/agentica/advanced/gateway) · [微信与 IM](https://shibing624.github.io/agentica/advanced/im) · [CLI 终端](https://shibing624.github.io/agentica/getting-started/terminal) · [Python SDK 快速上手](https://shibing624.github.io/agentica/getting-started/quickstart)
+- **快速入口**：[下载桌面版](https://shibing624.github.io/agentica/desktop/) · [安装与配置](https://shibing624.github.io/agentica/getting-started/installation) · [Web 与桌面端](https://shibing624.github.io/agentica/advanced/gateway) · [微信与 IM](https://shibing624.github.io/agentica/advanced/im) · [CLI 终端](https://shibing624.github.io/agentica/getting-started/terminal) · [长程任务监控](https://shibing624.github.io/agentica/guides/long_running_tasks) · [Python SDK 快速上手](https://shibing624.github.io/agentica/getting-started/quickstart)
 - **代码示例库**：[examples/](https://github.com/shibing624/agentica/tree/main/examples)（基础用法、多智能体编排、MCP 与完整行业应用）
 - **开发者选读**：[架构设计与内部实现](https://shibing624.github.io/agentica/introduction/architecture)
 
@@ -103,6 +103,7 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 
 ## 🔥 News
 
+- [2026/12/12] **Unreleased**：新增 `supervise` 长程任务状态、`agentica watch --structured` 结构化进度与 Web/Desktop 长程监控卡片，适合多天实验用事件驱动监控替代高频 Cron 唤醒。
 - [2026/11/19] **v1.6.1**：右侧栏浏览器标签、上传放宽到 1GB 且不限类型、会话目录与日志读法收敛到一处、压缩只在换窗线上修剪一次。详见 [Release-v1.6.1](https://github.com/shibing624/agentica/releases/tag/v1.6.1)
 - [2026/11/12] **v1.5.2**：Web / Desktop 后台任务与自动化任务、提问卡与实时思考，以及用 `agentica watch` 跟踪本机之外的长任务。详见 [Release-v1.5.2](https://github.com/shibing624/agentica/releases/tag/v1.5.2)
 - [2026/11/04] **v1.5.1**：Web 与桌面端后端独立为 `agentica-gateway` 包并与 `agentica` 同版本发布；桌面端 macOS / Windows / Linux 安装包、PyPI 与 npm `@agentica-ai/sdk` 同步更新。详见 [Release-v1.5.1](https://github.com/shibing624/agentica/releases/tag/v1.5.1)

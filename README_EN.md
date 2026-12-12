@@ -67,7 +67,7 @@ See the [Benchmark Report](https://shibing624.github.io/agentica/guides/benchmar
 
 ### 2. 🤝 Parallel work that stays out of your way
 
-Delegate research into parallel subtasks, run long commands in the background with automatic progress reports, and isolate branches when working across multiple windows on the same repo. See [Subagent](https://shibing624.github.io/agentica/multi-agent/subagent).
+Delegate research into parallel subtasks, run long commands in the background with automatic progress reports, monitor multi-day experiments with `agentica watch --structured` + `supervise` instead of waking a model every hour, and isolate branches when working across multiple windows on the same repo. See [Subagent](https://shibing624.github.io/agentica/multi-agent/subagent) and [Long-running task monitoring](https://shibing624.github.io/agentica/guides/long_running_tasks).
 
 ### 3. 🧬 Learns your habits, never loses the plot
 
@@ -85,7 +85,7 @@ Link WeChat with a QR code (plus Feishu, WeCom, Telegram, QQ, DingTalk, and Slac
 |---|---|---|---|
 | **Surfaces** | ✅ Desktop App + CLI + Local Web + Mobile IM | CLI / IDE | CLI |
 | **Models** | ✅ Any provider, switch anytime (cloud or local Ollama) | Claude only | OpenAI only |
-| **Multi-session teamwork** | ✅ Subagents + background commands + worktree branch isolation | ❌ | ❌ |
+| **Multi-session teamwork** | ✅ Subagents + background commands + long-running supervision + worktree branch isolation | ❌ | ❌ |
 | **Long-term memory & evolving skills** | ✅ Auto memory + experience compiled into Skills | ❌ | ❌ |
 | **SDKs for developers** | ✅ Python SDK (`agentica`) + npm (`@agentica-ai/sdk`) | Partial (Claude-only) | ❌ |
 | **Open source** | ✅ Apache 2.0 | ❌ | ✅ |
@@ -95,7 +95,7 @@ Link WeChat with a QR code (plus Feishu, WeCom, Telegram, QQ, DingTalk, and Slac
 ## Documentation & Examples
 
 - **Documentation site**: **https://shibing624.github.io/agentica**
-- **Popular guides**: [Download the Desktop App](https://shibing624.github.io/agentica/desktop/) · [Installation & Configuration](https://shibing624.github.io/agentica/getting-started/installation) · [Web & IM](https://shibing624.github.io/agentica/advanced/gateway) · [CLI Terminal](https://shibing624.github.io/agentica/getting-started/terminal) · [Python SDK Quickstart](https://shibing624.github.io/agentica/getting-started/quickstart)
+- **Popular guides**: [Download the Desktop App](https://shibing624.github.io/agentica/desktop/) · [Installation & Configuration](https://shibing624.github.io/agentica/getting-started/installation) · [Web & IM](https://shibing624.github.io/agentica/advanced/gateway) · [CLI Terminal](https://shibing624.github.io/agentica/getting-started/terminal) · [Long-running tasks](https://shibing624.github.io/agentica/guides/long_running_tasks) · [Python SDK Quickstart](https://shibing624.github.io/agentica/getting-started/quickstart)
 - **Runnable examples**: [examples/](https://github.com/shibing624/agentica/tree/main/examples) (basics, multi-agent patterns, MCP, and end-to-end applications)
 - **Developer internals**: [Architecture & Execution Engine](https://shibing624.github.io/agentica/introduction/architecture)
 
@@ -103,6 +103,7 @@ Link WeChat with a QR code (plus Feishu, WeCom, Telegram, QQ, DingTalk, and Slac
 
 ## 🔥 News
 
+- [2026/12/12] **Unreleased**: Added durable `supervise` state, `agentica watch --structured` progress telemetry, and Web/Desktop long-running supervision cards for event-driven multi-day monitoring without high-frequency cron wakeups.
 - [2026/11/19] **v1.6.1**: A browser tab in the right panel, uploads up to 1GB of any file type, one session catalog and one log reader, and compaction that prunes once at the window line. See [Release-v1.6.1](https://github.com/shibing624/agentica/releases/tag/v1.6.1)
 - [2026/11/12] **v1.5.2**: Web and Desktop background jobs and automations, a shared question card with live thinking, and `agentica watch` for long jobs outside this process. See [Release-v1.5.2](https://github.com/shibing624/agentica/releases/tag/v1.5.2)
 - [2026/11/04] **v1.5.1**: Standalone `agentica-gateway` package released in lockstep with `agentica`; updated macOS / Windows / Linux Desktop installers, PyPI packages, and npm `@agentica-ai/sdk`. See [Release-v1.5.1](https://github.com/shibing624/agentica/releases/tag/v1.5.1)

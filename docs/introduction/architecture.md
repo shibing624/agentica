@@ -21,6 +21,9 @@ Agentica 采用自底向上的模块化分层设计：
 |   Function / Tool / @tool          |   WorkingMemory / SessionLog |
 |   Builtin Tools / MCP              |   Workspace (MEMORY/AGENTS)  |
 +-------------------------------------------------------------------+
+|                 长程任务层 (Long-running Supervision)              |
+|   execute(background) · agentica watch · supervise · cron review   |
++-------------------------------------------------------------------+
 |                     安全与可观测层 (Safety & Trace)                 |
 |   Guardrails  ·  OS Sandbox  ·  ApprovalRegistry  ·  Langfuse v5  |
 +-------------------------------------------------------------------+
@@ -71,6 +74,19 @@ Model Response
     │
     └─[无 tool_calls]─► OutputGuardrail ─► 写入 WorkingMemory & SessionLog ─► 返回 RunResponse
 ```
+
+---
+
+## 长程任务监控 (`agentica/tools/job_watch.py`、`agentica/supervision/`)
+
+后台命令、外部 Watch、定时任务和长程状态是四个边界清晰的概念：
+
+1. `execute(background=True)` 负责启动本机后台命令并登记日志、退出码与一次性完成报告。
+2. `agentica watch` 负责用退出码探针跟踪已经独立运行的 `tmux` / `nohup` / 远程任务；`--structured` 模式把 JSON 进度写入后台记录的 compact telemetry。
+3. `supervise` 负责把多个 `term_N` 归入一个持久目标，状态存放在 `~/.agentica/supervision/<user>/sv_*.json`，只保留 bounded event log 和终态摘要。
+4. `cronjob` 负责真正按时钟重复的任务，或长程任务的低频安全复查；它不承担高频进度轮询。
+
+这个分层让长程任务「持续监控，按需推理」：常规进度由零 token 的 Watch 更新，关键事件或最长复查间隔才唤醒模型。
 
 ---
 

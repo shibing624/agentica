@@ -2,10 +2,9 @@
 name: long-running-jobs
 description: >-
   Run work that outlives a session (hours of training, a server, a remote
-  queue) with tmux/nohup/setsid, and track it with `agentica watch` so its
-  progress shows and its end is reported. Use before launching anything that
-  must keep running after this session exits, or to track a job you did not
-  start here.
+  queue) with tmux/nohup/setsid, `agentica watch`, and durable `supervise`
+  task state. Use before launching anything that must keep running after this
+  session exits, or to track a job you did not start here.
 metadata:
   version: "2.0"
 ---
@@ -18,6 +17,7 @@ metadata:
 |---|---|
 | Agentica runs the command, and it may end with the session | `execute(background=True)` |
 | The job runs on its own (tmux, nohup/setsid, ssh to another host, a queue) | launch it with a foreground `execute`, then `execute(background=True)` an `agentica watch` |
+| Several commands/watches together form a multi-hour/day goal | create one `supervise(action="create")` task and attach each `term_N` |
 | The very next step of this turn needs a background id's result | `wait(id)` |
 
 `wait` only blocks on an id that `execute(background=True)` returned; it cannot reach a pid, a tmux session or another host. Without a next
@@ -25,7 +25,10 @@ step that needs the result, do not `wait`: end the turn, the report arrives on
 its own.
 
 Do not hand-write a `while ...; sleep` loop for this. `agentica watch` is that
-loop, with the failure handling already right.
+loop, with the failure handling already right. Do not use the read-only `task`
+subagent or `write_todos` for durable monitoring: `task` launches read-only
+investigations, `write_todos` tracks this conversation, and `supervise` is the
+long-running task state.
 
 ## agentica watch
 
@@ -51,6 +54,53 @@ Each option is a shell command, judged by exit code only:
   reset until `--progress` emits new lines — so a probe outage longer than
   `--stall-seconds` can trigger exit 76 on the first recovered tick if no new
   output arrived meanwhile.
+- `--structured`: optional mode for progress probes that print one JSON object
+  with `completed` and optional `total`, `eta_seconds`, `metrics`, `event` and
+  stable `event_id`. Structured watches keep running across stall/contact-loss
+  incidents and write compact telemetry into their background record; terminal
+  completion is still reported only when `--done` finishes. Use it when a
+  supervised task needs progress cards or event-driven review without hourly LLM
+  cron polling.
+
+Structured progress example:
+
+```
+agentica watch \
+  --structured \
+  --interval 300 \
+  --stall-seconds 1800 \
+  --done 'ssh gpu "test -f /w/run.exit && exit 0; exit 1"' \
+  --progress 'ssh gpu "cat /w/progress.json"' \
+  --result 'ssh gpu "tail -n 30 /w/run.log; exit $(cat /w/run.exit)"'
+```
+
+The progress JSON is a protocol, not a log parser. Make the producer write a
+real JSON object such as:
+
+```
+{"completed": 320, "total": 1000, "metrics": {"score": 0.72}}
+```
+
+If it needs to wake the supervisor for a milestone/resource event, include an
+`event` from `milestone`, `resource_available`, `metric_anomaly`, or `blocked`
+and a stable `event_id` so retries do not duplicate the event.
+
+## supervise
+
+Use `supervise` for a durable goal that owns multiple background jobs or watches.
+Typical sequence:
+
+1. `supervise(action="create", name="...", goal="...", notify="exception", review_interval_seconds=21600)`
+2. Start the jobs / watches with `execute(background=True)`.
+3. `supervise(action="attach", task_id="sv_...", monitor_id="term_83", kind="watch")` for each returned id.
+4. Let structured watches update the task card, or add explicit events with
+   `supervise(action="event", kind="milestone" | "blocked" | "resource_available", ...)`.
+5. When the whole goal is truly done, call `supervise(action="complete", ...)`
+   or `supervise(action="fail", ...)`.
+
+`notify` is one of `silent`, `exception`, `milestone`, or `digest`. The default
+review interval is six hours; the minimum is five minutes. Normal progress
+belongs in the supervision state/card, not in a chat reply every few minutes.
 
 ## Launch so the end is checkable
 
@@ -96,6 +146,9 @@ watch it the same way. With no exit-code marker, leave out `--result`.
 - Gateway restarts automatically reconcile and re-attach saved `agentica watch`
   jobs; in standalone CLI, inspect persisted jobs anytime via `agentica jobs`
   (or `agentica jobs --json`).
+- A supervised watch belongs to both the background job list and the supervision
+  task. The background job remains the terminal/process view; supervision is the
+  compact task state used for long goals.
 
 If the user keeps a wrapper that launches, re-attaches and stops jobs on their
 machines, launch and stop with it, and give its checks to `agentica watch`.

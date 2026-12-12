@@ -55,6 +55,7 @@ nav:
       - 使用:
           - Schedule 提醒: getting-started/schedule.md
           - 定时任务: guides/cron_scheduler.md
+          - 长程任务监控: guides/long_running_tasks.md
           - 记忆与常驻规则: concepts/memory.md
           - 记忆 MCP: getting-started/memory-mcp.md
           - 技能: advanced/skills.md

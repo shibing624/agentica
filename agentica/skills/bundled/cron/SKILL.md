@@ -25,11 +25,19 @@ do not schedule a minute-level poll. Start a read-only watcher with
 `execute` tool's tmux/nohup notes). It spends no tokens while it waits, and
 its exit comes back to this session as a new message.
 
+For a multi-hour/day goal with several watchers, create one durable
+`supervise` task and attach the returned `term_N` ids. `agentica watch
+--structured` can update the supervision card with compact JSON progress and
+events while the LLM sleeps. Cron should be the fallback review clock (for
+example every 6-12 hours) or a genuinely recurring job, not the primary monitor.
+
 A cron monitor costs a full agent run per tick and cannot reach this session:
 one production job polled a 37-hour training run every 6 minutes, 400+ times,
 and kept polling for four days after the run had ended.
 
-Cron is for work that must recur on a clock or outlive this session.
+Cron is for work that must recur on a clock, outlive this session, or provide a
+low-frequency safety review. Watch/supervise is for the continuous monitoring
+loop.
 
 ## If a job watches for an end state, it must stop itself
 

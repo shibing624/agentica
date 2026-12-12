@@ -6,6 +6,8 @@ Agentica CLI 内置一个定时任务调度器：你可以让 agent 按计划（
 
 调度器**默认关闭**——定时跑 agent 会消耗 token，所以必须显式开启。
 
+如果目标是等待某个已经启动的训练、评测、构建或远程队列结束，不要把 cron 当高频监控器。使用 [`agentica watch` 与 `supervise`](long_running_tasks.md) 持续采集状态；cron 只保留为真正周期任务或低频兜底复查。
+
 ---
 
 ## 一、两种运行模式
@@ -73,6 +75,8 @@ settings:
 ```
 
 > 提示：每个任务运行时都会**新建一个独立的 agent 实例**，不会和你当前交互会话的上下文/工具状态相互污染。模型侧用 `cronjob` 工具（用法见内置 `cron` skill），不要让它手改 crontab 或 `jobs.json`。
+
+> 长程实验提示：若只是想知道 `tmux` / `nohup` / GPU 作业什么时候结束，用 `execute(background=True)` 跑 `agentica watch`。若有多路子任务，先创建 `supervise` 任务并把各个 `term_N` 附上去；这比每小时唤醒一次完整 agent 便宜得多，也不会污染会话历史。
 
 ---
 

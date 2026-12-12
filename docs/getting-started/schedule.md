@@ -2,6 +2,8 @@
 
 在对话里请模型创建、列出、查看、修改、暂停、恢复或删除提醒。每条提醒按自己的规则重复，到点后把指令作为一条自动消息投进一个会话，回答留在那个会话里，可以接着问。
 
+Schedule 适合「每天/每小时要做一次」的时钟任务，不适合高频轮询一个已经在跑的训练、评测或远程队列。长程运行请用 [长程任务监控](../guides/long_running_tasks.md)：`agentica watch` 等待结束，`supervise` 记录多路 Watch 的结构化状态；必要时再用低频 Schedule 做兜底复查。
+
 侧栏的「自动化任务」列出这台机器上的提醒，也可以在那里创建、修改、立即执行、暂停、恢复和删除。调度器默认关着。页面上的开关、CLI 的 `/cron daemon on` 和 `~/.agentica/config.yaml` 里的 `settings.cron.enabled` 是同一个开关。应用或网关没在运行时，到期的任务不会投递。
 
 命令行的完整开关、独立 daemon 和排错见 [定时任务](../guides/cron_scheduler.md)。

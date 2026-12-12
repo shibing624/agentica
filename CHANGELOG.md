@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **新增长程任务监控状态 `supervise` 与结构化 Watch**：新增 `supervise` 内置工具（独立于只读子代理 `task` 与会话 checklist `write_todos`），用于创建多小时/多天任务、附加 `execute(background=True)` / `agentica watch` 返回的 `term_N`、记录 `milestone` / `blocked` / `resource_available` 等 bounded 事件并持久化到 `~/.agentica/supervision/<user>/sv_*.json`；`agentica watch` 新增 `--structured`，进度探针输出 JSON（`completed`、可选 `total` / `eta_seconds` / `metrics` / `event` / `event_id`）即可在失联/停滞/恢复期间持续写入 compact telemetry，而不靠高频 Cron 唤醒模型；CLI/Gateway 后台回报链路会在不影响终端报告的前提下吞入 supervision 状态，Web/Desktop 顶栏后台区域新增「长程监控」卡片。测试 `tests/tools/test_supervise_tool.py`、`tests/tools/test_supervision_delivery.py`、`tests/gateway/test_supervision_background_ingest.py`、`web/src/lib/backgroundJobs.test.mjs`。
+
 - **修复 `Workspace.archive_conversation` 跨事件循环共用 `asyncio.Lock` 导致记忆抽取死锁/超时的问题**：此前 `Workspace._archive_locks` 按文件缓存 `asyncio.Lock`，主对话事件循环（`ConversationArchiveHooks`、`flush_pending`）与后台线程事件循环（`MemoryExtractHooks` 通过 `background_loop.submit` 调用 `_archive_extract_evidence`）并发写入同一归档文件时会共用同一把 `asyncio.Lock`，触发跨事件循环 `RuntimeError` 或释放后无法唤醒另一事件循环 waiter 的死锁，导致记忆抽取持续超时。现改用 `threading.Lock`（配合 `_archive_locks_guard` 保护字典），并将整段读改写下沉到同步辅助方法 `_archive_append` 通过 `asyncio.to_thread` 执行，锁不再跨 `await` 持有，也不绑定任何事件循环（`agentica/workspace.py`）。测试 `tests/agent/test_review_fixes.py`。
 
 - **优化左侧边栏工作区右键菜单、向上自适应展开、移除提示与工作区置顶**：
