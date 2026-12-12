@@ -6,10 +6,10 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import type { BackgroundJob, SupervisionTask } from "../api";
 import { useStrings } from "../i18n";
-import { IconChevronDown, IconCopy, IconExternal, IconLayers, IconSpinner, IconStop } from "../icons";
+import { IconChevronDown, IconClock, IconCopy, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal } from "../icons";
+import { SupervisionCard } from "./SupervisionCard";
 import {
-  currentRequestStartMs, isLiveJob, jobDuration, latestSupervisionEvent, orderJobs, settledInRequest,
-  supervisionStatusLabel, visibleJobBadgeCount,
+  currentRequestStartMs, groupSupervision, isLiveJob, jobDuration, orderJobs, settledInRequest, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { formatToolDisplay } from "../lib/toolDisplay";
@@ -67,6 +67,10 @@ export function BackgroundJobs({
 
   const [jobs, setJobs] = useState<BackgroundJob[]>(() => getState().bgJobsBySession[sessionId] || []);
   const [tasks, setTasks] = useState<SupervisionTask[]>([]);
+  const [pane, setPane] = useState<"terminals" | "supervision" | null>(null);
+  const [historyLimit, setHistoryLimit] = useState(3);
+  const [stale, setStale] = useState(false);
+  const fetching = useRef(false);
   const [mode, setMode] = useState<MenuMode>("closed");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [output, setOutput] = useState("");
@@ -99,16 +103,24 @@ export function BackgroundJobs({
   const setMenuMode = useCallback((next: MenuMode) => {
     clearHoverTimers();
     if (next !== "closed") setNow(Date.now());
+    else { setPane(null); setArmed(null); }
     setMode(next);
   }, [clearHoverTimers]);
 
   const refresh = useCallback(async () => {
-    const [{ ok, data }, sv] = await Promise.all([api.fetchBackgroundJobs(sessionId), api.fetchSupervisionTasks(sessionId)]);
-    if (ok && data && Array.isArray(data.jobs)) {
-      setJobs(data.jobs);
-      publishSessionJobs(sessionId, data.jobs);
+    if (fetching.current || document.hidden) return;
+    fetching.current = true;
+    try {
+      const [{ ok, data }, sv] = await Promise.all([api.fetchBackgroundJobs(sessionId), api.fetchSupervisionTasks(sessionId)]);
+      if (ok && data && Array.isArray(data.jobs)) {
+        setJobs(data.jobs);
+        publishSessionJobs(sessionId, data.jobs);
+      }
+      if (sv.ok && sv.data && Array.isArray(sv.data.tasks)) setTasks(sv.data.tasks);
+      setStale(!ok || !sv.ok);
+    } finally {
+      fetching.current = false;
     }
-    if (sv.ok && sv.data && Array.isArray(sv.data.tasks)) setTasks(sv.data.tasks);
   }, [sessionId]);
 
   const rows = useMemo(() => orderJobs(jobs), [jobs]);
@@ -119,22 +131,32 @@ export function BackgroundJobs({
     [rows, cleared, requestStart],
   );
   const hasLive = live.length > 0;
-  const liveSupervision = useMemo(() => tasks.filter((t) => t.status === "running" || t.status === "blocked" || t.status === "paused"), [tasks]);
-  const visibleCount = live.length + settled.length + liveSupervision.length;
+  const { active, history } = useMemo(() => groupSupervision(tasks), [tasks]);
+  const byId = useMemo(() => new Map(rows.map(job => [job.id, job])), [rows]);
+  const terminals = visibleJobBadgeCount(live.length, settled.length);
+  const visibleCount = terminals + tasks.length;
+  const showSupervision = tasks.length > 0 && (!terminals || (pane ? pane === "supervision" : active.length > 0 || !hasLive));
+  const running = active.some(t => t.status === "running");
+
+  // Keep the selected pane in place if the last active monitor finishes mid-inspection.
+  useEffect(() => {
+    if (open && pane === null) setPane(showSupervision ? "supervision" : "terminals");
+  }, [open, pane, showSupervision]);
 
   // Refresh immediately on mount, session switch, and whenever remote pulse / catalog lands.
   useEffect(() => {
     void refresh();
   }, [refresh, pulseSeq, sess?.backgroundJobs, sess?.sizeBytes]);
 
-  // Poll while local stream runs, remote IM/CLI run is active, a job is live, or popover is open.
-  const hasSupervision = liveSupervision.length > 0;
-  const shouldPoll = streaming || remoteRunning || hasLive || hasSupervision || open;
+  // Idle supervision does not need the terminal's fast refresh cadence.
+  const needsFastPoll = open || streaming || remoteRunning || live.some(j => j.kind !== "watch");
+  const pollMs = needsFastPoll ? POLL_MS : hasLive || active.length || stale ? 30000 : 0;
+  useEffect(() => { if (open) void refresh(); }, [open, refresh]);
   useEffect(() => {
-    if (!shouldPoll) return;
-    const timer = window.setInterval(() => void refresh(), POLL_MS);
+    if (!pollMs) return;
+    const timer = window.setInterval(() => void refresh(), pollMs);
     return () => window.clearInterval(timer);
-  }, [refresh, shouldPoll]);
+  }, [refresh, pollMs]);
 
   // Refresh when returning to the window/tab.
   useEffect(() => {
@@ -148,11 +170,11 @@ export function BackgroundJobs({
   }, [refresh]);
 
   useEffect(() => {
-    if (!hasLive) return;
+    if (!open || (!hasLive && !running)) return;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => setNow(Date.now()), showSupervision ? 30000 : 1000);
     return () => window.clearInterval(timer);
-  }, [hasLive, open]);
+  }, [hasLive, running, open, showSupervision]);
 
   // Auto-expand the sole running job once per opening, for quick inspection.
   // Keyed on the opening, not on ``expanded === null``: that also holds right
@@ -164,12 +186,12 @@ export function BackgroundJobs({
       autoExpandedRef.current = false;
       return;
     }
-    if (!autoExpandedRef.current && expanded === null && live.length === 1) {
+    if (!showSupervision && !autoExpandedRef.current && expanded === null && live.length === 1) {
       autoExpandedRef.current = true;
       followRef.current = true;
       setExpanded(live[0].id);
     }
-  }, [open, expanded, live]);
+  }, [open, expanded, live, showSupervision]);
 
   useEffect(() => {
     if (!visibleCount && open) setMenuMode("closed");
@@ -221,17 +243,18 @@ export function BackgroundJobs({
   }, [open, setMenuMode]);
 
   // Output flows only while someone is looking at the expanded row.
-  const expandedJob = open ? rows.find((j) => j.id === expanded) : undefined;
+  const expandedJob = open && !showSupervision ? [...live, ...settled].find((j) => j.id === expanded) : undefined;
   const expandedStatus = expandedJob?.status;
   useEffect(() => {
     if (!expanded || !expandedStatus) return;
     let cancelled = false;
     const load = async () => {
+      if (document.hidden) return;
       const { ok, data } = await api.fetchBackgroundJobOutput(sessionId, expanded);
       if (!cancelled && ok && data) setOutput(data.output);
     };
     void load();
-    if (expandedStatus !== "running" && expandedStatus !== "unwatched") return () => { cancelled = true; };
+    if (expandedStatus !== "running" && expandedStatus !== "unwatched" && expandedStatus !== "stop_unknown") return () => { cancelled = true; };
     const timer = window.setInterval(() => void load(), OUTPUT_POLL_MS);
     return () => {
       cancelled = true;
@@ -267,7 +290,7 @@ export function BackgroundJobs({
     if (!open || mode === "pinned") return;
     hoverCloseTimer.current = window.setTimeout(() => {
       hoverCloseTimer.current = null;
-      setMode("closed");
+      setMenuMode("closed");
     }, HOVER_CLOSE_MS);
   };
 
@@ -283,14 +306,19 @@ export function BackgroundJobs({
   };
 
   if (!visibleCount) return null;
-  const badgeCount = visibleJobBadgeCount(live.length, settled.length, tasks);
+  const svCount = active.length || history.length;
+  const triggerLabel = [
+    tasks.length ? `${S.chat.bgSupervision} · ${active.length ? svCount : `${S.chat.svHistory} ${svCount}`}` : "",
+    terminals ? S.chat.bgCount(terminals) : "",
+  ].filter(Boolean).join(" · ");
   const cwd = sess?.dir || appState.serverDir || "";
 
   const renderItem = (job: BackgroundJob) => {
     const liveRow = isLiveJob(job);
     const isOpen = expanded === job.id;
     const dur = jobDuration(job, now);
-    const kindText = S.chat.bgCommand;
+    const kindText = job.kind === "watch" ? S.chat.bgWatch : S.chat.bgCommand;
+    const stopText = job.kind === "watch" ? S.chat.bgStopWatch : S.chat.bgStop;
     const statusDetail = job.status === "failed" && job.exit_code != null
       ? S.chat.bgExitCode(job.exit_code)
       : S.chat.bgStatus[job.status];
@@ -325,8 +353,8 @@ export function BackgroundJobs({
                 </span>
                 <span className="bg-secondary">
                   <span className="bg-kind">{kindText}</span>
-                  {job.status === "unwatched" && (
-                    <span className="bg-status unwatched">{S.chat.bgStatus.unwatched}</span>
+                  {job.status !== "running" && (
+                    <span className="bg-status unwatched">{S.chat.bgStatus[job.status]}</span>
                   )}
                   {job.progress ? (
                     <span className="bg-progress" title={job.progress}>{job.progress}</span>
@@ -351,8 +379,8 @@ export function BackgroundJobs({
               type="button"
               className={"bg-stop" + (armed === job.id ? " armed" : "")}
               disabled={stopping === job.id}
-              title={S.chat.bgStop}
-              aria-label={S.chat.bgStop}
+              title={stopText}
+              aria-label={stopText}
               onClick={() => void pressStop(job)}
             >
               <IconStop />
@@ -414,25 +442,14 @@ export function BackgroundJobs({
     );
   };
 
-  const renderSupervision = (task: SupervisionTask) => {
-    const ev = latestSupervisionEvent(task);
-    const svStatus = S.chat.svStatus?.[task.status] || supervisionStatusLabel(task, now);
-    return (
-      <li key={task.id} className="sv-item">
-        <div className="sv-row">
-          <span className={"sv-dot " + task.status} />
-          <span className="sv-main">
-            <span className="sv-title" title={task.goal}>{task.name}</span>
-            <span className="sv-meta">
-              <span>{svStatus}</span>
-              <span>{task.monitors.length} monitor{task.monitors.length === 1 ? "" : "s"}</span>
-              {ev && <span title={ev.summary || ev.kind}>{ev.kind}</span>}
-            </span>
-          </span>
-        </div>
-      </li>
-    );
-  };
+  const renderSupervision = (task: SupervisionTask) => (
+    <li key={task.id}>
+      <SupervisionCard task={task} jobs={byId} now={now} onLog={onOpenFile && ((path) => {
+        const target = normalizeMentionedPath(path, cwd || null);
+        if (target) { onOpenFile(target); setMenuMode("closed"); }
+      })} />
+    </li>
+  );
 
   return (
     <div
@@ -444,29 +461,50 @@ export function BackgroundJobs({
       <button
         ref={triggerRef}
         type="button"
-        className={"bg-trigger" + (open ? " on" : "") + ((hasLive || hasSupervision) ? " live" : "")}
+        className={"bg-trigger" + (open ? " on" : "")}
+        aria-label={triggerLabel}
+        title={triggerLabel}
         aria-expanded={open}
         onClick={() => setMenuMode(!open || mode !== "pinned" ? "pinned" : "closed")}
       >
-        <span className="bg-trigger-icon">
-          {(hasLive || hasSupervision) ? <span className="bg-live-dot" aria-hidden /> : <IconLayers />}
-        </span>
-        <span>{S.chat.bgWorkCount?.(badgeCount) || S.chat.bgCount(badgeCount)}</span>
+        {tasks.length > 0 && <span className={"bg-counter" + (active.some(t => t.status === "blocked") ? " alert" : running ? " live" : "")}>
+          <IconClock />{!terminals && <span>{S.chat.bgSupervision}</span>}{svCount}
+        </span>}
+        {terminals > 0 && <span className={"bg-counter" + (hasLive ? " live" : "")}>
+          <IconTerminal />{!tasks.length && <span>{S.chat.bgTerminals}</span>}{terminals}
+        </span>}
       </button>
       {open && createPortal(
         <div
           ref={menuRef}
           className="bg-pop"
-          style={{ top: menuPos.top, left: menuPos.left }}
+          style={{ top: menuPos.top, left: menuPos.left, maxHeight: `min(560px, calc(100dvh - ${menuPos.top + 12}px))` }}
           onPointerEnter={hoverEnter}
           onPointerLeave={hoverLeave}
           onPointerDownCapture={() => { if (mode === "hover") setMenuMode("pinned"); }}
         >
-          <ul className="bg-list" aria-label={S.chat.bgCount(badgeCount)}>
+          {tasks.length > 0 && <div className="bg-switch">
+            {terminals ? <>
+              <button type="button" aria-pressed={showSupervision} onClick={() => { setPane("supervision"); setArmed(null); }}>
+                {S.chat.bgSupervision} <span>{svCount}</span>
+              </button>
+              <button type="button" aria-pressed={!showSupervision} onClick={() => setPane("terminals")}>
+                {S.chat.bgTerminals} <span>{terminals}</span>
+              </button>
+            </> : <strong>{S.chat.bgSupervision}</strong>}
+            <button type="button" className="bg-refresh" aria-label={S.common.refresh} title={S.common.refresh} onClick={() => void refresh()}><IconRefresh /></button>
+          </div>}
+          {stale && <p className="sv-stale" role="status">{S.chat.bgStale}</p>}
+          {showSupervision ? <ul className="bg-list" aria-label={S.chat.bgSupervision}>
+            {active.map(renderSupervision)}
+            {history.length > 0 && <li className="bg-section">{S.chat.svHistory} ({history.length})</li>}
+            {history.slice(0, historyLimit).map(renderSupervision)}
+            {history.length > historyLimit && <li><button className="sv-more" type="button" onClick={() => setHistoryLimit(n => n + 10)}>
+              {S.chat.showMore(Math.min(history.length - historyLimit, 10))}
+            </button></li>}
+          </ul> : <ul className="bg-list" aria-label={S.chat.bgCount(terminals)}>
             {hasLive && <li className="bg-section">{S.chat.bgLive}</li>}
             {live.map(renderItem)}
-            {liveSupervision.length > 0 && <li className="bg-section">{S.chat.bgSupervision}</li>}
-            {liveSupervision.map(renderSupervision)}
             {/* A plain label, not a fold toggle: a chevron on the section line
                 read as belonging to the first row under it. Each row's own
                 chevron is the only expand control. */}
@@ -488,7 +526,7 @@ export function BackgroundJobs({
               </li>
             )}
             {settled.map(renderItem)}
-          </ul>
+          </ul>}
         </div>,
         document.body,
       )}

@@ -1,10 +1,7 @@
-import type { BackgroundJob } from "../api";
+import type { BackgroundJob, SupervisionTask } from "../api";
 
 export const isLiveJob = (job: BackgroundJob) =>
-  job.status === "running" || job.status === "unwatched";
-
-export const isLiveSupervision = (task: { status: string }) =>
-  task.status === "running" || task.status === "blocked" || task.status === "paused";
+  job.status === "running" || job.status === "unwatched" || job.status === "stop_unknown";
 
 /** Live jobs oldest-first, then finished ones newest-first (tie-broken by start). */
 export function orderJobs(jobs: BackgroundJob[]): BackgroundJob[] {
@@ -27,32 +24,43 @@ export function jobDuration(job: BackgroundJob, now: number): string {
 }
 
 /** Header badge count (dsh style): live count while work runs, else visible settled count. */
-export function visibleSupervisionCount(tasks: ReadonlyArray<{ status: string }> = []): number {
-  return tasks.filter(isLiveSupervision).length;
+export function visibleJobBadgeCount(liveCount: number, settledCount: number): number {
+  return liveCount || settledCount;
 }
 
-export function visibleJobBadgeCount(
-  liveCount: number,
-  settledCount: number,
-  supervisionTasks: ReadonlyArray<{ status: string }> = [],
-): number {
-  const sv = visibleSupervisionCount(supervisionTasks);
-  return liveCount + sv > 0 ? liveCount + sv : settledCount;
+export function groupSupervision(tasks: SupervisionTask[]) {
+  const active: SupervisionTask[] = [], history: SupervisionTask[] = [];
+  for (const t of tasks) {
+    (t.status === "completed" || t.status === "failed" ? history : active).push(t);
+  }
+  active.sort((a, b) => Number(b.status === "blocked") - Number(a.status === "blocked"));
+  return { active, history };
 }
 
-export function latestSupervisionEvent<T extends { kind: string; at_ms: number }>(task: { events?: T[] }): T | null {
-  const events = (task.events || []).filter((e) => e.kind !== "created");
-  events.sort((a, b) => b.at_ms - a.at_ms);
-  return events[0] || null;
+export function supervisionEvents(task: SupervisionTask) {
+  return task.events.filter(e => e.kind !== "created" && e.kind !== "attached")
+    .reverse().sort((a, b) => b.at_ms - a.at_ms);
 }
 
-export function supervisionStatusLabel(task: { status: string; next_review_at_ms?: number }, now: number): string {
-  if (task.status !== "running" || !task.next_review_at_ms || task.next_review_at_ms <= now) return task.status;
-  const seconds = Math.max(0, Math.ceil((task.next_review_at_ms - now) / 1000));
-  if (seconds < 60) return `${task.status} · review in ${seconds}s`;
-  const minutes = Math.ceil(seconds / 60);
-  if (minutes < 60) return `${task.status} · review in ${minutes}m`;
-  return `${task.status} · review in ${Math.ceil(minutes / 60)}h`;
+export function monitorRows(task: SupervisionTask, jobs: ReadonlyMap<string, BackgroundJob>) {
+  return task.monitors.map(m => {
+    // term_N is local to a session, not a globally unique job id.
+    const job = !m.session_id || m.session_id === task.session_id ? jobs.get(m.id) : undefined;
+    const health = job?.status === "running" ? job.telemetry?.health : undefined;
+    const status = task.monitor_status[m.id] ?? (health === "unreachable" ? "lost" : health ?? job?.status);
+    return { monitor: m, job, status };
+  });
+}
+
+/** A transcript is a snapshot, never a source of live job or stop controls. */
+export function supervisionSnapshots(text: string): SupervisionTask[] | null {
+  try {
+    const result = JSON.parse(text);
+    if (!result?.success || result.linked_record === false) return null;
+    const tasks = result.task ? [result.task] : result.tasks;
+    return Array.isArray(tasks) && tasks.every(t => typeof t?.id === "string" && typeof t.name === "string"
+      && Array.isArray(t.monitors) && Array.isArray(t.events) && t.monitor_status) ? tasks : null;
+  } catch { return null; } // A truncated tool result still has its raw text view.
 }
 
 /** When the latest request a person wrote began. Automated turns (a job's own

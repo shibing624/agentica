@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import queue
 import re
@@ -18,7 +19,6 @@ import sys
 import tempfile
 import threading
 import time
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -1320,6 +1320,21 @@ def _infer_settled_ts(log_path: str, record_path: Path, started_at: float) -> fl
     return max(started_at, time.time())
 
 
+def _watch_progress(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Expose only display fields, never the probe commands or the event journal."""
+    sample = rec.get("telemetry")
+    if not isinstance(sample, dict):
+        return {}
+    fields = {}
+    for key in ("completed", "total", "eta_seconds", "heartbeat"):
+        value = sample.get(key)
+        if type(value) in (int, float) and 0 <= value <= 2**53 - 1 and math.isfinite(value):
+            fields[key] = value
+    if sample.get("health") in ("running", "stalled", "unreachable"):
+        fields["health"] = sample["health"]
+    return {"telemetry": fields} if fields else {}
+
+
 def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bool = True) -> Dict[str, Any]:
     # Task views must never mutate or settle watch records on disk (nor unlink
     # child handoff files) without holding ``_record_lock``; read handoff into the
@@ -1398,6 +1413,7 @@ def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bo
         "elapsed": _format_elapsed((finished_at if finished_at is not None else time.time()) - started_at),
         "ticket_id": str(rec.get("ticket_id") or ""),
         "has_watch_spec": isinstance(rec.get("watch_spec"), dict),
+        **_watch_progress(rec),
     }
 
 
@@ -1406,22 +1422,23 @@ def load_session_job_views(
     registry: Optional[BackgroundProcessRegistry] = None,
 ) -> List[Dict[str, Any]]:
     """Merge live in-memory jobs with durable per-session job records on disk."""
-    views: List[Dict[str, Any]] = []
-    seen_ids: set[str] = set()
+    by_id: Dict[str, Dict[str, Any]] = {}
     if registry is not None:
         for item in registry.list(include_finished=True):
-            views.append(background_job_view_from_process(item))
-            seen_ids.add(item.id)
+            by_id[item.id] = background_job_view_from_process(item)
     if records_dir is not None and records_dir.is_dir():
         for path in sorted(records_dir.glob("*.json")):
             rec = _read_json_record(path)
             if rec is None:
                 continue
             jid = str(rec.get("id") or path.stem)
-            if jid in seen_ids:
+            if jid in by_id:
+                if rec.get("kind") == "watch" or rec.get("supervision_task_id"):
+                    _sync_watch_spec_from_handoff(rec, mutate=False)
+                    by_id[jid].update(_watch_progress(rec))
                 continue
-            views.append(_view_from_disk_record(path, rec))
-            seen_ids.add(jid)
+            by_id[jid] = _view_from_disk_record(path, rec)
+    views = list(by_id.values())
     views.sort(key=lambda v: (int(v.get("started_at_ms") or 0), int(v.get("num") or 0)))
     return views
 
@@ -2054,8 +2071,10 @@ def ingest_supervision_records(records_dir: Optional[Path], *, owner: str = "") 
         return
     for path in sorted(records_dir.glob("*.json")):
         rec = _read_json_record(path)
-        if rec is not None:
+        if rec is not None and rec.get("supervision_task_id"):
             try:
+                # Running probes write to their handoff until the parent reaps them.
+                _sync_watch_spec_from_handoff(rec, mutate=False)
                 ingest_supervision_record(rec, owner=owner)
             except Exception as exc:  # noqa: BLE001 - supervision must not kill delivery
                 logger.debug(f"supervision ingest failed for {path.name}: {exc}")

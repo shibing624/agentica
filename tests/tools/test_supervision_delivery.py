@@ -28,6 +28,36 @@ def _record(path, **overrides):
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def test_live_watch_views_use_handoff_without_leaking_probe_or_mutating_record(tmp_path, monkeypatch):
+    import os
+    from agentica.tools import background_processes as bp
+    from agentica.supervision.store import create_task, get_task
+
+    monkeypatch.setenv('AGENTICA_HOME', str(tmp_path / 'home'))
+    task = create_task(name='run', goal='finish', session_id='s1', user_id='u')
+    handoff = tmp_path / 'handoff'
+    stats = {'completed': 0, 'total': 30, 'eta_seconds': 65, 'health': 'stalled', 'heartbeat': 123}
+    handoff.write_text(json.dumps({'done': 'private', 'telemetry': {
+        **stats, 'metrics': {'private': 5}, 'events': [{'kind': 'stalled', 'id': 'one'}],
+    }}))
+    path = tmp_path / 'term_1.json'
+    _record(path, pid=os.getpid(), finished_at=None, returncode=None, watch_spec_path=str(handoff),
+            supervision_task_id=task.id)
+    original = path.read_bytes()
+    registry = bp.BackgroundProcessRegistry(session_id='s1', records_dir=tmp_path)
+    registry._items['term_1'] = bp.BackgroundProcess(
+        'term_1', 1, type('Process', (), {'pid': os.getpid()})(), 'watch', None, '', 1,
+        kind='watch', watch_spec_path=str(handoff),
+    )
+    for source in (None, registry):
+        view, = bp.load_session_job_views(tmp_path, source)
+        assert view['telemetry'] == stats
+    bp.ingest_supervision_records(tmp_path, owner='u')
+    bp.ingest_supervision_records(tmp_path, owner='u')
+    assert [e.kind for e in get_task(task.id, 'u').events] == ['created', 'stalled']
+    assert path.read_bytes() == original and handoff.exists()
+
+
 def test_running_supervision_events_are_ingested_without_terminal_report(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
     from agentica.supervision.store import create_task, get_task

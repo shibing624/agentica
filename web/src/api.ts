@@ -133,12 +133,13 @@ export type BackgroundJob = {
   cwd?: string;
   log_path?: string;
   progress?: string;
-  status: "running" | "unwatched" | "completed" | "failed" | "stopped" | "lost" | "stalled" | "unknown";
+  status: "running" | "unwatched" | "stop_unknown" | "completed" | "failed" | "stopped" | "lost" | "stalled" | "unknown";
+  telemetry?: { completed?: number; total?: number; eta_seconds?: number; heartbeat?: number; health?: "running" | "stalled" | "unreachable" };
   exit_code: number | null;
   started_at_ms: number;
   finished_at_ms: number | null;
 };
-export type SupervisionEvent = { id: string; kind: string; at_ms: number; monitor_id?: string; summary?: string; payload?: any };
+export type SupervisionEvent = { id: string; kind: string; at_ms: number; monitor_id?: string; summary?: string; payload?: Record<string, unknown> };
 export type SupervisionTask = {
   id: string;
   name: string;
@@ -147,6 +148,7 @@ export type SupervisionTask = {
   notify: string;
   session_id: string;
   monitors: { id: string; kind: string; session_id?: string; label?: string }[];
+  monitor_status: Partial<Record<string, "completed" | "failed" | "stopped">>;
   events: SupervisionEvent[];
   created_at_ms: number;
   updated_at_ms: number;

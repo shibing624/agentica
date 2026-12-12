@@ -93,24 +93,48 @@ test("unwatched jobs are treated as live alongside running, while watch alert st
   assert.deepEqual(ordered.map((j) => j.id), ["r1", "u1", "l1"]);
 });
 
-test("supervision tasks are counted separately from background terminal jobs", () => {
+test("supervision history stays accessible without marking it as live", () => {
   const tasks = [
     { id: "sv_1", status: "running" },
     { id: "sv_2", status: "blocked" },
     { id: "sv_3", status: "completed" },
   ];
-  assert.equal(B.visibleSupervisionCount(tasks), 2);
-  assert.equal(B.visibleJobBadgeCount(0, 0, tasks), 2);
-  assert.equal(B.visibleJobBadgeCount(2, 5, tasks), 4);
+  const { active, history } = B.groupSupervision([...tasks, { id: 'sv_4', status: 'failed' }]);
+  assert.deepEqual(active.map(t => t.id), ['sv_2', 'sv_1']);
+  assert.deepEqual(history.map(t => t.id), ['sv_3', 'sv_4']);
+  assert.equal(B.visibleJobBadgeCount(2, 5), 2);
+  assert.equal(B.isLiveJob(job('a', 'stop_unknown', 5)), true);
 });
 
-test("latest supervision event ignores creation bookkeeping", () => {
+test('monitor rows respect session scope, terminal facts, and watch health', () => {
+  const jobs = new Map([['term_1', { ...job('term_1', 'running', 5), telemetry: { health: 'unreachable' } }]]);
+  const task = { session_id: 'a', monitor_status: {}, monitors: [{ id: 'term_1', session_id: 'b' }] };
+  assert.equal(B.monitorRows(task, jobs)[0].job, undefined);
+  task.monitors[0].session_id = 'a';
+  assert.equal(B.monitorRows(task, jobs)[0].status, 'lost');
+  task.monitor_status.term_1 = 'completed';
+  assert.equal(B.monitorRows(task, jobs)[0].status, 'completed');
+  assert.equal(B.monitorRows(task, new Map())[0].status, 'completed');
+});
+
+test('supervision tool result supports snapshots, lists and truncated history', () => {
+  const task = { id: 'sv_1', status: 'paused', name: 'demo', monitors: [], events: [], monitor_status: {} };
+  assert.deepEqual(B.supervisionSnapshots(JSON.stringify({success:true, task})), [task]);
+  assert.deepEqual(B.supervisionSnapshots(JSON.stringify({success:true, tasks:[task]})), [task]);
+  assert.equal(B.supervisionSnapshots(JSON.stringify({success:true, linked_record:false, task})), null);
+  assert.equal(B.supervisionSnapshots('{"success":true,"task":'), null);
+  assert.equal(B.supervisionSnapshots('{"success":false}'), null);
+});
+
+test("supervision events ignore bookkeeping and keep newest first for ties", () => {
   const task = {
     events: [
       { kind: "created", summary: "created", at_ms: 1 },
       { kind: "resource_available", summary: "gpu free", at_ms: 2 },
+      { kind: "milestone", at_ms: 2 },
+      { kind: "attached", at_ms: 3 },
     ],
   };
-  assert.equal(B.latestSupervisionEvent(task).kind, "resource_available");
-  assert.equal(B.supervisionStatusLabel({ status: "running", next_review_at_ms: 3000 }, 1000), "running · review in 2s");
+  assert.deepEqual(B.supervisionEvents(task).map(e => e.kind), ['milestone', 'resource_available']);
+  assert.equal(task.events[0].kind, 'created');
 });

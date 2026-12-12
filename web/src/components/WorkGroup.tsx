@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState, type JSX } from "react";
 import { useNavigate } from "react-router";
 import { fmtDurationMs } from "../lib/format";
-import { jobDuration, parseBackgroundStart } from "../lib/backgroundJobs";
+import { isLiveJob, jobDuration, parseBackgroundStart, supervisionSnapshots } from "../lib/backgroundJobs";
+import { SupervisionCard } from "./SupervisionCard";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { workSummary, type MsgPart } from "../lib/msgParts";
 import * as api from "../api";
@@ -15,7 +16,7 @@ import {
 import { cardCounts, parseToolResultCard, type ToolResultCard } from "../lib/toolResultCards";
 import { ToolResultCardView } from "./ToolResultCardView";
 import {
-  IconBook, IconBrain, IconChevronDown, IconCopy, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
+  IconBook, IconBrain, IconChevronDown, IconClock, IconCopy, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
   IconExternal, IconSpinner, IconTerminal, IconUser, IconUsers,
 } from "../icons";
 import { getState, showToast, type ApprovalDecision, type ApprovalRequest } from "../store";
@@ -71,6 +72,12 @@ function isErrorResult(text: string): boolean {
 /** One-line description of a call: what it touched, not its JSON. */
 function toolSummary(part: Extract<MsgPart, { kind: "tool" }>, S: ReturnType<typeof useStrings>): string {
   const args = parseToolArgs(part.argsStr);
+  if (part.name === "supervise") {
+    const action = String(args.action ?? "");
+    const detail = action === "event" ? S.chat.svEvent[String(args.kind)]
+      : action === "update" ? S.chat.svStatus[args.status as api.SupervisionTask["status"]] : "";
+    return [S.chat.svAction[action] || action, args.name || args.task_id, args.monitor_id, detail, args.summary].filter(Boolean).join(" · ");
+  }
   if (part.name === "task") return firstLine(String(args.description ?? ""));
   if (part.name === "write_todos") {
     const p = todoProgress(parseTodos(args));
@@ -175,14 +182,18 @@ export function WorkGroup({
     const tool = unfinished ? runningTool(items) : undefined;
     if (tool) {
       const cat = toolCategory(tool.name);
-      title = S.chat.actRunning[cat];
+      title = tool.name === "supervise" ? S.chat.bgSupervision : S.chat.actRunning[cat];
       summary = toolSummary(tool, S);
-      icon = <CategoryIcon cat={cat} />;
+      icon = tool.name === "supervise" ? <IconClock /> : <CategoryIcon cat={cat} />;
     } else {
       title = thinkLabel(true, S, S.chat.analyzingNow);
       summary = analyzingDetail(items, (t) => toolSummary(t, S));
       icon = <IconBrain />;
     }
+  } else if (items.length === 1 && items[0].kind === "tool" && items[0].name === "supervise") {
+    title = S.chat.bgSupervision;
+    summary = toolSummary(items[0], S);
+    icon = <IconClock />;
   } else {
     title = doneTitle(items, S.chat);
     icon = <CategoryIcon cat={groupCategories(items)[0] || "thinking"} />;
@@ -310,7 +321,7 @@ function ToolRow({
   const bgJob = bgStart && sessionId
     ? getState().bgJobsBySession[sessionId]?.find((j) => j.id === bgStart.id)
     : undefined;
-  const bgRunning = bgJob ? (bgJob.status === "running" || bgJob.status === "unwatched") : false;
+  const bgRunning = bgJob ? isLiveJob(bgJob) : false;
   const shellParsed = isShell && !running && part.result != null ? parseShellOutput(resultText, isError, part.exitCode) : null;
   const tone = toolResultTone(isError, shellParsed?.exitCode ?? null);
   const shellExitFailed = Boolean(
@@ -331,7 +342,7 @@ function ToolRow({
   const cmdPreview = hasExplicitDesc ? formatToolDisplay("execute", args, cwd).replace(/\s+/g, " ").trim() : "";
   const summaryTip = hasExplicitDesc && cmdPreview ? `${summary}\n$ ${cmdPreview}` : summary;
   const showSummary = Boolean(summary) && (!open || !isShell || hasExplicitDesc);
-  const resultPreview = !open && !running && !rowFailed
+  const resultPreview = !open && !running && !rowFailed && part.name !== "supervise"
     ? (card
       ? cardPreview(card, S)
       : bgStart
@@ -353,7 +364,7 @@ function ToolRow({
   const openablePath = !running && !rowFailed && onOpenFile && rawFilePath
     ? normalizeMentionedPath(rawFilePath, cwd || null)
     : null;
-  const title = S.chat.toolTitle[cat] || part.name;
+  const title = part.name === "supervise" ? S.chat.bgSupervision : S.chat.toolTitle[cat] || part.name;
 
   return (
     <div
@@ -365,7 +376,7 @@ function ToolRow({
         <button type="button" className="wr-head" aria-expanded={open}
                 onClick={() => { userToggled.current = true; setOpen((v) => !v); }}>
           <span className="wr-icon">
-            {(running || bgRunning) ? <IconSpinner /> : <CategoryIcon cat={cat} />}
+            {(running || bgRunning) ? <IconSpinner /> : part.name === "supervise" ? <IconClock /> : <CategoryIcon cat={cat} />}
             <span className="wr-chev"><IconChevronDown /></span>
           </span>
           <span className={"wr-title" + (running ? " shimmer" : "")} title={part.name}>{title}</span>
@@ -467,6 +478,19 @@ function ToolDetail({
             if (normalized) onOpenFile(normalized);
           } : undefined}
         />
+      </div>
+    );
+  }
+  if (part.name === "supervise" && !running && !isError) {
+    const snapshots = supervisionSnapshots(resultText);
+    if (snapshots) return (
+      <div className="wr-body sv-snapshots">
+        {snapshots.map(task => <SupervisionCard key={task.id} task={task} />)}
+        {!snapshots.length && S.chat.cardNoMatches}
+        <details className="task-sec task-raw">
+          <summary>{S.chat.taskRawResult}</summary>
+          <pre className="step-pre out">{resultText}</pre>
+        </details>
       </div>
     );
   }
