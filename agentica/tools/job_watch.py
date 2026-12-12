@@ -24,6 +24,7 @@ Stopping the watch (Stop in the UI, the session ending) ends only the watch.
 
 import argparse
 import json
+import math
 import os
 import signal
 import subprocess
@@ -44,7 +45,7 @@ DEFAULT_PROBE_TIMEOUT = 120.0
 # The probe in flight, so a stop can take it down too: it runs in its own
 # process group, out of reach of the signal the registry sends this one.
 _current_probe: Optional[subprocess.Popen] = None
-_SPEC_KEYS = ("done", "progress", "result", "interval", "max_failures", "probe_timeout", "stall_seconds")
+_SPEC_KEYS = ("done", "progress", "result", "interval", "max_failures", "probe_timeout", "stall_seconds", "structured")
 _VALID_WATCH_OUTCOMES = ("finished", "lost", "stalled", "unknown")
 
 
@@ -112,6 +113,97 @@ def _stopped(signum, _frame) -> None:
     os.kill(os.getpid(), signum)
 
 
+def _sample(text: str) -> dict:
+    sample = json.loads(text)
+    if not isinstance(sample, dict) or 'completed' not in sample:
+        raise ValueError('expected JSON with completed')
+    for key in ('completed', 'total', 'eta_seconds'):
+        if key in sample:
+            value = sample[key]
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f'invalid {key}')
+    if 'event' in sample:
+        if sample['event'] not in ('milestone', 'resource_available', 'metric_anomaly', 'blocked'):
+            raise ValueError('invalid event')
+        if not isinstance(sample.get('event_id'), str) or not 0 < len(sample['event_id']) <= 128:
+            raise ValueError('expected stable event_id')
+    metrics = sample.get('metrics', {})
+    if not isinstance(metrics, dict) or len(metrics) > 16 or any(
+        len(k) > 64 or type(v) not in (float, int) or not math.isfinite(v) for k, v in metrics.items()
+    ):
+        raise ValueError('expected up to 16 numeric metrics')
+    return {k: sample[k] for k in ('completed', 'total', 'eta_seconds', 'event', 'event_id', 'metrics') if k in sample}
+
+
+def _structured_loop(spec: dict, interval: float, timeout: float, stall: float, limit: int) -> None:
+    """Keep observing across incidents. The parent imports this bounded event journal on each sweep."""
+    path = os.environ.get(AGENTICA_BG_WATCH_SPEC_ENV)
+    data = {'events': [], 'last_advance': time.time(), 'health': 'running'}
+    failures = 0
+
+    def emit(kind, key=None):
+        events = data['events']
+        if key and any(e['id'] == key for e in events):
+            return
+        events.append({'kind': kind, 'id': key or str(time.time_ns()), 'at': now})
+        del events[:-64]
+        _emit(f'[watch: {kind}]')
+
+    while True:
+        rc, _ = _run(spec['done'], timeout)
+        if rc == 0:
+            return
+        sample = None
+        if rc == 1:
+            code, text = _run(spec['progress'], timeout)
+            if code == 0:
+                try:
+                    sample = _sample(text)
+                except (ValueError, OverflowError) as exc:
+                    _emit(f'[invalid progress: {exc}]')
+        now = time.time()
+        data['heartbeat'] = now
+        delay = interval
+        if sample is None:
+            failures += 1
+            if failures >= limit and data['health'] != 'unreachable':
+                emit('contact_lost')
+                data['health'] = 'unreachable'
+            delay *= min(4, 2 ** min(2, max(0, failures - limit)))
+        else:
+            failures = 0
+            if data['health'] == 'unreachable':
+                emit('contact_restored')
+                data['health'] = 'running'
+            count = sample['completed']
+            prev = data.get('completed')
+            if prev is None or count > prev:
+                if data['health'] == 'stalled':
+                    emit('recovered')
+                elapsed = now - data['last_advance']
+                if prev is not None and elapsed > 0:
+                    data['rate'] = (count - prev) / elapsed
+                data.update(completed=count, health='running', last_advance=now)
+                _emit(json.dumps(sample, ensure_ascii=False))
+            elif stall and now - data['last_advance'] >= stall and data['health'] != 'stalled':
+                emit('stalled')
+                data['health'] = 'stalled'
+            if 'event' in sample:
+                emit(sample['event'], 'probe:' + sample['event_id'])
+            data['metrics'] = sample.get('metrics', {})
+            if 'total' in sample:
+                data['total'] = sample['total']
+            if 'eta_seconds' in sample:
+                data['eta_seconds'] = sample['eta_seconds']
+            elif data.get('rate') and 'total' in data:
+                data['eta_seconds'] = max(0, data['total'] - count) / data['rate']
+            if data.get('eta_seconds', float('inf')) < interval * 3 or data['health'] == 'stalled':
+                delay = max(interval / 3, min(interval, 5))
+        if path:
+            _write_json_atomic(path, {**spec, 'telemetry': data})
+        time.sleep(delay)
+
+
 def _watch_with_outcome(spec: dict) -> Tuple[int, str]:
     done = spec["done"]
     progress = spec.get("progress") or ""
@@ -126,7 +218,9 @@ def _watch_with_outcome(spec: dict) -> Tuple[int, str]:
     failures = 0
     shown: List[str] = []
     last_progress_at = time.monotonic()
-    while True:
+    if spec.get('structured'):
+        _structured_loop(spec, interval, probe_timeout, stall_seconds, max_failures)
+    while not spec.get('structured'):
         rc, out = _run(done, probe_timeout)
         if rc == 0:
             break
@@ -273,6 +367,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--done", required=True,
                         help="shell check: exit 0 = finished, 1 = running, other = check failed (retried)")
     parser.add_argument("--progress", default="", help="shell command printing recent output")
+    parser.add_argument("--structured", action="store_true", help="progress JSON: completed, optional total, "
+                        "eta_seconds, metrics, event and event_id. Keep watching on stall/contact loss.")
     parser.add_argument("--result", default="",
                         help="shell command run once at the end; its exit code is the job's")
     parser.add_argument("--interval", type=float, default=30, help="seconds between checks (default 30)")
@@ -284,6 +380,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="alert and exit "
                         f"{STALL_ALERT_EXIT} when --progress emits no new lines for N seconds (0 disables)")
     args = parser.parse_args(argv)
+    if args.structured and not args.progress:
+        parser.error('--structured requires --progress')
+    if args.structured and not (math.isfinite(args.stall_seconds) and args.stall_seconds >= 0):
+        parser.error('expected non-negative stall timeout')
     spec = vars(args)
     _register_watch_record(spec)
     signal.signal(signal.SIGTERM, _stopped)

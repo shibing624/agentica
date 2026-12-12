@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -46,6 +47,7 @@ _RUN_COMMAND_FROM_ENV = f'eval "unset {_INTERNAL_COMMAND_ENV}; ${_INTERNAL_COMMA
 
 _ACTIVE_WATCHERS_LOCK = threading.Lock()
 _ACTIVE_WATCHERS: set[str] = set()
+_BACKGROUND_ID_RE = re.compile(r"^term_[0-9]+$")
 
 
 def _active_watch_key(record_path: Optional[str | Path]) -> Optional[str]:
@@ -974,6 +976,8 @@ def build_watch_argv(spec: Dict[str, Any]) -> Optional[List[str]]:
         argv.extend(["--probe-timeout", str(spec["probe_timeout"])])
     if spec.get("stall_seconds"):
         argv.extend(["--stall-seconds", str(spec["stall_seconds"])])
+    if spec.get("structured"):
+        argv.append("--structured")
     return argv
 
 
@@ -994,6 +998,9 @@ def _sync_watch_spec_from_handoff(
     loaded = _read_json_record_dict(Path(handoff)) if handoff else None
     changed = False
     if loaded:
+        if loaded.get('telemetry') and loaded['telemetry'] != rec.get('telemetry'):
+            rec['telemetry'] = loaded['telemetry']
+            changed = True
         outcome = loaded.get("watch_outcome")
         if isinstance(outcome, str) and outcome in _VALID_WATCH_OUTCOMES and rec.get("watch_outcome") != outcome:
             rec["watch_outcome"] = outcome
@@ -1029,7 +1036,9 @@ def _sync_watch_spec_from_handoff(
 
 def _preserve_record_fields(payload: Dict[str, Any], prior: Dict[str, Any]) -> None:
     """Preserve delivery markers, watch/sandbox metadata, and user_id across rewrites."""
-    for key in ("delivered_at", "delivery_owner", "delivery_attempts", "watch_spec", "env"):
+    for key in (
+        "delivered_at", "delivery_owner", "delivery_attempts", "watch_spec", "env", "telemetry", "supervision_task_id",
+    ):
         if prior.get(key):
             payload[key] = prior[key]
     if prior.get("sandbox_policy") is not None:
@@ -1978,6 +1987,106 @@ def undelivered_job_records(
     return pending
 
 
+def ingest_supervision_record(rec: Dict[str, Any], *, owner: str = "") -> bool:
+    """Write one background/watch record's structured events into supervision.
+
+    Returns True when the record only carried non-terminal telemetry and should
+    be considered handled without waking an agent turn.
+    """
+    task_id = str(rec.get("supervision_task_id") or "")
+    if not task_id:
+        return False
+    try:
+        from agentica.supervision.store import get_task, ingest_monitor_events, record_event
+    except Exception:  # pragma: no cover - reporting must not depend on supervision imports
+        return False
+    scoped_owner = str(rec.get("user_id") or owner or "")
+    task = get_task(task_id, scoped_owner or None)
+    if task is None:
+        return False
+    monitor_id = str(rec.get("id") or "")
+    suppress = False
+    telemetry = rec.get("telemetry")
+    if isinstance(telemetry, dict):
+        for event in ingest_monitor_events(task, monitor_id, telemetry):
+            record_event(task_id, kind=event.kind, monitor_id=monitor_id, payload=event.payload,
+                         event_id=event.id, user_id=scoped_owner or None)
+            if event.kind not in {"blocked", "failed", "completed"}:
+                suppress = True
+    if rec.get("finished_at") is not None:
+        if rec.get("stop_requested"):
+            record_event(
+                task_id,
+                kind="stopped",
+                monitor_id=monitor_id,
+                summary=f"monitor {monitor_id} stopped",
+                event_id=f"watch:{monitor_id}:stopped",
+                user_id=scoped_owner or None,
+            )
+            return False
+        outcome = str(rec.get("watch_outcome") or "")
+        if outcome == "lost":
+            record_event(task_id, kind="contact_lost", monitor_id=monitor_id,
+                         event_id=f"watch:{monitor_id}:lost", user_id=scoped_owner or None)
+            return False
+        if outcome == "stalled":
+            record_event(task_id, kind="stalled", monitor_id=monitor_id,
+                         event_id=f"watch:{monitor_id}:stalled", user_id=scoped_owner or None)
+            return False
+        try:
+            code = int(rec["returncode"]) if rec.get("returncode") is not None else None
+        except (TypeError, ValueError):
+            code = None
+        if code is not None:
+            record_event(
+                task_id,
+                kind="completed" if code == 0 else "failed",
+                monitor_id=monitor_id,
+                summary=f"monitor {monitor_id} exit {code}",
+                event_id=f"watch:{monitor_id}:finished:{code}",
+                user_id=scoped_owner or None,
+            )
+    return suppress and rec.get("finished_at") is None
+
+
+def ingest_supervision_records(records_dir: Optional[Path], *, owner: str = "") -> None:
+    if records_dir is None or not records_dir.is_dir():
+        return
+    for path in sorted(records_dir.glob("*.json")):
+        rec = _read_json_record(path)
+        if rec is not None:
+            try:
+                ingest_supervision_record(rec, owner=owner)
+            except Exception as exc:  # noqa: BLE001 - supervision must not kill delivery
+                logger.debug(f"supervision ingest failed for {path.name}: {exc}")
+
+
+def tag_supervision_record(
+    *, session_id: str, monitor_id: str, task_id: str, user_id: Optional[str] = None,
+) -> bool:
+    """Attach a supervision task id to an existing background/watch record."""
+    from agentica.compression.tool_result_storage import safe_user_segment
+
+    if not session_id or not monitor_id or not task_id or user_id is None:
+        return False
+    if not _BACKGROUND_ID_RE.fullmatch(monitor_id):
+        return False
+    root = _projects_root()
+    if not root.is_dir():
+        return False
+    user_glob = safe_user_segment(user_id) if user_id is not None else "*"
+    changed = False
+    for path in root.glob(f"{user_glob}/*/{session_id}/background/{monitor_id}.json"):
+        with _record_lock(path):
+            rec = _read_json_record(path)
+            if rec is None:
+                continue
+            rec["supervision_task_id"] = task_id
+            if _write_json_atomic(path, rec):
+                changed = True
+    return changed
+
+
 def deliver_undelivered_jobs(
     records_dir: Optional[Path],
     deliver: Optional[Callable[[Dict[str, Any], str], None]] = None,
@@ -2014,6 +2123,10 @@ def deliver_undelivered_jobs(
         if not claim_job_delivery(path, who, ttl=claim_ttl):
             continue
         try:
+            try:
+                ingest_supervision_record(rec, owner=owner)
+            except Exception as exc:  # noqa: BLE001 - completion delivery must continue
+                logger.debug(f"supervision ingest failed for {path.name}: {exc}")
             report = background_report_from_record(rec)
             if report is None:
                 # Settled with nothing to say (stopped, or no exit code): mark it

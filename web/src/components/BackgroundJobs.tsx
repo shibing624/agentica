@@ -4,11 +4,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
-import type { BackgroundJob } from "../api";
+import type { BackgroundJob, SupervisionTask } from "../api";
 import { useStrings } from "../i18n";
 import { IconChevronDown, IconCopy, IconExternal, IconLayers, IconSpinner, IconStop } from "../icons";
 import {
-  currentRequestStartMs, isLiveJob, jobDuration, orderJobs, settledInRequest, visibleJobBadgeCount,
+  currentRequestStartMs, isLiveJob, jobDuration, latestSupervisionEvent, orderJobs, settledInRequest,
+  supervisionStatusLabel, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { formatToolDisplay } from "../lib/toolDisplay";
@@ -65,6 +66,7 @@ export function BackgroundJobs({
   const pulseSeq = appState.pulseSeq;
 
   const [jobs, setJobs] = useState<BackgroundJob[]>(() => getState().bgJobsBySession[sessionId] || []);
+  const [tasks, setTasks] = useState<SupervisionTask[]>([]);
   const [mode, setMode] = useState<MenuMode>("closed");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [output, setOutput] = useState("");
@@ -101,11 +103,12 @@ export function BackgroundJobs({
   }, [clearHoverTimers]);
 
   const refresh = useCallback(async () => {
-    const { ok, data } = await api.fetchBackgroundJobs(sessionId);
+    const [{ ok, data }, sv] = await Promise.all([api.fetchBackgroundJobs(sessionId), api.fetchSupervisionTasks(sessionId)]);
     if (ok && data && Array.isArray(data.jobs)) {
       setJobs(data.jobs);
       publishSessionJobs(sessionId, data.jobs);
     }
+    if (sv.ok && sv.data && Array.isArray(sv.data.tasks)) setTasks(sv.data.tasks);
   }, [sessionId]);
 
   const rows = useMemo(() => orderJobs(jobs), [jobs]);
@@ -116,7 +119,8 @@ export function BackgroundJobs({
     [rows, cleared, requestStart],
   );
   const hasLive = live.length > 0;
-  const visibleCount = live.length + settled.length;
+  const liveSupervision = useMemo(() => tasks.filter((t) => t.status === "running" || t.status === "blocked" || t.status === "paused"), [tasks]);
+  const visibleCount = live.length + settled.length + liveSupervision.length;
 
   // Refresh immediately on mount, session switch, and whenever remote pulse / catalog lands.
   useEffect(() => {
@@ -124,7 +128,8 @@ export function BackgroundJobs({
   }, [refresh, pulseSeq, sess?.backgroundJobs, sess?.sizeBytes]);
 
   // Poll while local stream runs, remote IM/CLI run is active, a job is live, or popover is open.
-  const shouldPoll = streaming || remoteRunning || hasLive || open;
+  const hasSupervision = liveSupervision.length > 0;
+  const shouldPoll = streaming || remoteRunning || hasLive || hasSupervision || open;
   useEffect(() => {
     if (!shouldPoll) return;
     const timer = window.setInterval(() => void refresh(), POLL_MS);
@@ -278,7 +283,7 @@ export function BackgroundJobs({
   };
 
   if (!visibleCount) return null;
-  const badgeCount = visibleJobBadgeCount(live.length, settled.length);
+  const badgeCount = visibleJobBadgeCount(live.length, settled.length, tasks);
   const cwd = sess?.dir || appState.serverDir || "";
 
   const renderItem = (job: BackgroundJob) => {
@@ -409,6 +414,26 @@ export function BackgroundJobs({
     );
   };
 
+  const renderSupervision = (task: SupervisionTask) => {
+    const ev = latestSupervisionEvent(task);
+    const svStatus = S.chat.svStatus?.[task.status] || supervisionStatusLabel(task, now);
+    return (
+      <li key={task.id} className="sv-item">
+        <div className="sv-row">
+          <span className={"sv-dot " + task.status} />
+          <span className="sv-main">
+            <span className="sv-title" title={task.goal}>{task.name}</span>
+            <span className="sv-meta">
+              <span>{svStatus}</span>
+              <span>{task.monitors.length} monitor{task.monitors.length === 1 ? "" : "s"}</span>
+              {ev && <span title={ev.summary || ev.kind}>{ev.kind}</span>}
+            </span>
+          </span>
+        </div>
+      </li>
+    );
+  };
+
   return (
     <div
       className="bg-jobs"
@@ -419,14 +444,14 @@ export function BackgroundJobs({
       <button
         ref={triggerRef}
         type="button"
-        className={"bg-trigger" + (open ? " on" : "") + (hasLive ? " live" : "")}
+        className={"bg-trigger" + (open ? " on" : "") + ((hasLive || hasSupervision) ? " live" : "")}
         aria-expanded={open}
         onClick={() => setMenuMode(!open || mode !== "pinned" ? "pinned" : "closed")}
       >
         <span className="bg-trigger-icon">
-          {hasLive ? <span className="bg-live-dot" aria-hidden /> : <IconLayers />}
+          {(hasLive || hasSupervision) ? <span className="bg-live-dot" aria-hidden /> : <IconLayers />}
         </span>
-        <span>{S.chat.bgCount(badgeCount)}</span>
+        <span>{S.chat.bgWorkCount?.(badgeCount) || S.chat.bgCount(badgeCount)}</span>
       </button>
       {open && createPortal(
         <div
@@ -440,6 +465,8 @@ export function BackgroundJobs({
           <ul className="bg-list" aria-label={S.chat.bgCount(badgeCount)}>
             {hasLive && <li className="bg-section">{S.chat.bgLive}</li>}
             {live.map(renderItem)}
+            {liveSupervision.length > 0 && <li className="bg-section">{S.chat.bgSupervision}</li>}
+            {liveSupervision.map(renderSupervision)}
             {/* A plain label, not a fold toggle: a chevron on the section line
                 read as belonging to the first row under it. Each row's own
                 chevron is the only expand control. */}

@@ -36,6 +36,47 @@ def _spec(**overrides):
     return spec
 
 
+def test_structured_progress_ignores_changing_timestamps_and_recovers(monkeypatch, tmp_path):
+    import json
+    from agentica.tools.background_processes import build_watch_argv
+
+    path = tmp_path / 'handoff'
+    monkeypatch.setenv(job_watch.AGENTICA_BG_WATCH_SPEC_ENV, str(path))
+    _probes(monkeypatch, {
+        'done': [(1, '')] * 3 + [(0, '')],
+        'progress': [(0, json.dumps({'completed': n, 'total': 10, 'timestamp': i}))
+                     for i, n in enumerate((2, 2, 3))],
+    })
+    clock = [100]
+    monkeypatch.setattr(job_watch.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(job_watch.time, 'sleep', lambda delay: clock.__setitem__(0, clock[0] + delay))
+    spec = _spec(structured=True, interval=10, stall_seconds=9)
+    assert '--structured' in build_watch_argv(spec)
+    job_watch._register_watch_record(spec)
+    assert watch(spec) == 0
+    telemetry = json.loads(path.read_text())['telemetry']
+    assert telemetry['completed'] == 3 and telemetry['eta_seconds'] > 0
+    assert [e['kind'] for e in telemetry['events']] == ['stalled', 'recovered']
+
+
+def test_structured_contact_is_not_failure_and_probe_events_survive(monkeypatch, tmp_path):
+    import json
+    path = tmp_path / 'handoff'
+    monkeypatch.setenv(job_watch.AGENTICA_BG_WATCH_SPEC_ENV, str(path))
+    sample = json.dumps({'completed': 2, 'event': 'resource_available', 'event_id': 'node-1'})
+    _probes(monkeypatch, {'done': [(255, '')] * 3 + [(1, '')] * 2 + [(0, '')], 'progress': [(0, sample)]})
+    spec = _spec(structured=True, max_failures=2)
+    job_watch._register_watch_record(spec)
+    assert watch(spec) == 0
+    telemetry = json.loads(path.read_text())['telemetry']
+    assert [e['kind'] for e in telemetry['events']] == ['contact_lost', 'contact_restored', 'resource_available']
+
+
+def test_watch_main_keeps_legacy_zero_interval_compat(monkeypatch):
+    _probes(monkeypatch, {"done": [(0, "")]})
+    assert job_watch.main(["--done", "done", "--interval", "0"]) == 0
+
+
 def test_ends_with_the_observed_job_exit_code_and_streams_progress(monkeypatch, capsys):
     calls = _probes(monkeypatch, {
         "done": [(1, ""), (0, "")],

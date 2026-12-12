@@ -957,6 +957,18 @@ async def list_background_jobs(
     return {"jobs": svc.list_background_jobs(session_id, owner=_account(request))}
 
 
+@router.get("/api/sessions/{session_id}/supervision")
+async def list_supervision_tasks(
+    session_id: str,
+    request: Request,
+):
+    from agentica.supervision.store import list_tasks
+
+    owner = _account(request)
+    tasks = [t.to_dict() for t in list_tasks(user_id=owner, include_done=True, limit=1000, session_id=session_id)]
+    return {"tasks": tasks}
+
+
 @router.get("/api/sessions/{session_id}/background/{job_id}/output")
 async def background_job_output(
     session_id: str,

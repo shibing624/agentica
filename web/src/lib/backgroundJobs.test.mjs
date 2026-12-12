@@ -92,3 +92,25 @@ test("unwatched jobs are treated as live alongside running, while watch alert st
   ]);
   assert.deepEqual(ordered.map((j) => j.id), ["r1", "u1", "l1"]);
 });
+
+test("supervision tasks are counted separately from background terminal jobs", () => {
+  const tasks = [
+    { id: "sv_1", status: "running" },
+    { id: "sv_2", status: "blocked" },
+    { id: "sv_3", status: "completed" },
+  ];
+  assert.equal(B.visibleSupervisionCount(tasks), 2);
+  assert.equal(B.visibleJobBadgeCount(0, 0, tasks), 2);
+  assert.equal(B.visibleJobBadgeCount(2, 5, tasks), 4);
+});
+
+test("latest supervision event ignores creation bookkeeping", () => {
+  const task = {
+    events: [
+      { kind: "created", summary: "created", at_ms: 1 },
+      { kind: "resource_available", summary: "gpu free", at_ms: 2 },
+    ],
+  };
+  assert.equal(B.latestSupervisionEvent(task).kind, "resource_available");
+  assert.equal(B.supervisionStatusLabel({ status: "running", next_review_at_ms: 3000 }, 1000), "running · review in 2s");
+});

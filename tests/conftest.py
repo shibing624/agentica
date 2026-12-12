@@ -26,6 +26,10 @@ os.environ.setdefault("AGENTICA_LOG_FILE", "")
 # Hook-specific tests install explicit in-memory configs or override this env.
 os.environ["AGENTICA_HOOKS_ENABLED"] = "0"
 
+# A background pytest must not register its simulated watches with its host.
+os.environ.pop("AGENTICA_BG_RECORD_PATH", None)
+os.environ.pop("AGENTICA_BG_WATCH_SPEC_PATH", None)
+
 # The gateway's local token gate is ON in production, and every existing
 # gateway test is about what a route *does*, not about how it is guarded — so
 # they run with the gate open rather than each one carrying a header. The gate

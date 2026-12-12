@@ -3,6 +3,9 @@ import type { BackgroundJob } from "../api";
 export const isLiveJob = (job: BackgroundJob) =>
   job.status === "running" || job.status === "unwatched";
 
+export const isLiveSupervision = (task: { status: string }) =>
+  task.status === "running" || task.status === "blocked" || task.status === "paused";
+
 /** Live jobs oldest-first, then finished ones newest-first (tie-broken by start). */
 export function orderJobs(jobs: BackgroundJob[]): BackgroundJob[] {
   return [...jobs].sort((a, b) => {
@@ -24,8 +27,32 @@ export function jobDuration(job: BackgroundJob, now: number): string {
 }
 
 /** Header badge count (dsh style): live count while work runs, else visible settled count. */
-export function visibleJobBadgeCount(liveCount: number, settledCount: number): number {
-  return liveCount > 0 ? liveCount : settledCount;
+export function visibleSupervisionCount(tasks: ReadonlyArray<{ status: string }> = []): number {
+  return tasks.filter(isLiveSupervision).length;
+}
+
+export function visibleJobBadgeCount(
+  liveCount: number,
+  settledCount: number,
+  supervisionTasks: ReadonlyArray<{ status: string }> = [],
+): number {
+  const sv = visibleSupervisionCount(supervisionTasks);
+  return liveCount + sv > 0 ? liveCount + sv : settledCount;
+}
+
+export function latestSupervisionEvent<T extends { kind: string; at_ms: number }>(task: { events?: T[] }): T | null {
+  const events = (task.events || []).filter((e) => e.kind !== "created");
+  events.sort((a, b) => b.at_ms - a.at_ms);
+  return events[0] || null;
+}
+
+export function supervisionStatusLabel(task: { status: string; next_review_at_ms?: number }, now: number): string {
+  if (task.status !== "running" || !task.next_review_at_ms || task.next_review_at_ms <= now) return task.status;
+  const seconds = Math.max(0, Math.ceil((task.next_review_at_ms - now) / 1000));
+  if (seconds < 60) return `${task.status} · review in ${seconds}s`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${task.status} · review in ${minutes}m`;
+  return `${task.status} · review in ${Math.ceil(minutes / 60)}h`;
 }
 
 /** When the latest request a person wrote began. Automated turns (a job's own

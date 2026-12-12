@@ -1401,6 +1401,7 @@ def run_interactive(
             completed_from_record,
             deliver_undelivered_jobs,
             delivery_owner,
+            ingest_supervision_records,
             render_batch_report,
         )
 
@@ -1483,6 +1484,8 @@ def run_interactive(
                 # Immediately when something finished here, and every ~5s
                 # otherwise to adopt jobs that finished while no terminal was
                 # watching.
+                if idle_ticks and idle_ticks % 25 == 0:
+                    ingest_supervision_records(registry.records_dir, owner=delivery_owner("cli"))
                 if idle_ticks == 0 or idle_ticks % 25 == 0:
                     delivered += _deliver_finished_jobs()
             if delivered and app.is_running:

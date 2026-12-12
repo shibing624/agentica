@@ -13,6 +13,7 @@ from typing import Any, Optional
 from agentica.git.binding import WorktreeBinder
 from agentica.tools.cron_tool import CronTool
 from agentica.tools.self_manage_tool import SelfManageTool
+from agentica.tools.supervise_tool import SuperviseTool
 from agentica.tools.worktree_tool import WorktreeTool
 
 
@@ -91,6 +92,16 @@ Schedule formats: cron expression ("30 7 * * *"), interval ("30m", "every 2h"),
 or ISO datetime. The user also manages these with `/cron` in the terminal and
 on the Automations page of the web / desktop app.
 
+# Long-running supervision
+
+Use the `supervise` tool for durable multi-hour/day work that contains several
+background commands or external watches. It is separate from `task` (read-only
+subagent delegation) and `write_todos` (this conversation's checklist). Create a
+supervision task, attach `execute(background=True)` or `agentica watch` ids, and
+record structured events / completion there. Normal monitoring should update
+supervision state or a task card; do not schedule hourly LLM cron turns just to
+say nothing changed.
+
 # Approval modes
 
 This session's approval mode can pause a tool call until the user confirms it.
@@ -146,6 +157,7 @@ def build_product_tools(
         WorktreeTool(binder),
         SelfManageTool(),
         CronTool(job_runner=cron_job_runner, owner=owner if surface != "cli" else None),
+        SuperviseTool(owner=owner if surface != "cli" else None),
     ]
     tools.extend(extra_tools or [])
     return tools

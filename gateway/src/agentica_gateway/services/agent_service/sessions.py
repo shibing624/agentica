@@ -38,6 +38,8 @@ from agentica.tools.background_processes import (
     completed_from_record,
     delivery_owner,
     load_session_job_views,
+    ingest_supervision_record,
+    ingest_supervision_records,
     mark_job_delivered,
     max_report_wakes,
     note_job_delivery_failure,
@@ -360,6 +362,9 @@ class AgentSessionsMixin:
             # otherwise stack another waiting coroutine.
             if key in self._bg_delivery_inflight:
                 continue
+            records_dir = registry.records_dir or self._session_bg_records_dir(session_id, owner)
+            if idle:
+                ingest_supervision_records(records_dir, owner=self._owner(owner))
             if unusable:
                 # The record cannot be adopted by the sweep (no transcript, or
                 # the best-effort completion write failed), so the event is the
@@ -466,6 +471,10 @@ class AgentSessionsMixin:
         for path, rec in undelivered_job_records(records_dir)[:5]:
             if not claim_job_delivery(path, who):
                 continue
+            try:
+                ingest_supervision_record(rec, owner=self._owner(owner))
+            except Exception as exc:  # noqa: BLE001 - completion delivery must continue
+                logger.debug(f"supervision ingest failed for {path.name}: {exc}")
             report = background_report_from_record(rec)
             if report is None:
                 # Settled with nothing to say (the user stopped it): mark it
