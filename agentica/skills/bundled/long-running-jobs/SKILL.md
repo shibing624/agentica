@@ -95,12 +95,28 @@ Typical sequence:
 3. `supervise(action="attach", task_id="sv_...", monitor_id="term_83", kind="watch")` for each returned id.
 4. Let structured watches update the task card, or add explicit events with
    `supervise(action="event", kind="milestone" | "blocked" | "resource_available", ...)`.
-5. When the whole goal is truly done, call `supervise(action="complete", ...)`
+5. For a task-level watcher, use `agentica supervise done sv_...` or
+   `agentica supervise status sv_... --exit-when completed,failed` in
+   `agentica watch --done`; do not import `agentica.supervision.store` in shell
+   commands.
+6. When the whole goal is truly done, call `supervise(action="complete", ...)`
    or `supervise(action="fail", ...)`.
 
 `notify` is one of `silent`, `exception`, `milestone`, or `digest`. The default
 review interval is six hours; the minimum is five minutes. Normal progress
 belongs in the supervision state/card, not in a chat reply every few minutes.
+
+Shell scripts and `agentica watch --done` use the public CLI, not Python imports:
+
+```
+agentica supervise status sv_abc123def456 --json
+agentica supervise done sv_abc123def456
+agentica watch --done "agentica supervise done sv_abc123def456" --progress "..."
+```
+
+`status` exits 0 only when the task status is in `--exit-when` (default:
+`completed,failed`), exits 1 while it is still active, and exits 2 when the task
+is missing. `done` is the quiet shortcut for watch probes.
 
 ## Launch so the end is checkable
 

@@ -312,8 +312,8 @@ def parse_args():
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["acp", "resume"],
-        help="Run in ACP mode or resume a prior CLI session",
+        choices=["acp", "resume", "supervise", "watch", "jobs"],
+        help="Run ACP/resume, or a lightweight script subcommand such as watch/jobs/supervise",
     )
     parser.add_argument(
         "resume_session_id",

@@ -103,6 +103,7 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 
 ## 🔥 News
 
+- [2026/12/13] **Unreleased**：新增 `agentica supervise status/done` CLI，Watch / Cron 可用公开命令检查长程任务终态，不再需要 shell 里 import 内部 supervision 模块。
 - [2026/12/12] **Unreleased**：新增 `supervise` 长程任务状态、`agentica watch --structured` 结构化进度与 Web/Desktop 长程监控卡片，适合多天实验用事件驱动监控替代高频 Cron 唤醒。
 - [2026/11/19] **v1.6.1**：右侧栏浏览器标签、上传放宽到 1GB 且不限类型、会话目录与日志读法收敛到一处、压缩只在换窗线上修剪一次。详见 [Release-v1.6.1](https://github.com/shibing624/agentica/releases/tag/v1.6.1)
 - [2026/11/12] **v1.5.2**：Web / Desktop 后台任务与自动化任务、提问卡与实时思考，以及用 `agentica watch` 跟踪本机之外的长任务。详见 [Release-v1.5.2](https://github.com/shibing624/agentica/releases/tag/v1.5.2)

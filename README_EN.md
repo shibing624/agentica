@@ -103,6 +103,7 @@ Link WeChat with a QR code (plus Feishu, WeCom, Telegram, QQ, DingTalk, and Slac
 
 ## 🔥 News
 
+- [2026/12/13] **Unreleased**: Added `agentica supervise status/done` CLI so Watch / Cron scripts can check durable supervision state through a public command instead of importing internal Python modules.
 - [2026/12/12] **Unreleased**: Added durable `supervise` state, `agentica watch --structured` progress telemetry, and Web/Desktop long-running supervision cards for event-driven multi-day monitoring without high-frequency cron wakeups.
 - [2026/11/19] **v1.6.1**: A browser tab in the right panel, uploads up to 1GB of any file type, one session catalog and one log reader, and compaction that prunes once at the window line. See [Release-v1.6.1](https://github.com/shibing624/agentica/releases/tag/v1.6.1)
 - [2026/11/12] **v1.5.2**: Web and Desktop background jobs and automations, a shared question card with live thinking, and `agentica watch` for long jobs outside this process. See [Release-v1.5.2](https://github.com/shibing624/agentica/releases/tag/v1.5.2)

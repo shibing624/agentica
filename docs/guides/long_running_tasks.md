@@ -122,6 +122,16 @@ supervise(action="attach", task_id="sv_abc123def456", monitor_id="term_83", kind
 
 Web / Desktop 会话标题栏的后台任务区域会单独展示「长程监控」卡片。它和终端后台任务列表不同：终端列表关心命令和日志，长程监控关心目标、事件和整体状态。
 
+Shell、Cron 或 Watch 需要读取长程状态时，使用公开 CLI，不要在命令里 import 内部 Python 模块：
+
+```sh
+agentica supervise status sv_abc123def456 --json
+agentica supervise done sv_abc123def456
+agentica watch --done 'agentica supervise done sv_abc123def456' --progress '...'
+```
+
+`done` 在任务 `completed` / `failed` 时返回 0，仍在运行时返回 1，找不到任务时返回 2，正好符合 `agentica watch --done` 的退出码协议。`status` 可用 `--exit-when completed,failed` 自定义哪些状态返回 0。
+
 ---
 
 ## Cron 的位置
