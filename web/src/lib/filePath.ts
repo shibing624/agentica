@@ -157,7 +157,7 @@ export function parseLocalFileUrl(href: string): string | null {
   if (url.hostname && url.hostname !== "localhost") return null;
   let decoded: string;
   try { decoded = decodeURIComponent(url.pathname); } catch { return null; }
-  if (!decoded.startsWith("/") || decoded.startsWith("//") || decoded.endsWith("/") || decoded.includes("\0")) return null;
+  if (!decoded.startsWith("/") || decoded.startsWith("//") || decoded === "/" || decoded.includes("\0")) return null;
   const withoutSlash = decoded.slice(1);
   const filePath = WINDOWS_DRIVE_ROOT.test(withoutSlash) || withoutSlash.startsWith("~/") ? withoutSlash : decoded;
   if (!url.hash) return filePath;
@@ -165,9 +165,17 @@ export function parseLocalFileUrl(href: string): string | null {
   return pos.line ? formatFilePathPosition(pos) : filePath;
 }
 
+/** True when a local filesystem path explicitly denotes a directory (trailing slash, `.`, or `..`). */
+export function isDirectoryLinkPath(path: string): boolean {
+  const s = splitFilePathPosition(path).path.trim();
+  if (!s || s === "/") return false;
+  return s === "." || s === ".." || s.endsWith("/") || s.endsWith("\\");
+}
+
 /**
  * Detect bare filesystem links in Markdown anchors like `[a.ts:10](/Users/me/a.ts:10)`
- * or `[a.ts](src/a.ts#L10)` without capturing web URLs, `#anchors`, or SPA routes.
+ * `[a.ts](src/a.ts#L10)`, or `[data](./data/)` without capturing web URLs,
+ * `#anchors`, or SPA routes.
  */
 export function isLocalFilesystemLinkTarget(href: string): boolean {
   const s = href.trim();
@@ -175,13 +183,14 @@ export function isLocalFilesystemLinkTarget(href: string): boolean {
   if (URL_SCHEME_RE.test(s) || /^[a-z][a-z0-9+.-]*:/i.test(s) && !WINDOWS_DRIVE_ROOT.test(s)) return false;
   const pos = splitFilePathPosition(s);
   if (!pos.path) return false;
+  const isDir = isDirectoryLinkPath(pos.path);
   if (pos.path.startsWith("~/") || WINDOWS_DRIVE_ROOT.test(pos.path)) {
-    return pos.line !== undefined || isFilePathLike(pos.path);
+    return pos.line !== undefined || isDir || isFilePathLike(pos.path);
   }
   if (POSIX_HOST_ROOTS.some((prefix) => pos.path.startsWith(prefix))) {
-    return pos.line !== undefined || isFilePathLike(pos.path);
+    return pos.line !== undefined || isDir || isFilePathLike(pos.path);
   }
-  return !pos.path.startsWith("/") && isFilePathLike(s);
+  return !pos.path.startsWith("/") && (isDir || pos.path.startsWith("./") || pos.path.startsWith("../") || isFilePathLike(s));
 }
 
 /** Recognize absolute paths on the gateway, regardless of the browser's OS. */

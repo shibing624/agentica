@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { getState, setState, useAppState, showToast } from "../store";
 import { uid } from "../lib/format";
-import { splitFilePathPosition } from "../lib/filePath";
+import { isDirectoryLinkPath, resolveHostPath, splitFilePathPosition, toWorkspaceRelative } from "../lib/filePath";
 import { useStrings } from "../i18n";
 import { browserNavigationUrl } from "../lib/browserUrl";
 import {
@@ -43,6 +43,8 @@ export type FilesPanelState = {
   projectDir: string;
   /** Open a workspace file in its own tab (or focus the tab it already has). */
   browsePath: (path: string) => void;
+  focusFolder?: { path: string; nonce: number } | null;
+  focusTreeFolder?: (dirPath: string) => void;
   replacePreview: (path: string) => void;
   /** Open an installed skill's SKILL.md in a tab. */
   openSkill: (name: string) => void;
@@ -95,6 +97,7 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
   const sidebar = s.sidebarCollapsed ? 0 : s.sidebarWidth;
   const [fullscreen, setFullscreen] = useState(false);
   const [saved, setSaved] = useState(readSaved);
+  const [focusFolder, setFocusFolder] = useState<{ path: string; nonce: number } | null>(null);
   const { width, floating } = resolvePanelLayout(preferredWidth(saved, viewport), viewport, sidebar);
   const canTerminal = true;
 
@@ -252,8 +255,27 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
     window.addEventListener("mouseup", onUp);
   }, [width]);
 
+  const focusTreeFolder = useCallback((dirPath: string) => {
+    setFocusFolder((prev) => ({ path: dirPath, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
+
   const browsePath = useCallback((path: string) => {
     const pos = splitFilePathPosition(path);
+    if (isDirectoryLinkPath(pos.path)) {
+      const clean = pos.path.trim().replace(/[\\/]+$/, "");
+      const workspaceRoot = (resolvedScope?.scope?.root || workspace || "").replaceAll("\\", "/");
+      const rel = clean === "." || clean === "" ? "" : toWorkspaceRelative(pos.path, workspaceRoot || null);
+      if (rel !== null) {
+        updateRecord((rec) => ({ ...rec, open: true, active: FILES_TAB.key, preferredActive: undefined }));
+        focusTreeFolder(rel);
+      } else {
+        const hostDir = resolveHostPath(pos.path, workspaceRoot, getState().serverHome);
+        void api.openPathApi(hostDir, "finder").then(({ ok }) => {
+          if (!ok) showToast(S.chat.openFailed);
+        });
+      }
+      return;
+    }
     const key = fileKey(pos.path);
     const existing = stateRef.current.tabs.find((t) => t.key === key && t.kind === "file");
     const revealNonce = (existing?.kind === "file" ? (existing.revealNonce ?? 0) : 0) + 1;
@@ -269,7 +291,7 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
       const next = openTab({ tabs: rec.tabs, active: rec.active }, tab);
       return { ...rec, open: true, tabs: next.tabs, active: next.active, preferredActive: undefined };
     });
-  }, [updateRecord]);
+  }, [updateRecord, resolvedScope?.scope?.root, workspace, focusTreeFolder, S.chat.openFailed]);
 
   const replacePreview = useCallback((path: string) => {
     const pos = splitFilePathPosition(path);
@@ -378,6 +400,7 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
     tabs: state.tabs, active: state.active, activate, close, closeMany,
     projectDir,
     browsePath, replacePreview, openSkill, openReview, selectReviewFile,
+    focusFolder, focusTreeFolder,
     openGuide, pickFiles, canTerminal, pickTerminal, pickBrowser,
     updateBrowser, confirmBrowser, dismissBrowser, terminalGone,
   };

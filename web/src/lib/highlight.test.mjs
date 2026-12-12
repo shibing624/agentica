@@ -180,4 +180,14 @@ test("splitFilePathPosition parses :line, :line:col, :line-endLine, and #L fragm
   assert.equal(FP.isLocalFilesystemLinkTarget("/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx:161"), true);
   assert.equal(FP.isLocalFilesystemLinkTarget("https://example.com/app.py:42"), false);
   assert.equal(FP.isLocalFilesystemLinkTarget("/chat/session-1"), false);
+  assert.equal(FP.isDirectoryLinkPath("./correction_learnability/data/"), true);
+  assert.equal(FP.isDirectoryLinkPath("/Users/xuming/data/"), true);
+  assert.equal(FP.isDirectoryLinkPath("/"), false);
+  assert.equal(FP.parseLocalFileUrl("file:///repo/data/"), "/repo/data/");
+  assert.equal(FP.isLocalFilesystemLinkTarget("./correction_learnability/data/"), true);
+  assert.equal(FP.isLocalFilesystemLinkTarget("correction_learnability/data/"), true);
+  assert.equal(FP.isLocalFilesystemLinkTarget("./correction_learnability/data"), true);
+  assert.equal(FP.isLocalFilesystemLinkTarget("~/data/"), true);
+  assert.equal(FP.isLocalFilesystemLinkTarget("/Users/xuming/data/"), true);
+  assert.equal(FP.isLocalFilesystemLinkTarget("https://example.com/data/"), false);
 });

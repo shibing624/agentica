@@ -328,3 +328,31 @@ test("bare local filesystem markdown links with :line open in the side panel wit
   assert.deepEqual(opened, ["/Users/xuming/Documents/Codes/agentica/web/src/workspace/WorkspaceBrowser.tsx:161"]);
 });
 
+test("relative directory links in chat markdown support both left-click open and right-click context menu", () => {
+  const md = "- [实验数据与中间结果](./correction_learnability/data/)";
+  const html = renderToStaticMarkup(React.createElement(ChatMarkdown, {
+    text: md,
+    streaming: false,
+    fileContext: {
+      sessionId: "s1",
+      workspace: "/Users/xuming/Documents/Codes/agentica",
+      canOpenHost: true,
+      scope: { root: "/Users/xuming/Documents/Codes/agentica", session_id: "s1", binding: "b1" },
+    },
+    onOpenFile() {},
+  }));
+  assert.match(html, /<button[^>]*class="chat-file-link"[^>]*aria-haspopup="menu"[^>]*>.*实验数据与中间结果<\/button>/);
+  assert.equal(html.includes("download="), false);
+
+  const opened = [];
+  const dirLink = MarkdownLink({
+    localPath: "./correction_learnability/data/",
+    children: "实验数据与中间结果",
+    onOpenFile: (p) => opened.push(p),
+  });
+  let prevented = false;
+  dirLink.props.onClick({ button: 0, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(opened, ["./correction_learnability/data/"]);
+});
+

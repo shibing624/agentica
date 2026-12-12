@@ -520,7 +520,7 @@ export function WorkspaceBrowser({
   useEffect(() => {
     const list = scroll.current;
     const tree = content.current;
-    if (!active || !list || !tree || query.trim() || currentFile) return;
+    if (!active || !list || !tree || query.trim() || currentFile || revealDir || focusFolder) return;
     let offset = 0;
     try { offset = Number(localStorage.getItem(`${storageKey}:scroll`)) || 0; } catch { return; }
     if (!offset) return;
@@ -538,7 +538,7 @@ export function WorkspaceBrowser({
       list.removeEventListener("wheel", release);
       list.removeEventListener("pointerdown", release);
     };
-  }, [storageKey, active, query, currentFile]);
+  }, [storageKey, active, query, currentFile, revealDir, focusFolder]);
   const locateFile = useCallback((file: string) => {
     setExpanded((previous) => expandWorkspaceAncestors(previous, file));
     setReveal(file);

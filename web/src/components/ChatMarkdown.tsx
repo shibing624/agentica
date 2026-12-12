@@ -4,7 +4,7 @@ import { MarkdownCode } from "./CodeFrame";
 import { PreviewableImage } from "./ImageLightbox";
 import { ChatFileLink, type ChatFileContext } from "./ChatFileLink";
 import { workspaceContentUrl } from "../api";
-import { classifyPreviewTarget, splitExternalTarget, splitFilePathPosition } from "../lib/filePath";
+import { classifyPreviewTarget, isDirectoryLinkPath, splitExternalTarget, splitFilePathPosition } from "../lib/filePath";
 import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
 import type { InlineFileMentionResolver } from "../lib/messageFiles";
 import {
@@ -47,14 +47,18 @@ export function MarkdownLink({ href, title, children, localPath, onOpenFile, fil
   if (localPath === undefined) return href ? <a href={href} title={title}>{children}</a> : <>{children}</>;
   if (fileContext) return <ChatFileLink path={localPath} context={fileContext} title={title} onOpenFile={onOpenFile}>{children}</ChatFileLink>;
   const cleanPath = splitFilePathPosition(localPath).path;
+  const isDir = isDirectoryLinkPath(cleanPath);
   const { targetRoot, targetRel } = splitExternalTarget(cleanPath, "");
-  const preview = onOpenFile && classifyPreviewTarget(cleanPath) !== "unsupported"
+  const preview = onOpenFile && (isDir || classifyPreviewTarget(cleanPath) !== "unsupported")
     ? (e: MouseEvent<HTMLAnchorElement>) => {
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       onOpenFile(localPath);
     }
     : undefined;
+  if (isDir) {
+    return <a href={workspaceContentUrl(targetRoot, targetRel)} title={title} onClick={preview}>{children}</a>;
+  }
   return (
     <a href={workspaceContentUrl(targetRoot, targetRel, true)} title={title} download onClick={preview}>
       {children}

@@ -129,13 +129,21 @@ export function FileContextMenu({ path, source, workspace, canOpenHost, onOpenSi
         }}>{children}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content className="pt-menu chat-file-menu" aria-label={baseName(path)} onKeyDown={(event) => event.stopPropagation()}>
-          {!directory && <>
+          {directory ? (
+            onOpenSidebar && (
+              <ContextMenu.Item className="pt-menu-item" onSelect={onOpenSidebar}>
+                <IconSidebarRight />{S.files.openInSidebar}
+              </ContextMenu.Item>
+            )
+          ) : <>
             <ContextMenu.Item className="pt-menu-item" disabled={!canPreview || !onOpenSidebar} onSelect={onOpenSidebar}><IconSidebarRight />{S.files.openInSidebar}</ContextMenu.Item>
             <ContextMenu.Item className="pt-menu-item" disabled={!canPreview} onSelect={() => setFloating({ path, source })}><IconExternal />{S.files.openInFloat}</ContextMenu.Item>
           </>}
           {canOpenHost && <>
             <ContextMenu.Item className="pt-menu-item" onSelect={() => void openHost("reveal")}><IconFinder />{revealLabel}</ContextMenu.Item>
-            {!directory && <ContextMenu.Item className="pt-menu-item" onSelect={() => void openHost("finder")}><IconExternal />{S.files.openDefault}</ContextMenu.Item>}
+            <ContextMenu.Item className="pt-menu-item" onSelect={() => void openHost("finder")}>
+              <IconExternal />{directory ? S.files.openFolder : S.files.openDefault}
+            </ContextMenu.Item>
           </>}
           <ContextMenu.Item className="pt-menu-item" onSelect={async () => {
             try {
