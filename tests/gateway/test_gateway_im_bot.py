@@ -598,21 +598,38 @@ class TestImBotControllerFlows:
 
     @pytest.mark.asyncio
     async def test_steer_ack_only_for_accepted_followups(self, tmp_path, monkeypatch):
+        from agentica_gateway.services.im_bot import turns as im_turns_mod
+
+        monkeypatch.setattr(im_turns_mod, "ACK_DELAY_SECS", 0.02)
         ch, svc, bot = self._question_bot(tmp_path, monkeypatch)
         msg = _msg("补充一个条件")
-        sid = bot.state_for(msg).session_id
+        state = bot.state_for(msg)
+        state.work_dir = svc.default_work_dir
+        sid = state.session_id
         svc.active_sessions.add(sid)
         await bot.handle(msg)
         assert svc.steered == [(sid, msg.content)]
-        assert ch.sent == [(msg.channel_id, "插话已发送。")]
+        assert ch.sent == [(
+            msg.channel_id,
+            "⚡ 插话已发送，已插入 [proj] 当前执行中的轮次（发 /status 查实时步骤，/cancel 中止）",
+        )]
         assert not svc.chat_calls
 
         # The run closes its steering window before the next line is accepted.
         monkeypatch.setattr(svc, "steer_session", lambda *a, **kw: False)
+        async def _slow_chat(message, sid_arg, wd):
+            await asyncio.sleep(0.06)
+            return ChatResult(content=f"done: {message}", tool_calls=1, session_id=sid_arg)
+
+        svc.chat_handler = _slow_chat
         await bot.handle(_msg("下一轮"))
         svc.active_sessions.clear()
         await bot._turn_tasks[sid]
-        assert len(ch.sent) == 2
+        assert len(ch.sent) == 3
+        assert ch.sent[1] == (
+            msg.channel_id,
+            "⏳ 消息已正常发送，已在 [proj] 启动执行，跑完自动通知你（发 /status 查实时步骤，/ps 查后台任务，/cancel 中止）",
+        )
         assert "done: 下一轮" in ch.sent[-1][1]
 
     @pytest.mark.asyncio
@@ -628,7 +645,7 @@ class TestImBotControllerFlows:
         assert not ch.sent
         svc.active_sessions.add("sid")
         assert await main._steer_running_turn("sid", msg)
-        assert ch.sent == [(msg.channel_id, "插话已发送。")]
+        assert ch.sent == [(msg.channel_id, "⚡ 插话已发送，已插入当前执行中的轮次。")]
 
     @pytest.mark.asyncio
     async def test_attached_steer_ack_precedes_final_answer(self, tmp_path, monkeypatch):
@@ -651,10 +668,66 @@ class TestImBotControllerFlows:
                     break
                 await asyncio.sleep(0.02)
             assert not task.done()
-            assert ch.sent == [(msg.channel_id, "插话已发送。")]
+            assert ch.sent == [(
+                msg.channel_id,
+                "⚡ 插话已发送，已插入终端 [busy] 当前执行中的轮次（发 /cancel 可中止）",
+            )]
             running = False
             await task
             assert ch.sent[1:] == [(msg.channel_id, "最终答复")]
+        finally:
+            running = False
+            server.stop()
+            peer.unpublish()
+
+    @pytest.mark.asyncio
+    async def test_attached_normal_slow_ack_distinguished_from_steer(self, tmp_path, monkeypatch):
+        from agentica_gateway.services.im_bot import turns as im_turns_mod
+        import threading
+        import time as _t
+
+        monkeypatch.setattr(im_turns_mod, "ACK_DELAY_SECS", 0.02)
+        ch, svc, bot = self._question_bot(tmp_path, monkeypatch)
+        peer = peers.PeerSession(name="idle-cli", cwd=svc.default_work_dir, session_id="cli-idle")
+        peer.publish()
+        running = False
+        observed_running = threading.Event()
+
+        def _inject(*_a, **_kw):
+            def _start():
+                nonlocal running
+                _t.sleep(0.01)
+                running = True
+            threading.Thread(target=_start, daemon=True).start()
+            return "queued"
+
+        def _is_running():
+            if running:
+                observed_running.set()
+            return running
+
+        server = AttachServer(
+            peer.peer_id, inject=_inject, is_running=_is_running,
+            session_id=lambda: "cli-idle", answer=lambda: "终端完成", grace=5, settle=0,
+        )
+        assert server.start()
+        peer.publish(attach_socket=str(server.path))
+        try:
+            msg = _msg("跑一下脚本")
+            await bot.handle(msg)
+            task = bot._turn_tasks["cli-idle"]
+            for _ in range(100):
+                if ch.sent and observed_running.is_set():
+                    break
+                await asyncio.sleep(0.02)
+            assert not task.done()
+            assert ch.sent == [(
+                msg.channel_id,
+                "⏳ 消息已正常发送，已转至终端 [idle-cli] 执行中，跑完自动汇报（发 /cancel 可中止）",
+            )]
+            running = False
+            await task
+            assert ch.sent[1:] == [(msg.channel_id, "终端完成")]
         finally:
             running = False
             server.stop()

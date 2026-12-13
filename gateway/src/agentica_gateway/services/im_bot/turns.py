@@ -38,10 +38,17 @@ def _pkg():
     return sys.modules["agentica_gateway.services.im_bot"]
 
 
-async def send_steer_ack(manager: ChannelManager, channel: ChannelType, channel_id: str) -> None:
+async def send_steer_ack(
+    manager: Optional[ChannelManager],
+    channel: ChannelType,
+    channel_id: str,
+    text: str = "⚡ 插话已发送，已插入当前执行中的轮次。",
+) -> None:
+    if manager is None or not text:
+        return
     # Delivery already succeeded; a failed receipt must not trigger a retry of the input.
     try:
-        await manager.send(channel, channel_id, "插话已发送。")
+        await manager.send(channel, channel_id, text)
     except Exception as exc:
         logger.warning(f"[im_bot] steer receipt failed: {exc}")
 
@@ -102,7 +109,13 @@ class ImTurnsMixin:
                 target_session_id, text, owner=uid,
             ):
                 logger.info(f"[im_bot] steered follow-up into running session {target_session_id}")
-                await send_steer_ack(self._channel_manager, state.channel, state.channel_id)
+                short = _short_dir(target_work_dir)
+                await send_steer_ack(
+                    self._channel_manager,
+                    state.channel,
+                    state.channel_id,
+                    f"⚡ 插话已发送，已插入 [{short}] 当前执行中的轮次（发 /status 查实时步骤，/cancel 中止）",
+                )
                 return
 
         q = self._queued_turns.get(target_session_id)
@@ -251,10 +264,15 @@ class ImTurnsMixin:
             except asyncio.TimeoutError:
                 await self._reply(
                     state,
-                    f"⏳ 已发送到终端 [{peer.name}] 执行中，跑完自动汇报（发 /cancel 可中止）",
+                    f"⏳ 消息已正常发送，已转至终端 [{peer.name}] 执行中，跑完自动汇报（发 /cancel 可中止）",
                 )
             else:
-                await send_steer_ack(self._channel_manager, state.channel, state.channel_id)
+                await send_steer_ack(
+                    self._channel_manager,
+                    state.channel,
+                    state.channel_id,
+                    f"⚡ 插话已发送，已插入终端 [{peer.name}] 当前执行中的轮次（发 /cancel 可中止）",
+                )
 
         async def _watch_interactions() -> None:
             seen_req_ids = set()
@@ -524,7 +542,7 @@ class ImTurnsMixin:
             except asyncio.TimeoutError:
                 await self._reply(
                     state,
-                    f"⏳ 已在 [{short}] 启动执行，跑完自动通知你（发 /status 查实时步骤，/ps 查后台任务，/cancel 中止）",
+                    f"⏳ 消息已正常发送，已在 [{short}] 启动执行，跑完自动通知你（发 /status 查实时步骤，/ps 查后台任务，/cancel 中止）",
                 )
 
         async def _watch_turn_events() -> None:
