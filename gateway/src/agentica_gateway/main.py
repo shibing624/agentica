@@ -32,6 +32,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from agentica.agent.base import SteerItem
 from agentica.config import AGENTICA_LOG_LEVEL
 from agentica.shell_hooks import install_hook_egress, load_shell_hooks_config
 from agentica.utils.log import enable_process_file_logging, logger, route_library_stderr_to_log
@@ -574,16 +575,10 @@ async def _wait_for_logged_report(agent_svc: AgentService, turn: live_turn.LiveT
 
 
 def _background_report_handler(agent_svc: AgentService):
-    """Where a finished background command's report goes.
+    """Route finished commands and subagents under one session wake budget.
 
-    IM first (the user is on the phone and it is the only surface that can reach
-    them away from the machine). Otherwise it runs as a live web turn any open
-    page attaches to — unless ``background_report_mode: quiet`` asks for no turn
-    at all, or ``background_report_max_wakes`` has been spent on turns reports
-    opened in a row with nobody asking anything. Either way the report is only
-    recorded as an automated entry: the page renders it like any other
-    completion notice, and the model reads it from history on the next turn that
-    somebody actually starts.
+    Quiet or out-of-budget notices are logged without waking IM or Web.
+    Otherwise prefer the bound IM conversation, then a live Web turn.
     """
     from agentica.config.profiles import get_setting
     from agentica.tools.background_processes import max_report_wakes
@@ -593,34 +588,23 @@ def _background_report_handler(agent_svc: AgentService):
     # the first finished job.
     max_report_wakes()
 
-    async def deliver(session_id: str, owner: str, report: str) -> None:
-        if deps.im_bot is not None and await deps.im_bot.deliver_background_report(owner, session_id, report):
-            return
+    async def deliver(session_id: str, owner: str, report: str | SteerItem) -> None:
+        meta = {}
+        if isinstance(report, SteerItem):
+            meta = {"source": report.source, "message_id": report.message_id, "relayed": True}
+            report = report.text
         if quiet or not agent_svc.report_wake_allowed(session_id, owner):
-            await asyncio.to_thread(_record_quiet_report, agent_svc, session_id, owner, report)
+            await asyncio.to_thread(agent_svc.record_quiet_report, session_id, owner, report, **meta)
             return
-        turn = chat.start_background_report_run(agent_svc, session_id, owner, report)
+        options = {"input_meta": meta} if meta else {}
+        if deps.im_bot is not None and await deps.im_bot.deliver_background_report(owner, session_id, report, **options):
+            agent_svc.note_report_wake(session_id, owner)
+            return
+        turn = chat.start_background_report_run(agent_svc, session_id, owner, report, **options)
         await _wait_for_logged_report(agent_svc, turn)
         agent_svc.note_report_wake(session_id, owner)
 
     return deliver
-
-
-def _record_quiet_report(agent_svc: AgentService, session_id: str, owner: str, report: str) -> None:
-    """Write a completion report into the session log without running a turn.
-
-    The entry is marked ``automated`` for the same reason a delivered one is:
-    nobody typed it. It carries the job header the report already has, so the
-    page's completion card and the model's next request read the same text — one
-    artifact, two readers, and no extra model call for either.
-    """
-    try:
-        log = agent_svc.session_log_for(session_id, owner=owner)
-        log.append("user", report, automated=True)
-    except Exception as exc:  # noqa: BLE001 - a log write failure must not wedge the sweep
-        logger.warning(f"could not record background report for {session_id}: {exc}")
-        return
-    live_turn.bump_pulse(agent_svc._owner(owner))
 
 
 async def _claim_and_start_im() -> bool:
@@ -889,7 +873,7 @@ async def _channel_queue_worker(session_id: str, queue: asyncio.Queue) -> None:
 
         late = deps.agent_service.take_undelivered_steer(session_id, owner=_home_account())
         if late:
-            carried = [replace(batch[-1], content="\n\n".join(late), metadata={}, attachments=[])]
+            carried = [replace(batch[-1], content="\n\n".join(item.text for item in late), metadata={}, attachments=[])]
             continue
 
         async with _channel_queue_lock:

@@ -1022,10 +1022,8 @@ class StreamDisplayManager:
             self._assistant_console.print(f"    [dim]⎿ done{elapsed_str}[/dim]")
             return
 
-        if tool_name == "task":
-            # Its footer already reads ``⎿ task done (...)`` and the subagent's
-            # own steps are nested under it.
-            self._display_task_result(result_content, is_error)
+        if tool_name in {"task", "send_input", "stop_task", "get_task_result"}:
+            self._display_task_result(result_content, is_error, tool_name=tool_name)
             return
 
         result_str = _strip_internal_tool_notices(str(result_content))
@@ -1217,7 +1215,7 @@ class StreamDisplayManager:
         if elapsed_str:
             self._assistant_console.print(f"{cont_prefix}{elapsed_str.lstrip()}", style="dim")
     
-    def _display_task_result(self, result_content: str, is_error: bool = False):
+    def _display_task_result(self, result_content: str, is_error: bool = False, *, tool_name: str = "task"):
         """Display subagent task result.
 
         When live subagent events were already streamed via ``handle_event``,
@@ -1229,6 +1227,35 @@ class StreamDisplayManager:
         except (ValueError, TypeError):
             self._assistant_console.print(
                 f"    ⎿ {result_content}", style="dim",
+                highlight=False, markup=False,
+            )
+            return
+
+        # A background submission is a receipt, not a completion. In a mixed
+        # batch it must not consume the live recap of a foreground sibling.
+        if tool_name != "task" or data.get("background"):
+            keys = ("agent_id", "run_id", "delivery", "status", "current_tool")
+            parts = [str(data[k]) for k in keys if data.get(k)]
+            if data.get("found") is False:
+                parts.append("not found")
+            if data.get("auto_notify") is False:
+                parts.append("auto-notify off")
+            if data.get("wait_timed_out"):
+                parts.append("wait timed out")
+            if data.get("reports"):
+                parts.extend(data["reports"])
+            elif data.get("latest_report"):
+                parts.append(data["latest_report"])
+            if data.get("error"):
+                parts.append(str(data["error"]))
+            if data.get("result"):
+                parts.append(str(data["result"]))
+            text = " · ".join(parts) or result_content
+            if len(text) > 300 or "\n" in text:
+                text = " ".join(text.split())[:300] + "… (Ctrl+O to expand)"
+                remember_truncated(f"Tool output · {tool_name}", result_content)
+            self._assistant_console.print(
+                f"    ⎿ {text}", style="dim red" if is_error or data.get("error") else "dim",
                 highlight=False, markup=False,
             )
             return
@@ -1316,7 +1343,7 @@ class StreamDisplayManager:
         if et.startswith("subagent."):
             run_id = event.get("run_id")
             parent_id = None
-            if et == "subagent.start":
+            if et in {"subagent.queued", "subagent.start"} and not event.get("background"):
                 parent_id = (
                     self._live.bind_run(run_id, task=event.get("task"))
                     if run_id else None
@@ -1355,13 +1382,26 @@ class StreamDisplayManager:
         verbosity = self._subagent_verbosity
         run_id = event.get("run_id")
         lines: List[str] = []
+        identity = " ".join(str(event[k]) for k in ("agent_id", "run_id") if event.get(k))
+        label = f"[dim cyan]{rich_escape(identity)}[/dim cyan] " if event.get("agent_id") else ""
+        # Background events can outlive the entire parent turn. A numeric slot
+        # only makes sense while nested under the original foreground call.
+        prefix = label if event.get("background") else self._subagent_prefix(run_id)
 
-        if et == "subagent.start":
-            self._subagent_live_shown += 1
-            self._next_subagent_slot += 1
-            if run_id:
-                self._subagent_index[run_id] = self._next_subagent_slot
-                self._subagent_last_tool.pop(run_id, None)
+        if et in {"subagent.queued", "subagent.input", "subagent.message"}:
+            if verbosity != "off":
+                detail = event.get("message") if et == "subagent.message" else event.get("delivery")
+                text = et.removeprefix("subagent.")
+                if detail:
+                    text += f": {detail}"
+                lines.append(f"{self._SUB_INDENT}{label}[dim]{rich_escape(text)}[/dim]")
+        elif et == "subagent.start":
+            if not event.get("background"):
+                self._subagent_live_shown += 1
+                self._next_subagent_slot += 1
+                if run_id:
+                    self._subagent_index[run_id] = self._next_subagent_slot
+                    self._subagent_last_tool.pop(run_id, None)
 
             if verbosity == "off":
                 return lines
@@ -1385,7 +1425,7 @@ class StreamDisplayManager:
                 f" [dim]({rich_escape(str(model_id))})[/dim]" if model_id else ""
             )
             prefix = (
-                f"{self._SUB_INDENT}{self._subagent_prefix(run_id)}"
+                f"{self._SUB_INDENT}{self._subagent_prefix(run_id)}{label}"
                 f"[dim cyan]⮕ {agent_name}[/dim cyan]{model_note}"
             )
             if not task:
@@ -1419,7 +1459,7 @@ class StreamDisplayManager:
             if len(info) > 100:
                 info = info[:97] + "..."
             line = (
-                f"{self._SUB_INDENT}{self._subagent_prefix(run_id)}"
+                f"{self._SUB_INDENT}{prefix}"
                 f"[dim magenta]{rich_escape(str(tool_name))}[/dim magenta]"
             )
             if info:
@@ -1441,7 +1481,6 @@ class StreamDisplayManager:
                 info = info[:97] + "..."
             is_error = event.get("is_error", False)
             elapsed_str = self._fmt_elapsed(event.get("elapsed"), tool_name=tool_name)
-            prefix = self._subagent_prefix(run_id)
             if is_error:
                 lines.append(
                     f"{self._SUB_INDENT}{prefix}"
@@ -1467,14 +1506,15 @@ class StreamDisplayManager:
                 self._subagent_last_tool.pop(run_id, None)
 
             response = event.get("response", "") or ""
-            if response:
-                preview = response.replace("\n", " ").strip()
+            status = event.get("status", "")
+            if response or status:
+                preview = f"{status} {response}".replace("\n", " ").strip()
                 if len(preview) > 200:
                     preview = preview[:197] + "..."
                 # Final response is shown in every mode (including ``off``):
                 # it's the actual answer the parent agent will consume.
                 lines.append(
-                    f"{self._SUB_INDENT}[dim cyan]⤷[/dim cyan] "
+                    f"{self._SUB_INDENT}{label}[dim cyan]⤷[/dim cyan] "
                     f"[dim italic]{rich_escape(preview)}[/dim italic]"
                 )
 

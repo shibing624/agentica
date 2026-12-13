@@ -41,6 +41,7 @@ from agentica.cli.commands.session import (
     hydrate_resumed_session,
 )
 from agentica.cli.display import (
+    StreamDisplayManager,
     display_peer_messages,
     display_user_message,
     inject_file_contents,
@@ -108,6 +109,7 @@ from .attachments import (
     unpack_queue_payload,
 )
 from .btw import (
+    SUBAGENT_COMPLETION_PREFIX,
     _print_background_completion,
     _run_btw_concurrent,
     hand_to_agent,
@@ -275,6 +277,7 @@ def route_background_report(
     quiet: bool,
     max_wakes: Optional[int],
     hand_to_agent,
+    try_steer=None,
     max_pending: int = MAX_PENDING_BACKGROUND_REPORTS,
 ) -> None:
     """Deliver a finished-job report to the agent, or hold it for the next turn.
@@ -287,6 +290,12 @@ def route_background_report(
     from agentica.tools.background_processes import report_wake_allowed
 
     running = state.agent_running
+    if running and try_steer is not None:
+        if try_steer(report):
+            return
+        # The runner closed its window before the UI observed the turn end.
+        # A replacement turn is a wake, even in this narrow race.
+        running = False
     if should_steer_report(running, quiet) and (
         running or report_wake_allowed(state.background_report_wakes, max_wakes)
     ):
@@ -299,6 +308,57 @@ def route_background_report(
     if overflow > 0:
         del state.pending_background_reports[:overflow]
         state.pending_background_reports_dropped += overflow
+
+
+def _bind_subagent_callbacks(
+    state: SessionState, pending_queue: PendingQueue, *, quiet: bool, max_wakes: Optional[int],
+) -> None:
+    """Bind the interactive host, never a particular turn's stream callback."""
+    parent = state.current_agent
+    if parent is None:
+        return
+    session_id = parent.session_id
+
+    def _selected() -> bool:
+        return not state.should_exit and state.current_agent is parent and parent.session_id == session_id
+
+    def _event(event: dict) -> None:
+        if event.get("background") and _selected():
+            state.subagent_events.put((parent, event))
+
+    def _queue(text: str, *, automated: bool) -> None:
+        hand_to_agent(state, pending_queue, text, automated=automated, parent_session_id=session_id)
+
+    def _steer(text: str) -> bool:
+        return parent.steer(
+            text, relayed=True, automated=True, source="subagent",
+            message_id=f"{SUBAGENT_COMPLETION_PREFIX}{uuid4()}",
+        )
+
+    def _report(text: str) -> None:
+        with state.background_report_lock:
+            if not _selected():
+                return
+            route_background_report(
+                state, text, quiet=quiet, max_wakes=max_wakes, hand_to_agent=_queue,
+                try_steer=_steer,
+            )
+
+    parent._subagent_event_callback = _event
+    parent._subagent_report_callback = _report if state.background_processes.delivers_results else None
+
+
+def _drain_subagent_events(state: SessionState, display: StreamDisplayManager) -> int:
+    """Render queued progress on the notifier thread, outside asks and approvals."""
+    delivered = 0
+    while True:
+        try:
+            parent, event = state.subagent_events.get_nowait()
+        except queue.Empty:
+            return delivered
+        if state.current_agent is parent:
+            display.handle_event(event)
+            delivered += 1
 
 
 def _apply_interactive_command_result(
@@ -316,8 +376,15 @@ def _apply_interactive_command_result(
         agent_config["work_dir"] = result["work_dir"]
         tui_state["work_dir"] = result["work_dir"]
         tui_state["git_branch"] = _read_git_branch(result["work_dir"])
+    transition = result.get("session_transition")
+    with state.background_report_lock:
+        if "current_agent" in result:
+            state.current_agent = result["current_agent"]
+        if transition is not None:
+            state.pending_background_reports.clear()
+            state.pending_background_reports_dropped = 0
+            state.background_report_wakes = 0
     if "current_agent" in result:
-        state.current_agent = result["current_agent"]
         # Counts only compactions observed for the currently selected CLI
         # agent. A new, cleared, or resumed agent starts a fresh count.
         tui_state["compaction_count"] = 0
@@ -368,13 +435,7 @@ def _apply_interactive_command_result(
         gs = state.goal_manager.load() if state.goal_manager is not None else None
         state.goal_tokens_baseline = gs.tokens_used if gs is not None and gs.status != "cleared" else 0
         _sync_goal_budget_tui(tui_state, state.goal_manager)
-    transition = result.get("session_transition")
     if transition is not None:
-        # Switching or clearing a session must not carry an earlier session's
-        # held background reports or spent wake streak into the new one.
-        state.pending_background_reports.clear()
-        state.pending_background_reports_dropped = 0
-        state.background_report_wakes = 0
         if previous_agent is not None:
             emit_session_ended(previous_agent, reason=transition["reason"])
         emit_session_started(
@@ -860,6 +921,7 @@ def run_interactive(
     _maybe_start_cron(state, agent_config, extra_tools, workspace, skills_registry)
 
     pending_queue = PendingQueue()
+    _bind_subagent_callbacks(state, pending_queue, quiet=quiet_mode, max_wakes=max_report_wakes_setting)
     # Keep a mutable list wrapper for image_counter (needed by _try_attach_clipboard_image)
     _image_counter_ref = [0]
 
@@ -928,6 +990,8 @@ def run_interactive(
         new_skills, new_extra_tools = _apply_interactive_command_result(
             state, agent_config, tui_state, result
         )
+        if "current_agent" in result:
+            _bind_subagent_callbacks(state, pending_queue, quiet=quiet_mode, max_wakes=max_report_wakes_setting)
         if new_skills is not None:
             skills_registry = new_skills
         if new_extra_tools is not None:
@@ -996,6 +1060,11 @@ def run_interactive(
 
             # Unpack payload
             queued = unpack_queue_payload(payload)
+            subagent_report = queued.parent_session_id is not None
+            if subagent_report and (
+                state.current_agent is None or queued.parent_session_id != state.current_agent.session_id
+            ):
+                continue
             user_input = queued.text
             submit_images = list(queued.images)
             is_btw = queued.is_btw
@@ -1015,11 +1084,11 @@ def run_interactive(
             # into the model prompt below; unlike the old ``@`` rewrite, the
             # text-file path stays exactly as entered.
             dropped_text_file = None
-            dropped = _detect_file_drop(user_input)
+            dropped = None if subagent_report else _detect_file_drop(user_input)
             if dropped and dropped["is_image"]:
                 submit_images.append(dropped["path"])
                 user_input = dropped["remainder"] or f"[User attached image: {dropped['path'].name}]"
-            else:
+            elif not subagent_report:
                 user_input, dropped_text_file = note_leading_text_file(user_input)
 
             # Slash commands
@@ -1070,7 +1139,9 @@ def run_interactive(
                         skill_to_invoke = matched_skill
 
             # Expand paste references
-            paste_refs = list(PASTE_REF_RE.finditer(user_input))
+            # A report is already model-facing text, not a terminal paste or
+            # an instruction to attach the files its evidence mentions.
+            paste_refs = [] if subagent_report else list(PASTE_REF_RE.finditer(user_input))
             # A pasted block is recorded BOTH as a ``[Pasted text #N: ...]``
             # placeholder in the buffer (matched by ``paste_refs``) and as an
             # entry in ``state.pasted_files`` by the bracketed-paste handler.
@@ -1093,7 +1164,8 @@ def run_interactive(
 
                 expanded = PASTE_REF_RE.sub(_expand_ref, user_input)
                 user_input = expanded
-            state.pasted_files.clear()
+            if not subagent_report:
+                state.pasted_files.clear()
 
             # Split display from payload: the transcript keeps the typed line,
             # the model gets the skill body. Expanding here (after paste
@@ -1103,7 +1175,7 @@ def run_interactive(
             if skill_to_invoke is not None and skills_registry is not None:
                 llm_input = skills_registry.expand_invocation(user_input) or user_input
 
-            prompt_text, mentioned_files = parse_file_mentions(llm_input)
+            prompt_text, mentioned_files = (llm_input, []) if subagent_report else parse_file_mentions(llm_input)
             if dropped_text_file is not None and dropped_text_file not in mentioned_files:
                 mentioned_files.append(dropped_text_file)
             # @-mentioned image files are multimodal attachments, not text to
@@ -1137,17 +1209,19 @@ def run_interactive(
             # completions were already printed when they happened. A relayed or
             # automated turn is not a person starting work, so it does not pick
             # them up — otherwise a report would wake the agent it was held for.
-            if state.pending_background_reports and not queued.is_automated and not already_shown:
-                held = "\n\n".join(state.pending_background_reports)
-                state.pending_background_reports.clear()
-                if state.pending_background_reports_dropped:
-                    held += (
-                        f"\n\n[{state.pending_background_reports_dropped} earlier "
-                        "background report(s) were dropped — this is not the whole "
-                        "history of what finished while you were away.]"
-                    )
-                    state.pending_background_reports_dropped = 0
-                final_input = f"{held}\n\n{final_input}"
+            if not queued.is_automated and not already_shown:
+                with state.background_report_lock:
+                    if state.pending_background_reports:
+                        held = "\n\n".join(state.pending_background_reports)
+                        state.pending_background_reports.clear()
+                        if state.pending_background_reports_dropped:
+                            held += (
+                                f"\n\n[{state.pending_background_reports_dropped} earlier "
+                                "background report(s) were dropped — this is not the whole "
+                                "history of what finished while you were away.]"
+                            )
+                            state.pending_background_reports_dropped = 0
+                        final_input = f"{held}\n\n{final_input}"
 
             turn_images = submit_images if submit_images else None
 
@@ -1160,9 +1234,10 @@ def run_interactive(
             state.local_user_turn = not (already_shown or queued.is_automated)
             # A person asking something ends any streak of report-woken turns:
             # `background_report_max_wakes` bounds a run of them, not a session.
-            if not queued.is_automated:
-                state.background_report_wakes = 0
-            state.agent_running = True
+            with state.background_report_lock:
+                if not queued.is_automated:
+                    state.background_report_wakes = 0
+                state.agent_running = True
             # Publish what this terminal is working on so another session's
             # agent can pick it as a message target without guessing.
             # An automated turn (peer message, job report) is not the user's task.
@@ -1178,7 +1253,8 @@ def run_interactive(
                 automated_input=queued.is_automated,
                 ticket_id=queued.ticket_id,
             )
-            state.agent_running = False
+            with state.background_report_lock:
+                state.agent_running = False
             state.local_user_turn = False
             tui_state["spinner_text"] = ""
             # Belt-and-braces: if an ask-user-question request is still armed
@@ -1379,13 +1455,14 @@ def run_interactive(
 
     def _hand_report_to_agent(report: str) -> None:
         """Give a finished-job report to the agent, or hold it for the next turn."""
-        route_background_report(
-            state,
-            report,
-            quiet=quiet_mode,
-            max_wakes=max_report_wakes_setting,
-            hand_to_agent=_hand_to_agent,
-        )
+        with state.background_report_lock:
+            route_background_report(
+                state,
+                report,
+                quiet=quiet_mode,
+                max_wakes=max_report_wakes_setting,
+                hand_to_agent=_hand_to_agent,
+            )
 
     def _deliver_finished_jobs() -> int:
         """Deliver every finished job this session owes a report for, once.
@@ -1442,6 +1519,11 @@ def run_interactive(
         )
 
         idle_ticks = 0
+        # One renderer on this thread, with its own Rich buffer. No access to
+        # live blocks (or a console buffer) owned by a foreground turn.
+        subagent_display = StreamDisplayManager(
+            ChatConsole(), subagent_verbosity="verbose" if tui_state.get("debug") else "all",
+        )
         # Held, not consumed, while an ask/approval is on screen: dropping the
         # event there would lose the report outright, because the sweep can only
         # adopt records whose completion write landed.
@@ -1458,7 +1540,7 @@ def run_interactive(
             with _ask_state_lock:
                 if _ask_active[0] or state.input_request is not None:
                     continue
-                delivered = 0
+                delivered = _drain_subagent_events(state, subagent_display)
                 unrecorded = []
                 for event in pending_events:
                     if event.stop_requested or _event_is_settled(event):

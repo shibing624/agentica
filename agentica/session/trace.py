@@ -257,10 +257,12 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
             continuation = False
 
         user_view = classify_user(entry) if entry_type == "user" else None
-        if user_view is not None and user_view.steer:
+        # A steer can arrive before the first inference. It joins the pending
+        # user turn in that case, not the preceding round (or task -1).
+        if user_view is not None and user_view.steer and pending_from is None and task_index >= 0:
             continuation = True
 
-        if user_view is not None and user_view.opens_round:
+        if (user_view is not None and user_view.opens_round) or event_name == "subagent.start":
             if pending_from is None:
                 pending_from = mi
             continuation = False
@@ -873,6 +875,17 @@ def _system_prompt_tokens(entry: Dict[str, Any], model_id: Optional[str] = None)
 # Subagent steps carried in a ``task`` row; a 50-turn run lists 50 tools.
 TASK_STEP_CAP = 60
 TASK_RESULT_CAP = 20000
+_SUBAGENT_LINKS = {
+    "agent_id": "agentId",
+    "run_id": "runId",
+    "parent_run_id": "parentRunId",
+    "child_run_id": "childRunId",
+    "continued_from": "continuedFrom",
+    "continued_by_run_id": "continuedByRunId",
+    "active_run_id": "activeRunId",
+    "message_id": "messageId",
+    "message_ids": "messageIds",
+}
 
 
 def _task_call_fields(raw_args: Any) -> Optional[Dict[str, Any]]:
@@ -891,7 +904,7 @@ def _task_call_fields(raw_args: Any) -> Optional[Dict[str, Any]]:
         ("prompt", "prompt"),
         ("timeout", "timeout"),
         ("max_turns", "maxTurns"),
-        ("resume_from_run_id", "resumeFrom"),
+        ("background", "background"),
         ("model_tier", "modelTier"),
         ("model", "model"),
     ):
@@ -901,7 +914,7 @@ def _task_call_fields(raw_args: Any) -> Optional[Dict[str, Any]]:
 
 
 def _task_result_fields(content: Any) -> Optional[Dict[str, Any]]:
-    """The ``task`` tool's JSON result, flattened for display.
+    """A task result or background receipt, flattened for display.
 
     Parsed here rather than in the page: ``detail`` is capped at
     DETAIL_CHAR_CAP, and a long subagent report would cut the JSON in half.
@@ -910,15 +923,21 @@ def _task_result_fields(content: Any) -> Optional[Dict[str, Any]]:
         data = fast_json.loads(content) if isinstance(content, str) else content
     except (ValueError, TypeError):
         return None
-    if not isinstance(data, dict) or "success" not in data:
+    if not isinstance(data, dict):
+        return None
+    if "success" not in data and not (
+        data.get("agent_id") and data.get("run_id") and (data.get("status") or data.get("delivery"))
+    ):
         return None
     steps = []
     for step in data.get("tool_calls_summary") or []:
         if isinstance(step, dict):
             steps.append({"name": str(step.get("name") or ""), "info": _clip(step.get("info") or "", 200)})
-    status = data.get("status") or ("completed" if data.get("success") else "error")
+    status = data.get("status") or ""
+    if not status and not data.get("delivery"):
+        status = "completed" if data.get("success") else "error"
     out: Dict[str, Any] = {
-        "success": bool(data.get("success")),
+        "success": bool(data.get("success", data.get("delivery") or status == "completed")),
         "status": str(status),
         "subagentType": str(data.get("subagent_type") or ""),
         "subagentName": str(data.get("subagent_name") or data.get("subagent_type") or ""),
@@ -933,16 +952,21 @@ def _task_result_fields(content: Any) -> Optional[Dict[str, Any]]:
         elapsed = data.get("elapsed_seconds")
     if isinstance(elapsed, (int, float)):
         out["executionMs"] = int(round(elapsed * 1000))
-    if data.get("run_id"):
-        out["runId"] = str(data["run_id"])
-    if data.get("child_session_id"):
-        out["childSessionId"] = str(data["child_session_id"])
-    if data.get("transcript_path"):
-        out["transcriptPath"] = str(data["transcript_path"])
-    if data.get("model"):
-        out["model"] = str(data["model"])
-    if data.get("model_tier"):
-        out["modelTier"] = str(data["model_tier"])
+    for src, dst in (
+        *_SUBAGENT_LINKS.items(),
+        ("child_session_id", "childSessionId"),
+        ("transcript_path", "transcriptPath"),
+        ("model", "model"),
+        ("model_tier", "modelTier"),
+        ("background", "background"),
+        ("auto_notify", "autoNotify"),
+        ("delivery", "delivery"),
+        ("partial", "partial"),
+        ("wait_timed_out", "waitTimedOut"),
+        ("pending_input_count", "pendingInputCount"),
+    ):
+        if data.get(src) not in (None, ""):
+            out[dst] = data[src]
     if isinstance(data.get("token_usage"), dict):
         from agentica.model.cost import CostTracker
 
@@ -1046,6 +1070,13 @@ def _entry_row(
             request = entry.get("request") if isinstance(entry.get("request"), dict) else {}
             row["summary"] = " ".join(f"{k}={v}" for k, v in request.items())
             row["detail"] = _pretty_json(request)
+        elif isinstance(name, str) and name.startswith("subagent."):
+            links = {dst: entry[src] for src, dst in _SUBAGENT_LINKS.items() if entry.get(src)}
+            row.update(links)
+            row["summary"] = " · ".join(str(v) for v in (
+                name, entry.get("agent_id"), entry.get("run_id"), entry.get("status"),
+            ) if v)
+            row["detail"] = _pretty_json(links)
         elif name == "approval_decision":
             decision = entry.get("decision") or ""
             tool = entry.get("tool") or ""
@@ -1111,9 +1142,14 @@ def _entry_row(
     if entry_type == "user":
         view = classify_user(entry)
         content = view.text
+        if view.steer:
+            row["steer"] = True
+        if entry.get("source"):
+            row["source"] = entry["source"]
+        if entry.get("message_id"):
+            row["messageId"] = entry["message_id"]
         if view.automated:
-            # A background command's / subagent's report or a peer message:
-            # it opens a round, but nobody typed it.
+            # Reports may open a round or steer it. Neither is user input.
             row["kind"] = "automated"
         elif view.is_pure_window:
             row["kind"] = "compact_boundary"
@@ -1145,26 +1181,28 @@ def _entry_row(
         row["isError"] = tool_error_of(entry)
         row["summary"] = _clip(content, SUMMARY_CHAR_CAP)
         row["detail"] = _detail(content)
-        if row["toolName"] == "task":
+        if row["toolName"] in ("task", "get_task_result", "send_input", "stop_task"):
             task = _task_result_fields(content)
             if task is not None:
-                fallback_model, fallback_tier = _resolve_legacy_task_model(
-                    str(task.get("subagentType") or "explore"),
-                    str(task.get("modelTier") or "").strip().lower(),
-                    meta,
-                )
-                if not task.get("model") and fallback_model:
-                    task["model"] = fallback_model
-                if not task.get("modelTier") and fallback_tier:
-                    task["modelTier"] = fallback_tier
+                if not task.get("agentId"):
+                    fallback_model, fallback_tier = _resolve_legacy_task_model(
+                        str(task.get("subagentType") or "explore"),
+                        str(task.get("modelTier") or "").strip().lower(),
+                        meta,
+                    )
+                    if not task.get("model") and fallback_model:
+                        task["model"] = fallback_model
+                    if not task.get("modelTier") and fallback_tier:
+                        task["modelTier"] = fallback_tier
                 if task.get("model"):
                     row["toolModel"] = task["model"]
                 if task.get("modelTier"):
                     row["toolModelTier"] = task["modelTier"]
                 row["task"] = task
-                head = task["subagentName"] or "task"
+                head = task["subagentName"] or task.get("agentId") or "task"
                 body = task["error"] if not task["success"] and task["error"] else task["result"]
-                row["summary"] = _clip(f"{head} · {task['status']} · {body}", SUMMARY_CHAR_CAP)
+                state = task.get("delivery") or task["status"]
+                row["summary"] = _clip(" · ".join(filter(None, (head, state, body))), SUMMARY_CHAR_CAP)
         metrics = entry.get("metrics") if isinstance(entry.get("metrics"), dict) else {}
         seconds = metrics.get("time")
         if isinstance(seconds, (int, float)):
@@ -1270,7 +1308,8 @@ def _aggregate_subagent_usage(entries: List[Dict[str, Any]]) -> List[Dict[str, A
     """Aggregate per-model subagent usage from ``task`` tool_result rows in one round."""
     items: List[Dict[str, Any]] = []
     for e in entries:
-        if e.get("kind") != "tool_result":
+        # Polling an existing result is not another execution.
+        if e.get("kind") != "tool_result" or e.get("toolName") != "task":
             continue
         task = e.get("task")
         if not isinstance(task, dict):
@@ -1483,6 +1522,9 @@ def _round_calls(
             row["body"]["result"] = e["detail"]
             if e.get("task"):
                 row["body"]["taskResult"] = e["task"]
+                for key in _SUBAGENT_LINKS.values():
+                    if key in e["task"]:
+                        row[key] = e["task"][key]
             if e.get("toolModel"):
                 row["toolModel"] = e["toolModel"]
             if e.get("toolModelTier"):
@@ -1511,6 +1553,7 @@ def _round_calls(
             "index": e["index"],
             "ts": e["ts"],
             "summary": e["summary"],
+            **{key: e[key] for key in ("steer", "source", *_SUBAGENT_LINKS.values()) if key in e},
             "body": {"text": e["detail"]},
         })
     return calls

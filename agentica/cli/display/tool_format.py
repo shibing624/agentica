@@ -186,7 +186,7 @@ def _format_handoff_display(
     meta_keys: tuple,
     model_label: Optional[str] = None,
 ) -> str:
-    """Format a work-handoff tool (task) with no truncation.
+    """Format a work-handoff tool with no truncation.
 
     Meta args stay on the first line as ``key=value``; the instruction body
     follows on its own lines so newlines in the brief stay readable.
@@ -310,8 +310,15 @@ def format_tool_display(
         return _format_handoff_display(
             tool_args,
             body_key="prompt",
-            meta_keys=("description", "subagent_type", "timeout", "max_turns", "resume_from_run_id"),
+            meta_keys=("background", "description", "subagent_type", "model_tier", "timeout", "max_turns"),
             model_label=model_label,
+        )
+
+    if tool_name in {"send_input", "report_to_parent", "get_task_result", "stop_task"}:
+        return _format_handoff_display(
+            tool_args,
+            body_key="message",
+            meta_keys=("agent_id", "run_id", "wait", "timeout"),
         )
 
     # Human-in-the-loop: the question and its options are rendered in full by
@@ -370,7 +377,7 @@ def _display_tool_impl(console_instance, tool_name: str, tool_args: dict,
     elif tool_name == "write_todos" and "\n" in display_str:
         console_instance.print(f" {icon} [bold magenta]{tool_name}[/bold magenta]:")
         console_instance.print(f"    {display_str}", style="dim", highlight=False, markup=False)
-    elif tool_name == "task" and "\n" in display_str:
+    elif tool_name in {"task", "send_input", "report_to_parent"} and "\n" in display_str:
         console_instance.print(f" {icon} [bold magenta]{tool_name}[/bold magenta]")
         for line in display_str.splitlines():
             console_instance.print(f"    {line}", style="dim", highlight=False, markup=False)

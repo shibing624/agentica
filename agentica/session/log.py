@@ -24,16 +24,19 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import threading
 import time
 from collections import OrderedDict, deque
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Protocol, Tuple, Union, runtime_checkable
 from uuid import uuid4
 
 from agentica.agent.history_filter import _text_from_content_blocks
+from agentica.compression.tool_result_storage import get_project_dir, safe_user_segment
 from agentica.compression.token_budget import (
     CONTEXT_WINDOW_OPEN,
     WINDOW_CONTINUATION_MARK,
@@ -637,6 +640,17 @@ class SessionLog:
             if meta.get("settled_at") or meta.get("snoozed_until"):
                 self._write_meta({"settled_at": None, "snoozed_until": None})
         return entry_uuid
+
+    def append_steer(self, record: Dict[str, Any]) -> None:
+        """Write a delivered steer once, whether flushed live or backfilled."""
+        if record["id"] in self._turn_written_tool_call_ids:
+            return
+        meta = {
+            key: record[key] for key in ("automated", "source", "message_id") if record[key]
+        }
+        self.append("user", record["text"], steer=True, timestamp=record["timestamp"], **meta)
+        if self._last_append_ok:
+            self._turn_written_tool_call_ids.add(record["id"])
 
     def append_compact_boundary(
         self,
@@ -2948,6 +2962,65 @@ class SessionLog:
     def set_archived(self, archived: bool = True) -> None:
         """Set the archived flag in sidecar metadata."""
         self._write_meta({"archived": bool(archived)})
+
+    def delete_subagents(self, *, user_id: Optional[str] = None, work_dir: Optional[str] = None) -> None:
+        """Remove owned child transcripts and spills on permanent deletion only.
+
+        Stop local work first. Acquire all leases before removing anything so
+        a busy writer leaves the parent and its other children retriable.
+        """
+        from agentica.subagents import SubagentRegistry
+        from agentica.subagents.session import writer_lock
+
+        user = safe_user_segment(user_id if user_id is not None else self.user_id)
+        project = work_dir or self._cwd
+        owner_project = str(Path(project).resolve())
+        # Session storage may be pinned to a different base from tool spills.
+        roots = {self.base_dir, Path(get_project_dir(project, user_id=user))}
+        pending = [(self.base_dir / "subagents", self.session_id)]
+        children: List[Path] = []
+        with ExitStack() as leases:
+            while pending:
+                directory, parent = pending.pop()
+                if directory.is_symlink():
+                    continue
+                prefix = SubagentRegistry._child_session_id(parent, "")
+                for sidecar in directory.glob(f"{prefix}sa_*.meta.json"):
+                    if sidecar.is_symlink():
+                        continue
+                    meta = self._read_meta(sidecar)
+                    agent_id = meta.get("agent_id")
+                    if not isinstance(agent_id, str) or not re.fullmatch(r"sa_[0-9a-f]{16}", agent_id):
+                        continue
+                    child_id = prefix + agent_id
+                    if (
+                        sidecar.name != f"{child_id}.meta.json"
+                        or meta.get("source") != "subagent"
+                        or meta.get("parent_session_id") != parent
+                        or meta.get("owner_user_id") != user
+                        or meta.get("project") != owner_project
+                    ):
+                        continue
+                    transcript = directory / f"{child_id}.jsonl"
+                    if transcript.with_suffix(".lock").is_symlink():
+                        continue
+                    # Do not unlink the lock inode: a writer may already have
+                    # opened it but not yet acquired its lease.
+                    leases.enter_context(writer_lock(transcript))
+                    if self._read_meta(sidecar) != meta:
+                        raise BlockingIOError("Subagent changed during deletion")
+                    children.append(transcript)
+                    pending.append((directory / "subagents", child_id))
+
+            for transcript in reversed(children):
+                for root in roots:
+                    artifacts = root / transcript.stem
+                    outputs = artifacts / "tool-results"
+                    if not artifacts.is_symlink() and not outputs.is_symlink() and outputs.is_dir():
+                        shutil.rmtree(outputs)
+                transcript.unlink(missing_ok=True)
+                transcript.with_suffix(".notes.md").unlink(missing_ok=True)
+                transcript.with_suffix(".meta.json").unlink(missing_ok=True)
 
     def set_pinned(self, pinned: bool = True) -> None:
         """Pin the session to the top of its project in the Web sidebar."""

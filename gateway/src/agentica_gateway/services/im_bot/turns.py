@@ -130,8 +130,10 @@ class ImTurnsMixin:
                 self._drain_session_queue(target_session_id, q)
             )
 
-    async def deliver_background_report(self, owner: str, session_id: str, report: str) -> bool:
-        """Run a finished background command's report in the IM chats bound to
+    async def deliver_background_report(
+        self, owner: str, session_id: str, report: str, *, input_meta: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Run a finished command or subagent's report in the IM chats bound to
         this session, so the phone gets the conclusion without asking.
 
         False — the caller then runs it on the web — when no connected chat of
@@ -155,6 +157,7 @@ class ImTurnsMixin:
         q = self._queued_turns.setdefault(session_id, asyncio.Queue())
         await q.put(QueuedTurn(
             chats[0], chats[0].work_dir, session_id, report, automated=True, also_notify=chats[1:],
+            input_meta=input_meta,
         ))
         worker = self._turn_tasks.get(session_id)
         if worker is None or worker.done():
@@ -427,7 +430,8 @@ class ImTurnsMixin:
                 late = self._agent_service.take_undelivered_steer(last.session_id, owner=uid)
                 if late:
                     carried = QueuedTurn(
-                        last.state, last.work_dir, last.session_id, "\n\n".join(late), from_queue=False,
+                        last.state, last.work_dir, last.session_id,
+                        "\n\n".join(item.text for item in late), from_queue=False,
                     )
                     continue
             if carried is None and q.empty():
@@ -502,6 +506,7 @@ class ImTurnsMixin:
         turn.approval_closed = _close_approval_card
         if input_meta and input_meta.get("cron_job"):
             turn.cron_job = input_meta["cron_job"]
+        if automated:
             turn.automated_message = text
         touch_activity_stamp(uid)
         last_stamp_mono = [time.monotonic()]

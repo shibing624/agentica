@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Subagent system: spawn isolated ephemeral agents for bounded tasks.
+"""Subagent system: run bounded tasks in isolated, resumable sessions.
 
 Public runtime API lives here. Markdown definitions:
 

@@ -67,6 +67,8 @@ class SteerMixin:
                     "id": f"steer:{uuid4()}",
                     "text": item.text,
                     "automated": bool(item.automated),
+                    "source": item.source,
+                    "message_id": item.message_id,
                     "timestamp": now_ts,
                 })
             images.extend(item.images)
@@ -86,6 +88,9 @@ class SteerMixin:
         elif last is not None and last.role == "tool":
             existing = last.content.rstrip() if isinstance(last.content, str) else ""
             last.content = f"{existing}\n\n{marker}" if existing else marker
+            # A delayed flush may see this request copy instead of the raw
+            # tool output. Record the exact span so replay folds it only once.
+            steer_records[0]["folded_span"] = (len(existing), len(last.content))
             last._steered_items = [*last._steered_items, *steer_records]
             target = last
             logger.debug("Folded steering guidance into the latest tool result")
@@ -120,14 +125,7 @@ class SteerMixin:
             )
             if can_flush_now:
                 for rec in steer_records:
-                    rec_id = rec["id"]
-                    if rec_id in session_log._turn_written_tool_call_ids:
-                        continue
-                    session_log._turn_written_tool_call_ids.add(rec_id)
-                    meta = {"steer": True, "timestamp": rec["timestamp"]}
-                    if rec["automated"]:
-                        meta["automated"] = True
-                    session_log.append("user", rec["text"], **meta)
+                    session_log.append_steer(rec)
 
     @staticmethod
     def _inject_peer_messages(messages: List[Message], agent: "Agent") -> None:

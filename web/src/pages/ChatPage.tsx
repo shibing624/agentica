@@ -17,9 +17,9 @@ import { CollapsibleUserText, FeedbackDialog, SkillTurn } from "../components/Me
 import { TurnUsagePanel } from "../components/TurnUsagePanel";
 import { normalizeSubagentUsage } from "../lib/turnUsage";
 import type { ChatFileContext } from "../components/ChatFileLink";
-import { TodoDock } from "../components/TaskCard";
+import { SubagentDock, TodoDock } from "../components/TaskCard";
 import { AutomatedNotice, ScheduledRunCard } from "../components/AutomatedNotice";
-import { dockTodos } from "../lib/workActivity";
+import { dockTodos, updateSubagentRuns } from "../lib/workActivity";
 import { leadingSkillToken, parseSkillTurn } from "../lib/skillInvocation";
 import { getStrings, useStrings } from "../i18n";
 import {
@@ -904,6 +904,7 @@ export function ChatPage() {
               onStop={() => void stopGen()}
             />
           )}
+          {!!cur?.subagents?.length && <SubagentDock key={s.curSess} runs={cur.subagents} />}
           {cur && <TodoDock todos={dockTodos(cur.msgs, busy)} live={streaming} />}
           {goalRun && (
             <div className="goal-bar" title={goalRun.progress}>
@@ -2390,6 +2391,14 @@ function markChatError(m: ChatMsg, text: string): void {
 }
 
 function applyLiveSseEvent(aiMsg: ChatMsg, evt: any, sessId?: string): boolean {
+  if (evt.event === "subagent" && sessId) {
+    const session = getState().sessions[sessId];
+    if (session) {
+      session.subagents = updateSubagentRuns(session.subagents, [evt.data]);
+      bumpStream();
+    }
+    return true;
+  }
   if (evt.event === "browser_navigate") {
     // Only stage the address: the panel displays it and waits for an explicit
     // "Open here" before the user's browser loads anything.

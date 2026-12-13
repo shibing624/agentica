@@ -12,95 +12,67 @@ from unittest.mock import patch
 
 import pytest
 
+from agentica.agent import Agent
+from agentica.memory.models import SessionSummary
+from agentica.model.message import Message
+from agentica.model.openai import OpenAIChat
+from agentica.run.response import RunResponse
 from agentica.subagents import (
     SubagentConfig,
     SubagentRegistry,
+    SubagentRun,
     get_subagent_config,
     get_subagent_configs,
 )
 from agentica.subagents.runtime import _RUNTIME_SUBAGENT_CONFIGS
-from agentica.tools.base import Function, Tool
+from agentica.tools.base import Function, FunctionCall, Tool
 from agentica.tools.builtin import BuiltinFileTool
+from agentica.tools.builtin_task_tool import BuiltinTaskTool
+from agentica.workspace import Workspace
+
+AGENT_ID = "sa_0123456789abcdef"
+RUN_ID = "r_123456789abcdef0"
 
 
-class FakeToolConfig:
-    def __init__(self, tool_call_limit=None):
-        self.tool_call_limit = tool_call_limit
-
-
-class RecordingAgent:
-    """Minimal Agent stand-in.
-
-    The new ``SubagentRegistry.spawn`` drives the child via ``run_stream`` and
-    yields a single ``RunResponse``-shaped chunk to capture the final content.
-    The shim also exposes ``model.usage.merge`` so the registry's usage
-    aggregation step is exercised without instantiating a real model.
-    """
+class RecordingAgent(Agent):
+    """Keep the real child's memory, logging, steering and teardown."""
 
     last_init_kwargs = None
     run_delay = 0.0
 
     def __init__(self, **kwargs):
         RecordingAgent.last_init_kwargs = kwargs
-        self.name = kwargs.get("name", "child")
-        self._session_log = None
-        # Preserve the cloned model passed by ``SubagentRegistry.spawn`` so the
-        # registry's ``parent.usage.merge(child.usage)`` step gets a real
-        # ``Usage`` instance.
-        self.model = kwargs.get("model")
+        super().__init__(**kwargs)
 
     async def run_stream(self, task, config=None):
         await asyncio.sleep(self.run_delay)
         yield SimpleNamespace(event="RunResponse", content=f"done:{task}", tools=None)
 
 
-class _FakeModel:
-    """Stand-in for ``Model`` so ``copy.copy`` clones cleanly during tests."""
-
-    def __init__(self, model_id="fake-main-model"):
-        self.id = model_id
-        self.tools = None
-        self.functions = None
-        self.function_call_stack = None
-        self.tool_choice = None
-        self.metrics = {}
-        from agentica.model.usage import Usage
-        self.usage = Usage()
+def _fake_model(model_id="fake-main-model"):
+    return OpenAIChat(id=model_id, api_key="fake_openai_key")
 
 
-def _make_parent_agent(auxiliary_model=None):
-    working_memory = SimpleNamespace(summary=SimpleNamespace(summary="parent summary"))
-    main_model = _FakeModel()
-    return SimpleNamespace(
+def _make_parent_agent(auxiliary_model=None, *, session_id=None, user_id=None, work_dir=None, session_base_dir=None):
+    parent = Agent(
         name="parent",
         agent_id="parent-agent-id",
-        instructions=None,
-        model=main_model,
-        # Mirrors Agent.resolve_auxiliary_model: per-task model -> auxiliary -> main.
-        resolve_auxiliary_model=lambda task="default": auxiliary_model or main_model,
+        model=_fake_model(),
+        auxiliary_model=auxiliary_model,
         tools=[
             Function(name="read_file", entrypoint=lambda: None),
             Function(name="write_file", entrypoint=lambda: None),
             Function(name="task", entrypoint=lambda: None),
         ],
-        workspace="workspace-ref",
-        working_memory=working_memory,
         context={},
-        session_id=None,
-        user_id=None,
-        work_dir=None,
-        _session_log=None,
-        _event_callback=None,
-        # arch_v5.md Phase 0 lineage fields read by SubagentRegistry.spawn():
-        # subagent.spawn() expects parent_agent to expose Agent's RunContext
-        # surface (see agentica/agent/base.py). None mirrors the real default
-        # when no run is in flight.
-        run_context=None,
-        run_id=None,
-        # Resolved per-run retry budget, set by Runner before the turn that
-        # spawns us. The CLI resolves this to 2; Agent's bare default is 1.
-        _run_max_api_retry=2,
+        session_id=session_id,
+        user_id=user_id,
+        work_dir=work_dir,
+        session_base_dir=session_base_dir,
+        enable_session_log=session_base_dir is not None,
     )
+    parent._run_max_api_retry = 2
+    return parent
 
 
 def _make_toolkit():
@@ -131,7 +103,7 @@ def reset_subagent_registry():
     _RUNTIME_SUBAGENT_CONFIGS.clear()
 
 
-def test_spawn_applies_config_to_child_agent():
+def test_spawn_applies_config_to_child_agent(tmp_path):
     registry = SubagentRegistry()
     _RUNTIME_SUBAGENT_CONFIGS["worker"] = SubagentConfig(
         type="worker",
@@ -149,9 +121,9 @@ def test_spawn_applies_config_to_child_agent():
 
     parent = _make_parent_agent()
 
-    with patch("agentica.agent.Agent", RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    parent.workspace = Workspace(str(tmp_path))
+    parent.working_memory.summary = SessionSummary(summary="parent summary")
+    with patch("agentica.agent.Agent", RecordingAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="inspect this", agent_type="worker")
         )
@@ -159,9 +131,16 @@ def test_spawn_applies_config_to_child_agent():
     assert result["status"] == "completed"
     init_kwargs = RecordingAgent.last_init_kwargs
     assert init_kwargs is not None
-    assert "parent summary" in init_kwargs["instructions"]
+    assert "system prompt" in init_kwargs["instructions"]
+    assert "parent summary" not in init_kwargs["instructions"]
+    assert "inspect this" not in init_kwargs["instructions"]
+    assert "parent summary" in result["content"]
+    assert result["content"].count("inspect this") == 1
+    assert init_kwargs["add_history_to_context"] is True
+    assert init_kwargs["enable_session_log"] is False
+    assert not result["transcript_path"]
     assert [tool.name for tool in init_kwargs["tools"]] == ["read_file"]
-    assert init_kwargs["workspace"] == "workspace-ref"
+    assert init_kwargs["workspace"] is parent.workspace
     assert init_kwargs["tool_config"].tool_call_limit == 7
     assert init_kwargs["context"]["_subagent_depth"] == 1
     assert init_kwargs["context"]["_can_spawn_subagents"] is False
@@ -171,8 +150,6 @@ def test_spawn_persists_child_transcript_and_returns_locator(tmp_path):
     """A completed subagent must leave a readable transcript, not only a short
     parent-facing summary. The locator is the recovery path when the summary is
     insufficient."""
-    from agentica.session.log import SessionLog
-
     registry = SubagentRegistry()
     _RUNTIME_SUBAGENT_CONFIGS["worker"] = SubagentConfig(
         type="worker",
@@ -180,42 +157,27 @@ def test_spawn_persists_child_transcript_and_returns_locator(tmp_path):
         description="worker",
         system_prompt="system prompt",
     )
-    parent = _make_parent_agent()
-    parent.session_id = "parent-session"
-    parent.work_dir = str(tmp_path)
-    parent.user_id = "u1"
-    parent._session_log = SessionLog(
+    parent = _make_parent_agent(
         session_id="parent-session",
-        base_dir=str(tmp_path / "sessions"),
+        session_base_dir=str(tmp_path / "sessions"),
         work_dir=str(tmp_path),
         user_id="u1",
     )
 
-    class _TranscriptAgent(RecordingAgent):
-        def __init__(self, **kwargs):
-            super().__init__(**kwargs)
-            self._session_log = SessionLog(
-                session_id=kwargs["session_id"],
-                base_dir=kwargs["session_base_dir"],
-                work_dir=kwargs.get("work_dir"),
-                user_id=kwargs.get("user_id"),
-            )
+    async def run_stream(self, task, config=None):
+        self._session_log.append("user", task)
+        self._session_log.append("assistant", "child saw ZX-41827")
+        yield SimpleNamespace(event="RunResponse", content="summary only", tools=None)
 
-        async def run_stream(self, task, config=None):
-            self._session_log.append("user", task)
-            self._session_log.append("assistant", "child saw ZX-41827")
-            yield SimpleNamespace(event="RunResponse", content="summary only", tools=None)
-
-    with patch("agentica.agent.Agent", _TranscriptAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch.object(Agent, "run_stream", run_stream):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="inspect ticket ZX-41827", agent_type="worker")
         )
 
     assert result["status"] == "completed"
-    assert result["run_id"]
-    assert result["child_session_id"].startswith("parent-session.subagent.")
+    assert re.fullmatch(r"sa_[0-9a-f]+", result["agent_id"])
+    assert re.fullmatch(r"r_[0-9a-f]+", result["run_id"])
+    assert result["child_session_id"] == f"parent-session.subagent.{result['agent_id']}"
     assert result["transcript_path"].endswith(f"{result['child_session_id']}.jsonl")
     transcript = Path(result["transcript_path"])
     assert transcript.is_file()
@@ -226,6 +188,7 @@ def test_spawn_persists_child_transcript_and_returns_locator(tmp_path):
     meta_path = Path(result["transcript_path"]).with_suffix(".meta.json")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     assert meta["parent_session_id"] == "parent-session"
+    assert meta["agent_id"] == result["agent_id"]
     assert meta["parent_run_id"] == ""
     assert meta["subagent_run_id"] == result["run_id"]
     assert meta["source"] == "subagent"
@@ -261,9 +224,7 @@ def test_spawn_records_child_tool_output_paths_in_summary(tmp_path):
             yield SimpleNamespace(event="ToolCallCompleted", content=None, tools=[done])
             yield SimpleNamespace(event="RunResponse", content="summary", tools=None)
 
-    with patch("agentica.agent.Agent", _ToolOutputAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _ToolOutputAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="inspect", agent_type="worker")
         )
@@ -290,9 +251,7 @@ def test_spawn_filters_toolkit_functions_by_allowed_and_denied_lists():
     parent = _make_parent_agent()
     parent.tools = [_make_toolkit()]
 
-    with patch("agentica.agent.Agent", RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", RecordingAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="inspect this", agent_type="worker")
         )
@@ -318,9 +277,7 @@ def test_spawn_honors_timeout():
     parent = _make_parent_agent()
     RecordingAgent.run_delay = 0.05
 
-    with patch("agentica.agent.Agent", RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", RecordingAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="slow task", agent_type="slow")
         )
@@ -334,20 +291,12 @@ def test_spawn_honors_timeout():
     assert "tool_calls_summary" in result
 
 
-class _CumulativeToolStreamAgent:
+class _CumulativeToolStreamAgent(RecordingAgent):
     """Mimics ``Agent.run_stream`` producing the cumulative ``chunk.tools`` list
     that ``Runner`` actually emits — every ToolCall* event includes ALL tool
     calls so far in the run, not just the newly-affected one. The registry is
     expected to dedupe by ``tool_call_id``.
     """
-
-    last_init_kwargs = None
-
-    def __init__(self, **kwargs):
-        _CumulativeToolStreamAgent.last_init_kwargs = kwargs
-        self.name = kwargs.get("name", "child")
-        self.model = kwargs.get("model")
-        self._session_log = None
 
     async def run_stream(self, task, config=None):
         # Simulate two tool calls (read_file + ls), each going through
@@ -385,9 +334,7 @@ def test_spawn_dedupes_subagent_tool_events_by_call_id():
     received = []
     parent._event_callback = received.append
 
-    with patch("agentica.agent.Agent", _CumulativeToolStreamAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _CumulativeToolStreamAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="do work", agent_type="coder")
         )
@@ -404,6 +351,11 @@ def test_spawn_dedupes_subagent_tool_events_by_call_id():
     assert [e["tool_name"] for e in started] == ["read_file", "glob"]
     assert [e["tool_name"] for e in completed] == ["read_file", "glob"]
     start_event = next(event for event in received if event["type"] == "subagent.start")
+    end_events = [e for e in received if e["type"] == "subagent.end"]
+    assert len(end_events) == 1
+    for event in [start_event, *started, *completed, *end_events]:
+        assert event["agent_id"] == result["agent_id"]
+        assert event["run_id"] == result["run_id"]
     assert start_event["max_turns"] == 100
     assert start_event["tool_call_limit"] is None
 
@@ -418,9 +370,7 @@ def test_spawn_batch_returns_error_for_invalid_spec_and_keeps_order():
     )
     parent = _make_parent_agent()
 
-    with patch("agentica.agent.Agent", RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", RecordingAgent):
         results = asyncio.run(
             registry.spawn_batch(
                 parent_agent=parent,
@@ -435,7 +385,7 @@ def test_spawn_batch_returns_error_for_invalid_spec_and_keeps_order():
     assert results[0]["status"] == "error"
     assert "task" in results[0]["error"].lower()
     assert results[1]["status"] == "completed"
-    assert results[1]["content"] == "done:valid task"
+    assert results[1]["content"].count("valid task") == 1
 
 
 # ---------------------------------------------------------------------------
@@ -488,9 +438,7 @@ def test_spawn_timeout_preserves_partial_content_and_tool_calls():
     )
     parent = _make_parent_agent()
 
-    with patch("agentica.agent.Agent", _PartialThenHangAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _PartialThenHangAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="do slow work", agent_type="slowish")
         )
@@ -516,8 +464,8 @@ class _AnswersWhenSteeredAgent(RecordingAgent):
         super().__init__(**kwargs)
         self._wake = asyncio.Event()
 
-    def steer(self, guidance="", *, automated=False, **_):
-        _AnswersWhenSteeredAgent.steered.append((guidance, automated))
+    def steer(self, guidance="", *, automated=False, source=None, **_):
+        _AnswersWhenSteeredAgent.steered.append((guidance, automated, source))
         self._wake.set()
         return True
 
@@ -544,9 +492,7 @@ def test_spawn_steers_child_to_answer_before_timeout():
     _AnswersWhenSteeredAgent.steered = []
     parent = _make_parent_agent()
 
-    with patch("agentica.agent.Agent", _AnswersWhenSteeredAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _AnswersWhenSteeredAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="explore", agent_type="wrapper")
         )
@@ -554,8 +500,9 @@ def test_spawn_steers_child_to_answer_before_timeout():
     assert result["status"] == "completed"
     assert result["content"] == "findings: a.py:3"
     assert len(_AnswersWhenSteeredAgent.steered) == 1
-    guidance, automated = _AnswersWhenSteeredAgent.steered[0]
+    guidance, automated, source = _AnswersWhenSteeredAgent.steered[0]
     assert automated is True
+    assert source == "wrap_up"
     assert "Do not call any more tools" in guidance
 
 
@@ -566,7 +513,7 @@ class _MaxTurnsBreakAgent(RecordingAgent):
         yield SimpleNamespace(event="RunResponse", content="partial answer before limit", tools=None)
         # Runner sets ``self.run_response.break_reason = "MAX_TURNS"`` when the
         # turn budget is exhausted.
-        self.run_response = SimpleNamespace(break_reason="MAX_TURNS")
+        self.run_response.break_reason = "MAX_TURNS"
 
 
 def test_spawn_max_turns_returns_truncated_status_with_content():
@@ -581,9 +528,7 @@ def test_spawn_max_turns_returns_truncated_status_with_content():
     )
     parent = _make_parent_agent()
 
-    with patch("agentica.agent.Agent", _MaxTurnsBreakAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _MaxTurnsBreakAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="huge task", agent_type="maxturner")
         )
@@ -597,7 +542,7 @@ def test_spawn_max_turns_returns_truncated_status_with_content():
 class _ToolCallLimitBreakAgent(RecordingAgent):
     async def run_stream(self, task, config=None):
         yield SimpleNamespace(event="RunResponse", content="work in progress", tools=None)
-        self.run_response = SimpleNamespace(break_reason="TOOL_CALL_LIMIT")
+        self.run_response.break_reason = "TOOL_CALL_LIMIT"
 
 
 def test_spawn_tool_call_limit_returns_dedicated_status():
@@ -607,9 +552,7 @@ def test_spawn_tool_call_limit_returns_dedicated_status():
     )
     parent = _make_parent_agent()
 
-    with patch("agentica.agent.Agent", _ToolCallLimitBreakAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _ToolCallLimitBreakAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="t", agent_type="tcl")
         )
@@ -633,9 +576,7 @@ def test_spawn_exception_returns_partial_not_empty():
     )
     parent = _make_parent_agent()
 
-    with patch("agentica.agent.Agent", _PartialThenRaiseAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _PartialThenRaiseAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="t", agent_type="boomer")
         )
@@ -660,9 +601,6 @@ def test_default_timeout_is_generous():
 def test_builtin_task_tool_surfaces_partial_on_timeout():
     """BuiltinTaskTool must forward partial content when the subagent hits a
     budget limit — not just drop it with a bare error string."""
-    import json
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
     tool = BuiltinTaskTool()
 
     async def fake_spawn(self, **kwargs):
@@ -671,7 +609,8 @@ def test_builtin_task_tool_surfaces_partial_on_timeout():
             "error": "Subagent timed out after 1 seconds",
             "agent_type": "code",
             "subagent_name": "code",
-            "run_id": "r-1",
+            "agent_id": AGENT_ID,
+            "run_id": RUN_ID,
             "content": "[timed out]\n\npartial work done",
             "tool_calls_summary": [{"name": "read_file", "info": "a.py"}],
             "tool_count": 1,
@@ -679,18 +618,15 @@ def test_builtin_task_tool_surfaces_partial_on_timeout():
             "partial": True,
         }
 
-    parent = SimpleNamespace(
-        _event_callback=None,
-        run_context=None,
-        run_id=None,
-    )
-    tool._parent_agent = parent
+    tool.set_parent_agent(_make_parent_agent())
 
     with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
         raw = asyncio.run(tool.task(description="d", prompt="d", subagent_type="code"))
     payload = json.loads(raw)
     assert payload["success"] is False
     assert payload["status"] == "timeout"
+    assert payload["agent_id"] == AGENT_ID
+    assert payload["run_id"] == RUN_ID
     assert payload["partial"] is True
     assert "partial work done" in payload["result"]
     assert payload["tool_calls_summary"][0]["name"] == "read_file"
@@ -701,8 +637,6 @@ def test_builtin_task_tool_spills_large_completed_result_and_keeps_locators(tmp_
     read_file-able path when the subagent's final answer is large. A test that
     only checks for a key would miss the failure mode; this verifies the saved
     file contains the exact middle that the preview omits."""
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
     monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
     tool = BuiltinTaskTool()
     head = "HEAD\n" + ("h\n" * 30000)
@@ -718,8 +652,9 @@ def test_builtin_task_tool_spills_large_completed_result_and_keeps_locators(tmp_
             "subagent_name": "code",
             "model": "fake",
             "model_tier": "auxiliary",
-            "run_id": "run-large-result",
-            "child_session_id": "parent.subagent.run-large-result",
+            "agent_id": AGENT_ID,
+            "run_id": RUN_ID,
+            "child_session_id": f"parent.subagent.{AGENT_ID}",
             "transcript_path": transcript_path,
             "content": long_result,
             "tool_calls_summary": [],
@@ -727,79 +662,64 @@ def test_builtin_task_tool_spills_large_completed_result_and_keeps_locators(tmp_
             "execution_time": 0.1,
         }
 
-    parent = SimpleNamespace(
-        _event_callback=None,
-        run_context=None,
-        run_id=None,
-        session_id="parent-session",
-        work_dir=str(tmp_path),
-        user_id="u1",
-        # A real session always carries the file tools, which is what makes a
-        # spilled copy recoverable at all.
-        model=SimpleNamespace(functions={"read_file": None, "execute": None}),
-        tools=[Function(name="read_file", entrypoint=lambda: None)],
-    )
-    tool._parent_agent = parent
+    parent = _make_parent_agent(session_id="parent", work_dir=str(tmp_path), user_id="u1")
+    parent.model.functions = {"read_file": parent.tools[0]}
+    tool.set_parent_agent(parent)
 
     with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
         raw = asyncio.run(tool.task(description="d", prompt="d", subagent_type="code"))
     payload = json.loads(raw)
     assert payload["success"] is True
-    assert payload["run_id"] == "run-large-result"
-    assert payload["child_session_id"] == "parent.subagent.run-large-result"
+    assert payload["agent_id"] == AGENT_ID
+    assert payload["run_id"] == RUN_ID
+    assert payload["child_session_id"] == f"parent.subagent.{AGENT_ID}"
     assert payload["transcript_path"] == transcript_path
     assert "<persisted-output>" in payload["result"]
     assert "MIDDLE-ONLY-ZX-41827" not in payload["result"]
     saved_line = next(
         line for line in payload["result"].splitlines()
-        if line.endswith("run-large-result-result.txt")
+        if line.endswith(f"{RUN_ID}-result.txt")
     )
     assert Path(saved_line).read_text(encoding="utf-8") == long_result
 
 
-def test_builtin_task_tool_get_task_result_returns_registry_record():
-    from agentica.subagents import SubagentRun
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-    from datetime import datetime
+async def _spawn_for_lookup(parent, answer="private answer"):
+    """Exercise registration, ownership and result storage before querying."""
+    async def run_stream(child, task, config=None):
+        if child.session_log is not None:
+            child.session_log.append("user", task)
+            child.session_log.append("assistant", answer)
+        call = {"tool_name": "read_file", "tool_call_id": "read-1", "tool_args": {"file_path": "a.py"}}
+        yield RunResponse(event="ToolCallStarted", tools=[call])
+        yield RunResponse(event="ToolCallCompleted", tools=[{**call, "content": "one\ntwo\nthree"}])
+        yield RunResponse(content=answer)
 
-    registry = SubagentRegistry()
-    registry._runs["run-lookup"] = SubagentRun(
-        run_id="run-lookup",
-        subagent_type="code",
-        parent_agent_id="parent-1",
-        task_label="lookup",
-        task_description="lookup the trace",
-        started_at=datetime.now(),
-        status="completed",
-        result="final answer with ZX-41827",
-        tool_calls_summary=[{
-            "name": "read_file",
-            "info": "Read 3 lines from a.py",
-            "output_path": "/tmp/a.py.out",
-        }],
-        child_session_id="parent.subagent.run-lookup",
-        transcript_path="/tmp/run-lookup.jsonl",
-    )
+    with patch.object(Agent, "run_stream", run_stream):
+        result = await SubagentRegistry().spawn(parent, task="lookup the trace", agent_type="code")
+    assert result["status"] == "completed"
+    return result
 
+
+@pytest.mark.asyncio
+async def test_builtin_task_tool_get_task_result_returns_registry_record(tmp_path):
+    parent = _make_parent_agent(session_id="parent", session_base_dir=str(tmp_path))
+    run = await _spawn_for_lookup(parent, "final answer with ZX-41827")
     tool = BuiltinTaskTool()
-    tool.set_parent_agent(SimpleNamespace(user_id=None, session_id="s", work_dir=None,
-                                          model=SimpleNamespace(functions={"read_file": None})))
-    payload = json.loads(asyncio.run(tool.get_task_result("run-lookup")))
-    assert payload == {
-        "found": True,
-        "run_id": "run-lookup",
-        "status": "completed",
-        "subagent_type": "code",
-        "task": "lookup the trace",
-        "result": "final answer with ZX-41827",
-        "tool_calls_summary": [{
-            "name": "read_file",
-            "info": "Read 3 lines from a.py",
-            "output_path": "/tmp/a.py.out",
-        }],
-        "child_session_id": "parent.subagent.run-lookup",
-        "transcript_path": "/tmp/run-lookup.jsonl",
-    }
+    tool.set_parent_agent(parent)
+    payload = json.loads(await tool.get_task_result(run["agent_id"], run_id=run["run_id"]))
+    assert payload["found"] is True
+    assert payload["status"] == "completed"
+    assert payload["subagent_type"] == "code"
+    assert payload["task"] == "lookup the trace"
+    assert payload["result"] == "final answer with ZX-41827"
+    for key in ("agent_id", "run_id", "child_session_id", "transcript_path", "tool_calls_summary"):
+        assert payload[key] == run[key]
+    assert Path(payload["transcript_path"]).is_file()
+    call, = payload["tool_calls_summary"]
+    assert call["name"] == "read_file"
+    assert "a.py" in call["info"]
+    assert "input" not in call
+    assert Path(call["output_path"]).read_text() == "one\ntwo\nthree"
 
 
 # ---------------------------------------------------------------------------
@@ -808,69 +728,56 @@ def test_builtin_task_tool_get_task_result_returns_registry_record():
 # ---------------------------------------------------------------------------
 
 
-def _run_record(run_id, owner, **kw):
-    from agentica.subagents import SubagentRun
-
-    kw.setdefault("result", "private answer")
-    kw.setdefault("ended_at", datetime.now())
-    return SubagentRun(
-        run_id=run_id,
-        subagent_type="explore",
-        parent_agent_id="parent-1",
-        task_label="probe",
-        task_description="private task",
-        started_at=datetime.now(),
-        status="completed",
-        owner_user_id=owner,
-        **kw,
-    )
-
-
-def test_get_task_result_does_not_disclose_another_tenant_run():
-    """run_id is model-visible and the registry is process-wide in a gateway."""
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["user_id", "work_dir", "session_id"])
+async def test_foreign_parent_cannot_query_resume_or_stop_a_child(tmp_path, field):
     registry = SubagentRegistry()
-    registry._runs["run-tenant-A"] = _run_record("run-tenant-A", "tenant-A")
+    identity = dict(
+        user_id="tenant-A", session_id="parent", work_dir=str(tmp_path),
+        session_base_dir=str(tmp_path / "sessions"),
+    )
+    parent = _make_parent_agent(**identity)
+    run = await _spawn_for_lookup(parent)
+    identity[field] = str(tmp_path / "other") if field == "work_dir" else "other"
+    other = _make_parent_agent(**identity)
     tool = BuiltinTaskTool()
-    tool._parent_agent = SimpleNamespace(user_id="tenant-B", session_id="s", work_dir=None)
-
-    denied = json.loads(asyncio.run(tool.get_task_result("run-tenant-A")))
-    assert denied == {"found": False, "run_id": "run-tenant-A"}
-
-    tool._parent_agent.user_id = "tenant-A"
-    allowed = json.loads(asyncio.run(tool.get_task_result("run-tenant-A")))
+    tool.set_parent_agent(other)
+    agent_id = run["agent_id"]
+    denied = json.loads(await tool.get_task_result(agent_id, run_id=run["run_id"]))
+    assert denied["found"] is False
+    assert "private answer" not in json.dumps(denied)
+    assert (await registry.send_input(other, agent_id, "continue"))["found"] is False
+    assert registry.stop_task(other, agent_id, run_id=run["run_id"])["found"] is False
+    tool.set_parent_agent(parent)
+    allowed = json.loads(await tool.get_task_result(agent_id))
     assert allowed["found"] is True
     assert allowed["result"] == "private answer"
 
 
-def test_get_for_owner_normalizes_none_and_default():
+@pytest.mark.asyncio
+async def test_lookup_normalizes_default_user_but_requires_original_sessionless_parent():
     registry = SubagentRegistry()
-    registry._runs["run-default"] = _run_record("run-default", None)
-    assert registry.get_for_owner("run-default", "default") is not None
-    assert registry.get_for_owner("run-default", None) is not None
-    assert registry.get_for_owner("run-default", "someone-else") is None
-    assert registry.get("run-default") is not None  # SDK/internal path unchanged
-
-
-def test_resume_rejects_another_tenant_run():
-    registry = SubagentRegistry()
-    _RUNTIME_SUBAGENT_CONFIGS["worker"] = SubagentConfig(
-        type="worker", name="worker", description="worker", system_prompt="system prompt",
-    )
-    registry._runs["run-resume-A"] = _run_record("run-resume-A", "tenant-A")
     parent = _make_parent_agent()
-    parent.user_id = "tenant-B"
-    result = asyncio.run(
-        registry.spawn(
-            parent_agent=parent,
-            task="continue",
-            agent_type="worker",
-            resume_from_run_id="run-resume-A",
-        )
-    )
-    assert result["status"] == "error"
-    assert "not found in registry" in result["error"]
+    run = await _spawn_for_lookup(parent)
+    agent_id = run["agent_id"]
+    assert (await registry.get_task_result(parent, agent_id))["found"] is True
+    parent.user_id = "default"
+    assert (await registry.get_task_result(parent, agent_id))["found"] is True
+    other = _make_parent_agent(user_id="default")
+    assert (await registry.get_task_result(other, agent_id))["found"] is False
+    assert registry.get(run["run_id"]).result == "private answer"
+    assert registry.get_for_owner(run["run_id"], "default") is not None
+    assert registry.get_for_owner(run["run_id"], None) is not None
+    assert registry.get_for_owner(run["run_id"], "someone-else") is None
+
+
+@pytest.mark.asyncio
+async def test_lookup_rejects_another_childs_run_id():
+    parent = _make_parent_agent()
+    first = await _spawn_for_lookup(parent)
+    second = await _spawn_for_lookup(parent)
+    result = await SubagentRegistry().get_task_result(parent, first["agent_id"], run_id=second["run_id"])
+    assert result["found"] is False
 
 
 def test_child_tool_output_write_failure_does_not_fail_the_run(tmp_path, monkeypatch):
@@ -900,9 +807,7 @@ def test_child_tool_output_write_failure_does_not_fail_the_run(tmp_path, monkeyp
         Path, "write_text",
         lambda self, *a, **kw: (_ for _ in ()).throw(OSError("disk full")),
     )
-    with patch("agentica.agent.Agent", _ToolOutputAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _ToolOutputAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="inspect", agent_type="worker")
         )
@@ -925,18 +830,18 @@ def test_spilled_child_output_reuses_the_full_copy_path(tmp_path):
     full = Path(preview.split("Full output saved to:\n", 1)[1].split("\n", 1)[0])
     assert full.read_text(encoding="utf-8") == "X" * 60000
     path = SubagentRegistry._write_child_tool_output(
-        run_id="run-1", child_session_id="s.subagent.run-1",
+        run_id=RUN_ID, child_session_id=f"s.subagent.{AGENT_ID}",
         tool_call_id="call-1", tool_name="execute", content=preview,
         cwd=str(tmp_path), user_id="u1",
     )
     assert path == str(full)
     # No second copy was written for the parent.
-    assert not any(p.name.startswith("run-1-") for p in tmp_path.rglob("*.txt"))
+    assert not any(p.name.startswith(f"{RUN_ID}-") for p in tmp_path.rglob("*.txt"))
 
 
 def test_truncated_child_output_gets_no_locator(tmp_path):
     path = SubagentRegistry._write_child_tool_output(
-        run_id="run-1", child_session_id="s.subagent.run-1",
+        run_id=RUN_ID, child_session_id=f"s.subagent.{AGENT_ID}",
         tool_call_id="call-1", tool_name="execute",
         content="<truncated-output>no full copy exists</truncated-output>",
         cwd=str(tmp_path), user_id="u1",
@@ -953,18 +858,19 @@ def test_incomplete_spill_gets_no_misleading_locator(tmp_path):
         "The command was killed at the capture cap.\n</persisted-output>"
     )
     path = SubagentRegistry._write_child_tool_output(
-        run_id="run-1", child_session_id="s.subagent.run-1",
+        run_id=RUN_ID, child_session_id=f"s.subagent.{AGENT_ID}",
         tool_call_id="call-1", tool_name="execute", content=preview,
         cwd=str(tmp_path), user_id="u1",
     )
     assert path == ""
-    assert not (tmp_path / "s.subagent.run-1").exists()
+    assert not (tmp_path / f"s.subagent.{AGENT_ID}").exists()
 
 
 def test_child_session_id_cannot_escape_the_project_dir():
     from agentica.compression.tool_result_storage import get_project_dir, get_tool_result_path
 
-    child_id = SubagentRegistry._child_session_id("../../evil", "run-1")
+    child_id = SubagentRegistry._child_session_id("../../evil", AGENT_ID)
+    assert child_id.endswith(f".subagent.{AGENT_ID}")
     assert "/" not in child_id and "\\" not in child_id and ".." not in child_id
     path = get_tool_result_path("f", cwd="/tmp/x", session_id=child_id, user_id="u")
     project_dir = get_project_dir("/tmp/x", user_id="u")
@@ -973,78 +879,71 @@ def test_child_session_id_cannot_escape_the_project_dir():
     assert "tool-results" in path
 
 
-def test_cleanup_purges_only_this_runs_artifacts(tmp_path):
+@pytest.mark.asyncio
+async def test_cleanup_retains_shared_child_session_artifacts(tmp_path):
     registry = SubagentRegistry()
-    subagents = tmp_path / "subagents"
-    subagents.mkdir()
-    transcript = subagents / "parent.subagent.run-1.jsonl"
-    transcript.write_text("[]", encoding="utf-8")
-    meta = subagents / "parent.subagent.run-1.meta.json"
-    meta.write_text("{}", encoding="utf-8")
-    tool_dir = tmp_path / "parent.subagent.run-1" / "tool-results"
-    tool_dir.mkdir(parents=True)
-    (tool_dir / "out.txt").write_text("evidence", encoding="utf-8")
-    keep = subagents / "unrelated.jsonl"
-    keep.write_text("[]", encoding="utf-8")
-
-    registry._runs["run-1"] = _run_record(
-        "run-1", "u1", ended_at=datetime.now() - timedelta(hours=48),
-        child_session_id="parent.subagent.run-1", transcript_path=str(transcript),
-    )
-    removed = registry.cleanup_completed(max_age_seconds=3600, purge_files=True)
-    assert removed == 1
-    assert not transcript.exists() and not meta.exists() and not tool_dir.exists()
-    assert keep.exists()
+    parent = _make_parent_agent(session_id="parent", session_base_dir=str(tmp_path))
+    run = await _spawn_for_lookup(parent)
+    transcript = Path(run["transcript_path"])
+    meta = transcript.with_suffix(".meta.json")
+    notes = transcript.with_suffix(".notes.md")
+    notes.write_text("notes", encoding="utf-8")
+    evidence = Path(run["tool_calls_summary"][0]["output_path"])
+    registry.get(run["run_id"]).ended_at = datetime.now() - timedelta(hours=48)
+    assert registry.cleanup_completed(max_age_seconds=3600) == 1
+    assert registry.get(run["run_id"]) is None
+    assert transcript.is_file() and meta.is_file() and notes.is_file()
+    assert evidence.read_text() == "one\ntwo\nthree"
+    restored = await registry.get_task_result(parent, run["agent_id"], run_id=run["run_id"])
+    assert restored["result"] == run["content"]
+    assert restored["tool_calls_summary"] == run["tool_calls_summary"]
 
 
-def test_cleanup_ignores_hand_made_paths(tmp_path):
+@pytest.mark.asyncio
+async def test_cleanup_ignores_hand_made_paths(tmp_path):
     """A foreign path must never be deleted just because a run named it."""
     registry = SubagentRegistry()
     foreign = tmp_path / "precious.jsonl"
     foreign.write_text("keep me", encoding="utf-8")
-    registry._runs["run-2"] = _run_record(
-        "run-2", "u1", ended_at=datetime.now() - timedelta(hours=48),
-        child_session_id="parent.subagent.run-2", transcript_path=str(foreign),
-    )
-    registry.cleanup_completed(max_age_seconds=3600, purge_files=True)
+    spawned = await _spawn_for_lookup(_make_parent_agent())
+    run = registry.get(spawned["run_id"])
+    run.ended_at = datetime.now() - timedelta(hours=48)
+    run.transcript_path = str(foreign)
+    assert registry.cleanup_completed(max_age_seconds=3600) == 1
     assert foreign.exists()
 
 
-def test_get_task_result_bounds_a_large_answer(tmp_path, monkeypatch):
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
+@pytest.mark.asyncio
+async def test_get_task_result_bounds_a_large_answer(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
-    registry = SubagentRegistry()
-    registry._runs["run-big"] = _run_record(
-        "run-big", "u1", result="A" * 60000,
-    )
+    parent = _make_parent_agent(session_id="s", user_id="u1", work_dir=str(tmp_path))
+    parent.model.functions = {"read_file": parent.tools[0]}
+    run = await _spawn_for_lookup(parent, "A" * 60000)
     tool = BuiltinTaskTool()
-    tool._parent_agent = SimpleNamespace(
-        user_id="u1", session_id="s", work_dir=str(tmp_path),
-        model=SimpleNamespace(functions={"read_file": None}), tools=[],
-    )
-    payload = json.loads(asyncio.run(tool.get_task_result("run-big")))
+    tool.set_parent_agent(parent)
+    payload = json.loads(await tool.get_task_result(run["agent_id"]))
     assert "<persisted-output>" in payload["result"]
     assert len(payload["result"]) < 60000
 
 
-def test_recoverable_is_false_without_a_read_tool(tmp_path, monkeypatch):
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
+@pytest.mark.asyncio
+async def test_recoverable_is_false_without_a_read_tool(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
     tool = BuiltinTaskTool()
-    tool._parent_agent = SimpleNamespace(
-        user_id="u1", session_id="s", work_dir=str(tmp_path),
-        model=SimpleNamespace(functions={"task": None}),
-        tools=[Function(name="task", entrypoint=lambda: None)],
-    )
+    parent = _make_parent_agent(session_id="s", user_id="u1", work_dir=str(tmp_path))
+    parent.tools = [tool]
+    parent.model.functions = tool.functions
+    tool.set_parent_agent(parent)
     assert tool._can_recover_spill() is False
+    run = await _spawn_for_lookup(parent, "A" * 60000)
+    payload = json.loads(await tool.get_task_result(run["agent_id"]))
+    assert "<truncated-output>" in payload["result"]
+    assert len(payload["result"]) < 60000
 
 
 # ---------------------------------------------------------------------------
 # ReAct feedback loop: the parent Agent must be able to READ the failure
-# reason from a task result and RETRY with adjusted params (timeout / prompt /
-# resume_from_run_id) — without having to restart the task from zero.
+# reason from a task result and follow up in the same session.
 # ---------------------------------------------------------------------------
 
 
@@ -1077,8 +976,8 @@ def test_spawn_timeout_override_wins_over_config_default():
         return await orig_wait_for(coro, timeout)
 
     with patch("agentica.agent.Agent", _RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ), patch("agentica.subagents.runtime.asyncio.wait_for", side_effect=_spy_wait_for):
+        "agentica.subagents.runtime.asyncio.wait_for", side_effect=_spy_wait_for
+    ):
         asyncio.run(
             registry.spawn(
                 parent_agent=parent, task="t", agent_type="overridable",
@@ -1090,87 +989,78 @@ def test_spawn_timeout_override_wins_over_config_default():
     )
 
 
-def test_spawn_resume_stitches_previous_partial_into_task():
-    """Parent Agent passes ``resume_from_run_id`` from a prior partial run;
-    spawn() must prepend the previous partial output to the new task so the
-    subagent continues instead of restarting."""
+@pytest.mark.asyncio
+async def test_send_input_resumes_partial_without_repeating_the_handoff():
+    """Use retained memory, not a summary pasted into the next user prompt."""
     _RUNTIME_SUBAGENT_CONFIGS["resumable"] = SubagentConfig(
         type="resumable",
         name="resumable",
         description="r",
-        system_prompt="s",
+        system_prompt="stable instructions",
+        allowed_tools=[],
     )
-    seen_task_text = {}
+    prompts = []
+    follow_up = "Continue: now analyze C.py."
 
-    class _CaptureTaskAgent(RecordingAgent):
-        async def run_stream(self, task, config=None):
-            seen_task_text["value"] = task
-            yield SimpleNamespace(event="RunResponse", content="done", tools=None)
+    async def run_stream(child, task, config=None):
+        prompts.append((child.instructions, task, child.session_log))
+        if len(prompts) == 1:
+            child._pinned_system_prompt = "frozen first prompt"
+            child._pinned_tool_order = ["read_file"]
+            child.working_memory.add_message(Message(role="assistant", content="A.py and B.py"))
+            child.run_response.break_reason = "MAX_TURNS"
+            yield RunResponse(content="partial findings")
+        else:
+            assert child._pinned_system_prompt == "frozen first prompt"
+            assert child._pinned_tool_order == ["read_file"]
+            yield RunResponse(content=child.working_memory.messages[-1].content)
 
     registry = SubagentRegistry()
-    # Seed a fake prior run in the singleton registry with partial output.
-    from agentica.subagents import SubagentRun
-    from datetime import datetime
-    prior_run_id = "prior-run-id-xyz"
-    registry._runs[prior_run_id] = SubagentRun(
-        run_id=prior_run_id,
-        subagent_type="resumable",
-        parent_agent_id="parent-1",
-        task_label="original task",
-        task_description="original task",
-        started_at=datetime.now(),
-        status="timeout",
-        result="I already analyzed files A.py and B.py. Findings so far: ...",
-        tool_calls_summary=[{
-            "name": "execute",
-            "info": "git diff HEAD -- A.py B.py",
-            "input": '{"command": "git diff HEAD -- A.py B.py"}',
-            "output_path": "/tmp/subagent-output.txt",
-        }],
-    )
     parent = _make_parent_agent()
-
-    with patch("agentica.agent.Agent", _CaptureTaskAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
-        result = asyncio.run(
-            registry.spawn(
-                parent_agent=parent,
-                task="Continue: now analyze C.py.",
-                agent_type="resumable",
-                resume_from_run_id=prior_run_id,
-            )
+    parent.tools = []
+    with patch.object(Agent, "run_stream", run_stream):
+        first = await registry.spawn(parent, "original task", agent_type="resumable", context="start here")
+        assert first["status"] == "max_turns"
+        agent_id = first["agent_id"]
+        receipt = await registry.send_input(parent, agent_id, follow_up)
+        assert receipt["delivery"] == "resumed"
+        assert receipt["agent_id"] == agent_id
+        assert receipt["run_id"] != first["run_id"]
+        second = await registry.get_task_result(
+            parent, agent_id, run_id=receipt["run_id"], wait=True, timeout=5,
         )
 
-    assert result["status"] == "completed"
-    # The subagent must have received the stitched prompt.
-    stitched = seen_task_text["value"]
-    assert "[RESUME]" in stitched
-    assert "A.py and B.py" in stitched, "previous partial output must be injected"
-    assert "COMPLETED TOOL CALLS" in stitched
-    assert "git diff HEAD -- A.py B.py" in stitched
-    assert "output_path=/tmp/subagent-output.txt" in stitched
-    assert "read_file that path" in stitched
-    assert "Re-run only the reads still needed" in stitched
-    assert "Continue: now analyze C.py." in stitched, "new task must still be present"
-    assert prior_run_id in stitched
+    assert second["status"] == "completed", second
+    assert second["result"] == "A.py and B.py"
+    assert second["child_session_id"] == first["child_session_id"]
+    assert (await registry.get_task_result(parent, agent_id))["run_id"] == receipt["run_id"]
+    original = await registry.get_task_result(parent, agent_id, run_id=first["run_id"])
+    assert original["status"] == "max_turns"
+    assert "partial findings" in original["result"]
+    assert not original.get("continued_by_run_id")
+    (instructions, handoff, first_log), (resumed_instructions, message, second_log) = prompts
+    assert first_log is second_log is None
+    assert instructions == resumed_instructions
+    assert handoff.count("original task") == 1 and "start here" in handoff
+    assert message.endswith(follow_up) and message.count(follow_up) == 1
+    assert "original task" not in message and "partial findings" not in message
+    assert "start here" not in message and "[RESUME]" not in message
 
 
-def test_update_status_persists_partial_tool_calls_for_resume():
+def test_update_status_persists_partial_tool_calls():
     registry = SubagentRegistry()
-    from agentica.subagents import SubagentRun
-    from datetime import datetime
 
     run = SubagentRun(
-        run_id="partial-tools-run",
+        agent_id=AGENT_ID,
+        run_id=RUN_ID,
         subagent_type="partial-tools",
         parent_agent_id="parent-1",
         task_label="inspect",
         task_description="inspect",
         started_at=datetime.now(),
     )
-    registry._runs[run.run_id] = run
-    tools = [{"name": "read_file", "info": "sdk_models.py", "input": "{}"}]
+    registry.register(run)
+    tools = [{"name": "read_file", "info": "sdk_models.py"}]
 
     registry.update_status(
         run_id=run.run_id,
@@ -1186,24 +1076,17 @@ def test_review_is_not_a_default_subagent():
     assert get_subagent_config("review") is None
 
 
-def test_spawn_resume_unknown_run_id_returns_error():
-    _RUNTIME_SUBAGENT_CONFIGS["resumable2"] = SubagentConfig(
-        type="resumable2", name="resumable2", description="r", system_prompt="s",
-    )
+@pytest.mark.asyncio
+async def test_send_input_unknown_agent_returns_error():
     registry = SubagentRegistry()
     parent = _make_parent_agent()
 
-    result = asyncio.run(
-        registry.spawn(
-            parent_agent=parent, task="t", agent_type="resumable2",
-            resume_from_run_id="does-not-exist",
-        )
-    )
-    assert result["status"] == "error"
-    assert "does-not-exist" in result["error"]
+    result = await registry.send_input(parent, AGENT_ID, "continue")
+    assert result["found"] is False
+    assert result["error"]
 
 
-def test_partial_payload_carries_next_action_hint_and_run_id():
+def test_partial_payload_carries_send_input_hint_and_both_ids():
     """The ``next_action`` string is the single most important field for the
     ReAct loop — it tells the parent Agent literally which arguments to pass
     on retry. Without it, the model has to guess."""
@@ -1222,9 +1105,7 @@ def test_partial_payload_carries_next_action_hint_and_run_id():
     registry = SubagentRegistry()
     parent = _make_parent_agent()
 
-    with patch("agentica.agent.Agent", _HangAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", _HangAgent):
         result = asyncio.run(
             registry.spawn(
                 parent_agent=parent, task="t", agent_type="hinter",
@@ -1234,13 +1115,10 @@ def test_partial_payload_carries_next_action_hint_and_run_id():
 
     assert result["status"] == "timeout"
     hint = result.get("next_action") or ""
-    assert result["run_id"] in hint, "hint must reference the run_id to resume"
-    assert "resume_from_run_id" in hint
-    assert "timeout" in hint
-    # Larger timeout suggestion must be strictly greater than the failed one.
-    suggested = re.search(r"timeout=([\d.]+)\)", hint)
-    assert suggested, f"hint must suggest a concrete timeout: {hint!r}"
-    assert float(suggested.group(1)) > 0.05
+    assert result["run_id"].startswith("r_")
+    assert result["agent_id"] in hint
+    assert "send_input" in hint
+    assert "resume_from_run_id" not in hint
 
 
 # ---------------------------------------------------------------------------
@@ -1281,21 +1159,13 @@ def test_select_child_tools_strips_edit_tools_for_code_subagent():
     """Even if the parent has write_file, a ``code`` subagent must not
     inherit them — the cheap aux model must not be able to edit. ``execute`` is
     inherited but wrapped by the read-only policy."""
-    from agentica.subagents import SubagentRegistry, get_subagent_config
-
-    parent = SimpleNamespace(
-        name="parent",
-        agent_id="parent-agent-id",
-        model=_FakeModel(),
-        tools=[
-            Function(name="read_file", entrypoint=lambda: None),
-            Function(name="write_file", entrypoint=lambda: None),
-            Function(name="apply_patch", entrypoint=lambda: None),
-            Function(name="execute", entrypoint=lambda: None),
-            Function(name="glob", entrypoint=lambda: None),
-            Function(name="grep", entrypoint=lambda: None),
-        ],
-    )
+    parent = _make_parent_agent()
+    parent.tools.extend([
+        Function(name="apply_patch", entrypoint=lambda: None),
+        Function(name="execute", entrypoint=lambda: None),
+        Function(name="glob", entrypoint=lambda: None),
+        Function(name="grep", entrypoint=lambda: None),
+    ])
 
     config = get_subagent_config("code")
     child_tool_names: set = set()
@@ -1308,6 +1178,12 @@ def test_select_child_tools_strips_edit_tools_for_code_subagent():
     assert child_tool_names == {"read_file", "glob", "grep", "execute"}, (
         f"code subagent must only inherit read-only tools, got {child_tool_names}"
     )
+
+
+def test_child_does_not_inherit_parent_controls():
+    config = SubagentConfig(type="reader", name="reader", description="test", system_prompt="s")
+    child_tools = SubagentRegistry()._select_child_tools([BuiltinTaskTool()], config)
+    assert not child_tools
 
 
 def test_can_spawn_subagents_exposes_task_when_explicitly_allowed():
@@ -1341,9 +1217,7 @@ def test_nested_spawn_requires_parent_permission_and_advances_depth():
         "_can_spawn_subagents": True,
     }
 
-    with patch("agentica.agent.Agent", RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", RecordingAgent):
         result = asyncio.run(
             registry.spawn(
                 parent_agent=parent,
@@ -1375,9 +1249,7 @@ def test_nested_spawn_requires_parent_permission_and_advances_depth():
 
 def _spawn_and_get_child_model(parent, agent_type, **spawn_kwargs):
     registry = SubagentRegistry()
-    with patch("agentica.agent.Agent", RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", RecordingAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="t", agent_type=agent_type, **spawn_kwargs)
         )
@@ -1386,7 +1258,7 @@ def _spawn_and_get_child_model(parent, agent_type, **spawn_kwargs):
 
 
 def test_retrieval_subagents_run_on_auxiliary_model():
-    aux = _FakeModel("fake-aux-model")
+    aux = _fake_model("fake-aux-model")
     parent = _make_parent_agent(auxiliary_model=aux)
 
     for agent_type in ("explore", "research", "code"):
@@ -1412,9 +1284,7 @@ def test_child_inherits_parent_resolved_api_retry_budget():
         type="retrier", name="retrier", description="r", system_prompt="s",
     )
 
-    with patch("agentica.agent.Agent", RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", RecordingAgent):
         result = asyncio.run(
             registry.spawn(parent_agent=parent, task="t", agent_type="retrier")
         )
@@ -1424,7 +1294,7 @@ def test_child_inherits_parent_resolved_api_retry_budget():
 
 
 def test_runtime_subagent_can_run_on_main_model():
-    aux = _FakeModel("fake-aux-model")
+    aux = _fake_model("fake-aux-model")
     parent = _make_parent_agent(auxiliary_model=aux)
     _RUNTIME_SUBAGENT_CONFIGS["specialist"] = SubagentConfig(
         type="specialist",
@@ -1438,32 +1308,32 @@ def test_runtime_subagent_can_run_on_main_model():
     assert child_model.id == "fake-main-model"
 
     child_model = _spawn_and_get_child_model(
-        parent, "specialist", auxiliary_model_override=_FakeModel("cli-aux-model")
+        parent, "specialist", auxiliary_model_override=_fake_model("cli-aux-model")
     )
     assert child_model.id == "fake-main-model"
 
 
 def test_auxiliary_model_override_wins_over_parent_resolution_for_aux_tier():
-    parent = _make_parent_agent(auxiliary_model=_FakeModel("profile-aux-model"))
+    parent = _make_parent_agent(auxiliary_model=_fake_model("profile-aux-model"))
     child_model = _spawn_and_get_child_model(
-        parent, "explore", auxiliary_model_override=_FakeModel("cli-aux-model")
+        parent, "explore", auxiliary_model_override=_fake_model("cli-aux-model")
     )
     assert child_model.id == "cli-aux-model"
 
 
 def test_explicit_model_override_wins_over_tier():
     """SDK callers who name a model get exactly that model, both tiers."""
-    parent = _make_parent_agent(auxiliary_model=_FakeModel("fake-aux-model"))
+    parent = _make_parent_agent(auxiliary_model=_fake_model("fake-aux-model"))
     for agent_type in ("explore", "code"):
         child_model = _spawn_and_get_child_model(
-            parent, agent_type, model_override=_FakeModel("chosen-model")
+            parent, agent_type, model_override=_fake_model("chosen-model")
         )
         assert child_model.id == "chosen-model"
 
 
 def test_pinned_profile_wins_over_tier_and_tier_override():
     """A definition pinned to a profile runs that profile's model, always."""
-    parent = _make_parent_agent(auxiliary_model=_FakeModel("fake-aux-model"))
+    parent = _make_parent_agent(auxiliary_model=_fake_model("fake-aux-model"))
     _RUNTIME_SUBAGENT_CONFIGS["reviewer"] = SubagentConfig(
         type="reviewer",
         name="reviewer",
@@ -1474,7 +1344,7 @@ def test_pinned_profile_wins_over_tier_and_tier_override():
 
     with patch(
         "agentica.subagents.runtime.profile_model",
-        return_value=_FakeModel("minimax-m4-external"),
+        return_value=_fake_model("minimax-m4-external"),
     ):
         assert _spawn_and_get_child_model(parent, "reviewer").id == "minimax-m4-external"
         # A per-call tier hint must not move a pinned definition off its profile.
@@ -1483,12 +1353,12 @@ def test_pinned_profile_wins_over_tier_and_tier_override():
         ).id == "minimax-m4-external"
         # An SDK caller naming a model explicitly still wins.
         assert _spawn_and_get_child_model(
-            parent, "reviewer", model_override=_FakeModel("chosen-model")
+            parent, "reviewer", model_override=_fake_model("chosen-model")
         ).id == "chosen-model"
 
 
 def test_unknown_pinned_profile_is_an_error_not_a_fallback():
-    parent = _make_parent_agent(auxiliary_model=_FakeModel("fake-aux-model"))
+    parent = _make_parent_agent(auxiliary_model=_fake_model("fake-aux-model"))
     _RUNTIME_SUBAGENT_CONFIGS["reviewer"] = SubagentConfig(
         type="reviewer",
         name="reviewer",
@@ -1536,7 +1406,7 @@ def test_custom_subagent_can_opt_into_main_tier():
 
 def test_subagent_start_event_reports_the_model_used():
     """Users judged subagent output without knowing which model produced it."""
-    parent = _make_parent_agent(auxiliary_model=_FakeModel("fake-aux-model"))
+    parent = _make_parent_agent(auxiliary_model=_fake_model("fake-aux-model"))
     events = []
     parent._event_callback = events.append
 
@@ -1546,16 +1416,15 @@ def test_subagent_start_event_reports_the_model_used():
 
 
 def test_task_tool_forwards_auxiliary_model_as_tier_hint_not_hard_override():
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
-    aux = _FakeModel("cli-aux-model")
+    aux = _fake_model("cli-aux-model")
     tool = BuiltinTaskTool(auxiliary_model=aux)
-    tool.set_parent_agent(SimpleNamespace())
+    tool.set_parent_agent(_make_parent_agent())
     captured = {}
 
     async def fake_spawn(self, **kwargs):
         captured.update(kwargs)
-        return {"status": "completed", "content": "ok", "agent_type": "explore"}
+        return {"status": "completed", "content": "ok", "agent_type": "explore",
+                "agent_id": AGENT_ID, "run_id": RUN_ID}
 
     with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
         asyncio.run(tool.task("d", "d", subagent_type="explore"))
@@ -1564,34 +1433,25 @@ def test_task_tool_forwards_auxiliary_model_as_tier_hint_not_hard_override():
     assert "model_override" not in captured
 
 
-def test_two_tasks_in_one_batch_actually_overlap():
+@pytest.mark.asyncio
+async def test_tasks_in_one_batch_actually_overlap():
     """The tool's own system prompt promises "launch independent tasks in one
     message to run them in parallel". The executor only honours that for
     ``concurrency_safe`` functions, so assert on the real scheduler rather than
-    on the flag: two spawns must be in flight at the same moment."""
-    from agentica.model.openai import OpenAIChat
-    from agentica.tools.base import FunctionCall
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
+    on the flag: three spawns must be in flight at the same moment."""
     tool = BuiltinTaskTool()
-    tool.set_parent_agent(SimpleNamespace())
-    in_flight = 0
-    peak = 0
+    parent = _make_parent_agent()
+    tool.set_parent_agent(parent)
+    started = set()
+    all_started = asyncio.Event()
 
-    async def fake_spawn(self, **kwargs):
-        nonlocal in_flight, peak
-        in_flight += 1
-        peak = max(peak, in_flight)
-        try:
-            await asyncio.sleep(0.05)
-        finally:
-            in_flight -= 1
-        return {"status": "completed", "content": "ok", "agent_type": "explore"}
+    async def run_stream(child, task, config=None):
+        started.add(child.session_id)
+        if len(started) == 3:
+            all_started.set()
+        await all_started.wait()
+        yield RunResponse(content="ok")
 
-    model = OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key")
-    model.metrics = {}
-    model.function_call_stack = None
-    model.tool_call_limit = None
     calls = [
         FunctionCall(
             function=tool.functions["task"],
@@ -1603,54 +1463,62 @@ def test_two_tasks_in_one_batch_actually_overlap():
 
     async def _drive():
         results = []
-        async for _ in model.run_function_calls(calls, results):
+        async for _ in parent.model.run_function_calls(calls, results):
             pass
+        return results
 
-    with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
-        asyncio.run(_drive())
+    with patch.object(Agent, "run_stream", run_stream):
+        results = await asyncio.wait_for(_drive(), timeout=5)
+    assert len(started) == len(results) == 3
+    assert all(json.loads(result.content)["success"] for result in results)
 
-    assert peak == 3, f"tasks ran {peak}-at-a-time; they must all be in flight together"
 
-
-def test_a_burst_of_tasks_is_capped_at_three_in_flight():
-    """Parallel does not mean unbounded: each subagent is a whole Agent with
-    its own model and tool loop. Extra calls wait for a slot instead of all
-    starting at once, matching ``SubagentRegistry.MAX_CONCURRENT``."""
-    from agentica.subagents import SubagentRegistry
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [3, 8, 12])
+async def test_a_burst_of_tasks_shares_the_configured_limit(limit):
+    """The task adapter and SDK batch must share the same parent quota."""
+    parent = _make_parent_agent()
+    parent.tool_config.max_concurrent_subagents = limit
     tool = BuiltinTaskTool()
-    tool.set_parent_agent(SimpleNamespace())
+    tool.set_parent_agent(parent)
+    assert f"up to {limit} at a time" in tool.get_system_prompt()
+    registry = SubagentRegistry()
     in_flight = 0
     peak = 0
-    completed = 0
+    full = asyncio.Event()
+    release = asyncio.Event()
 
-    async def fake_spawn(self, **kwargs):
-        nonlocal in_flight, peak, completed
+    async def run_stream(child, task, config=None):
+        nonlocal in_flight, peak
         in_flight += 1
         peak = max(peak, in_flight)
+        if in_flight == limit:
+            full.set()
         try:
-            await asyncio.sleep(0.02)
+            await release.wait()
+            yield RunResponse(content="ok")
         finally:
             in_flight -= 1
-        completed += 1
-        return {"status": "completed", "content": "ok", "agent_type": "explore"}
 
-    async def _drive():
-        await asyncio.gather(*[
-            tool.task(description=f"d{i}", prompt=f"d{i}", subagent_type="explore") for i in range(6)
-        ])
+    with patch.object(Agent, "run_stream", run_stream):
+        work = asyncio.gather(
+            *(tool.task(description=f"d{i}", prompt=f"d{i}") for i in range(limit)),
+            registry.spawn_batch(parent, tasks=[{"task": f"batch {i}"} for i in range(limit)]),
+        )
+        try:
+            await asyncio.wait_for(full.wait(), timeout=5)
+            assert len(registry.get_active()) == 2 * limit
+        finally:
+            release.set()
+            *results, batch = await asyncio.wait_for(work, timeout=5)
 
-    with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
-        asyncio.run(_drive())
-
-    assert peak == SubagentRegistry.MAX_CONCURRENT, f"{peak} subagents ran at once"
-    assert completed == 6, "every queued task must still run"
+    assert peak == limit
+    assert len(batch) == len(results) == limit
+    assert all(json.loads(raw)["success"] for raw in results)
+    assert all(run["status"] == "completed" for run in batch)
 
 
 def test_task_system_prompt_exposes_model_tier_per_type():
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
     prompt = BuiltinTaskTool().get_system_prompt()
     assert "| Type | Name | Model | Timeout | Description |" in prompt
     explore_row = next(line for line in prompt.splitlines() if line.startswith("| `explore`"))
@@ -1665,8 +1533,6 @@ def test_task_system_prompt_exposes_model_tier_per_type():
 def test_task_policy_lives_only_in_the_system_prompt():
     """The task-usage policy is stated once. Repeating it in the docstring
     ships it twice on every request and lets the two copies drift apart."""
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
     tool = BuiltinTaskTool()
     docstring = tool.functions["task"].description or ""
     prompt = tool.get_system_prompt()
@@ -1675,14 +1541,15 @@ def test_task_policy_lives_only_in_the_system_prompt():
     assert "read_file" not in docstring
     assert "look there yourself" in prompt
     assert "task Tool" in docstring, "docstring must point at the policy section"
+    assert "resume_from_run_id" not in prompt + docstring
+    for name in ("send_input", "get_task_result", "stop_task"):
+        assert name in prompt
 
 
 def test_task_system_prompt_is_not_indented():
     """``dedent`` silently no-ops when the first line carries no indent, which
     ships the whole prompt as a markdown code block and splits the subagent
     table from its header row."""
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
     indented = [
         line for line in BuiltinTaskTool().get_system_prompt().splitlines()
         if line.startswith("    ") and not line.lstrip().startswith("-")
@@ -1694,10 +1561,10 @@ def test_task_tool_default_subagent_type_is_explore():
     """The ``task`` tool must default to the read-only ``explore`` type, not
     ``code`` — delegating implementation by default is what caused the aux-model
     garbage-code bug."""
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
     sig = inspect.signature(BuiltinTaskTool.task)
     assert sig.parameters["subagent_type"].default == "explore"
+    assert sig.parameters["background"].default is False
+    assert "resume_from_run_id" not in sig.parameters
     assert "tool_call_limit" not in sig.parameters
 
 
@@ -1705,6 +1572,8 @@ def test_registry_spawn_defaults_to_explore():
     """Direct SDK callers must not silently create a Code child."""
     sig = inspect.signature(SubagentRegistry.spawn)
     assert sig.parameters["agent_type"].default == "explore"
+    assert sig.parameters["background"].default is False
+    assert "resume_from_run_id" not in sig.parameters
 
 
 def test_explore_budget_is_max_turns_only():
@@ -1733,9 +1602,7 @@ def test_subagent_max_turns_override_is_applied_without_hard_ceiling():
     events = []
     parent._event_callback = events.append
 
-    with patch("agentica.agent.Agent", RecordingAgent), patch(
-        "agentica.agent.config.ToolConfig", FakeToolConfig
-    ):
+    with patch("agentica.agent.Agent", RecordingAgent):
         result = asyncio.run(
             registry.spawn(
                 parent_agent=parent,
@@ -1763,7 +1630,7 @@ def test_spawn_batch_defaults_each_task_to_explore():
     with patch.object(registry, "spawn", side_effect=fake_spawn):
         asyncio.run(
             registry.spawn_batch(
-                parent_agent=SimpleNamespace(),
+                parent_agent=_make_parent_agent(),
                 tasks=[{"task": "inspect the codebase"}],
             )
         )
@@ -1811,9 +1678,10 @@ def _spawn_capture(tool):
 
     async def fake_spawn(self, **kwargs):
         captured.update(kwargs)
-        return {"status": "completed", "content": "ok", "agent_type": "explore"}
+        return {"status": "completed", "content": "ok", "agent_type": "explore",
+                "agent_id": AGENT_ID, "run_id": RUN_ID}
 
-    tool._parent_agent = SimpleNamespace(_event_callback=None, run_context=None, run_id=None)
+    tool.set_parent_agent(_make_parent_agent())
     return captured, fake_spawn
 
 
@@ -1821,9 +1689,6 @@ def test_task_takes_the_common_description_plus_prompt_shape():
     """Models trained on Claude Code / Codex call ``task(description, prompt)``:
     a short label plus the full brief. The brief is what the subagent runs on;
     the label never reaches it."""
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-    from agentica.tools.base import FunctionCall
-
     tool = BuiltinTaskTool()
     captured, fake_spawn = _spawn_capture(tool)
     call = FunctionCall(
@@ -1835,15 +1700,14 @@ def test_task_takes_the_common_description_plus_prompt_shape():
         assert asyncio.run(call.execute()) is True, call.error
     assert captured["task"] == "Read agentica/skills/bundled and report path:line."
     assert "system_prompt_override" not in tool.functions["task"].parameters["properties"]
+    assert "resume_from_run_id" not in tool.functions["task"].parameters["properties"]
+    assert "background" in tool.functions["task"].parameters["properties"]
     assert tool.functions["task"].parameters["required"] == ["description", "prompt"]
 
 
 def test_task_max_turns_can_raise_the_budget_but_not_cut_it():
     """A guessed small max_turns (12) used to stop a 200-turn explore after a
     few reads with nothing to report. Only a raise is honoured."""
-    from agentica.subagents import get_subagent_config
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
     default = get_subagent_config("explore").max_turns
     tool = BuiltinTaskTool()
     captured, fake_spawn = _spawn_capture(tool)
@@ -1857,9 +1721,6 @@ def test_task_max_turns_can_raise_the_budget_but_not_cut_it():
 def test_task_timeout_can_raise_the_wall_clock_but_not_cut_it():
     """`timeout` had the same hole `max_turns` was fixed for: a guessed 30 cut
     an 1800 s exploration to a timeout stub with no report."""
-    from agentica.subagents import get_subagent_config
-    from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
     default = get_subagent_config("explore").timeout
     tool = BuiltinTaskTool()
     captured, fake_spawn = _spawn_capture(tool)
@@ -1881,21 +1742,19 @@ def test_spilled_full_copy_reads_only_a_complete_spill():
     assert spilled_full_copy("plain text mentioning Full output saved to:\n/etc/passwd") is None
 
 
-@pytest.mark.parametrize("status", ["timeout", "max_turns", "tool_call_limit", "truncated", "error"])
+@pytest.mark.parametrize("status", ["completed", "cancelled", "timeout", "max_turns", "tool_call_limit", "truncated", "error"])
 def test_every_terminal_status_is_stamped_and_reclaimed(status):
     """A run that stopped on its budget is over too: its record (task text,
     result, tool summary) must age out like a completed one."""
-    from agentica.subagents import SubagentRegistry
-
     registry = SubagentRegistry()
-    run = _run_record(f"run-{status}", "u1", ended_at=None)
-    run.status = "running"
-    registry._runs[run.run_id] = run
-    try:
-        registry.update_status(run.run_id, status)
-        assert run.ended_at is not None
-        run.ended_at = datetime.now() - timedelta(hours=2)
-        assert registry.cleanup_completed(max_age_seconds=3600) == 1
-        assert run.run_id not in registry._runs
-    finally:
-        registry._runs.pop(run.run_id, None)
+    run = SubagentRun(
+        agent_id=AGENT_ID, run_id=RUN_ID, subagent_type="explore",
+        parent_agent_id="parent-1", task_label="test", task_description="test",
+        started_at=datetime.now(), status="running",
+    )
+    registry.register(run)
+    registry.update_status(run.run_id, status)
+    assert run.ended_at is not None
+    run.ended_at = datetime.now() - timedelta(hours=2)
+    assert registry.cleanup_completed(max_age_seconds=3600) == 1
+    assert registry.get(run.run_id) is None

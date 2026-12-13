@@ -8,6 +8,8 @@ import os
 import sys
 import unittest
 
+import pytest
+
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 os.environ.setdefault("OPENAI_API_KEY", "fake_openai_key")
@@ -15,6 +17,7 @@ os.environ.setdefault("OPENAI_API_KEY", "fake_openai_key")
 from agentica import Agent
 from agentica.agent.base import SteerItem
 from agentica.model.message import Message
+from agentica.runner import Runner
 
 
 def _texts(items):
@@ -129,6 +132,16 @@ class TestUndeliveredSteer(unittest.TestCase):
         agent._drain_steer()  # what the Runner does before each inference
         agent._end_steer_window()
         self.assertEqual(agent.pop_undelivered_steer(), [])
+
+    def test_late_input_and_wrap_up_keep_distinct_origins(self):
+        agent = Agent()
+        agent._begin_steer_window()
+        for source in ("parent", "wrap_up"):
+            agent.steer("finish", automated=True, source=source, message_id=f"{source}-1")
+        agent._end_steer_window()
+        items = agent.pop_undelivered_steer()
+        assert [(i.source, i.message_id) for i in items] == [("parent", "parent-1"), ("wrap_up", "wrap_up-1")]
+        assert all(i.automated and i.relayed for i in items)
 
     def test_parked_steer_never_leaks_into_the_next_run(self):
         from agentica.runner import Runner
@@ -292,6 +305,43 @@ class TestSteerInjection(unittest.TestCase):
             list(messages[-1].images), ["/tmp/clip_20260917_142259_1.png"]
         )
         self.assertGreater(count_message_tokens(messages[-1]), 0)
+
+
+@pytest.mark.parametrize("flush_first", [True, False])
+def test_steer_provenance_survives_immediate_and_delayed_flush(tmp_path, flush_first):
+    agent = Agent(session_id="steering", session_base_dir=str(tmp_path))
+    log = agent.session_log
+    log.begin_turn()
+    user = Message(role="user", content="investigate")
+    Runner._persist_turn_user_message(agent, user.content, [user])
+    turn = [
+        Message(role="assistant", content="", tool_calls=[{"id": "tc", "function": {"name": "grep"}}]),
+        Message(role="tool", content="output", tool_call_id="tc", tool_name="grep"),
+    ]
+    if flush_first:
+        Runner._flush_turn_tool_rounds(agent, user.content, [user], turn)
+    agent._begin_steer_window()
+    sources = ["parent", "subagent", "wrap_up"]
+    for n, source in enumerate(sources):
+        assert agent.steer(f"notice {n}", automated=True, source=source, message_id=f"m{n}")
+    assert agent.steer("typed")
+    Runner._inject_steering(turn, agent)
+    agent._end_steer_window()
+    assert agent.pop_undelivered_steer() == []
+    assert any(e.get("steer") for e in log.iter_raw_entries()) is flush_first
+
+    # Both the next incremental flush and end-of-turn backfill see this batch.
+    Runner._flush_turn_tool_rounds(agent, user.content, [user], turn)
+    Runner._persist_assistant_tool_calls(agent, messages=turn, tool_records=[])
+    steers = [e for e in log.iter_raw_entries() if e.get("steer")]
+    assert [e["content"] for e in steers] == ["notice 0", "notice 1", "notice 2", "typed"]
+    assert [(e["source"], e["message_id"], e["automated"]) for e in steers[:-1]] == [
+        (source, f"m{n}", True) for n, source in enumerate(sources)
+    ]
+    assert not {"source", "message_id", "automated"}.intersection(steers[-1])
+    assert log.load()[-1]["content"] == turn[-1].content
+    assert [c["messageId"] for c in log.analyze(lite=True)["rounds"][0]["calls"]
+            if c["kind"] == "automated"] == ["m0", "m1", "m2"]
 
 
 if __name__ == "__main__":

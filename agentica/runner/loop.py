@@ -2269,6 +2269,8 @@ class LoopMixin:
                 )
             except (AgentCancelledError, asyncio.CancelledError) as _cancel_exc:
                 _run_ctx.mark_cancelled(reason=str(_cancel_exc) or "cancelled")
+                if agent._subagent_registry is not None:
+                    agent._subagent_registry.cancel_owned(agent, _run_ctx.run_id)
                 self._emit_event(
                     RunEventType.run_cancelled,
                     {"reason": _run_ctx.error},

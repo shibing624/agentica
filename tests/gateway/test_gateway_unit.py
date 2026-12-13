@@ -17,6 +17,8 @@ os.environ.setdefault("OPENAI_API_KEY", "sk-test-not-real")
 # Gateway tests require fastapi + lark-oapi etc. Skip cleanly if not installed.
 pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
 
+from agentica.agent.base import Agent, SteerItem
+
 
 class TestAgentServiceApprovalMode:
     """set_session_approval_mode uses the unified read-only/auto/allow-all
@@ -108,14 +110,22 @@ class TestAgentServiceSteer:
         assert svc.steer_session("s1", "x", owner="bob") is False
         agent.steer.assert_not_called()
 
-    def test_take_undelivered_steer_returns_texts(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_only_late_human_steer_returns_to_the_client(self, tmp_path, monkeypatch):
         svc = self._svc(tmp_path)
-        agent = MagicMock()
-        agent.user_id = svc._owner(None)
-        agent.pop_undelivered_steer.return_value = [("late", False), ("also", True)]
-        svc._cache.put(svc._sk("s1"), agent)
-        assert svc.take_undelivered_steer("s1") == ["late", "also"]
-        agent.pop_undelivered_steer.assert_called_once()
+        agent = Agent(user_id=svc._owner(None))
+        monkeypatch.setattr(svc, "_build_agent", lambda *args: agent)
+        async with svc._session_lock_guard("s1", None):
+            await svc._get_agent("s1", for_run=True)
+            agent._begin_steer_window()
+            assert agent.steer("late")
+            assert agent.steer("/compact", automated=True, source="subagent", message_id="m1")
+            agent._end_steer_window()
+        assert svc.take_undelivered_steer("s1", owner="another") == []
+        assert svc.take_undelivered_steer("s1") == [SteerItem("late")]
+        assert svc.take_undelivered_steer("s1") == []
+        log = svc.session_log_for("s1").path.read_text()
+        assert '"automated": true' in log and "/compact" in log and "m1" in log
 
     @pytest.mark.asyncio
     async def test_a_steered_picture_reaches_the_model_as_vision(self, tmp_path):

@@ -43,6 +43,7 @@ from agentica.utils.log import logger
 from agentica.workspace import Workspace
 
 from ...config import settings
+from .subagents import SubagentFeed
 from .types import _AGENT_BUILD_TIMEOUT_S
 
 
@@ -97,6 +98,7 @@ class AgentBuilderMixin:
             self._session_locks.pop(key, None)
             self._stale_agents.discard(key)
             self._session_background.pop(key, None)
+            self._subagent_feeds.pop(key, None)
         await self._close_browser_tools(orphaned)
         if disposed:
             still_active = []
@@ -140,6 +142,7 @@ class AgentBuilderMixin:
 
     async def close_browser_sessions(self) -> None:
         """Close all per-session browser daemons before the gateway exits."""
+        self._subagent_feeds.clear()
         await self._drain_released_agents()
         tools = list(self._browser_tools.values())
         self._browser_tools.clear()
@@ -393,6 +396,9 @@ class AgentBuilderMixin:
 
         agent._session_model_selection = selection
         agent.set_permission_mode(self.get_session_approval_mode(session_id, owner))
+        if key not in self._subagent_feeds:
+            self._subagent_feeds[key] = SubagentFeed(self, session_id, self._owner(owner))
+        self._subagent_feeds[key].bind(agent)
         self._cache.put(key, agent)
         await self._drain_released_agents()
         logger.info(f"Agent created for session: {session_id} (cache size: {len(self._cache)})")

@@ -20,6 +20,7 @@ pytest.importorskip("agentica_gateway", reason="requires agentica_gateway")
 from fastapi.testclient import TestClient
 
 from agentica import live as peers
+from agentica.agent.base import SteerItem
 from agentica.live.attach import AttachServer
 from agentica.session.log import SessionLog
 from agentica_gateway import deps
@@ -117,7 +118,7 @@ class FakeAgentService:
         self.active_sessions: set = set()
         self.cancelled_sessions: List[str] = []
         self.steered: List[Tuple[str, str]] = []
-        self.undelivered_steer: Dict[str, List[str]] = {}
+        self.undelivered_steer: Dict[str, List[SteerItem]] = {}
         self.chat_calls: List[Tuple[str, str, str]] = []
         self.chat_channels: List[Optional[str]] = []
         self.bg_jobs: Dict[str, List[dict]] = {}
@@ -181,7 +182,7 @@ class FakeAgentService:
             return True
         return False
 
-    def take_undelivered_steer(self, session_id: str, owner=None) -> List[str]:
+    def take_undelivered_steer(self, session_id: str, owner=None) -> List[SteerItem]:
         return self.undelivered_steer.pop(session_id, [])
 
     def list_background_jobs(self, session_id: str, owner=None) -> List[dict]:

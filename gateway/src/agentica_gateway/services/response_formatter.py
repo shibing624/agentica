@@ -186,7 +186,7 @@ def format_tool_result(tool_call: ToolCallInfo) -> tuple[str, str, dict]:
         # report); the recap text stays as `result` for anything else.
         try:
             payload = json.loads(str(t_content))
-            if isinstance(payload, dict) and "success" in payload:
+            if isinstance(payload, dict) and ("success" in payload or {"agent_id", "run_id", "status"} <= payload.keys()):
                 extra["task"] = payload
         except (ValueError, TypeError):
             pass

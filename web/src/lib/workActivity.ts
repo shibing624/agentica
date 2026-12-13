@@ -4,6 +4,7 @@
  * categories ("Ran commands and read files, searched code"), a running group
  * names what is happening now. Pure, so the chat rows and tests share it.
  */
+import type { SubagentRun } from "../api";
 import type { MsgPart } from "../store";
 
 export type Category =
@@ -17,7 +18,7 @@ const BY_NAME: Record<string, Category> = {
   write_file: "write",
   execute: "commands", shell: "commands", bash: "commands", run_python: "commands", python: "commands",
   web_search: "webSearch", fetch_url: "webFetch", web_fetch: "webFetch",
-  task: "subagents",
+  task: "subagents", send_input: "subagents", get_task_result: "subagents", stop_task: "subagents",
   write_todos: "plan", goal: "plan",
   ask_user_question: "questions",
 };
@@ -184,6 +185,26 @@ export function diffStats(diff: string): { added: number; removed: number } | nu
   return added || removed ? { added, removed } : null;
 }
 
+/** A replayed SSE event or in-flight poll must not rewind a newer child snapshot. */
+export function updateSubagentRuns(current: SubagentRun[] = [], incoming: SubagentRun[], snapshot = false): SubagentRun[] {
+  const runs = new Map(current.map(r => [r.run_id, r]));
+  if (snapshot) {
+    // A poll contains all active runs but only the most recent completions.
+    // A large batch can settle between polls and fall out of that window.
+    const through = incoming.reduce((t, r) => Math.max(t, r.updated_us), 0);
+    const ids = new Set(incoming.map(r => r.run_id));
+    for (const row of current) {
+      if (!ids.has(row.run_id) && (!incoming.length || row.updated_us <= through)) runs.delete(row.run_id);
+    }
+  }
+  for (const row of incoming) {
+    const prev = runs.get(row.run_id);
+    if (!prev || prev.updated_us < row.updated_us) runs.set(row.run_id, row);
+  }
+  const newest = [...runs.values()].sort((a, b) => b.updated_us - a.updated_us);
+  return [...newest.filter(r => r.response == null), ...newest.filter(r => r.response != null).slice(0, 12)];
+}
+
 export type TaskResult = {
   success: boolean;
   status: string;
@@ -197,6 +218,10 @@ export type TaskResult = {
   stepsTruncated?: number;
   result: string;
   error: string;
+  background?: boolean;
+  delivery?: string;
+  latestReport?: string;
+  agentId?: string;
   runId?: string;
   childSessionId?: string;
   transcriptPath?: string;
@@ -207,9 +232,11 @@ export function parseTaskResult(text: string | undefined): TaskResult | null {
   if (!text) return null;
   let data: any;
   try { data = JSON.parse(text); } catch { return null; }
-  if (!data || typeof data !== "object" || !("success" in data)) return null;
-  const steps = Array.isArray(data.tool_calls_summary)
-    ? data.tool_calls_summary.filter((s: any) => s && typeof s === "object")
+  if (!data || typeof data !== "object") return null;
+  if (!("success" in data || (data.agent_id && data.run_id && (data.status || data.delivery)))) return null;
+  const calls = data.tool_calls_summary ?? data.recent_tool_calls;
+  const steps = Array.isArray(calls)
+    ? calls.filter((s: any) => s && typeof s === "object")
       .map((s: any) => ({ name: String(s.name || ""), info: String(s.info || "") }))
     : [];
   const elapsedSeconds = typeof data.execution_time === "number"
@@ -218,8 +245,8 @@ export function parseTaskResult(text: string | undefined): TaskResult | null {
       ? data.elapsed_seconds
       : undefined;
   return {
-    success: !!data.success,
-    status: String(data.status || (data.success ? "completed" : "error")),
+    success: data.success ?? (!!data.delivery || data.status === "completed"),
+    status: String(data.status || data.delivery || (data.success ? "completed" : "error")),
     subagentName: String(data.subagent_name || data.subagent_type || ""),
     subagentType: String(data.subagent_type || ""),
     model: data.model ? String(data.model) : undefined,
@@ -229,6 +256,10 @@ export function parseTaskResult(text: string | undefined): TaskResult | null {
     steps,
     result: String(data.result || ""),
     error: String(data.error || ""),
+    background: data.background === true,
+    delivery: data.delivery,
+    latestReport: Array.isArray(data.reports) ? data.reports.join("\n") : data.latest_report,
+    agentId: data.agent_id ? String(data.agent_id) : undefined,
     runId: data.run_id ? String(data.run_id) : undefined,
     childSessionId: data.child_session_id ? String(data.child_session_id) : undefined,
     transcriptPath: data.transcript_path ? String(data.transcript_path) : undefined,

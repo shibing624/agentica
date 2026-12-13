@@ -169,6 +169,8 @@ export type Session = {
   pendingQuestion?: string;
   /** Number of running background jobs (`execute(background=True)`). */
   backgroundJobs?: number;
+  /** Live gateway snapshots, keyed by execution rather than child session. */
+  subagents?: api.SubagentRun[];
   source?: string;
   /** Where the session was started; `source` is where the latest turn came in. */
   origin?: string;

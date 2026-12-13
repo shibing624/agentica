@@ -12,6 +12,7 @@ import {
   currentRequestStartMs, groupSupervision, isLiveJob, jobDuration, orderJobs, settledInRequest, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
+import { updateSubagentRuns } from "../lib/workActivity";
 import { bump, getState, sessionViews, showToast, useAppState } from "../store";
 
 const POLL_MS = 2000;
@@ -134,9 +135,14 @@ export function BackgroundJobs({
     setMode(next);
   }, [clearHoverTimers]);
 
-  const publishJobs = useCallback(({ jobs }: { jobs: BackgroundJob[] }) => {
+  const publishJobs = useCallback(({ jobs, subagents }: { jobs: BackgroundJob[]; subagents: api.SubagentRun[] }) => {
     setJobs(jobs);
     publishSessionJobs(sessionId, jobs);
+    const session = getState().sessions[sessionId];
+    if (session && (subagents.length || session.subagents?.length)) {
+      session.subagents = updateSubagentRuns(session.subagents, subagents, true);
+      bump();
+    }
   }, [sessionId]);
   const publishTasks = useCallback(({ tasks }: { tasks: SupervisionTask[] }) => {
     supervisionCache.delete(cacheKey);
@@ -189,7 +195,8 @@ export function BackgroundJobs({
   }, [refresh, pulseSeq, sess?.backgroundJobs, sess?.sizeBytes]);
 
   // Idle supervision does not need the terminal's fast refresh cadence.
-  const needsFastPoll = open || streaming || remoteRunning || live.some(j => j.kind !== "watch");
+  const needsFastPoll = open || streaming || remoteRunning || live.some(j => j.kind !== "watch")
+    || sess?.subagents?.some(r => r.response == null);
   const pollMs = needsFastPoll ? POLL_MS : hasLive || active.length || stale ? 30000 : 0;
   useEffect(() => { if (open) void refresh(); }, [open, refresh]);
   useEffect(() => {

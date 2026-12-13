@@ -187,13 +187,35 @@ if result["status"] == "completed":
 
 `register_custom_subagent()` 也能在 Python 进程内注册相同字段，但它只对当前进程有效。需要跨 CLI、Gateway 和后续运行持久生效时，应使用 Markdown 文件。
 
+## 后台调查、纠偏与追问
+
+默认的 `task` 等子代理完成才返回。要同时推进别的工作，用 `background=True`。记住 `agent_id` 就能继续对话；用 `run_id` 区分每一次执行。以下示例沿用上面的 `parent`：
+
+```python
+registry = SubagentRegistry()
+try:
+    ticket = await registry.spawn(parent, "定位请求入口与重试逻辑", background=True)
+    agent_id = ticket["agent_id"]
+    receipt = await registry.send_input(parent, agent_id, "只分析重试次数的上限")
+    snapshot = await registry.get_task_result(parent, agent_id, receipt["run_id"], wait=True)
+    print(snapshot)
+finally:
+    await parent.close()
+```
+
+- `send_input` 返回接收回执，运行中是插话，空闲时新开一轮。若消息错过最后一次推理，正常完成的旧轮会返回 `continued_by_run_id`，用它查询新轮。旧版 `resume_from_run_id` 已删除。
+- `get_task_result(agent_id)` 不阻塞；`wait=True` 等待指定执行，收到新的 `report_to_parent` 重要汇报可提前返回。`wait_timed_out=true` 只表示本次等待超时，子代理仍在运行。纯 SDK 不自动开父轮，应用需要自行处理报告和结果。
+- `stop_task(agent_id, run_id)` 停止指定执行，SDK 对应 `registry.stop_task(parent, agent_id, run_id)`。`parent.close()` 会停止并等待其余执行。交互终端用 `/ps` 查看、`/stop sa_…` 停止。命令的 `wait` 不接受子代理 ID。
+- 每个父会话默认并发 **8** 个，前台、后台、追问和 `spawn_batch` 共用额度，按提交顺序最多另排 32 个。这个限制针对同时执行的任务，不限制子代理类型数。可在 `config.yaml` 的 `settings` 下设 `max_concurrent_subagents: 12`，SDK 则传 `tool_config=ToolConfig(max_concurrent_subagents=12)`。取值为正整数；并发越高，瞬时模型请求和费用也可能越高。
+- 后台不跨进程存活；无法安全跨事件循环的自定义工具或 MCP 不在后台继承，明确依赖时需前台运行。
+
 ## 预算中断与续跑
 
 正常完成时，`task` 返回结果、精简工具调用摘要、耗时、工具次数，以及 `run_id`、`child_session_id`、`transcript_path`。子代理的会话轨迹会作为独立 `SessionLog` 落盘（单行工具输出仍受会话日志 50,000 字符上限约束）；sidecar 记录 `source=subagent` 与 `parent_session_id` / `parent_run_id` / `subagent_run_id`，便于把完整轨迹关联回父会话。每个子工具调用如果产生文本输出，摘要里会带 `output_path`，主 Agent 可用 `read_file` 按需取回脱敏后的输出，而不是依赖计数摘要或重复的工具参数；完整过程数据留在子会话轨迹或工具结果文件里。若子代理侧已对该输出做过 spill，`output_path` 直接指向那份全文，不再产生第二层预览。若最终回答过大，`task` 返回给父 Agent 的 `result` 也会变成 `<persisted-output>` 预览加全文路径；只有当前会话确实带 `read_file` / `execute` 时才这样落盘，否则退化为 `<truncated-output>` 并提示缩小调用范围。
 
-落盘是尽力而为：磁盘写失败只记 warning，不影响子任务本身是否成功；产物与内存中的 run 记录按同一保留期一起清理。`run_id` 属于发起它的租户，`get_task_result(run_id)` 与 `resume_from_run_id` 都按租户校验，多用户网关下读不到其他用户的任务文本与路径。
+恢复范围是原用户、项目、父会话。启用会话日志时，父会话重新打开后可以接续已停止的子会话，沿用普通 `/resume` 可见的历史窗口，不还原被压缩掉的原文。禁用日志时只在原父实例保留最近 16 个空闲子会话的上下文；被淘汰后追问返回 `context_unavailable`。工具结果文件仍按工具自身策略保存。
 
-内置 `explore` / `code` / `research` 子代理的默认 wall-clock 超时为 1 小时（3600 秒）；`task(timeout=...)` 只能在该默认值之上继续调高。遇到 `timeout`、`max_turns`、`tool_call_limit` 或截断时，返回值会明确标记 `success: false`、`partial: true`，统一带 `execution_time`，并保留已有结果、`run_id` 和建议的下一步；部分结果同样带 `child_session_id` / `transcript_path` 定位符。主 Agent 可以使用 `resume_from_run_id` 延续该次调查，不必从头开始；续跑提示会把上一轮的 `output_path` 一并带给子代理，优先读取已有输出，只重跑仍缺的证据。需要在后续轮次重新查看某个子任务时，调用 `get_task_result(run_id)` 读取结构化记录。
+内置 `explore` / `code` / `research` 默认执行超时 1 小时（3600 秒），`task(timeout=...)` 只能调高。遇到 `timeout`、`max_turns`、`tool_call_limit` 或截断时，前台结果标记 `success: false`、`partial: true`。优先使用已有证据；确需继续时，用 `send_input` 发送增量要求。停止、超时或错误不会自动重跑。
 
 配置错误的项目级或用户级文件会记录 warning 并跳过；安装包内置定义错误会直接抛出异常，因为这表示安装内容损坏。
 

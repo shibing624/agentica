@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from agentica import DeepAgent
 from agentica.agent.approvals import SessionGrants
+from agentica.agent.base import SteerItem
 from agentica.tools.background_processes import BackgroundProcessRegistry
 from agentica.tools.browser_tool import BrowserTool
 from agentica.utils.log import logger
@@ -23,6 +24,7 @@ from .builder import AgentBuilderMixin
 from .execution import AgentExecutionMixin
 from .models import AgentModelMixin
 from .sessions import AgentSessionsMixin
+from .subagents import SubagentFeed
 from .types import LRUAgentCache, _OWNER_SEP
 
 
@@ -65,6 +67,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
         self._initialized = False
         self._init_lock = asyncio.Lock()
         self._session_background: Dict[str, BackgroundProcessRegistry] = {}
+        self._subagent_feeds: Dict[str, SubagentFeed] = {}
         # Sessions with a background-report delivery coroutine in flight, so
         # a sweep that is waiting for an idle conversation is not stacked.
         self._bg_delivery_inflight: set = set()
@@ -72,7 +75,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
         # `background_report_max_wakes`; a person starting a turn clears it.
         self._report_wakes: Dict[str, int] = {}
         self.background_report_handler: Optional[
-            Callable[[str, str, str], Awaitable[None]]
+            Callable[[str, str, str | SteerItem], Awaitable[None]]
         ] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 

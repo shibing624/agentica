@@ -156,6 +156,7 @@ def build_product_agent_configs(
         enable_evict=bool(enable_evict),
         enable_auto_compact=bool(enable_auto_compact),
         compact_token_limit=compact_token_limit,
+        max_concurrent_subagents=get_setting("max_concurrent_subagents", ToolConfig.max_concurrent_subagents),
     )
     memory_config = build_workspace_memory_config(
         builtin_memory=builtin_memory,

@@ -32,6 +32,7 @@ from agentica.session.log import local_turn_stamp
 from agentica.model.message import Message
 from agentica.run.config import RunConfig
 from agentica.run.response import RunResponse
+from agentica.subagents import SubagentRegistry
 from agentica.ticket import current_ticket_id
 
 # ==================== Command Handlers ====================
@@ -572,16 +573,33 @@ def _session_job_views(ctx: CommandContext, *, include_finished: bool = True):
     return [v for v in views if v.get("status") == "running"]
 
 
+def _active_subagents(ctx: CommandContext) -> list[dict]:
+    if ctx.current_agent is None:
+        return []
+    return SubagentRegistry().list_active(ctx.current_agent)
+
+
 def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
     """List background agent tasks and background terminal commands."""
     con = get_console()
     active_agents = list(ctx.bg_tasks.items())
     terminals = _session_job_views(ctx, include_finished=False)
+    subagents = _active_subagents(ctx)
 
-    if not active_agents and not terminals:
+    if not active_agents and not terminals and not subagents:
         con.print("  [dim]No active background tasks.[/dim]")
-        con.print("  [dim]Use /background <prompt> or execute(background=True).[/dim]")
+        con.print("  [dim]Use /background <prompt>, task(background=True) or execute(background=True).[/dim]")
         return
+
+    if subagents:
+        con.print(f"  [cyan]Subagents ({len(subagents)}):[/cyan]")
+        for view in subagents:
+            tool = f" · {view['current_tool']}" if view["current_tool"] else ""
+            con.print(
+                f"    {view['agent_id']} ({view['run_id']}) · {view['subagent_type']} · "
+                f"{view['status']} · {view['elapsed_seconds']:.1f}s{tool}\n      {view['task']}",
+                markup=False, highlight=False,
+            )
 
     if terminals:
         con.print(f"  [cyan]Background terminals ({len(terminals)}):[/cyan]")
@@ -608,7 +626,7 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
             for line in prompt.splitlines() or [""]:
                 con.print(f"      {line}")
 
-    con.print("  [dim]Stop one with /stop <id|pid|#n>, or every one with /stop all.[/dim]")
+    con.print("  [dim]Stop one with /stop <sa_…|id|pid|#n>, or every one with /stop all.[/dim]")
 
 
 
@@ -746,7 +764,7 @@ def _cmd_stop(ctx: CommandContext, cmd_args: str = ""):
         # still counts — otherwise /ps lists one and /stop says there are none.
         running_agents = list(ctx.bg_tasks)
         running_terms = _session_job_views(ctx, include_finished=False)
-        if not running_agents and not running_terms:
+        if not running_agents and not running_terms and not _active_subagents(ctx):
             con.print("  [dim]No active background tasks.[/dim]")
             con.print("  [dim]Ctrl+C interrupts the current run; /stop is only for background tasks.[/dim]")
             return
@@ -754,6 +772,25 @@ def _cmd_stop(ctx: CommandContext, cmd_args: str = ""):
         _cmd_ps(ctx, "")
         con.print("  [dim]Ctrl+C interrupts the current run; /stop is only for background tasks.[/dim]")
         return
+
+    def _stop_subagent(agent_id: str, run_id: str | None = None) -> None:
+        result = SubagentRegistry().stop_task(ctx.current_agent, agent_id, run_id=run_id)
+        # A running child is only stopping until its cleanup has completed.
+        detail = result.get("error") or result.get("status") or "not found"
+        con.print(f"  Subagent {agent_id}: {detail}", markup=False, highlight=False)
+
+    if target.startswith("sa_"):
+        if ctx.current_agent is None:
+            con.print("  [dim]No active agent.[/dim]")
+            return
+        _stop_subagent(target)
+        return
+
+    # Pin each execution: a session may already have moved to its next run
+    # between taking the snapshot and asking it to stop.
+    subagents = _active_subagents(ctx) if target.lower() in {"all", "*"} else []
+    for view in subagents:
+        _stop_subagent(view["agent_id"], view["run_id"])
 
     def _matches_agent(tid: str, info: dict) -> bool:
         if target.lower() in {"all", "*"}:
@@ -773,7 +810,7 @@ def _cmd_stop(ctx: CommandContext, cmd_args: str = ""):
     # record, so a cross-process job must be stoppable from here too.
     stopped_terms, unknown_terms = _stop_session_jobs(ctx, target)
 
-    if stopped_agents == 0 and stopped_terms == 0 and not unknown_terms:
+    if stopped_agents == 0 and stopped_terms == 0 and not unknown_terms and not subagents:
         con.print(f"  [dim]No running background task matched '{target}'.[/dim]")
         return
     parts = []

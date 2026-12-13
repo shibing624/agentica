@@ -456,8 +456,10 @@ const en = {
     viewInTraceTip: "Open this call in the trace",
     taskStatus: (status: string) => ({
       completed: "Completed", max_turns: "Stopped at turn limit", timeout: "Timed out", cancelled: "Cancelled",
-      error: "Failed", running: "Running",
+      error: "Failed", running: "Running", queued: "Queued", submitted: "Submitted",
+      tool_call_limit: "Tool limit reached", truncated: "Truncated", steered: "Input sent", resumed: "Resumed",
     } as Record<string, string>)[status] || status,
+    taskMessage: "Update",
     taskMeta: (tools: number) => tools === 1 ? "1 tool call" : `${tools} tool calls`,
     taskSteps: "Steps",
     taskStepsMore: (n: number) => `… ${n} more`,
@@ -1692,8 +1694,10 @@ const zh: Strings = {
     viewInTraceTip: "在轨迹中查看这次调用",
     taskStatus: (status: string) => ({
       completed: "已完成", max_turns: "达到轮数上限", timeout: "超时", cancelled: "已取消",
-      error: "失败", running: "执行中",
+      error: "失败", running: "执行中", queued: "排队中", submitted: "已提交",
+      tool_call_limit: "达到工具调用上限", truncated: "已截断", steered: "已发送输入", resumed: "已唤醒",
     } as Record<string, string>)[status] || status,
+    taskMessage: "进展汇报",
     taskMeta: (tools: number) => `${tools} 次工具调用`,
     taskSteps: "执行步骤",
     taskStepsMore: (n: number) => `… 另外 ${n} 步`,

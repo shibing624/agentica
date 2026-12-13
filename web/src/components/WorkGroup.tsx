@@ -494,15 +494,15 @@ function ToolDetail({
       </div>
     );
   }
-  if (part.name === "task") {
+  if (toolCategory(part.name) === "subagents") {
     const result = parseTaskResult(resultText);
     return (
       <div className="wr-body">
-        <TaskCard brief={String(args.prompt ?? args.description ?? "")} subagentType={String(args.subagent_type ?? "")}
+        <TaskCard brief={String(args.prompt ?? args.message ?? args.description ?? "")} subagentType={String(args.subagent_type ?? "")}
                   model={args.model ? String(args.model) : undefined}
                   modelTier={args.model_tier ? String(args.model_tier) : undefined}
                   result={result} running={running} elapsedMs={duration} />
-        {!result && resultText && !running && (
+        {(!result || part.name !== "task") && resultText && !running && (
           <details className="task-sec task-raw">
             <summary>{S.chat.taskRawResult}</summary>
             <pre className="step-pre out">{resultText}</pre>

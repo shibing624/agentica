@@ -5,16 +5,22 @@ Tests for HandoffContext + default_handoff_mapper.
 P1-6: structured context handed off from parent to a Subagent sub-task. Replaces the previous ad-hoc string concatenation in
 ``Subagent._build_inherited_context``.
 """
+import asyncio
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 from agentica.agent import Agent
+from agentica.model.openai import OpenAIChat
+from agentica.run.response import RunResponse
+from agentica.subagents import SubagentConfig, SubagentRegistry
 from agentica.subagents.handoff import HandoffContext, default_handoff_mapper
+from agentica.subagents.runtime import _RUNTIME_SUBAGENT_CONFIGS
 
 
 class TestHandoffContext(unittest.TestCase):
@@ -76,36 +82,44 @@ class TestDefaultHandoffMapper(unittest.TestCase):
 class TestSubagentUsesMapper(unittest.TestCase):
     """Smoke test: SubagentRegistry.spawn() routes through default_handoff_mapper."""
 
-    def test_spawn_calls_mapper_when_inherit_context(self):
-        from agentica.subagents import SubagentRegistry
-        from unittest.mock import patch
+    def test_spawn_sends_handoff_once_as_first_user_message(self):
+        parent = Agent(
+            name="P",
+            instructions="parent inst",
+            model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+            enable_session_log=False,
+        )
+        prompts = []
 
-        with patch("agentica.subagents.runtime.default_handoff_mapper") as mock_mapper:
-            mock_mapper.return_value = HandoffContext(
-                parent_name="P", task="t", extra_context="ctx-mark"
-            )
-            # Parent needs a model so spawn() reaches the mapper
-            # invocation. Subsequent LLM call is short-circuited by
-            # patching the child's run via _run_child_streaming.
-            from agentica.model.openai import OpenAIChat
-            parent = Agent(
-                name="P",
-                instructions="parent inst",
-                model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
-            )
-            sub = SubagentRegistry()
-            with patch.object(
-                SubagentRegistry,
-                "_run_child_streaming",
-                return_value={"content": "ok", "tool_calls_summary": []},
-            ):
-                import asyncio
-                asyncio.run(sub.spawn(parent_agent=parent, task="do thing"))
+        async def run_stream(child, task, config=None):
+            prompts.append((child.instructions, task))
+            yield RunResponse(content="ok")
 
-            mock_mapper.assert_called_once()
-            args, kwargs = mock_mapper.call_args
-            received = kwargs.get("parent_agent") or (args[0] if args else None)
-            self.assertIs(received, parent)
+        for inherit in (True, False):
+            config = SubagentConfig(
+                type="mapper-test", name="worker", description="test",
+                system_prompt="stable role", inherit_context=inherit,
+            )
+            with self.subTest(inherit=inherit), patch.dict(
+                _RUNTIME_SUBAGENT_CONFIGS, {config.type: config}
+            ), patch(
+                "agentica.subagents.runtime.default_handoff_mapper", wraps=default_handoff_mapper
+            ) as mapper, patch.object(Agent, "run_stream", run_stream):
+                result = asyncio.run(SubagentRegistry().spawn(
+                    parent, task="do thing", agent_type=config.type, context="ctx-mark"
+                ))
+                self.assertEqual(result["status"], "completed")
+                mapper.assert_called_once()
+                args, kwargs = mapper.call_args
+                self.assertIs(kwargs.get("parent_agent") or args[0], parent)
+                instructions, prompt = prompts.pop()
+                self.assertIn("stable role", instructions)
+                for text in ("parent inst", "do thing", "ctx-mark", "Handoff from P"):
+                    self.assertNotIn(text, instructions)
+                self.assertIn("Handoff from P", prompt)
+                self.assertEqual(prompt.count("do thing"), 1)
+                self.assertEqual(prompt.count("ctx-mark"), 1)
+                self.assertEqual("parent inst" in prompt, inherit)
 
 
 if __name__ == "__main__":

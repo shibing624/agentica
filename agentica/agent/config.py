@@ -134,10 +134,14 @@ class ToolConfig:
     # in-process retries and surface ProviderQuotaParkError once all fallbacks
     # are exhausted so long-horizon runs can pause and schedule a resume.
     quota_park_policy: Optional[Any] = None
+    # Foreground, background and resumed children share one parent-session quota.
+    max_concurrent_subagents: int = 8
 
     def __post_init__(self) -> None:
         from agentica.agent.permissions import validate_permission_mode
         validate_permission_mode(self.permission_mode)
+        if type(self.max_concurrent_subagents) is not int or self.max_concurrent_subagents < 1:
+            raise ValueError("max_concurrent_subagents must be a positive integer")
 
 
 @dataclass

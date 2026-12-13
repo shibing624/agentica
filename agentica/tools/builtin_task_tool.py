@@ -8,11 +8,9 @@ limit, registry tracking, event streaming, usage merge, timeout) lives in
 ``agentica.subagents.runtime.SubagentRegistry``. This tool only:
 
   1. Renders the user-facing system prompt (the available subagent table).
-  2. Exposes a single ``task(description, prompt, subagent_type)`` LLM function that
-     forwards to ``SubagentRegistry().spawn(parent_agent=self._parent_agent, ...)``.
+  2. Starts, steers, queries and stops the bound parent's subagents.
   3. JSON-serializes the registry's structured result for the LLM.
 """
-import asyncio
 import json
 import re
 from textwrap import dedent
@@ -48,7 +46,7 @@ class BuiltinTaskTool(Tool):
     ## task Tool (Subagent Spawner)
 
     Launch a READ-ONLY subagent to investigate an open-ended question in its own
-    context window; it returns one summary and you do all edits yourself.
+    context window. You do all edits yourself.
 
     Use it only when you do not yet know where to look. If you already know the
     target file, definition, or a handful of files, look there yourself; task
@@ -63,18 +61,20 @@ class BuiltinTaskTool(Tool):
     Briefing: the subagent cannot see this conversation. State what you want to
     know and why, where to start, and ask for findings as path:line.
 
-    - Independent tasks in one message run in parallel, three at a time.
+    - Independent tasks run in parallel, up to {limit} at a time across foreground,
+      background and resumed work in this session. Extra work queues.
     - Once delegated, do not duplicate that work yourself.
     - Each type has a default wall-clock `timeout` (column above). A broad
       investigation (many modules, a long review) can need more: pass a larger
       `timeout` (seconds) up front rather than resuming. Shortly before the
       limit the subagent is told to stop and report what it has.
-    - On `partial=true`, synthesize the partial output; if it holds no
-      findings, finish the work yourself. Resume at most once, with the SAME
-      `prompt` plus `resume_from_run_id`.
-    - Each completed task returns a `run_id`, child transcript path, and any
-      child tool `output_path` locators. If a summary is insufficient, call
-      `get_task_result(run_id)` and then read the transcript/output paths you need.""")
+    - Use background=True to keep working independently. Submission is not completion.
+      Follow up or redirect with send_input(agent_id, message). An idle agent resumes
+      its own history. Each execution gets a distinct run_id.
+    - Inspect progress with get_task_result(agent_id), or wait=True when blocked.
+      Check continued_by_run_id for a correction delivered to the following run.
+      Use partial evidence and output_path locators before asking for more work.
+      Stop unneeded work with stop_task. The command wait tool is unrelated.""")
 
     def __init__(self, auxiliary_model: Optional["Model"] = None):
         """
@@ -86,8 +86,6 @@ class BuiltinTaskTool(Tool):
         super().__init__(name="builtin_task_tool")
         self._auxiliary_model = auxiliary_model
         self._parent_agent: Optional["Agent"] = None
-        self._slots: Optional[asyncio.Semaphore] = None
-        self._slots_loop: Optional[asyncio.AbstractEventLoop] = None
         # A subagent is read-only (writes and state-changing commands are
         # refused, see SubagentRegistry) and owns entirely isolated state — its
         # own cloned model, HTTP client and Agent. It must be concurrency_safe
@@ -95,33 +93,16 @@ class BuiltinTaskTool(Tool):
         # "launch independent tasks in one message to run them in parallel"
         # (stated in this tool's own system prompt) a lie.
         self.register(self.task, concurrency_safe=True, is_read_only=True)
-        self.register(self.get_task_result, concurrency_safe=True, is_read_only=True)
+        # Keep waits in model order with sends and stops, outside the parallel batch.
+        self.register(self.get_task_result, is_read_only=True)
+        self.functions["get_task_result"].manages_own_timeout = True
+        self.register(self.send_input)
+        self.register(self.stop_task)
         task_fn = self.functions["task"]
         task_fn.manages_own_timeout = True
         task_fn.process_entrypoint()
         task_fn.parameters["properties"]["model_tier"]["enum"] = ["auxiliary", "main"]
         task_fn.skip_entrypoint_processing = True
-
-    def _free_slot(self) -> asyncio.Semaphore:
-        """Bound how many subagents this agent runs at once.
-
-        ``task`` is ``concurrency_safe``, so a single assistant turn can put an
-        unbounded number of subagents in flight — each one a full Agent with
-        its own model and tool loop, and nobody is watching that bill. The
-        limit matches ``SubagentRegistry.MAX_CONCURRENT``, which already bounds
-        ``spawn_batch``; extra calls wait for a slot rather than being refused.
-
-        Rebuilt per event loop: a Semaphore binds to the loop it is first
-        awaited on, and one tool instance can outlive that loop (``run_sync``,
-        tests calling ``asyncio.run`` more than once).
-        """
-        from agentica.subagents import SubagentRegistry
-
-        loop = asyncio.get_running_loop()
-        if self._slots is None or self._slots_loop is not loop:
-            self._slots = asyncio.Semaphore(SubagentRegistry.MAX_CONCURRENT)
-            self._slots_loop = loop
-        return self._slots
 
     def _build_subagent_table(self) -> str:
         """Build a markdown table of available subagent types with their model tier."""
@@ -146,7 +127,11 @@ class BuiltinTaskTool(Tool):
 
         Regenerated each call so newly registered custom subagents show up.
         """
+        from agentica.agent.config import ToolConfig
+
+        config = self._parent_agent.tool_config if self._parent_agent else ToolConfig
         return self.TASK_SYSTEM_PROMPT_TEMPLATE.format(
+            limit=config.max_concurrent_subagents,
             subagent_table=self._build_subagent_table(),
         )
 
@@ -163,49 +148,54 @@ class BuiltinTaskTool(Tool):
         """
         return can_recover_spill(self._parent_agent.model.functions or {})
 
-    async def get_task_result(self, run_id: str) -> str:
-        """Fetch a prior subagent run by run_id.
-
-        Use this when an earlier ``task`` result was summarized or pushed out of
-        context but you still have its ``run_id``. The response includes the
-        final/partial answer, completed tool summaries, ``output_path`` locators,
-        and the child transcript path when available.
+    async def send_input(self, agent_id: str, message: str) -> str:
+        """Redirect a running subagent or wake it with a follow-up. Returns a receipt, not an answer.
 
         Args:
-            run_id: The run_id returned by a previous task call.
+            agent_id: Stable child ID returned by task.
+            message: New guidance or follow-up question, without repeating the old task.
+        """
+        from agentica.subagents import SubagentRegistry
+
+        return json.dumps(await SubagentRegistry().send_input(self._parent_agent, agent_id, message), ensure_ascii=False)
+
+    async def stop_task(self, agent_id: str, run_id: Optional[str] = None) -> str:
+        """Stop the current execution or a specified run without deleting its context.
+
+        Args:
+            agent_id: Stable child ID returned by task.
+            run_id: Specific execution to stop; omit for the current execution.
+        """
+        from agentica.subagents import SubagentRegistry
+
+        return json.dumps(SubagentRegistry().stop_task(self._parent_agent, agent_id, run_id), ensure_ascii=False)
+
+    async def get_task_result(self, agent_id: str, run_id: Optional[str] = None,
+                              wait: bool = False, timeout: int = 300) -> str:
+        """Read progress or results for this subagent's current/latest run or a specified run.
+
+        wait=True waits up to timeout seconds for completion or a new important report.
+        A wait timeout does not stop work. Follow continued_by_run_id for late corrections.
+
+        Args:
+            agent_id: Stable child ID returned by task.
+            run_id: Specific execution to inspect; omit for the current or latest one.
+            wait: Wait for a report or completion rather than taking a snapshot.
+            timeout: Maximum seconds to wait (default 300).
         """
         from agentica.subagents import SubagentRegistry
 
         parent = self._parent_agent
-        run = SubagentRegistry().get_for_owner(run_id, parent.user_id)
-        if run is None:
-            return json.dumps({"found": False, "run_id": run_id}, ensure_ascii=False, indent=2)
-
-        result = run.result or ""
-        if len(result) > DEFAULT_MAX_RESULT_SIZE_CHARS:
-            # Same size bound as a freshly completed task: get_task_result must
-            # not become a back door that pours a large answer back into the
-            # context window after the original result was spilled away.
-            result = maybe_persist_result(
-                "get_task_result",
-                f"{run.run_id}-result",
-                result,
-                session_id=parent.session_id or "default",
-                cwd=parent.work_dir,
-                user_id=parent.user_id,
-                recoverable=self._can_recover_spill(),
+        payload = await SubagentRegistry().get_task_result(parent, agent_id, run_id, wait, timeout)
+        if "tool_calls_summary" in payload:
+            payload["tool_calls_summary"] = self._display_tool_calls(payload["tool_calls_summary"])
+        if len(payload.get("result", "")) > DEFAULT_MAX_RESULT_SIZE_CHARS:
+            payload["result"] = maybe_persist_result(
+                "get_task_result", f"{payload['run_id']}-result", payload["result"],
+                session_id=parent.session_id or "default", cwd=parent.work_dir,
+                user_id=parent.user_id, recoverable=self._can_recover_spill(),
             )
-        return json.dumps({
-            "found": True,
-            "run_id": run.run_id,
-            "status": run.status,
-            "subagent_type": run.subagent_type,
-            "task": run.task_description,
-            "result": result,
-            "tool_calls_summary": self._display_tool_calls(run.tool_calls_summary or []),
-            "child_session_id": run.child_session_id or "",
-            "transcript_path": run.transcript_path or "",
-        }, ensure_ascii=False, indent=2)
+        return json.dumps(payload, ensure_ascii=False)
 
     @staticmethod
     def _display_tool_calls(summary: Any) -> Any:
@@ -282,10 +272,10 @@ class BuiltinTaskTool(Tool):
         subagent_type: str = "explore",
         timeout: Optional[int] = None,
         max_turns: Optional[int] = None,
-        resume_from_run_id: Optional[str] = None,
+        background: bool = False,
         model_tier: Optional[str] = None,
     ) -> str:
-        """Delegate an open-ended read-only investigation to a subagent in its own context window; returns one summary, not intermediate steps. See the "task Tool" section for available types and when this applies.
+        """Delegate a read-only investigation. See the "task Tool" section for types and when this applies.
 
         Args:
             description: Short (3-5 word) label for this task, shown to the user.
@@ -293,7 +283,7 @@ class BuiltinTaskTool(Tool):
             subagent_type: Subagent type id from the "task Tool" table (default "explore").
             timeout: Wall-clock limit in seconds for this call; defaults to the type's configured timeout. Pass only to raise it; a lower value is ignored.
             max_turns: ReAct turn budget; defaults to the type's own (100-200). Pass only to raise it, e.g. when resuming.
-            resume_from_run_id: run_id of a prior partial subagent run to resume at most once.
+            background: Return agent_id and run_id immediately so you can keep working.
             model_tier: Model tier override: "auxiliary" (fast/cheap default for fact-gathering) or "main" (parent's main model for complex analysis).
         """
         if self._parent_agent is None:
@@ -318,19 +308,27 @@ class BuiltinTaskTool(Tool):
             max_turns = None
         if timeout is not None and config is not None and timeout < config.timeout:
             timeout = None
-        async with self._free_slot():
-            result = await SubagentRegistry().spawn(
-                parent_agent=self._parent_agent,
-                task=prompt,
-                agent_type=subagent_type,
-                auxiliary_model_override=self._auxiliary_model,
-                timeout_override=timeout,
-                max_turns_override=max_turns,
-                resume_from_run_id=resume_from_run_id,
-                model_tier_override=tier_override,  # type: ignore[arg-type]
-            )
+        result = await SubagentRegistry().spawn(
+            parent_agent=self._parent_agent,
+            task=prompt,
+            agent_type=subagent_type,
+            auxiliary_model_override=self._auxiliary_model,
+            timeout_override=timeout,
+            max_turns_override=max_turns,
+            background=background,
+            model_tier_override=tier_override,  # type: ignore[arg-type]
+        )
 
         status = result.get("status", "error")
+        if status in ("queued", "running"):
+            return json.dumps(dict(result, success=True), ensure_ascii=False)
+        if len(result.get("content") or "") > DEFAULT_MAX_RESULT_SIZE_CHARS:
+            parent = self._parent_agent
+            result["content"] = maybe_persist_result(
+                "task", f"{result.get('run_id') or 'subagent'}-result", result["content"],
+                session_id=parent.session_id or "default", cwd=parent.work_dir,
+                user_id=parent.user_id, recoverable=self._can_recover_spill(),
+            )
         # ``completed`` = clean success. ``timeout`` / ``max_turns`` /
         # ``tool_call_limit`` / ``truncated`` = the subagent got interrupted
         # by a budget limit but still produced partial output that the caller
@@ -340,25 +338,15 @@ class BuiltinTaskTool(Tool):
         # use whatever work was done. Only genuine ``error`` / ``cancelled``
         # states drop into the bare error payload.
         if status == "completed":
-            result_content = result["content"]
-            if len(result_content) > DEFAULT_MAX_RESULT_SIZE_CHARS:
-                parent = self._parent_agent
-                result_content = maybe_persist_result(
-                    "task",
-                    f"{result.get('run_id') or 'subagent'}-result",
-                    result_content,
-                    session_id=parent.session_id or "default",
-                    cwd=parent.work_dir,
-                    user_id=parent.user_id,
-                    recoverable=self._can_recover_spill(),
-                )
             payload: Dict[str, Any] = {
                 "success": True,
+                "agent_id": result.get("agent_id"),
+                "status": status,
                 "subagent_type": result["agent_type"],
                 "subagent_name": result.get("subagent_name", result["agent_type"]),
                 "model": result.get("model", ""),
                 "model_tier": result.get("model_tier", ""),
-                "result": result_content,
+                "result": result["content"],
                 "tool_calls_summary": self._display_tool_calls(result.get("tool_calls_summary", [])),
                 "execution_time": result.get("execution_time", 0.0),
                 "tool_count": result.get("tool_count", 0),
@@ -376,6 +364,7 @@ class BuiltinTaskTool(Tool):
         if status in ("timeout", "max_turns", "tool_call_limit", "truncated"):
             partial_payload: Dict[str, Any] = {
                 "success": False,
+                "agent_id": result.get("agent_id"),
                 "status": status,
                 "partial": True,
                 "error": result.get("error", f"Subagent stopped due to {status}."),
@@ -403,6 +392,7 @@ class BuiltinTaskTool(Tool):
         # (e.g. exception mid-stream), otherwise fall back to bare error.
         payload: Dict[str, Any] = {
             "success": False,
+            "agent_id": result.get("agent_id"),
             "status": status,
             "error": result.get("error", "Subagent failed without an error message."),
             "subagent_type": result.get("agent_type", subagent_type),

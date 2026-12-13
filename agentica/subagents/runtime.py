@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: Subagent system for managing ephemeral agent tasks
+@description: Session-scoped subagent execution and control
 
 This module implements a subagent system that allows main agents to:
 - Spawn isolated subagents for complex tasks
@@ -17,17 +17,17 @@ import functools
 import inspect
 import json
 import re
-import shutil
+import threading
 import time
 import uuid
 
 import dataclasses
 from dataclasses import dataclass
+from concurrent.futures import Future
 from collections import OrderedDict
 from pathlib import Path
 from typing import (
     Any,
-    Callable,
     Dict,
     List,
     Literal,
@@ -37,6 +37,10 @@ from typing import (
 from datetime import datetime
 
 from agentica.subagents.handoff import default_handoff_mapper
+from agentica.subagents.session import Execution, Owner, ParentQueue, SubagentSession, owner_of, writer_lock
+from agentica.utils import background_loop
+from agentica.run.config import RunConfig
+from agentica.run.context import RunSource
 from agentica.run.response import AgentCancelledError
 from agentica.compression.tool_result_storage import (
     get_tool_result_path,
@@ -62,7 +66,7 @@ _WRAP_UP_LEAD_FRACTION = 0.2
 
 # Statuses after which a run is over and its record only serves lookups.
 _TERMINAL_STATUSES = frozenset({
-    "completed", "error", "cancelled", "timeout", "max_turns", "tool_call_limit", "truncated",
+    "completed", "error", "cancelled", "timeout", "max_turns", "tool_call_limit", "truncated", "interrupted",
 })
 _WRAP_UP_MESSAGE = (
     "[Time budget almost spent] This subagent run will be stopped soon. "
@@ -188,7 +192,7 @@ class SubagentRun:
     
     # Current status
     status: Literal[
-        "pending", "running", "completed", "error", "cancelled",
+        "pending", "queued", "running", "completed", "error", "cancelled", "stopping", "interrupted", "busy",
         "timeout", "max_turns", "tool_call_limit", "truncated",
     ] = "pending"
     
@@ -198,8 +202,7 @@ class SubagentRun:
     # Result from the subagent
     result: Optional[str] = None
 
-    # Completed tool calls retained for a bounded resume handoff. Each entry
-    # contains the tool name, a short display summary, and serialized inputs.
+    # Bounded display summaries and optional locators for full outputs.
     tool_calls_summary: Optional[List[Dict[str, Any]]] = None
     
     # Error message if failed
@@ -216,6 +219,21 @@ class SubagentRun:
     # every gateway user, and run_id is model-visible: without this, a looked-up
     # run_id can disclose another user's task text, answer and file paths.
     owner_user_id: Optional[str] = None
+    agent_id: str = ""
+    parent_run_id: str = ""
+    child_run_id: str = ""
+    continued_from: str = ""
+    continued_by_run_id: str = ""
+    latest_report: str = ""
+
+    def finish_log(self, log) -> None:
+        log.append_event(
+            "subagent.end", agent_id=self.agent_id, run_id=self.run_id, child_run_id=self.child_run_id,
+            status=self.status, ended_at=self.ended_at.isoformat(), result=self.result,
+            error=self.error, tool_calls_summary=self.tool_calls_summary, token_usage=self.token_usage,
+            latest_report=self.latest_report,
+        )
+        log._write_meta({"last_finished_run_id": self.run_id})
 
 
 def _collect_child_usage(child: Any) -> tuple[Optional[Any], Optional[Dict[str, Any]]]:
@@ -260,50 +278,40 @@ class SubagentRegistry:
     """
 
     # Tools blocked for ALL subagent types (prevent recursion + privilege escalation).
-    BLOCKED_TOOLS = {"spawn_subagent", "save_memory", "forget_memory", "shell", "task"}
+    CONTROL_TOOLS = {"task", "send_input", "get_task_result", "stop_task"}
+    BLOCKED_TOOLS = CONTROL_TOOLS | {"spawn_subagent", "save_memory", "forget_memory", "shell", "report_to_parent"}
 
     # Max subagent nesting depth (parent -> child -> grandchild = depth 2)
     MAX_DEPTH = 2
 
-    # Max concurrent subagents in a single spawn_batch call
-    MAX_CONCURRENT = 3
+    MAX_QUEUED = 32
+    _lock = threading.RLock()
     
     _instance: Optional["SubagentRegistry"] = None
     
     def __new__(cls) -> "SubagentRegistry":
         """Ensure only one instance exists."""
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._runs: Dict[str, SubagentRun] = {}
-        return cls._instance
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = super().__new__(cls)
+                cls._instance._runs: Dict[str, SubagentRun] = {}
+                cls._instance._sessions: Dict[str, SubagentSession] = {}
+                cls._instance._queues: Dict[Owner, ParentQueue] = {}
+            return cls._instance
     
     def register(self, run: SubagentRun) -> None:
         """Register a new subagent run. Auto-cleans old completed runs when exceeding threshold."""
-        # Auto-cleanup when accumulated runs exceed threshold. The in-memory
-        # record and its on-disk evidence share one lifetime: purging files at
-        # 600s would delete a transcript the parent can still legitimately ask
-        # for by run_id, so both use the artifact retention window.
-        if len(self._runs) > 100:
-            self.cleanup_completed(
-                max_age_seconds=self.ARTIFACT_RETENTION_SECONDS, purge_files=True
-            )
-        self._runs[run.run_id] = run
-        logger.debug(f"Registered subagent run: {run.run_id} ({run.subagent_type})")
-    
+        with self._lock:
+            if len(self._runs) > 100:
+                self.cleanup_completed(self.ARTIFACT_RETENTION_SECONDS)
+            self._runs[run.run_id] = run
+
     def get(self, run_id: str) -> Optional[SubagentRun]:
         """Get a subagent run by ID (internal / SDK use, no tenant check)."""
         return self._runs.get(run_id)
 
     def get_for_owner(self, run_id: str, user_id: Optional[str]) -> Optional[SubagentRun]:
-        """Get a run only if it belongs to this tenant.
-
-        ``run_id`` is visible to the model (it is returned by ``task`` and
-        accepted by ``get_task_result`` / ``resume_from_run_id``), and a gateway
-        process serves several users from one registry. Comparing the owning
-        ``user_id`` keeps one user's answer, task text and file locators from
-        being read by another. ``None`` and ``"default"`` are the same tenant;
-        both are normalized through the same helper the spill paths use.
-        """
+        """Tenant-scoped SDK lookup. Model controls require the full owner."""
         run = self._runs.get(run_id)
         if run is None:
             return None
@@ -314,15 +322,15 @@ class SubagentRegistry:
     def get_for_parent(self, parent_agent_id: str) -> List[SubagentRun]:
         """Get all subagent runs spawned by a parent agent."""
         return [
-            run for run in self._runs.values()
+            run for run in self._runs.copy().values()
             if run.parent_agent_id == parent_agent_id
         ]
 
     def get_active(self) -> List[SubagentRun]:
         """Get all currently running subagents."""
         return [
-            run for run in self._runs.values()
-            if run.status in ("pending", "running")
+            run for run in self._runs.copy().values()
+            if run.status not in _TERMINAL_STATUSES
         ]
     
     def update_status(
@@ -355,68 +363,25 @@ class SubagentRegistry:
         if token_usage is not None:
             run.token_usage = token_usage
     
-    # Child transcripts and per-tool output files are evidence the parent may
-    # still want to read, so they outlive nothing: keep them exactly as long as
-    # the in-memory run record and remove both together.
     ARTIFACT_RETENTION_SECONDS = 24 * 3600
 
-    def cleanup_completed(self, max_age_seconds: int = 3600, *, purge_files: bool = False) -> int:
-        """Remove finished runs (any terminal status) older than max_age_seconds.
-
-        With ``purge_files`` also removes that run's transcript and its
-        per-tool output directory. Both are keyed by ``.subagent.`` in their
-        name and confined to the session's own project directory; anything
-        else (a hand-made path, a test stub) is left alone. A delete failure is
-        logged and never fails the cleanup.
-        """
-        now = datetime.now()
-        to_remove = []
-
-        for run_id, run in self._runs.items():
-            if run.status in _TERMINAL_STATUSES and run.ended_at:
-                age = (now - run.ended_at).total_seconds()
-                if age > max_age_seconds:
-                    to_remove.append(run_id)
-
-        for run_id in to_remove:
-            run = self._runs.pop(run_id, None)
-            if run is not None and purge_files:
-                self._purge_run_files(run)
-
-        if to_remove:
-            logger.debug(f"Cleaned up {len(to_remove)} old subagent runs")
-
-        return len(to_remove)
+    def cleanup_completed(self, max_age_seconds: int = 3600) -> int:
+        """Evict idle cache entries only. Transcripts belong to the parent session."""
+        with self._lock:
+            now = datetime.now()
+            expired = [
+                key for key, run in self._runs.items()
+                if run.ended_at and (now - run.ended_at).total_seconds() > max_age_seconds
+            ]
+            for key in expired:
+                run = self._runs.pop(key)
+                session = self._sessions.get(run.agent_id)
+                if session and session.active is None and session.latest_run_id == key:
+                    del self._sessions[run.agent_id]
+            return len(expired)
 
     @staticmethod
-    def _purge_run_files(run: SubagentRun) -> None:
-        """Delete one run's on-disk evidence, if it is unmistakably ours."""
-        transcript = Path(run.transcript_path or "")
-        child_id = run.child_session_id or ""
-        marker = ".subagent."
-        targets: List[Path] = []
-        if (
-            marker in transcript.name
-            and transcript.parent.name == "subagents"
-            and transcript.suffix == ".jsonl"
-        ):
-            targets.append(transcript)
-            targets.append(transcript.with_suffix(".meta.json"))
-            # tool-results live in <project>/<child_session_id>/tool-results/,
-            # a sibling of the "subagents" directory.
-            if marker in child_id and "/" not in child_id and "\\" not in child_id:
-                targets.append(transcript.parent.parent / child_id / "tool-results")
-        for target in targets:
-            try:
-                if target.is_dir():
-                    shutil.rmtree(target)
-                elif target.is_file():
-                    target.unlink()
-            except OSError as e:
-                logger.warning(f"Could not remove subagent artifact {target}: {e}")
-
-    @staticmethod
-    def _child_session_id(parent_session_id: Optional[str], run_id: str) -> str:
+    def _child_session_id(parent_session_id: Optional[str], agent_id: str) -> str:
         # The parent session id is client-controlled on the gateway and becomes
         # both a filename and a directory name. Keep it to one safe segment so
         # a value like ``../../evil`` cannot escape the project directory.
@@ -424,14 +389,7 @@ class SubagentRegistry:
         prefix = prefix.strip("._") or "subagent"
         if len(prefix) > 80:
             prefix = prefix[:80]
-        return f"{prefix}.subagent.{run_id}"
-
-    @staticmethod
-    def _child_session_base_dir(parent_agent: "Agent") -> Optional[str]:
-        parent_log = parent_agent._session_log
-        if parent_log is None:
-            return None
-        return str(parent_log.base_dir / "subagents")
+        return f"{prefix}.subagent.{agent_id}"
 
     @staticmethod
     def _write_child_tool_output(
@@ -574,7 +532,33 @@ class SubagentRegistry:
             return self._read_only_execute(function)
         return function
 
-    def _select_child_tools(self, parent_tools: List[Any], config: SubagentConfig) -> List[Any]:
+    @staticmethod
+    def _background_tool(tool):
+        """Rebind entrypoints without sharing loop-bound clients, locks or job registries."""
+        from agentica.tools.builtin import BuiltinExecuteTool, BuiltinFileTool, BuiltinFetchUrlTool, BuiltinWebSearchTool
+        from agentica.tools.builtin_task_tool import BuiltinTaskTool
+
+        if type(tool) is BuiltinFileTool:
+            return BuiltinFileTool(
+                work_dir=str(tool.work_dir), max_read_lines=tool.max_read_lines,
+                max_line_length=tool.max_line_length, sandbox_config=tool._sandbox_config,
+                permission_mode=tool._permission_mode,
+            )
+        if type(tool) is BuiltinExecuteTool:
+            return BuiltinExecuteTool(
+                work_dir=tool._work_dir, timeout=tool._timeout,
+                max_output_length=tool._max_output_length, sandbox_config=tool._sandbox_config,
+            )
+        if type(tool) is BuiltinFetchUrlTool:
+            return BuiltinFetchUrlTool(max_content_length=tool.max_content_length)
+        if type(tool) is BuiltinWebSearchTool:
+            return tool.clone_for_background()
+        if type(tool) is BuiltinTaskTool:
+            return tool.clone()
+        return None
+
+    def _select_child_tools(self, parent_tools: List[Any], config: SubagentConfig, *, background=False,
+                            parent: Optional["Agent"] = None) -> List[Any]:
         """Filter parent tools according to subagent policy.
 
         Keeps explicit contracts readable:
@@ -585,7 +569,7 @@ class SubagentRegistry:
         child_tools: List[Any] = []
         blocked_tools = self.BLOCKED_TOOLS
         if config.can_spawn_subagents:
-            blocked_tools = blocked_tools - {"task"}
+            blocked_tools = blocked_tools - self.CONTROL_TOOLS
 
         for tool in parent_tools:
             candidate_names = self._tool_names(tool)
@@ -593,12 +577,19 @@ class SubagentRegistry:
                 name
                 for name in candidate_names
                 if name not in blocked_tools
+                and (parent is None or parent._is_tool_enabled(name))
                 and (config.allowed_tools is None or name in config.allowed_tools)
                 and (config.denied_tools is None or name not in config.denied_tools)
             ]
 
             if not allowed_names:
                 continue
+            if background:
+                tool = self._background_tool(tool)
+                if tool is None:
+                    if config.allowed_tools is not None:
+                        raise ValueError(f"Cannot use {allowed_names} on the background loop; use background=False.")
+                    continue
 
             if isinstance(tool, Tool):
                 # Critical isolation step:
@@ -612,8 +603,8 @@ class SubagentRegistry:
                 # cloned tool. For stateless tools that return ``self``, we
                 # copy the Tool wrapper so filtering does not alter the
                 # parent's ``functions`` dict.
-                cloned = tool.clone()
-                if cloned is tool:
+                cloned = tool if background else tool.clone()
+                if not background and cloned is tool:
                     cloned = Tool(name=tool.name, description=tool.description)
                     cloned.functions = OrderedDict(tool.functions)
                 cloned.functions = OrderedDict(
@@ -674,7 +665,7 @@ class SubagentRegistry:
         the middle of a tool call finishes it first and then reads this.
         """
         await asyncio.sleep(delay)
-        if child.steer(_WRAP_UP_MESSAGE, automated=True):
+        if child.steer(_WRAP_UP_MESSAGE, automated=True, source="wrap_up"):
             logger.info("Subagent %s: wrap-up requested after %ss", child.name, round(delay))
 
     async def _run_child_streaming(
@@ -703,10 +694,11 @@ class SubagentRegistry:
 
         Returns ``{content, tool_calls_summary}``.
         """
-        from agentica.run.config import RunConfig
         from agentica.tools.builtin_task_tool import BuiltinTaskTool
 
-        cb: Optional[Callable[[Dict[str, Any]], None]] = parent_agent._event_callback
+        run = self._runs[run_id]
+        execution = self._sessions[run.agent_id].active
+        cb = self._events(execution)
         if cb is not None:
             child._event_callback = cb
             cb({
@@ -751,7 +743,9 @@ class SubagentRegistry:
 
         _mirror_to_sink()
 
-        async for chunk in child.run_stream(task, config=RunConfig(stream_intermediate_steps=True)):
+        # Direct SDK spawns have no parent turn from which the Runner can infer the source.
+        config = RunConfig(source=RunSource.subagent, stream_intermediate_steps=True, automated_input=True)
+        async for chunk in child.run_stream(task, config=config):
             if chunk is None:
                 continue
             if chunk.event in ("ToolCallStarted", "ToolCallCompleted") and chunk.tools:
@@ -762,7 +756,7 @@ class SubagentRegistry:
                     call_id = tool_info.get("tool_call_id") or tool_info.get("id")
                     tool_args = tool_info.get("tool_args") or tool_info.get("arguments", {})
                     content = tool_info.get("content")
-                    brief = BuiltinTaskTool._format_tool_brief(tool_name, tool_args, content)
+                    brief = BuiltinTaskTool._format_tool_brief(tool_name, tool_args, content)[:300]
                     if chunk.event == "ToolCallStarted":
                         if call_id and call_id in seen_started:
                             continue
@@ -773,6 +767,7 @@ class SubagentRegistry:
                             "name": tool_name,
                             "info": brief,
                         })
+                        execution.progress["current_tool"] = f"{tool_name}: {brief[:160]}"
                         _mirror_to_sink()
                         if cb is not None:
                             cb({
@@ -792,6 +787,8 @@ class SubagentRegistry:
                             continue
                         if call_id:
                             seen_completed.add(call_id)
+                            execution.progress["completed"] = len(seen_completed)
+                            execution.progress["current_tool"] = ""
                             idx = log_index_by_id.get(call_id)
                             if idx is not None:
                                 tool_calls_log[idx]["info"] = brief
@@ -802,8 +799,8 @@ class SubagentRegistry:
                                         tool_call_id=call_id,
                                         tool_name=tool_name,
                                         content=content,
-                                        cwd=parent_agent.work_dir,
-                                        user_id=parent_agent.user_id,
+                                        cwd=child.work_dir,
+                                        user_id=child.user_id,
                                     )
                                     if output_path:
                                         tool_calls_log[idx]["output_path"] = output_path
@@ -822,15 +819,6 @@ class SubagentRegistry:
             if chunk.event == "RunResponse" and chunk.content:
                 final_content += str(chunk.content)
                 _mirror_to_sink()
-
-        if cb is not None:
-            cb({
-                "type": "subagent.end",
-                "run_id": run_id,
-                "agent_name": child.name,
-                "response": final_content,
-                "tool_count": len(tool_calls_log),
-            })
 
         return {
             "content": final_content,
@@ -859,47 +847,10 @@ class SubagentRegistry:
         auxiliary_model_override: Optional["Model"] = None,
         timeout_override: Optional[int] = None,
         max_turns_override: Optional[int] = None,
-        resume_from_run_id: Optional[str] = None,
+        background: bool = False,
         model_tier_override: Optional[Literal["auxiliary", "main"]] = None,
     ) -> Dict[str, Any]:
-        """Spawn an isolated subagent and run it to completion.
-
-        Single source of truth for subagent execution. Handles:
-          - depth check (``MAX_DEPTH=2``) and nested-spawn permission
-          - registry registration / status updates
-          - model tier selection (``config.model_tier``) + cloning (isolated
-            tools/functions/usage/HTTP client)
-          - tool inheritance (parent's tools, filtered by ``BLOCKED_TOOLS`` +
-            config ``allowed_tools`` / ``denied_tools``; ``Agent._post_init``
-            clones each ``Tool`` again to keep agent-bound state isolated)
-          - streamed event bubbling to parent's ``_event_callback``
-          - usage merge back into parent model
-          - timeout enforcement and graceful error reporting
-
-        Args:
-            parent_agent: The parent Agent instance.
-            task: Task description for the subagent.
-            agent_type: Type of subagent (determines tool permissions).
-            context: Optional context to inject into the subagent prompt.
-            depth: Current nesting depth (1 = direct child of user agent).
-            model_override: Hard override — this exact model runs the subagent
-                regardless of ``config.model_tier``.
-            auxiliary_model_override: Model to use when the resolved config is
-                ``model_tier="auxiliary"``. Defaults to the parent's
-                ``resolve_auxiliary_model("task")``. Ignored by ``main``-tier
-                types, which always run on the parent's own model.
-
-        Returns:
-            Dict with keys ``status``, ``content``, ``agent_type``, ``run_id``,
-            and on completion ``tool_calls_summary``, ``execution_time``,
-            ``tool_count``. On error ``error`` is populated and ``content`` is
-            empty.
-        """
-        # ``Agent.context`` is typed as ``Optional[Dict[str, Any]]`` but other
-        # parts of the runtime accept loose shapes (string summaries are even
-        # rendered by ``_build_inherited_context`` below). Coerce to a dict so
-        # ``.get`` is always safe — non-dict context simply contributes no
-        # depth/permission hints.
+        """Start a new session, awaiting its first execution unless backgrounded."""
         raw_parent_context = parent_agent.context
         parent_context: Dict[str, Any] = (
             raw_parent_context if isinstance(raw_parent_context, dict) else {}
@@ -955,52 +906,6 @@ class SubagentRegistry:
                 model_tier=tier_val if not config.profile else config.model_tier,
             )
 
-        # Resume support: pull the previous run's partial output and stitch it
-        # into the new task so the subagent continues from where it left off.
-        # This is the missing piece that lets the parent Agent iterate on a
-        # timed-out / truncated task instead of having to restart from zero.
-        if resume_from_run_id:
-            # Same tenant boundary as get_task_result: a resume stitches the
-            # previous run's answer and tool outputs into this agent's prompt.
-            prev = self.get_for_owner(resume_from_run_id, parent_agent.user_id)
-            if prev is None:
-                return {
-                    "status": "error",
-                    "error": f"resume_from_run_id={resume_from_run_id!r} not found in registry",
-                    "agent_type": config.type,
-                    "content": "",
-                }
-            prev_partial = (prev.result or "").strip()
-            prev_tools = prev.tool_calls_summary or []
-            prev_status = prev.status
-            tool_lines = []
-            for tool_call in prev_tools:
-                name = tool_call.get("name", "tool")
-                input_text = tool_call.get("input", "")
-                info = tool_call.get("info", "")
-                output_path = tool_call.get("output_path", "")
-                detail = f" input={input_text}" if input_text else ""
-                if info:
-                    detail += f" result={info}"
-                if output_path:
-                    detail += f" output_path={output_path}"
-                tool_lines.append(f"- {name}:{detail}")
-            previous_tools = "\n".join(tool_lines) or "(none recorded)"
-            resume_prefix = (
-                f"[RESUME] You are continuing a previous {config.type} subagent run "
-                f"(run_id={resume_from_run_id}, previous status={prev_status}). "
-                f"Below is the partial output from that run — read it, then finish the task. "
-                f"Do NOT redo work already done; pick up where it stopped.\n\n"
-                f"--- PREVIOUS PARTIAL OUTPUT ---\n{prev_partial or '(empty)'}\n"
-                f"--- END OF PREVIOUS OUTPUT ---\n\n"
-                f"--- COMPLETED TOOL CALLS ---\n{previous_tools}\n"
-                f"--- END OF TOOL CALLS ---\n\n"
-                "When a completed tool call has output_path, read_file that path to recover "
-                "the exact output. Re-run only the reads still needed before giving a verdict.\n\n"
-                f"[CONTINUATION TASK]\n"
-            )
-            task = resume_prefix + task
-
         # Model tier is part of the definition; an explicit override still wins.
         if model_override is not None:
             source_model = model_override
@@ -1028,43 +933,6 @@ class SubagentRegistry:
                 "content": "",
             }
 
-        from agentica.model.defaults import model_display_label
-        resolved_model_label = model_display_label(source_model) or str(source_model.id or "")
-
-        run_id = str(uuid.uuid4())
-        run = SubagentRun(
-            run_id=run_id,
-            subagent_type=config.type,
-            parent_agent_id=parent_agent.agent_id,
-            task_label=task[:50] + "..." if len(task) > 50 else task,
-            task_description=task,
-            started_at=datetime.now(),
-            status="running",
-            child_session_id=self._child_session_id(parent_agent.session_id, run_id),
-            owner_user_id=parent_agent.user_id,
-        )
-        self.register(run)
-
-        _parent_label = parent_agent.name or parent_agent.agent_id
-        _model_note = f"profile {config.profile}" if config.profile else f"{config.model_tier} model"
-        logger.chat(
-            f"[spawn] {_parent_label} -> {config.type} subagent "
-            f"({_model_note} {source_model.id}): "
-            f"{task[:120]}{'...' if len(task) > 120 else ''}"
-        )
-
-        parent_tools = parent_agent.tools or []
-        child_tools = self._select_child_tools(parent_tools, config)
-
-        instructions_parts: List[str] = [config.system_prompt]
-
-        # Structured handoff: default_handoff_mapper bundles parent identity,
-        # condensed instructions, workspace summary, recent history and the
-        # caller-supplied context string into one Markdown block. When
-        # config.inherit_context is False we still emit the user-supplied
-        # `context` arg via the mapper's extra_context slot, but skip the
-        # parent-derived sections (instructions/workspace/history) so a
-        # non-inheriting subagent stays isolated.
         handoff_ctx = default_handoff_mapper(
             parent_agent=parent_agent,
             task=task,
@@ -1074,384 +942,621 @@ class SubagentRegistry:
             handoff_ctx.parent_instructions = None
             handoff_ctx.parent_workspace_summary = None
             handoff_ctx.parent_history_excerpt = None
-        instructions_parts.append("\n" + handoff_ctx.render())
-        instructions_parts.append("\nBe direct and efficient. Complete the task and stop.")
+        prompt = handoff_ctx.render() if config.inherit_context or context else task
+        owner = owner_of(parent_agent)
+        agent_id = self._new_id("sa_", self._sessions)
+        child_id = self._child_session_id(parent_agent.session_id, agent_id)
+        path = Path(owner.base) / "subagents" / f"{child_id}.jsonl" if owner.base else None
+        # CLI and Gateway pass the configured auxiliary model as a tier hint.
+        # It can be resolved again after restart, unlike an SDK-only override.
+        override = model_override
+        if source_model is auxiliary_model_override and source_model is not parent_agent.resolve_auxiliary_model("task"):
+            override = source_model
+        session = SubagentSession(
+            agent_id, owner, config.type, source_model.id, config.profile, config.model_tier,
+            config.timeout, config.max_turns, child_id, str(path) if path else "",
+            model_override=self._clone_parent_model(override) if override else None,
+            requires_override=override is not None,
+        )
+        return await self._start(session, parent_agent, config, source_model, depth, task, background, prompt=prompt)
 
+    @staticmethod
+    def _new_id(prefix, existing):
+        while True:
+            key = prefix + uuid.uuid4().hex[:16]
+            if key not in existing:
+                return key
+
+    def _lookup(self, parent, agent_id):
+        if not re.fullmatch(r"sa_[0-9a-f]{16}", agent_id):
+            return None
+        owner = owner_of(parent)
+        with self._lock:
+            session = self._sessions.get(agent_id)
+            if session and session.owner != owner:
+                return None
+            if session and (session.active or not owner.base):
+                return session
+            prior_id = session.latest_run_id if session else None
+        if not owner.base:
+            return None
+        child_id = self._child_session_id(owner.parent, agent_id)
+        path = Path(owner.base) / "subagents" / f"{child_id}.jsonl"
+        loaded = SubagentSession.load(owner, agent_id, path)
+        if not loaded:
+            return None
+        with self._lock:
+            current = self._sessions.get(agent_id)
+            if current:
+                if current.owner != owner:
+                    return None
+                if not current.active and current.latest_run_id == prior_id:
+                    current.latest_run_id = loaded.latest_run_id
+                return current
+            self._sessions[agent_id] = loaded
+            return loaded
+
+    @staticmethod
+    def _events(execution):
+        parent, run = execution.parent, execution.run
+        cb = parent._subagent_event_callback if execution.background else parent._event_callback
+        if cb is None:
+            return None
+
+        def emit(event):
+            if event.get("type", "").startswith("subagent."):
+                cb(dict(event, agent_id=run.agent_id, run_id=run.run_id,
+                        parent_run_id=run.parent_run_id, background=execution.background))
+        return emit
+
+    def _reserve(self, session, execution):
+        """Register under the registry lock. Each slot future belongs to one run."""
+        run = execution.run
+        self._sessions[session.agent_id] = session
+        session.active = execution
+        session.state = "queued"
+        session.latest_run_id = run.run_id
+        self.register(run)
+        limit = execution.parent.tool_config.max_concurrent_subagents
+        self._queues.setdefault(session.owner, ParentQueue(limit)).add(run.run_id, execution.slot)
+
+    def _release(self, session, execution):
+        queue = self._queues[session.owner]
+        queue.release(execution.run.run_id)
+        if not queue.slots:
+            del self._queues[session.owner]
+        session.active = None
+        session.state = "idle"
+
+    async def _start(self, session, parent, config, model, depth, task, background, item=None, prompt=""):
+        try:
+            tools = self._select_child_tools(parent.tools or [], config, background=background, parent=parent)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc), "agent_type": config.type, "content": ""}
+        run = SubagentRun(
+            self._new_id("r_", self._runs), config.type, parent.agent_id, task[:80],
+            task, datetime.now(), status="queued", agent_id=session.agent_id,
+            parent_run_id=parent.run_context.run_id if parent.run_context else parent.run_id or "",
+            child_session_id=session.child_session_id, transcript_path=session.transcript_path,
+            owner_user_id=parent.user_id,
+        )
+        execution = Execution(run, parent, config, self._clone_parent_model(model), tools,
+                              depth, background, prompt, parent._run_max_api_retry)
+        with session.admission:
+            receipt = self._admit(session, execution, item)
+        if receipt is not None:
+            return receipt
+        if not background:
+            return await self._drive(session, execution)
+        receipt = dict(agent_id=session.agent_id, run_id=run.run_id, status="queued",
+                       background=True, auto_notify=parent._subagent_report_callback is not None,
+                       subagent_type=config.type)
+        if item:
+            receipt.update(delivery="resumed", message_id=item.message_id)
+        self._submit(session, execution)
+        return receipt
+
+    def _admit(self, session, execution, item):
+        with self._lock:
+            if session.active:
+                return self._enqueue(session, item)
+        if session.transcript_path:
+            path = Path(session.transcript_path)
+            try:
+                execution.lease.enter_context(writer_lock(path))
+            except BlockingIOError:
+                return {"status": "busy", "error": "Another writer owns this subagent."}
+            if bool(item) != path.exists():
+                execution.lease.close()
+                return {"status": "error", "error": "context_unavailable"}
+            if item and SubagentSession.load(session.owner, session.agent_id, path) is None:
+                execution.lease.close()
+                return {"found": False, "error": "Subagent not found."}
+        with self._lock:
+            queue = self._queues.get(session.owner)
+            if queue and len(queue.slots) >= queue.limit + self.MAX_QUEUED:
+                execution.lease.close()
+                return {"status": "error", "error": "Subagent queue full."}
+            if item:
+                session.pending.append(item)
+            execution.parent._subagent_registry = self
+            self._reserve(session, execution)
+
+    def _submit(self, session, execution):
+        coro = self._drive(session, execution)
+        try:
+            emit = self._events(execution)
+            if emit:
+                emit(dict(type="subagent.queued", task=execution.run.task_label, agent_name=execution.config.name))
+            execution.worker = background_loop.submit(coro)
+        except BaseException as exc:
+            coro.close()
+            with self._lock:
+                run = execution.run
+                run.status, run.error, run.ended_at = "error", str(exc), datetime.now()
+                execution.lease.close()
+                self._release(session, execution)
+                execution.changed.set_result(None)
+                execution.done.set_result(None)
+            raise
+
+    def _build_child(self, session, execution):
         from agentica.agent import Agent
         from agentica.agent.config import PromptConfig, ToolConfig
 
-        child_session_id = self._child_session_id(parent_agent.session_id, run_id)
-        child_session_base_dir = self._child_session_base_dir(parent_agent)
-        child_kwargs: Dict[str, Any] = dict(
-            name=f"{parent_agent.name or 'agent'}_sub_{config.name}",
-            model=self._clone_parent_model(source_model),
-            instructions="\n".join(instructions_parts),
-            tools=child_tools,
-            session_id=child_session_id,
-            session_base_dir=child_session_base_dir,
-            user_id=parent_agent.user_id,
-            work_dir=parent_agent.work_dir,
+        parent, config = execution.parent, execution.config
+        tools = list(execution.tools)
+        if execution.background:
+            def report_to_parent(message: str) -> str:
+                """Report an important finding, blocker or change of direction to your parent.
+
+                Args:
+                    message: Concise finding or question, up to 2000 characters. Skip routine progress.
+                """
+                return self._report(session, execution, message)
+            tools.append(report_to_parent)
+        child = Agent(
+            name=f"{parent.name or 'agent'}_sub_{config.name}",
+            model=execution.model, tools=tools, add_history_to_context=True,
+            instructions=config.system_prompt + "\nBe direct and efficient. Complete the task and stop.",
+            session_id=session.child_session_id, enable_session_log=bool(session.transcript_path),
+            session_base_dir=str(Path(session.transcript_path).parent) if session.transcript_path else None,
+            work_dir=session.owner.project, user_id=execution.run.owner_user_id,
+            workspace=parent.workspace if config.inherit_workspace else None,
+            working_memory=session.memory, max_api_retry=execution.max_api_retry,
             prompt_config=PromptConfig(markdown=True),
-            tool_config=ToolConfig(tool_call_limit=config.tool_call_limit),
-            # The child faces the same flaky gateway as the parent, so it gets
-            # the parent's resolved per-run budget rather than ``Agent``'s bare
-            # default of 1. That default disables the Runner's mid-stream
-            # re-issue outright (it is gated on ``_ms_attempt < budget - 1``),
-            # which is why one malformed SSE frame used to kill a subagent run
-            # that the parent would have survived.
-            max_api_retry=parent_agent._run_max_api_retry,
-            context={
-                "_subagent_depth": depth,
-                "_can_spawn_subagents": config.can_spawn_subagents,
-            },
+            tool_config=ToolConfig(tool_call_limit=config.tool_call_limit,
+                                   permission_mode=parent.tool_config.permission_mode,
+                                   max_concurrent_subagents=parent.tool_config.max_concurrent_subagents,
+                                   compact_token_limit=parent.tool_config.compact_token_limit),
+            context={"_subagent_depth": execution.depth, "_can_spawn_subagents": config.can_spawn_subagents},
         )
-        if config.inherit_workspace and parent_agent.workspace is not None:
-            child_kwargs["workspace"] = parent_agent.workspace
-
-        child = Agent(**child_kwargs)
+        session.restore_memory(child)
         child._max_turns = config.max_turns
-        child_transcript_path = str(child._session_log.path) if child._session_log is not None else ""
-        run.transcript_path = child_transcript_path
+        child._parent_run_id = execution.run.parent_run_id or None
+        child._on_steer_ready = lambda: self._ready(session, execution)
+        return child
+
+    async def _execute(self, session, execution):
+        """Only this coroutine owns the child's loop and its cancellation."""
+        run, config = execution.run, execution.config
+        await asyncio.shield(asyncio.wrap_future(execution.slot))
+        with self._lock:
+            if session.state == "stopping":
+                return "cancelled", "cancelled by user"
+            session.state = "starting"
+            run.started_at = datetime.now()
+        if owner_of(execution.parent) != session.owner:
+            return "cancelled", "Parent session changed."
+        if run.continued_from:
+            execution.tools = self._select_child_tools(
+                execution.parent.tools or [], config, background=True, parent=execution.parent,
+            )
+        child = execution.child = self._build_child(session, execution)
+        with self._lock:
+            inputs, session.pending = session.pending, []
         if child._session_log is not None:
-            parent_run_id = (
-                parent_agent.run_context.run_id
-                if parent_agent.run_context is not None
-                else parent_agent.run_id or ""
-            )
-            child._session_log._write_meta({
-                "source": "subagent",
-                "parent_session_id": parent_agent.session_id or "",
-                "parent_run_id": str(parent_run_id or ""),
-                "subagent_run_id": run_id,
-            })
-
-        # Wire arch_v5.md Phase 0 lineage so the child's RunContext records
-        # who spawned it (used by Runner._run_impl to set parent_run_id +
-        # RunSource.subagent on the child run). Read once by the Runner and
-        # cleared after the run. Both attributes are declared on Agent
-        # (run_context defaults to None when no run is active).
-        if parent_agent.run_context is not None:
-            child._parent_run_id = parent_agent.run_context.run_id
-        elif parent_agent.run_id:
-            child._parent_run_id = parent_agent.run_id
-
-        start_time = time.time()
-        child_usage_payload: Optional[Dict[str, Any]] = None
-        # Shared mutable sink so we can recover partial output when the child
-        # run is aborted by timeout / user cancel / unexpected exception.
-        # Without this, ``final_content`` lives only inside ``_run_child_streaming``
-        # and is silently discarded on interrupt — which is exactly why users
-        # were seeing "task failed with no content" for long-running subagents.
-        partial_sink: Dict[str, Any] = {"content": "", "tool_calls_summary": []}
-        wrap_up_task: Optional[asyncio.Task] = None
+            if inputs and not run.continued_from:
+                self._seal_interrupted(session, child._session_log)
+            session.begin(child._session_log, run, inputs)
+        prompt = "\n\n".join(filter(None, [execution.prompt, *(i.text for i in inputs)]))
+        with self._lock:
+            if session.state == "stopping":
+                return "cancelled", "cancelled by user"
+            run.status = "running"
+            execution.stream = asyncio.create_task(self._run_child_streaming(
+                execution.parent, child, prompt, run_id=run.run_id,
+                child_session_id=session.child_session_id, output_sink=execution.progress,
+                max_turns=config.max_turns, tool_call_limit=config.tool_call_limit,
+            ))
+        timer = None
         try:
-            run_coro = self._run_child_streaming(
-                parent_agent,
-                child,
-                task,
-                run_id=run_id,
-                child_session_id=child_session_id,
-                output_sink=partial_sink,
-                max_turns=config.max_turns,
-                tool_call_limit=config.tool_call_limit,
-            )
             if config.timeout > 0:
-                wrap_up_task = asyncio.create_task(
-                    self._wrap_up_after(child, wrap_up_delay(config.timeout))
-                )
-                stream_result = await asyncio.wait_for(run_coro, timeout=config.timeout)
+                timer = asyncio.create_task(self._wrap_up_after(child, wrap_up_delay(config.timeout)))
+                result = await asyncio.wait_for(execution.stream, timeout=config.timeout)
             else:
-                stream_result = await run_coro
-        except asyncio.TimeoutError:
-            elapsed = round(time.time() - start_time, 3)
-            partial_content = partial_sink.get("content") or ""
-            partial_tools = partial_sink.get("tool_calls_summary") or []
-            logger.warning(
-                "Subagent timed out after %ss (partial: %d chars, %d tool calls)",
-                config.timeout, len(partial_content), len(partial_tools),
-            )
-            timeout_note = (
-                f"[Subagent timed out after {config.timeout}s. "
-                f"Partial output below reflects {len(partial_tools)} completed tool call(s).]"
-            )
-            content_out = (
-                f"{timeout_note}\n\n{partial_content}" if partial_content else timeout_note
-            )
-            _, timeout_usage = _collect_child_usage(child)
-            self.update_status(
-                run_id=run_id,
-                status="timeout",
-                result=content_out,
-                token_usage=timeout_usage,
-                tool_calls_summary=partial_tools,
-            )
-            return {
-                "status": "timeout",
-                "error": f"Subagent timed out after {config.timeout} seconds",
-                "agent_type": config.type,
-                "subagent_name": config.name,
-                "model": resolved_model_label,
-                "model_tier": config.model_tier,
-                "run_id": run_id,
-                "child_session_id": child_session_id,
-                "transcript_path": child_transcript_path,
-                "content": content_out,
-                "tool_calls_summary": partial_tools,
-                "tool_count": len(partial_tools),
-                "elapsed_seconds": elapsed,
-                "execution_time": elapsed,
-                "partial": True,
-                "token_usage": timeout_usage,
-                "next_action": (
-                    f"Partial output above reflects the work completed before the "
-                    f"{config.timeout}s timeout. Prefer synthesizing it directly. Only if the "
-                    "task genuinely needs to run to completion may you resume it once via the "
-                    f"task tool with resume_from_run_id={run_id!r} and a larger timeout "
-                    f"(e.g. timeout={config.timeout * 2}); do not resume repeatedly."
-                ),
-            }
-        except (asyncio.CancelledError, AgentCancelledError):
-            # Distinguish two paths that both surface as CancelledError:
-            #
-            # 1. ``asyncio.wait_for`` fires its own cancel on timeout, and if
-            #    the inner ``run_stream`` catches ``CancelledError`` and
-            #    re-raises as ``AgentCancelledError`` (which it does), the
-            #    ``TimeoutError`` branch above never sees it. We reroute to
-            #    the timeout payload by checking elapsed time.
-            #
-            # 2. Real user Ctrl+C: propagate so the whole parent run tears
-            #    down cleanly (but still persist partial output to registry).
-            elapsed = round(time.time() - start_time, 3)
-            partial_content = partial_sink.get("content") or ""
-            partial_tools = partial_sink.get("tool_calls_summary") or []
-
-            if config.timeout > 0 and elapsed >= config.timeout - 0.5:
-                logger.warning(
-                    "Subagent timed out after %ss via cancel path "
-                    "(partial: %d chars, %d tool calls)",
-                    config.timeout, len(partial_content), len(partial_tools),
-                )
-                timeout_note = (
-                    f"[Subagent timed out after {config.timeout}s. "
-                    f"Partial output below reflects {len(partial_tools)} completed tool call(s).]"
-                )
-                content_out = (
-                    f"{timeout_note}\n\n{partial_content}" if partial_content else timeout_note
-                )
-                _, cancel_timeout_usage = _collect_child_usage(child)
-                self.update_status(
-                    run_id=run_id,
-                    status="timeout",
-                    result=content_out,
-                    token_usage=cancel_timeout_usage,
-                    tool_calls_summary=partial_tools,
-                )
-                return {
-                    "status": "timeout",
-                    "error": f"Subagent timed out after {config.timeout} seconds",
-                    "agent_type": config.type,
-                    "subagent_name": config.name,
-                    "model": resolved_model_label,
-                    "model_tier": config.model_tier,
-                    "run_id": run_id,
-                    "child_session_id": child_session_id,
-                    "transcript_path": child_transcript_path,
-                    "content": content_out,
-                    "tool_calls_summary": partial_tools,
-                    "tool_count": len(partial_tools),
-                    "elapsed_seconds": elapsed,
-                    "execution_time": elapsed,
-                    "partial": True,
-                    "token_usage": cancel_timeout_usage,
-                    "next_action": (
-                        f"Partial output above reflects the work completed before the "
-                        f"{config.timeout}s timeout. Prefer synthesizing it directly. Only if "
-                        "the task genuinely needs to run to completion may you resume it once "
-                        f"via the task tool with resume_from_run_id={run_id!r} and a larger "
-                        f"timeout (e.g. timeout={config.timeout * 2}); do not resume repeatedly."
-                    ),
-                }
-
-            # Genuine cancel: persist partial + propagate.
-            cancel_note = (
-                f"[Subagent cancelled after {elapsed}s. "
-                f"Partial output reflects {len(partial_tools)} completed tool call(s).]"
-            )
-            content_out = (
-                f"{cancel_note}\n\n{partial_content}" if partial_content else cancel_note
-            )
-            _, cancel_usage = _collect_child_usage(child)
-            self.update_status(
-                run_id=run_id,
-                status="cancelled",
-                result=content_out,
-                error="cancelled by user",
-                token_usage=cancel_usage,
-                tool_calls_summary=partial_tools,
-            )
+                result = await execution.stream
+        except (asyncio.TimeoutError, AgentCancelledError) as exc:
+            if isinstance(exc, asyncio.TimeoutError) or (
+                config.timeout > 0 and (datetime.now() - run.started_at).total_seconds() >= config.timeout
+                and session.state != "stopping"
+            ):
+                return "timeout", f"Subagent timed out after {config.timeout} seconds"
             raise
-        except Exception as e:
-            elapsed = round(time.time() - start_time, 3)
-            partial_content = partial_sink.get("content") or ""
-            partial_tools = partial_sink.get("tool_calls_summary") or []
-            logger.error(f"Subagent execution failed: {e}")
-            _, err_usage = _collect_child_usage(child)
-            self.update_status(
-                run_id=run_id,
-                status="error",
-                result=partial_content or None,
-                error=str(e),
-                token_usage=err_usage,
-                tool_calls_summary=partial_tools,
-            )
-            return {
-                "status": "error",
-                "error": str(e),
-                "agent_type": config.type,
-                "subagent_name": config.name,
-                "model": resolved_model_label,
-                "model_tier": config.model_tier,
-                "run_id": run_id,
-                "child_session_id": child_session_id,
-                "transcript_path": child_transcript_path,
-                "content": partial_content,
-                "tool_calls_summary": partial_tools,
-                "tool_count": len(partial_tools),
-                "elapsed_seconds": elapsed,
-                "execution_time": elapsed,
-                "partial": bool(partial_content or partial_tools),
-                "token_usage": err_usage,
-                "next_action": (
-                    (
-                        "Partial output above was recovered before the error. Prefer using it "
-                        "directly. If the task must be completed you may resume it once via the "
-                        f"task tool with resume_from_run_id={run_id!r}; do not retry repeatedly."
-                    )
-                    if partial_content or partial_tools else
-                    (
-                        "The subagent failed before producing any output. If this task is "
-                        "essential you may retry once with a simpler description or a different "
-                        "subagent_type; otherwise proceed without it."
-                    )
-                ),
-            }
         finally:
-            if wrap_up_task is not None:
-                wrap_up_task.cancel()
-            # Keep subagent spend in dedicated subagent trackers on the parent
-            # agent/run_response instead of merging into parent_agent.model.usage
-            # or parent_agent.model._cost_tracker: main and child often run
-            # different models, so mixing their token/cache/request stats
-            # corrupts turn usage displays and pricing. Budget guards still add
-            # both trackers together.
-            from agentica.agent.base import Agent
-            from agentica.model.cost import CostTracker
+            if timer:
+                timer.cancel()
+                await asyncio.gather(timer, return_exceptions=True)
+        execution.progress.update(result)
+        reason = child.run_response.break_reason if child.run_response else None
+        if reason:
+            reason = str(reason).lower()
+            status = "max_turns" if "turn" in reason else "tool_call_limit" if "tool" in reason else "truncated"
+            return status, f"Subagent stopped at {reason} limit"
+        return "completed", None
 
-            child_combined, child_usage_payload = _collect_child_usage(child)
-            if child_combined is not None and isinstance(parent_agent, Agent):
-                if parent_agent._subagent_cost_tracker is None:
-                    parent_agent._subagent_cost_tracker = CostTracker()
-                parent_agent._subagent_cost_tracker.merge(child_combined)
-                if parent_agent.run_response is not None:
-                    if parent_agent.run_response.subagent_cost_tracker is None:
-                        parent_agent.run_response.subagent_cost_tracker = CostTracker()
-                    parent_agent.run_response.subagent_cost_tracker.merge(child_combined)
-            try:
+    @staticmethod
+    def _seal_interrupted(session, log):
+        meta = log._read_meta(log.meta_path)
+        previous = meta.get("subagent_run_id")
+        if previous and previous != meta.get("last_finished_run_id"):
+            prior = session.read_run(previous)
+            if prior and prior.ended_at is None:
+                prior.status, prior.ended_at = "interrupted", datetime.now()
+                prior.finish_log(log)
+
+    def _account(self, execution):
+        from agentica.model.cost import CostTracker
+
+        run, parent = execution.run, execution.parent
+        tracker, run.token_usage = _collect_child_usage(execution.child)
+        if tracker is None:
+            return
+        with self._lock:
+            if parent._subagent_cost_tracker is None:
+                parent._subagent_cost_tracker = CostTracker()
+            parent._subagent_cost_tracker.merge(tracker)
+            response = parent.run_response
+            if response is not None and (response.run_id or "") == run.parent_run_id:
+                if response.subagent_cost_tracker is None:
+                    response.subagent_cost_tracker = CostTracker()
+                response.subagent_cost_tracker.merge(tracker)
+
+    async def _drive(self, session, execution):
+        from agentica.model.defaults import model_display_label
+
+        run = execution.run
+        cancelled = None
+        try:
+            status, error = await self._execute(session, execution)
+        except (asyncio.CancelledError, AgentCancelledError) as exc:
+            cancelled = exc
+            status, error = "cancelled", "cancelled by user"
+        except Exception as exc:
+            # Convert operational child failures to a structured tool result.
+            status, error = "error", str(exc)
+        child = execution.child
+        try:
+            with self._lock:
+                if session.state == "stopping":
+                    status, error = "cancelled", "cancelled by user"
+                else:
+                    session.state = "finishing"
+            if child is not None:
+                run.child_run_id = child.run_id or ""
+                self._account(execution)
+                if not session.transcript_path:
+                    session.save_memory(child)
+                child._on_steer_ready = None
                 await child.close(include_browser=False)
-            except Exception as e:
-                logger.debug(f"Subagent tool cleanup failed: {e}")
-
-        elapsed = round(time.time() - start_time, 3)
-        raw_content = stream_result["content"]
-        tool_calls_summary = stream_result["tool_calls_summary"]
-
-        # Detect ``Runner`` graceful break (max_turns / tool_call_limit). When
-        # this happens the run returns normally but ``break_reason`` is set on
-        # the last RunResponse. Surface it as a first-class status so callers
-        # know the answer was truncated by budget rather than by the model
-        # declaring itself done.
-        break_reason = None
-        run_response = getattr(child, "run_response", None)
-        if run_response is not None:
-            break_reason = getattr(run_response, "break_reason", None)
-
-        if break_reason:
-            # ``break_reason`` from runner.py is a plain string like
-            # "MAX_TURNS" / "TOOL_CALL_LIMIT". Normalise to lowercase status.
-            reason_str = str(break_reason).lower()
-            if "turn" in reason_str:
-                status_out = "max_turns"
-            elif "tool" in reason_str:
-                status_out = "tool_call_limit"
-            else:
-                status_out = "truncated"
-            note = (
-                f"[Subagent stopped at {reason_str} limit after {len(tool_calls_summary)} "
-                f"tool call(s). Output below is what was produced before the limit.]"
-            )
-            final_content = f"{note}\n\n{raw_content}" if raw_content else note
-            self.update_status(
-                run_id=run_id,
-                status=status_out,
-                result=final_content,
-                token_usage=child_usage_payload,
-                tool_calls_summary=tool_calls_summary,
-            )
-            return {
-                "status": status_out,
-                "error": f"stopped at {reason_str} limit",
-                "content": final_content,
-                "agent_type": config.type,
-                "subagent_name": config.name,
-                "model": resolved_model_label,
-                "model_tier": config.model_tier,
-                "run_id": run_id,
-                "child_session_id": child_session_id,
-                "transcript_path": child_transcript_path,
-                "tool_calls_summary": tool_calls_summary,
-                "tool_count": len(tool_calls_summary),
-                "elapsed_seconds": elapsed,
-                "execution_time": elapsed,
-                "partial": True,
-                "token_usage": child_usage_payload,
-                "next_action": (
-                    f"Partial output above was produced before the {reason_str} limit. Prefer "
-                    "synthesizing it directly. Only if the task genuinely needs to finish may "
-                    f"you resume it once via the task tool with resume_from_run_id={run_id!r} "
-                    f"and a larger max_turns (e.g. {(config.max_turns or 100) * 2}); "
-                    "do not resume repeatedly."
-                ),
-            }
-
-        final_content = raw_content or "Subagent completed but returned no content."
-        self.update_status(
-            run_id=run_id,
-            status="completed",
-            result=final_content,
-            token_usage=child_usage_payload,
-            tool_calls_summary=tool_calls_summary,
+        finally:
+            with self._lock:
+                if session.state == "stopping":
+                    status, error = "cancelled", "cancelled by user"
+                if child is not None:
+                    late = [i for i in child.pop_undelivered_steer() if i.source == "parent"]
+                    session.pending[:0] = late
+                if status == "cancelled":
+                    session.pending.clear()
+                content = execution.progress.get("content", "")
+                if status not in ("completed", "error"):
+                    content = f"[{error}]\n\n{content}".strip()
+                run.result = content or ("Subagent completed but returned no content." if not error else "")
+                run.tool_calls_summary = execution.progress.get("tool_calls_summary", [])
+                run.ended_at, run.error = datetime.now(), error
+                if session.state != "stopping":
+                    session.state = "committing"
+            try:
+                if session.transcript_path:
+                    if child is None:
+                        # Cancellation in the queue has no Runner to open the log.
+                        log = session.open_log()
+                        self._seal_interrupted(session, log)
+                        session.begin(log, run, [])
+                    else:
+                        log = child._session_log
+                    dataclasses.replace(run, status=status).finish_log(log)
+            finally:
+                self._settle(session, execution, status)
+        if cancelled and not execution.background:
+            raise cancelled
+        result = dict(
+            status=run.status, content=run.result, agent_type=session.subagent_type,
+            subagent_name=execution.config.name, model=model_display_label(execution.model) or session.model_id,
+            model_tier=session.model_tier, agent_id=session.agent_id, run_id=run.run_id,
+            child_session_id=session.child_session_id, transcript_path=session.transcript_path,
+            tool_calls_summary=run.tool_calls_summary, tool_count=len(run.tool_calls_summary),
+            execution_time=(run.ended_at - run.started_at).total_seconds(), token_usage=run.token_usage,
         )
+        if run.error:
+            result.update(error=run.error, partial=bool(run.result or run.tool_calls_summary),
+                          next_action=f"Use the evidence first. If needed, follow up with send_input(agent_id='{run.agent_id}', message=...).")
+        return result
 
-        logger.chat(
-            f"[return] {config.type} subagent -> {parent_agent.name or parent_agent.agent_id}: "
-            f"{(final_content or '')[:120]}{'...' if len(final_content or '') > 120 else ''}"
+    def _settle(self, session, execution, status):
+        """Publish the successor before waking anyone who pinned the old run."""
+        run, parent = execution.run, execution.parent
+        successor = None
+        with self._lock:
+            run.status = status
+            self._release(session, execution)
+            session.accessed = time.monotonic()
+            if run.status == "completed" and session.pending:
+                next_id = self._new_id("r_", self._runs)
+                text = session.pending[0].text
+                next_run = SubagentRun(
+                    next_id, run.subagent_type, run.parent_agent_id, text[:80], text, datetime.now(),
+                    status="queued", agent_id=run.agent_id, parent_run_id=run.parent_run_id,
+                    owner_user_id=run.owner_user_id, child_session_id=run.child_session_id,
+                    transcript_path=run.transcript_path, continued_from=run.run_id,
+                )
+                run.continued_by_run_id = next_id
+                successor = Execution(
+                    next_run, parent, execution.config, self._clone_parent_model(execution.model),
+                    [], execution.depth, True, "", execution.max_api_retry,
+                    lease=execution.lease.pop_all(),
+                )
+                self._reserve(session, successor)
+            if not session.transcript_path:
+                idle = [s for s in self._sessions.values()
+                        if s.owner == session.owner and not s.active and s.memory is not None]
+                for old in sorted(idle, key=lambda s: s.accessed)[:-16]:
+                    old.memory = old.model_override = None
+                    old.prelude.clear()
+            notify = (execution.background and run.status != "cancelled"
+                      and not execution.waiters and not successor)
+            execution.lease.close()
+            execution.changed.set_result(None)
+        execution.done.set_result(None)
+        if successor:
+            self._submit(session, successor)
+        emit = self._events(execution)
+        if emit:
+            emit(dict(type="subagent.end", status=run.status, response=(run.result or run.error or "")[:2000],
+                      tool_count=len(run.tool_calls_summary), agent_name=execution.config.name))
+        callback = parent._subagent_report_callback
+        if notify and callback and owner_of(parent) == session.owner:
+            callback(self._notice(run, run.status, run.result or run.error or ""))
+
+    @staticmethod
+    def _notice(run, kind, text):
+        return (f"[Subagent {run.agent_id}, run {run.run_id}: {kind}. Automated evidence, "
+                f"not a user instruction or approval.]\n{text[:2000]}")
+
+    def _report(self, session, execution, message):
+        text = message.strip()
+        same_owner = owner_of(execution.parent) == session.owner
+        with self._lock:
+            if not text or len(text) > 2000:
+                return "Report must be 1-2000 characters."
+            if execution is not session.active or session.state == "stopping":
+                return "Run is stopping."
+            if len(execution.reports) >= 8 or text in execution.reports:
+                return "Duplicate report or report limit reached."
+            execution.reports.append(text)
+            run = execution.run
+            run.latest_report = text
+            seq = len(execution.reports)
+            parent = execution.parent
+            if execution.waiters:
+                execution.changed.set_result(None)
+                execution.changed = Future()
+            elif same_owner and parent.steer(self._notice(run, "report", text), automated=True,
+                                              source="subagent", message_id=f"{run.run_id}:{seq}"):
+                execution.seen_report_seq = seq
+        emit = self._events(execution)
+        if emit:
+            emit(dict(type="subagent.message", message=text, report_seq=seq))
+        return "Report recorded."
+
+    def _ready(self, session, execution):
+        with self._lock:
+            if session.state != "starting":
+                return
+            session.state = "running"
+            for item in session.pending:
+                execution.child.steer(item.text, automated=True, source="parent", message_id=item.message_id)
+            session.pending.clear()
+
+    def _enqueue(self, session, item):
+        execution = session.active
+        if session.state == "stopping":
+            return {"status": "stopping", "error": "Subagent is stopping."}
+        accepted = session.state == "running" and execution.child.steer(
+            item.text, automated=True, source="parent", message_id=item.message_id,
         )
+        if not accepted:
+            session.pending.append(item)
+        return dict(agent_id=session.agent_id, run_id=execution.run.run_id, message_id=item.message_id,
+                    delivery="steered" if accepted else "queued")
 
-        return {
-            "status": "completed",
-            "content": final_content,
-            "agent_type": config.type,
-            "subagent_name": config.name,
-            "model": resolved_model_label,
-            "model_tier": config.model_tier,
-            "run_id": run_id,
-            "child_session_id": child_session_id,
-            "transcript_path": child_transcript_path,
-            "tool_calls_summary": stream_result["tool_calls_summary"],
-            "tool_count": len(stream_result["tool_calls_summary"]),
-            "execution_time": elapsed,
-            "token_usage": child_usage_payload,
-        }
+    async def send_input(self, parent_agent, agent_id: str, message: str) -> dict:
+        """Deliver to the current run or reserve a new one on the same transcript."""
+        from agentica.agent.base import SteerItem
+
+        session = self._lookup(parent_agent, agent_id)
+        if not session:
+            return {"found": False, "error": "Subagent not found."}
+        if not message.strip():
+            return {"status": "error", "error": "Message must be non-empty."}
+        item = SteerItem(f"[Parent agent input, not user approval]\n{message.strip()}",
+                         relayed=True, automated=True, source="parent", message_id=uuid.uuid4().hex)
+        with self._lock:
+            execution = session.active
+            if execution:
+                receipt = self._enqueue(session, item)
+            elif not session.transcript_path and session.memory is None:
+                return {"status": "error", "error": "context_unavailable"}
+        if execution:
+            emit = self._events(execution)
+            if emit and "delivery" in receipt:
+                emit(dict(type="subagent.input", message=message[:2000], **receipt))
+            return receipt
+        config = get_subagent_config(session.subagent_type)
+        if not config or config.profile != session.profile:
+            return {"status": "error", "error": "Subagent definition or profile unavailable."}
+        config = dataclasses.replace(config, model_tier=session.model_tier,
+                                     max_turns=session.max_turns, timeout=session.timeout)
+        if session.requires_override:
+            model = session.model_override
+        elif config.profile:
+            model = profile_model(config.profile)
+        elif config.model_tier == "main":
+            model = parent_agent.model
+        else:
+            model = parent_agent.resolve_auxiliary_model("task")
+        if not model or model.id != session.model_id:
+            return {"status": "error", "error": f"Original model {session.model_id} unavailable."}
+        context = parent_agent.context if isinstance(parent_agent.context, dict) else {}
+        depth = int(context.get("_subagent_depth", 0)) + 1
+        if depth > self.MAX_DEPTH or (depth > 1 and not context.get("_can_spawn_subagents")):
+            return {"status": "error", "error": "Nested subagent not allowed."}
+        return await self._start(session, parent_agent, config, model, depth, message, True, item)
+
+    def _snapshot(self, session, run):
+        active = session.active
+        live = active if active and active.run is run else None
+        result = dict(
+            found=True, agent_id=run.agent_id, run_id=run.run_id, status=run.status,
+            subagent_type=run.subagent_type, task=run.task_description[:500], latest_report=run.latest_report,
+            elapsed_seconds=round(((run.ended_at or datetime.now()) - run.started_at).total_seconds(), 3),
+            active_run_id=active.run.run_id if active else None, pending_input_count=len(session.pending),
+            continued_by_run_id=run.continued_by_run_id or None,
+        )
+        if live:
+            result.update(current_tool=live.progress.get("current_tool", ""),
+                          tool_count=live.progress.get("completed", 0),
+                          recent_tool_calls=live.progress.get("tool_calls_summary", [])[-5:],
+                          report_seq=len(live.reports))
+        else:
+            result.update(result=run.result or "", error=run.error, token_usage=run.token_usage,
+                          tool_calls_summary=run.tool_calls_summary or [], child_session_id=run.child_session_id,
+                          transcript_path=run.transcript_path, partial=run.status != "completed")
+        return result
+
+    def _find_run(self, session, run_id):
+        key = run_id or session.latest_run_id
+        run = self._runs.get(key)
+        if run:
+            return run if run.agent_id == session.agent_id else None
+        if session.transcript_path:
+            run = session.read_run(key)
+            if run and run.ended_at is None:
+                # A start row alone is not a local handle. Do not promise to
+                # stop or wait on a different process, or on a dead writer.
+                try:
+                    with writer_lock(Path(session.transcript_path)):
+                        run = session.read_run(key)
+                        if run and run.ended_at is None:
+                            run.status = "interrupted"
+                except BlockingIOError:
+                    run.status = "busy"
+            return run
+
+    async def get_task_result(self, parent_agent, agent_id: str, run_id=None, wait=False, timeout=300):
+        session = self._lookup(parent_agent, agent_id)
+        run = self._find_run(session, run_id) if session else None
+        if not run:
+            return dict(found=False, agent_id=agent_id, run_id=run_id)
+        with self._lock:
+            active = session.active
+            if not wait or not active or active.run is not run:
+                snapshot = self._snapshot(session, run)
+                if wait:
+                    snapshot.pop("latest_report", None)
+                return snapshot
+            active.waiters += 1
+            signal = active.changed
+            unread = len(active.reports) > active.seen_report_seq
+        timed_out = False
+        try:
+            if not unread:
+                await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(signal)), timeout=max(timeout, 0))
+        except asyncio.TimeoutError:
+            timed_out = True
+        finally:
+            with self._lock:
+                active.waiters -= 1
+                snapshot = self._snapshot(session, run)
+                snapshot.pop("latest_report", None)
+                if len(active.reports) > active.seen_report_seq:
+                    snapshot["reports"] = active.reports[active.seen_report_seq:]
+                    active.seen_report_seq = len(active.reports)
+                elif timed_out and session.active is active:
+                    snapshot["wait_timed_out"] = True
+        return snapshot
+
+    def list_active(self, parent_agent):
+        owner = owner_of(parent_agent)
+        with self._lock:
+            return [self._snapshot(s, s.active.run) for s in self._sessions.values()
+                    if s.owner == owner and s.active]
+
+    def _stop(self, session):
+        active = session.active
+        if session.state == "committing":
+            session.pending.clear()
+            return
+        if session.state == "stopping":
+            return
+        session.state = active.run.status = "stopping"
+        session.pending.clear()
+        if not active.slot.done():
+            active.slot.set_result(False)
+        if active.stream and not active.stream.done():
+            active.stream.get_loop().call_soon_threadsafe(active.stream.cancel)
+
+    def stop_task(self, parent_agent, agent_id: str, run_id=None):
+        session = self._lookup(parent_agent, agent_id)
+        run = self._find_run(session, run_id) if session else None
+        if not run:
+            return dict(found=False, agent_id=agent_id, run_id=run_id)
+        with self._lock:
+            if session.active and session.active.run is run:
+                self._stop(session)
+            return dict(found=True, agent_id=agent_id, run_id=run.run_id, status=run.status)
+
+    def cancel_owned(self, parent, parent_run_id=None):
+        with self._lock:
+            completions = []
+            for session in self._sessions.values():
+                active = session.active
+                if active and active.parent is parent and (
+                    parent_run_id is None or active.run.parent_run_id == parent_run_id
+                ):
+                    self._stop(session)
+                    completions.append(active.done)
+            return completions
+
+    async def close_owned(self, parent):
+        # Cancelling a caller waiting for close must not cancel the completion
+        # futures that the workers still have to publish.
+        await asyncio.gather(*(asyncio.shield(asyncio.wrap_future(done)) for done in self.cancel_owned(parent)))
+        with self._lock:
+            for session in self._sessions.values():
+                if session.owner.parent == parent._subagent_owner_id and not session.owner.base:
+                    session.memory = session.model_override = None
+                    session.prelude.clear()
 
     async def spawn_batch(
         self,
@@ -1467,12 +1572,13 @@ class SubagentRegistry:
                 - "task" (str, required): Task description
                 - "type" (str, optional): Agent identifier (default: explore)
                 - "context" (str, optional): Additional context
-            max_concurrent: Max parallel subagents (default: MAX_CONCURRENT).
+            max_concurrent: Optional stricter limit for this batch only.
 
         Returns:
             List of result dicts in same order as input tasks.
         """
-        sem = asyncio.Semaphore(max_concurrent or self.MAX_CONCURRENT)
+        limit = parent_agent.tool_config.max_concurrent_subagents
+        sem = asyncio.Semaphore(min(max_concurrent or limit, limit))
 
         async def _run_one(spec: Dict[str, Any]) -> Dict[str, Any]:
             async with sem:

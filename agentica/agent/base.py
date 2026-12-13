@@ -112,6 +112,8 @@ class SteerItem(NamedTuple):
     images: tuple = ()
     # Written by software (another agent, a job report), not a person.
     automated: bool = False
+    source: str = ""
+    message_id: str = ""
 
 
 @dataclass(init=False)
@@ -663,6 +665,12 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         self._parent_run_id = None
         self.run_response = RunResponse()
         self._subagent_cost_tracker = None
+        # Ephemeral children belong to this instance, not to a caller-chosen agent_id.
+        self._subagent_owner_id = str(uuid4())
+        self._subagent_registry = None
+        self._on_steer_ready: Optional[Callable[[], None]] = None
+        self._subagent_report_callback: Optional[Callable[[str], None]] = None
+        self._subagent_event_callback: Optional[Callable[[Dict[str, Any]], None]] = None
         self.stream = None
         self.stream_intermediate_steps = False
         self._cancelled = False
@@ -1186,6 +1194,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         relayed: bool = False,
         automated: bool = False,
         images: Optional[Sequence[Any]] = None,
+        source: str = "",
+        message_id: str = "",
     ) -> bool:
         """Inject guidance into a running tool loop without interrupting it.
 
@@ -1241,7 +1251,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             # `agent_running` check but before we append.
             if not self._running:
                 return False
-            self._pending_steer.append(SteerItem(text, relayed or automated, images_t, automated))
+            self._pending_steer.append(SteerItem(text, relayed or automated, images_t, automated, source, message_id))
         return True
 
     def _drain_steer(self) -> List[SteerItem]:
@@ -1276,6 +1286,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             self._running = True
             self._pending_steer = []
             self._claim_queued_peer_mail = True
+        if self._on_steer_ready is not None:
+            self._on_steer_ready()
 
     def _end_steer_window(self) -> None:
         """Close the steering window at run end (called by the Runner).
@@ -1348,6 +1360,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         Safe to call from another thread.
         """
         self._cancelled = True
+        if self._subagent_registry is not None and self._running:
+            self._subagent_registry.cancel_owned(self, self.run_id)
         loop = self._run_loop
         task = self._run_task
         if loop is not None and task is not None and not task.done():
@@ -2145,6 +2159,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
 
     async def close(self, *, include_browser: bool = True) -> None:
         """Close long-lived tools (MCP connections/subprocesses, BrowserTool) on this agent."""
+        if self._subagent_registry is not None:
+            await self._subagent_registry.close_owned(self)
         if not self.tools:
             return
         import asyncio

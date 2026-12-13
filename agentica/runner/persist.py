@@ -340,6 +340,14 @@ class PersistMixin:
             if tool_call_id:
                 session_log._turn_written_tool_call_ids.add(tool_call_id)
             _tc = tool_by_id.get(tool_call_id)
+            content = _tc.get("content", "") if _tc is not None else fallback_content
+            if msg._steered_items and content == msg.content:
+                # The steers get their own rows below. Only the request copy
+                # includes them; an original tool record needs no adjustment.
+                for record in reversed(msg._steered_items):
+                    if "folded_span" in record:
+                        start, end = record["folded_span"]
+                        content = content[:start] + content[end:]
             if _tc is None:
                 # Tool result without matching FunctionCall metadata: log a
                 # minimal entry so resume still has a valid assistant->tool pair.
@@ -352,13 +360,13 @@ class PersistMixin:
                     _minimal["tool_name"] = msg.tool_name
                 session_log.append(
                     "tool",
-                    _text_from_content_blocks(fallback_content),
+                    _text_from_content_blocks(content),
                     tool_call_id=tool_call_id or "",
                     **_minimal,
                     **PersistMixin._provider_replay_meta(msg),
                 )
                 return
-            _tool_content = _tc.get("content", "") or ""
+            _tool_content = content or ""
             if len(_tool_content) > DEFAULT_MAX_RESULT_SIZE_CHARS:
                 _tool_content = (
                     _tool_content[:DEFAULT_MAX_RESULT_SIZE_CHARS] + "\n... [truncated]"
@@ -430,19 +438,8 @@ class PersistMixin:
                         msg,
                         fallback_is_error=bool(_block.get("is_error", False)),
                     )
-            for _steer in msg._steered_items:
-                _steer_id = _steer.get("id")
-                if _steer_id and _steer_id in session_log._turn_written_tool_call_ids:
-                    continue
-                if _steer_id:
-                    session_log._turn_written_tool_call_ids.add(_steer_id)
-                _steer_meta: Dict[str, Any] = {
-                    "steer": True,
-                    "timestamp": _steer.get("timestamp") or iso_timestamp(),
-                }
-                if _steer.get("automated"):
-                    _steer_meta["automated"] = True
-                session_log.append("user", _steer.get("text", ""), **_steer_meta)
+            for record in msg._steered_items:
+                session_log.append_steer(record)
 
     @staticmethod
     def _strip_tool_artifacts(msgs: List[Message], *, drop_system: bool = False) -> List[Message]:

@@ -27,6 +27,10 @@ from agentica.tools.background_processes import (
 from .console_io import _print_boxed_result
 from .session_state import SessionState
 
+# Only host-issued terminal reports can wake an idle parent. Intermediate
+# messages remain available through get_task_result if steering was too late.
+SUBAGENT_COMPLETION_PREFIX = "cli_completion:"
+
 def hand_to_agent(
     state: SessionState,
     pending_queue,
@@ -34,6 +38,7 @@ def hand_to_agent(
     *,
     automated: bool = False,
     ticket_id: Optional[str] = None,
+    parent_session_id: Optional[str] = None,
 ) -> str:
     """Give the agent text nobody typed, without interrupting its work.
 
@@ -68,6 +73,12 @@ def hand_to_agent(
     would report a completion that never included it. Existing callers ignore the
     value, which is why this is a plain return rather than a new function.
     """
+    if parent_session_id is not None:
+        # The subagent route already tried steering before charging a wake.
+        # /resume or /fork can be ahead of us in the queue.
+        payload = ("__RELAYED__", text, automated, ticket_id, parent_session_id)
+        queue_ahead_of_goal_continuation(pending_queue, payload)
+        return "queued"
     agent = state.current_agent
     if state.agent_running and agent is not None and agent.steer(text, relayed=True, automated=automated):
         return "steered"
@@ -96,6 +107,12 @@ def promote_late_steer(state: SessionState, pending_queue) -> List[str]:
     late = agent.pop_undelivered_steer()
     promoted = []
     for item in late:
+        if item.source == "subagent":
+            if item.message_id.startswith(SUBAGENT_COMPLETION_PREFIX) and agent._subagent_report_callback:
+                # The parent is now idle. Apply quiet mode and the wake budget
+                # again instead of turning a late steer into an unmetered wake.
+                agent._subagent_report_callback(item.text)
+            continue
         if item.relayed:
             payload = ("__RELAYED__", item.text, item.automated)
         elif item.images:

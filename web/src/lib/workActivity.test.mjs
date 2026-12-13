@@ -71,6 +71,29 @@ test("task result JSON parses; anything else is null", () => {
   assert.equal(A.parseTaskResult('{"a":1}'), null);
 });
 
+test("background receipts and replay keep distinct executions of the same agent", () => {
+  const queued = { agent_id: "sa_a", run_id: "r_1", status: "queued", background: true, updated_us: 1 };
+  const receipt = A.parseTaskResult(JSON.stringify(queued));
+  assert.equal(receipt.agentId, "sa_a");
+  assert.equal(receipt.runId, "r_1");
+  assert.equal(receipt.status, "queued");
+  assert.equal(receipt.background, true);
+  const sent = A.parseTaskResult(JSON.stringify({ agent_id: "sa_a", run_id: "r_1", delivery: "steered" }));
+  assert.equal(sent.delivery, "steered");
+  const progress = A.parseTaskResult(JSON.stringify({
+    agent_id: "sa_a", run_id: "r_1", status: "running", latest_report: "found",
+    recent_tool_calls: [{ name: "read_file", info: "demo", args: "private" }],
+  }));
+  assert.equal(progress.latestReport, "found");
+  assert.deepEqual(progress.steps, [{ name: "read_file", info: "demo" }]);
+  const completed = { ...queued, status: "completed", response: "done", message: "found", updated_us: 3 };
+  const resumed = { ...queued, run_id: "r_2", updated_us: 4 };
+  const runs = A.updateSubagentRuns([completed], [queued, resumed]);
+  assert.deepEqual(runs, [resumed, completed]);
+  assert.deepEqual(A.updateSubagentRuns(runs, [completed]), runs);
+  assert.equal(A.toolCategory("send_input"), "subagents");
+});
+
 test("latest todos come from the newest successful write_todos", () => {
   const todos = (list) => ({ kind: "tool", name: "write_todos", argsStr: JSON.stringify({ todos: list }), result: "ok" });
   const msgs = [
@@ -127,6 +150,20 @@ test("toolResultPreview keeps execute output for inline arrow display and copy/p
   assert.equal(A.toolResultTone(false, 0), "neutral");
   assert.equal(A.toolResultPreview("read_file", "line 1\nline 2"), "");
   assert.equal(A.toolResultPreview("apply_patch", "patched", true), "");
+});
+
+test("a full snapshot retires a large finished batch without dropping newer SSE updates", () => {
+  const jobs = Array.from({ length: 20 }, (_, i) => ({ run_id: `r_${i}`, updated_us: i + 1 }));
+  const recent = jobs.slice(-12).map(r => ({ ...r, updated_us: r.updated_us + 20, response: "done" }));
+  const fresh = { run_id: "next", updated_us: 45 };
+  assert.equal(A.updateSubagentRuns([], jobs).length, 20);
+  const rows = A.updateSubagentRuns([...jobs, fresh], recent, true);
+  assert.deepEqual(rows.filter(r => r.response == null), [fresh]);
+  assert.equal(rows.length, 13);
+  const wait = A.parseTaskResult(JSON.stringify({
+    agent_id: "sa_a", run_id: "r_0", status: "running", reports: ["recall ok", "ranking drift"],
+  }));
+  assert.equal(wait.latestReport, "recall ok\nranking drift");
 });
 
 test("parseTaskResult extracts model and modelTier for trace and chat cards", () => {

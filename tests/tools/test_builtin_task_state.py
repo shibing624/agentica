@@ -7,6 +7,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agentica.agent import Agent
+from agentica.model.openai import OpenAIChat
+from agentica.run.response import RunResponse
+from agentica.tools.base import FunctionCall
 from agentica.tools.builtin import BuiltinTaskTool, BuiltinTodoTool
 from agentica.tools.builtin.task_state_tools import (
     BuiltinTodoTool as CanonicalBuiltinTodoTool,
@@ -139,11 +143,19 @@ class TestBuiltinTodoTool:
 # BuiltinTaskTool tests (requires mocking LLM / Agent)
 # ===========================================================================
 
+AGENT_ID = "sa_0123456789abcdef"
+RUN_ID = "r_123456789abcdef0"
+
+
 class TestBuiltinTaskTool:
     """``BuiltinTaskTool`` is a thin LLM-facing adapter around
     ``SubagentRegistry.spawn``. Tests focus on the adapter contract; the
     runtime behavior of ``spawn`` itself is covered by ``test_subagent.py``.
     """
+
+    @pytest.fixture
+    def task_parent(self):
+        return Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"), enable_session_log=False)
 
     def test_task_without_parent_returns_error(self):
         """Unbound tool (no parent agent) cannot spawn anything."""
@@ -153,10 +165,10 @@ class TestBuiltinTaskTool:
         assert parsed["success"] is False
         assert "not bound" in parsed["error"]
 
-    def test_task_forwards_to_spawn_and_serializes_completed(self):
+    def test_task_forwards_to_spawn_and_serializes_completed(self, task_parent):
         """Adapter calls ``SubagentRegistry().spawn`` and JSON-serializes the result."""
         tool = BuiltinTaskTool()
-        tool.set_parent_agent(MagicMock())
+        tool.set_parent_agent(task_parent)
 
         spawn_result = {
             "status": "completed",
@@ -166,10 +178,13 @@ class TestBuiltinTaskTool:
             "tool_calls_summary": [{"name": "read_file", "info": "x.py"}],
             "tool_count": 1,
             "execution_time": 0.123,
-            "run_id": "abc",
+            "agent_id": AGENT_ID,
+            "run_id": RUN_ID,
         }
 
         async def fake_spawn(self, **kwargs):
+            assert kwargs["parent_agent"] is task_parent
+            assert kwargs["background"] is False
             assert kwargs["task"] == "compute 6 * 7"
             assert kwargs["agent_type"] == "code"
             return spawn_result
@@ -179,15 +194,39 @@ class TestBuiltinTaskTool:
 
         parsed = json.loads(result)
         assert parsed["success"] is True
+        assert parsed["status"] == "completed"
+        assert parsed["agent_id"] == AGENT_ID
+        assert parsed["run_id"] == RUN_ID
         assert parsed["subagent_type"] == "code"
         assert parsed["subagent_name"] == "Code Agent"
         assert parsed["result"] == "answer is 42"
         assert parsed["tool_count"] == 1
         assert parsed["execution_time"] == 0.123
-    def test_task_completed_payload_omits_tool_input_blobs(self):
+
+    @pytest.mark.parametrize("status", ["queued", "running"])
+    def test_background_submission_is_a_receipt_not_an_answer(self, task_parent, status):
+        tool = BuiltinTaskTool()
+        tool.set_parent_agent(task_parent)
+
+        async def fake_spawn(self, **kwargs):
+            assert kwargs["parent_agent"] is task_parent
+            assert kwargs["background"] is True
+            return {
+                "agent_id": AGENT_ID, "run_id": RUN_ID, "status": status,
+                "background": True, "auto_notify": False,
+            }
+
+        with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
+            payload = json.loads(asyncio.run(tool.task("inspect", "inspect parser", background=True)))
+        assert payload["success"] is True and payload["background"] is True
+        assert payload["agent_id"] == AGENT_ID and payload["run_id"] == RUN_ID
+        assert payload["auto_notify"] is False
+        assert payload["status"] == status and "result" not in payload
+
+    def test_task_completed_payload_omits_tool_input_blobs(self, task_parent):
         """The parent gets locators, not every child tool argument."""
         tool = BuiltinTaskTool()
-        tool.set_parent_agent(MagicMock())
+        tool.set_parent_agent(task_parent)
 
         async def fake_spawn(self, **kwargs):
             return {
@@ -202,7 +241,8 @@ class TestBuiltinTaskTool:
                 }],
                 "tool_count": 1,
                 "execution_time": 0.5,
-                "run_id": "run-1",
+                "agent_id": AGENT_ID,
+                "run_id": RUN_ID,
             }
 
         with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
@@ -214,14 +254,16 @@ class TestBuiltinTaskTool:
             "output_path": "/tmp/tool-result.txt",
         }]
 
-    def test_task_serializes_error_result(self):
+    def test_task_serializes_error_result(self, task_parent):
         """Adapter surfaces spawn errors through the LLM-facing JSON envelope."""
         tool = BuiltinTaskTool()
-        tool.set_parent_agent(MagicMock())
+        tool.set_parent_agent(task_parent)
 
         async def fake_spawn(self, **kwargs):
             return {
                 "status": "error",
+                "agent_id": AGENT_ID,
+                "run_id": RUN_ID,
                 "error": "Subagent timed out after 5 seconds",
                 "agent_type": "code",
                 "content": "",
@@ -232,13 +274,14 @@ class TestBuiltinTaskTool:
 
         parsed = json.loads(result)
         assert parsed["success"] is False
+        assert parsed["agent_id"] == AGENT_ID and parsed["run_id"] == RUN_ID
         assert "timed out" in parsed["error"]
         assert parsed["subagent_type"] == "code"
 
-    def test_task_partial_payload_uses_execution_time_and_keeps_locators(self):
+    def test_task_partial_payload_uses_execution_time_and_keeps_locators(self, task_parent):
         """Timeout rows need both the real elapsed time and child session links."""
         tool = BuiltinTaskTool()
-        tool.set_parent_agent(MagicMock())
+        tool.set_parent_agent(task_parent)
 
         async def fake_spawn(self, **kwargs):
             return {
@@ -249,9 +292,10 @@ class TestBuiltinTaskTool:
                 "tool_calls_summary": [],
                 "tool_count": 1,
                 "elapsed_seconds": 1801.25,
-                "run_id": "run-timeout",
-                "child_session_id": "parent.subagent.run-timeout",
-                "transcript_path": "/tmp/parent.subagent.run-timeout.jsonl",
+                "agent_id": AGENT_ID,
+                "run_id": RUN_ID,
+                "child_session_id": f"parent.subagent.{AGENT_ID}",
+                "transcript_path": f"/tmp/parent.subagent.{AGENT_ID}.jsonl",
                 "partial": True,
             }
 
@@ -259,8 +303,9 @@ class TestBuiltinTaskTool:
             payload = json.loads(asyncio.run(tool.task("d", "d")))
 
         assert payload["execution_time"] == 1801.25
-        assert payload["child_session_id"] == "parent.subagent.run-timeout"
-        assert payload["transcript_path"] == "/tmp/parent.subagent.run-timeout.jsonl"
+        assert payload["agent_id"] == AGENT_ID and payload["run_id"] == RUN_ID
+        assert payload["child_session_id"] == f"parent.subagent.{AGENT_ID}"
+        assert payload["transcript_path"] == f"/tmp/parent.subagent.{AGENT_ID}.jsonl"
 
     def test_format_tool_brief_read_file(self):
         brief = BuiltinTaskTool._format_tool_brief("read_file", {"file_path": "/a/b/c.py"})
@@ -278,15 +323,53 @@ class TestBuiltinTaskTool:
         brief = BuiltinTaskTool._format_tool_brief("unknown_tool", {"key": "value"})
         assert "key=" in brief
 
-    def test_set_parent_agent(self):
+    def test_set_parent_agent(self, task_parent):
         tool = BuiltinTaskTool()
-        mock_agent = MagicMock()
-        tool.set_parent_agent(mock_agent)
-        assert tool._parent_agent is mock_agent
+        tool.set_parent_agent(task_parent)
+        assert tool._parent_agent is task_parent
 
     def test_task_declares_own_timeout_management(self):
         tool = BuiltinTaskTool()
         assert tool.functions["task"].manages_own_timeout is True
+        assert tool.functions["get_task_result"].manages_own_timeout is True
+
+    @pytest.mark.asyncio
+    async def test_get_task_result_waits_after_send_and_stop_in_the_same_batch(self, task_parent):
+        """A parallel wait would see the first result before the serial controls."""
+        tool = BuiltinTaskTool()
+        tool.set_parent_agent(task_parent)
+
+        async def run_stream(child, task, config=None):
+            if "follow-up" in task:
+                await asyncio.Event().wait()
+            yield RunResponse(content="first answer")
+
+        with patch.object(Agent, "run_stream", run_stream):
+            try:
+                initial = json.loads(await tool.task("summary", "inspect parser"))
+                agent_id = initial["agent_id"]
+                calls = [
+                    FunctionCall(
+                        function=tool.functions[name], call_id=name,
+                        arguments={"agent_id": agent_id, **args},
+                    )
+                    for name, args in [
+                        ("send_input", {"message": "follow-up"}),
+                        ("stop_task", {}),
+                        ("get_task_result", {"wait": True, "timeout": 3}),
+                    ]
+                ]
+                results = []
+                async for _ in task_parent.model.run_function_calls(calls, results):
+                    pass
+                sent, stopped, final = [json.loads(result.content) for result in results]
+                assert sent["delivery"] == "resumed"
+                assert sent["run_id"] != initial["run_id"]
+                assert sent["run_id"] == stopped["run_id"] == final["run_id"]
+                assert stopped["status"] == "stopping"
+                assert final["status"] == "cancelled"
+            finally:
+                await task_parent.close()
 
     def test_task_is_registered_as_a_parallelizable_read_only_tool(self):
         # The executor only gathers ``concurrency_safe`` calls; without the flag
@@ -295,18 +378,19 @@ class TestBuiltinTaskTool:
         assert tool.functions["task"].concurrency_safe is True
         assert tool.functions["task"].is_read_only is True
 
-    def test_task_passes_auxiliary_model_to_spawn(self):
+    def test_task_passes_auxiliary_model_to_spawn(self, task_parent):
         """When ``auxiliary_model`` is set, the adapter forwards it to spawn as
         the cheap-tier model (main-tier types ignore it)."""
-        custom_model = MagicMock()
+        custom_model = OpenAIChat(id="aux-model", api_key="fake_openai_key")
         tool = BuiltinTaskTool(auxiliary_model=custom_model)
-        tool.set_parent_agent(MagicMock())
+        tool.set_parent_agent(task_parent)
 
         captured: Dict[str, Any] = {}
 
         async def fake_spawn(self, **kwargs):
             captured.update(kwargs)
             return {"status": "completed", "agent_type": "code", "content": "ok",
+                    "agent_id": AGENT_ID, "run_id": RUN_ID,
                     "tool_calls_summary": [], "tool_count": 0, "execution_time": 0}
 
         with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
@@ -324,9 +408,6 @@ class TestTaskModelLabel:
     """
 
     def _tool_with_models(self):
-        from agentica.agent import Agent
-        from agentica.model.openai import OpenAIChat
-
         main = OpenAIChat(id="main-model", api_key="fake")
         aux = OpenAIChat(id="aux-model", api_key="fake")
         tool = BuiltinTaskTool(auxiliary_model=aux)
@@ -371,8 +452,6 @@ class TestTaskModelLabel:
     def test_the_label_follows_a_live_auxiliary_model_switch(self):
         """``/model`` repoints the tool's cheap-tier model in place; the next
         call line must show the new one."""
-        from agentica.model.openai import OpenAIChat
-
         tool = self._tool_with_models()
         assert tool.model_label_for({"subagent_type": "explore"}) == "openai/aux-model"
         tool._auxiliary_model = OpenAIChat(id="switched-model", api_key="fake")
@@ -390,9 +469,6 @@ class TestAgentAutoWire:
 
     def test_agent_wires_todo_tool(self):
         """Agent.__init__ stores a per-agent clone of BuiltinTodoTool wired to self."""
-        from agentica.agent import Agent
-        from agentica.model.openai import OpenAIChat
-
         todo_tool = BuiltinTodoTool()
         agent = Agent(
             model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
@@ -407,9 +483,6 @@ class TestAgentAutoWire:
 
     def test_agent_wires_task_tool(self):
         """Agent.__init__ stores a per-agent clone of BuiltinTaskTool wired to self."""
-        from agentica.agent import Agent
-        from agentica.model.openai import OpenAIChat
-
         task_tool = BuiltinTaskTool()
         agent = Agent(
             model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
@@ -422,9 +495,6 @@ class TestAgentAutoWire:
 
     def test_todo_tool_stores_on_agent(self):
         """After wiring, write_todos on the agent's clone stores todos on agent.todos."""
-        from agentica.agent import Agent
-        from agentica.model.openai import OpenAIChat
-
         agent = Agent(
             model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
             tools=[BuiltinTodoTool()],

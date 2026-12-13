@@ -11,6 +11,7 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
+from agentica.agent.base import SteerItem
 from agentica.compression.manager import (
     apply_idle_compact,
     compact_token_limit_of,
@@ -137,6 +138,7 @@ class AgentExecutionMixin:
         await self._ensure_initialized()
 
         async with self._session_lock_guard(session_id, owner):
+            self.reset_report_wakes(session_id, owner)
             agent = await self._get_agent(session_id, owner, for_run=True)
             message = replace_invalid_utf8(message)
             message, run_images, run_audio, media_notes = await self._prepare_run_media(
@@ -227,6 +229,7 @@ class AgentExecutionMixin:
             )
 
         async with self._session_lock_guard(session_id, owner):
+            self.reset_report_wakes(session_id, owner)
             agent = await self._get_agent(session_id, owner, for_run=True)
             if self._workspace:
                 await asyncio.to_thread(
@@ -308,11 +311,9 @@ class AgentExecutionMixin:
     ) -> ChatResult:
         """Send a message and stream the response via callbacks."""
         await self._ensure_initialized()
-        if not automated:
-            # A person asking something ends any streak of report-woken turns:
-            # `background_report_max_wakes` bounds a run of them, not a session.
-            self.reset_report_wakes(session_id, owner)
         async with self._session_lock_guard(session_id, owner):
+            if not automated:
+                self.reset_report_wakes(session_id, owner)
             return await self._chat_stream_impl(
                 message, session_id, user_id,
                 source, on_content, on_tool_call, on_tool_result, on_thinking,
@@ -331,7 +332,14 @@ class AgentExecutionMixin:
             )
         try:
             async with lock:
-                yield
+                try:
+                    yield
+                finally:
+                    key = self._sk(session_id, owner)
+                    feed = self._subagent_feeds.get(key)
+                    agent = self._cache.peek(key)
+                    if feed is not None and agent is not None:
+                        feed.collect_late(agent)
         finally:
             if self._disposed_agents or self._released_agent_keys:
                 await self._drain_released_agents()
@@ -375,7 +383,7 @@ class AgentExecutionMixin:
             agent._event_callback = self._compaction_publisher(agent, session_id, owner)
 
             async for chunk in agent.run_stream(
-                self.expand_skill_invocation(message),
+                message if automated else self.expand_skill_invocation(message),
                 config=self._run_config_for_session(
                     session_id,
                     source,
@@ -459,6 +467,13 @@ class AgentExecutionMixin:
 
         def publish(event: Dict[str, Any]) -> None:
             kind = event.get("type")
+            if kind and kind.startswith("subagent."):
+                # Foreground children use the turn callback; background ones
+                # already publish directly through the session's feed.
+                feed = self._subagent_feeds.get(self._sk(session_id, owner_id))
+                if feed is not None:
+                    feed.on_event(event)
+                return
             if kind not in ("compact.start", "compact.auto", "compact.end") or event.get("is_main_agent") is not True:
                 return
             turn = _pkg().live_turn.active(session_id, owner_id)
@@ -534,12 +549,13 @@ class AgentExecutionMixin:
                 })
         return accepted
 
-    def take_undelivered_steer(self, session_id: str, owner: Optional[str] = None) -> List[str]:
-        """Pop steering accepted too late for this run, so the web UI can queue it."""
-        agent = self._cached_agent_for_owner(session_id, owner)
-        if agent is None:
+    def take_undelivered_steer(self, session_id: str, owner: Optional[str] = None) -> List[SteerItem]:
+        """Only a person's late input can be handed back to a client for dispatch."""
+        feed = self._subagent_feeds.get(self._sk(session_id, owner))
+        if feed is None:
             return []
-        return [item[0] for item in agent.pop_undelivered_steer()]
+        late, feed.late_user = feed.late_user, []
+        return late
 
     async def steer_session_media(
         self,

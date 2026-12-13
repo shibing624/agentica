@@ -122,6 +122,8 @@ class QueuedInput(NamedTuple):
     # Dispatch that caused relayed text, when the sender knew it (a cron job's
     # ticket over the attach bridge). Typed lines have none.
     ticket_id: Optional[str] = None
+    # A switch command may be ahead of a subagent completion in the queue.
+    parent_session_id: Optional[str] = None
 
 
 def unpack_queue_payload(item) -> QueuedInput:
@@ -145,6 +147,7 @@ def unpack_queue_payload(item) -> QueuedInput:
             ticket = item[3] if len(item) > 3 and isinstance(item[3], str) else None
             return QueuedInput(
                 str(item[1]) if len(item) > 1 else "", [], False, True, automated, ticket,
+                item[4] if len(item) > 4 else None,
             )
         text, images = item
         return QueuedInput(str(text), list(images or []), False, False)

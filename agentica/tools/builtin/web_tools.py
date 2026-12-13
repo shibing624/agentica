@@ -136,6 +136,7 @@ _BACKENDS: Dict[str, WebSearchBackend] = {
     "zhipu": WebSearchBackend(_zhipu_backend, "zhipu_web_search", "ZAI_API_KEY", key_required=True),
     "mcp": WebSearchBackend(_custom_mcp_backend, "mcp_search", "AGENTICA_WEB_SEARCH_API_KEY"),
 }
+_BUILTIN_BACKENDS = _BACKENDS.copy()
 
 
 def register_web_search_backend(
@@ -234,6 +235,8 @@ class BuiltinWebSearchTool(Tool):
         optional tool is missing one optional key.
         """
         super().__init__(name="builtin_web_search_tool")
+        self._builtin_backend = None
+        self._api_key = None
 
         if search_fn is not None:
             self.provider = "custom"
@@ -249,6 +252,9 @@ class BuiltinWebSearchTool(Tool):
                 self.provider = DEFAULT_WEB_SEARCH_PROVIDER
                 backend, _ = self._resolve_backend(self.provider, None)
             key = api_key or (os.getenv(backend.key_env) if backend.key_env else None)
+            if backend is _BUILTIN_BACKENDS.get(self.provider):
+                self._builtin_backend = backend
+                self._api_key = key
             self._search_fn = getattr(backend.factory(key), backend.method)
 
         logger.debug(f"BuiltinWebSearchTool using provider: {self.provider}")
@@ -258,6 +264,12 @@ class BuiltinWebSearchTool(Tool):
             is_read_only=True,
             parameters_override=self._WEB_SEARCH_PARAMETERS,
         )
+
+    def clone_for_background(self) -> Optional["BuiltinWebSearchTool"]:
+        """Rebuild known backend clients; never share a caller's search callback."""
+        if self._builtin_backend is None or self._builtin_backend is not _BACKENDS.get(self.provider):
+            return None
+        return BuiltinWebSearchTool(provider=self.provider, api_key=self._api_key)
 
     @staticmethod
     def _resolve_backend(

@@ -13,6 +13,7 @@ import sys
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-not-real")
 
 import pytest
+from agentica.agent.base import SteerItem
 from agentica.session.catalog import Catalog
 
 # Guard: only run if fastapi + httpx are available
@@ -219,10 +220,18 @@ class TestSteerEndpoint:
 
     def test_take_undelivered(self, mock_app):
         client, mock_svc = mock_app
-        mock_svc.take_undelivered_steer = MagicMock(return_value=["late note"])
+        mock_svc.take_undelivered_steer = MagicMock(return_value=[SteerItem("late note")])
         resp = client.post("/api/chat/steer/take", json={"session_id": "s1"})
         assert resp.status_code == 200
         assert resp.json() == {"messages": ["late note"]}
+
+    def test_background_includes_child_snapshots_for_the_same_owner(self, mock_app):
+        client, svc = mock_app
+        svc.list_background_jobs.return_value = []
+        svc.list_subagent_runs.return_value = [{"agent_id": "sa_a", "run_id": "r_b", "status": "running"}]
+        resp = client.get("/api/sessions/s1/background")
+        assert resp.json() == {"jobs": [], "subagents": svc.list_subagent_runs.return_value}
+        assert svc.list_subagent_runs.call_args == svc.list_background_jobs.call_args
 
 
 class TestGoalEndpoint:

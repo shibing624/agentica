@@ -6,10 +6,12 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
+from agentica.compression.tool_result_storage import get_tool_results_dir
 from agentica.session.log import (
     SessionLog,
     assert_trajectory_equivalent,
@@ -17,6 +19,7 @@ from agentica.session.log import (
 )
 from agentica.model.message import Message
 from agentica.runner import Runner
+from agentica.subagents.session import writer_lock
 
 
 class _FakeModel:
@@ -54,6 +57,51 @@ class RecordingIndex:
 
     def index_user_turn(self, entry):
         self.calls.append(entry)
+
+
+def test_parent_deletion_only_removes_owned_idle_children(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+    project = str(tmp_path.resolve())
+    parent = SessionLog("root", base_dir=str(tmp_path / "logs"), work_dir=project, user_id="alice")
+    parent.append("user", "investigate")
+
+    def child(number, owner=parent, **override):
+        identifier = f"sa_{number:016x}"
+        sid = f"{owner.session_id}.subagent.{identifier}"
+        log = SessionLog(sid, base_dir=str(owner.base_dir / "subagents"))
+        log.append("user", "search")
+        log._write_meta({
+            "source": "subagent", "owner_user_id": "alice", "parent_session_id": owner.session_id,
+            "project": project, "agent_id": identifier, **override,
+        })
+        notes = log.path.with_suffix(".notes.md")
+        notes.write_text("notes")
+        outputs = Path(get_tool_results_dir(project, sid, user_id="alice"))
+        outputs.mkdir(parents=True)
+        (outputs / "result.txt").write_text("output")
+        return log, [log.path, log.meta_path, notes, outputs]
+
+    first, files = child(1)
+    nested, nested_files = child(2, owner=first)
+    _, other = child(3)
+    owned = files + nested_files + other
+    keep = [parent.path]
+    for n, override in enumerate((
+        {"source": "cli"}, {"owner_user_id": "bob"}, {"project": project + "/other"},
+        {"parent_session_id": "fork"}, {"agent_id": "sa_ffffffffffffffff"},
+    )):
+        _, paths = child(n + 4, **override)
+        keep.extend(paths)
+
+    parent.set_archived()
+    assert all(path.exists() for path in owned)
+    with writer_lock(nested.path), pytest.raises(BlockingIOError):
+        parent.delete_subagents()
+    assert all(path.exists() for path in owned)
+
+    parent.delete_subagents(user_id="alice", work_dir=project)
+    assert not any(path.exists() for path in owned)
+    assert all(path.exists() for path in keep)
 
 
 class TestSessionLogBasic:

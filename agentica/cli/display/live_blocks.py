@@ -169,7 +169,8 @@ class LiveToolStore:
             candidates = [
                 block
                 for block in self._blocks.values()
-                if block.tool_name == "task" and block.tool_call_id not in bound
+                if block.tool_name == "task" and not block.tool_args.get("background")
+                and block.tool_call_id not in bound
             ]
             if not candidates:
                 return None

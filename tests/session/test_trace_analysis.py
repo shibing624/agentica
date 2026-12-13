@@ -272,6 +272,44 @@ def test_steering_user_does_not_start_a_new_task():
     assert len([t for t in out["tasks"] if not t.get("compaction")]) == 1
 
 
+def test_automated_steer_before_first_request_joins_pending_turn():
+    log = [
+        _e("2026-01-01T00:00:00.000Z", type="user", content="first"),
+        _e("2026-01-01T00:00:01.000Z", type="event", name="request_begin"),
+        _e("2026-01-01T00:00:02.000Z", type="event", name="request_end", status="completed"),
+        _e("2026-01-01T00:00:03.000Z", type="user", content="second"),
+        _e("2026-01-01T00:00:04.000Z", type="user", content="report", automated=True, steer=True,
+           source="subagent", message_id="msg1"),
+        _e("2026-01-01T00:00:05.000Z", type="event", name="request_begin"),
+    ]
+    rounds = analyze_entries(log)["rounds"]
+    assert [r["title"] for r in rounds] == ["first", "second"]
+    for rows in (rounds[1]["entries"], rounds[1]["calls"]):
+        report = next(row for row in rows if row["kind"] == "automated")
+        assert report["steer"] and report["source"] == "subagent" and report["messageId"] == "msg1"
+
+
+def test_child_trace_links_each_execution_to_its_runner_and_inputs(tmp_path):
+    log = SessionLog("s.subagent.sa_abc", base_dir=str(tmp_path))
+    for n in (1, 2):
+        links = {"agent_id": "sa_abc", "run_id": f"r_{n}"}
+        log.append_event("subagent.start", **links, parent_run_id=f"parent-{n}", message_ids=[f"m{n}"])
+        log.append("user", f"question {n}")
+        log.append_event("request_begin")
+        log.append_event("request_end", status="completed")
+        log.append("assistant", f"answer {n}")
+        log.append_event("subagent.end", **links, child_run_id=f"runner-{n}", status="completed")
+
+    first, second = log.analyze(lite=True)["rounds"]
+    for n, rd in enumerate((first, second), 1):
+        start, end = rd["calls"][0], rd["calls"][-1]
+        assert start["kind"] == "subagent.start" and end["kind"] == "subagent.end"
+        assert start["agentId"] == end["agentId"] == "sa_abc"
+        assert start["runId"] == end["runId"] == f"r_{n}"
+        assert start["parentRunId"] == f"parent-{n}" and start["messageIds"] == [f"m{n}"]
+        assert end["childRunId"] == f"runner-{n}"
+
+
 def test_explicit_steer_flag_stays_in_round_and_renders_clean_steering_row():
     entries = [
         _e("2026-01-01T00:00:00.000Z", type="user", content="do"),
@@ -415,6 +453,40 @@ class TestRoundView:
         assert [s["name"] for s in task["steps"]] == ["grep", "read_file"]
         assert task["result"].startswith("xxx")
         assert out["summary"].startswith("Explore Agent · completed · ")
+
+    def test_background_task_and_result_query_retain_distinct_ids(self):
+        ids = {"agent_id": "sa_abc", "run_id": "r_123"}
+        receipt = {**ids, "background": True, "status": "queued", "success": True, "auto_notify": False}
+        result = {
+            **ids, "status": "completed", "result": "done", "child_run_id": "runner-uuid",
+            "continued_by_run_id": "r_456", "active_run_id": "r_456", "pending_input_count": 0,
+            "token_usage": {"model": "gpt-4o", "input_tokens": 200},
+        }
+        entries = [
+            _e("2026-01-01T00:00:00.000Z", type="user", content="investigate"),
+            _e("2026-01-01T00:00:01.000Z", type="event", name="request_begin"),
+            _e("2026-01-01T00:00:02.000Z", type="event", name="tool_call", tool_call_id="t1", tool_name="task"),
+            _e("2026-01-01T00:00:03.000Z", type="assistant", content="", tool_calls=[
+                {"id": "t1", "function": {"name": "task", "arguments": '{"background":true}'}}]),
+            _e("2026-01-01T00:00:04.000Z", type="tool", tool_call_id="t1", tool_name="task",
+               content=json.dumps(receipt)),
+            _e("2026-01-01T00:00:05.000Z", type="tool", tool_call_id="t2", tool_name="send_input",
+               content=json.dumps({**ids, "delivery": "steered", "message_id": "m1"})),
+            _e("2026-01-01T00:00:06.000Z", type="tool", tool_call_id="t3", tool_name="get_task_result",
+               content=json.dumps(result)),
+        ]
+        rd = analyze_entries(entries)["rounds"][0]
+        start, steer, query = [c for c in rd["calls"] if c["kind"] == "tool"]
+        assert start["body"]["taskCall"]["background"] is True
+        submitted, done = start["body"]["taskResult"], query["body"]["taskResult"]
+        assert submitted["agentId"] == steer["agentId"] == done["agentId"] == "sa_abc"
+        assert submitted["runId"] == steer["runId"] == done["runId"] == "r_123"
+        assert steer["messageId"] == "m1" and steer["body"]["taskResult"]["delivery"] == "steered"
+        assert submitted["background"] and submitted["status"] == "queued" and not submitted["autoNotify"]
+        assert done["success"] and done["childRunId"] == "runner-uuid"
+        assert done["continuedByRunId"] == done["activeRunId"] == "r_456"
+        assert done["pendingInputCount"] == 0
+        assert "subagentUsage" not in rd  # Retrieving an existing run incurs no new usage.
 
     def test_task_rows_carry_child_session_links_and_partial_elapsed_seconds(self):
         result = {

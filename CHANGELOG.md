@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **子代理可持续追问**：`task` / `SubagentRegistry.spawn()` 返回稳定 `agent_id` 和单次执行 `run_id`。删除 `resume_from_run_id`，改用 `send_input(agent_id, message)`，空闲时从同一子会话的有效历史继续，不再把上一轮摘要当成全部上下文。查询和控制按用户、项目、父会话隔离；禁用父日志时子代理也不写会话日志，仅在原实例保留最近 16 个空闲上下文。
+- **修复 SDK 直接调用 `SubagentRegistry.spawn()` 后无法查询或追问的问题**：没有 `parent_run_id` 时也显式标记 `RunSource.subagent`，避免 Runner 把子会话来源覆盖为 `sdk`。
+- **子代理支持后台执行和双向纠偏**：`task(background=True)` 立即返回回执，默认仍前台等待。`get_task_result(agent_id, run_id=None, wait=False, timeout=300)` 可查进度、等待重要汇报或终态；`stop_task` 停止指定执行。运行中 `send_input` 在下一次推理前注入，后台子代理可用 `report_to_parent` 汇报。命令工具 `wait` 不变。
+- **子代理并发从固定 3 改为每个父会话默认 8**：通过 `settings.max_concurrent_subagents` 或 SDK `ToolConfig(max_concurrent_subagents=12)` 调整。前台、后台、唤醒和 `spawn_batch` 共用额度，超出后按提交顺序排队，最多另排 32 个。
+- **CLI 与 Web 显示后台子代理进度、汇报和结果**：CLI `/ps` 和 `/stop sa_…` 支持跨轮查看与停止。自动报告不作为用户命令分发，已由等待者接收的结果不再重复唤醒父代理。
+- **删除父会话时一并清理子会话历史与工具产物**：缓存淘汰不再删除子日志；仍有活跃子任务时 Gateway 删除接口返回 HTTP 409，停止后可重试。
 - **新增长程任务监控状态 `supervise` 与结构化 Watch**：新增 `supervise` 内置工具（独立于只读子代理 `task` 与会话 checklist `write_todos`），用于创建多小时/多天任务、附加 `execute(background=True)` / `agentica watch` 返回的 `term_N`、记录 `milestone` / `blocked` / `resource_available` 等 bounded 事件并持久化到 `~/.agentica/supervision/<user>/sv_*.json`；`agentica watch` 新增 `--structured`，进度探针输出 JSON（`completed`、可选 `total` / `eta_seconds` / `metrics` / `event` / `event_id`）即可在失联/停滞/恢复期间持续写入 compact telemetry，而不靠高频 Cron 唤醒模型；CLI/Gateway 后台回报链路会在不影响终端报告的前提下吞入 supervision 状态，Web/Desktop 顶栏后台区域新增「长程监控」卡片。测试 `tests/tools/test_supervise_tool.py`、`tests/tools/test_supervision_delivery.py`、`tests/gateway/test_supervision_background_ingest.py`、`web/src/lib/backgroundJobs.test.mjs`。
 
 - **修复 `Workspace.archive_conversation` 跨事件循环共用 `asyncio.Lock` 导致记忆抽取死锁/超时的问题**：此前 `Workspace._archive_locks` 按文件缓存 `asyncio.Lock`，主对话事件循环（`ConversationArchiveHooks`、`flush_pending`）与后台线程事件循环（`MemoryExtractHooks` 通过 `background_loop.submit` 调用 `_archive_extract_evidence`）并发写入同一归档文件时会共用同一把 `asyncio.Lock`，触发跨事件循环 `RuntimeError` 或释放后无法唤醒另一事件循环 waiter 的死锁，导致记忆抽取持续超时。现改用 `threading.Lock`（配合 `_archive_locks_guard` 保护字典），并将整段读改写下沉到同步辅助方法 `_archive_append` 通过 `asyncio.to_thread` 执行，锁不再跨 `await` 持有，也不绑定任何事件循环（`agentica/workspace.py`）。测试 `tests/agent/test_review_fixes.py`。

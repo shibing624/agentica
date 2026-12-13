@@ -1,0 +1,300 @@
+"""Cross-loop lifecycle tests. Events hold exact boundaries instead of timing sleeps."""
+import asyncio
+from pathlib import Path
+from threading import Event, Lock
+
+import pytest
+
+from agentica.agent import Agent
+from agentica.agent.config import ToolConfig
+from agentica.agent.runtime_spec import build_product_agent_configs
+from agentica.model.message import Message
+from agentica.model.openai import OpenAIChat
+from agentica.model.response import ModelResponse
+from agentica.run.response import RunResponse
+from agentica.subagents import (
+    SubagentRegistry, get_subagent_config, register_custom_subagent, unregister_custom_subagent,
+)
+from agentica.subagents.session import writer_lock
+from agentica.tools.builtin import BuiltinFileTool, BuiltinWebSearchTool
+from agentica.tools.builtin_task_tool import BuiltinTaskTool
+
+
+def _parent(path=None, limit=8):
+    return Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        session_id="parent", enable_session_log=path is not None,
+        session_base_dir=str(path) if path else None,
+        tool_config=ToolConfig(max_concurrent_subagents=limit),
+    )
+
+
+async def _wait(event):
+    assert await asyncio.to_thread(event.wait, 5)
+
+
+async def _result(registry, parent, ticket):
+    return await registry.get_task_result(parent, ticket["agent_id"], ticket["run_id"], wait=True, timeout=5)
+
+
+def test_product_and_sdk_limits(monkeypatch):
+    assert ToolConfig().max_concurrent_subagents == 8
+    for bad in (True, 0, -1, 1.5, "8"):
+        with pytest.raises(ValueError, match="max_concurrent_subagents"):
+            ToolConfig(max_concurrent_subagents=bad)
+    monkeypatch.setattr("agentica.agent.runtime_spec.get_setting", lambda k, d: {"max_concurrent_subagents": 12}[k])
+    config, _, _ = build_product_agent_configs(
+        permission_mode="allow-all", enable_evict=True, enable_auto_compact=True, compact_token_limit=None,
+    )
+    assert config.max_concurrent_subagents == 12
+
+
+@pytest.mark.asyncio
+async def test_direct_sdk_spawn_without_parent_turn_can_resume(tmp_path, monkeypatch):
+    registry, parent = SubagentRegistry(), _parent(tmp_path)
+    assert not parent.run_id
+
+    async def respond(model, messages, **kwargs):
+        reply = "continued" if "follow up" in str(messages[-1].content) else "first answer"
+        if reply == "continued":
+            assert any(m.role == "assistant" and m.content == "first answer" for m in messages)
+        messages.append(Message(role="assistant", content=reply))
+        yield ModelResponse(content=reply, finish_reason="stop")
+
+    monkeypatch.setattr(OpenAIChat, "response_stream", respond)
+    try:
+        first = await registry.spawn(parent, "inspect")
+        assert first["content"] == "first answer", first.get("error")
+        assert (await registry.get_task_result(parent, first["agent_id"]))["found"]
+        receipt = await registry.send_input(parent, first["agent_id"], "follow up")
+        assert receipt["delivery"] == "resumed"
+        assert (await _result(registry, parent, receipt))["result"] == "continued"
+        assert (await registry.get_task_result(parent, first["agent_id"]))["run_id"] == receipt["run_id"]
+    finally:
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_mixed_runs_share_slots_and_queued_stop_survives_replay(tmp_path, monkeypatch):
+    registry, parent = SubagentRegistry(), _parent(tmp_path)
+    lock, full, release = Lock(), Event(), Event()
+    prompts = []
+    live = peak = 0
+
+    async def stream(child, prompt, config=None):
+        nonlocal live, peak
+        if prompt != "seed":
+            with lock:
+                prompts.append(prompt)
+                live += 1
+                peak = max(peak, live)
+                if live == 8:
+                    full.set()
+            try:
+                await _wait(release)
+            finally:
+                with lock:
+                    live -= 1
+        yield RunResponse(content="ok")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    seed = await registry.spawn(parent, "seed")
+    foreground = asyncio.create_task(registry.spawn(parent, "foreground"))
+    tickets = [await registry.send_input(parent, seed["agent_id"], "follow-up")]
+    try:
+        for i in range(6):
+            tickets.append(await registry.spawn(parent, f"job {i}", background=True))
+        await _wait(full)
+        assert "foreground" in prompts and any("follow-up" in text for text in prompts)
+        extra = await registry.spawn(parent, "extra", background=True)
+        cancelled = await registry.spawn(parent, "never start", background=True)
+        assert (await registry.get_task_result(parent, extra["agent_id"]))["status"] == "queued"
+        registry.stop_task(parent, cancelled["agent_id"])
+        assert (await _result(registry, parent, cancelled))["status"] == "cancelled"
+        assert (await registry.get_task_result(parent, cancelled["agent_id"]))["status"] == "cancelled"
+        tickets.append(extra)
+    finally:
+        release.set()
+        await foreground
+        results = await asyncio.gather(*(_result(registry, parent, t) for t in tickets))
+        await parent.close()
+    assert all(r["status"] == "completed" for r in results)
+    assert peak == 8 and len(prompts) == 9 and "never start" not in prompts
+    assert not registry.list_active(parent)
+
+
+@pytest.mark.asyncio
+async def test_late_steers_cross_one_boundary_and_old_stop_cannot_cancel_successor(monkeypatch):
+    registry, parent = SubagentRegistry(), _parent()
+    ready, finish, closing, closed, resumed, release = (Event() for _ in range(6))
+    prompts = []
+    close = Agent.close
+
+    async def stream(child, prompt, config=None):
+        prompts.append(prompt)
+        child._begin_steer_window()
+        try:
+            if len(prompts) == 1:
+                child.steer("internal deadline", automated=True, source="wrap_up")
+                ready.set()
+                await _wait(finish)
+            else:
+                resumed.set()
+                await _wait(release)
+            yield RunResponse(content="done")
+        finally:
+            child._end_steer_window()
+
+    async def hold_close(child, **kwargs):
+        if child is not parent and len(prompts) == 1:
+            closing.set()
+            await _wait(closed)
+        await close(child, **kwargs)
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    monkeypatch.setattr(Agent, "close", hold_close)
+    first = await registry.spawn(parent, "original", background=True)
+    agent_id = first["agent_id"]
+    try:
+        await _wait(ready)
+        assert (await registry.send_input(parent, agent_id, "first correction"))["delivery"] == "steered"
+        finish.set()
+        await _wait(closing)
+        assert (await registry.send_input(parent, agent_id, "second correction"))["delivery"] == "queued"
+        closed.set()
+        previous = await _result(registry, parent, first)
+        await _wait(resumed)
+        assert previous["active_run_id"] == previous["continued_by_run_id"] != first["run_id"]
+        assert registry.stop_task(parent, agent_id, first["run_id"])["status"] == "completed"
+        release.set()
+        result = await registry.get_task_result(parent, agent_id, wait=True, timeout=5)
+        assert result["status"] == "completed" and result["run_id"] == previous["continued_by_run_id"]
+        assert len(prompts) == 2 and "internal deadline" not in prompts[1]
+        assert prompts[1].count("first correction") == prompts[1].count("second correction") == 1
+        assert prompts[1].index("first correction") < prompts[1].index("second correction")
+    finally:
+        finish.set()
+        closed.set()
+        release.set()
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_wait_receives_each_report_once_and_suppresses_wake(monkeypatch):
+    registry, parent = SubagentRegistry(), _parent()
+    ready, report, finish = Event(), Event(), Event()
+    notices = []
+    parent._subagent_report_callback = notices.append
+
+    async def stream(child, prompt, config=None):
+        ready.set()
+        await _wait(report)
+        send = next(tool for tool in child.tools if callable(tool) and tool.__name__ == "report_to_parent")
+        assert send("investigate ranking") == "Report recorded."
+        assert "Duplicate" in send("investigate ranking")
+        await _wait(finish)
+        yield RunResponse(content="done")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    ticket = await registry.spawn(parent, "check", background=True)
+    try:
+        await _wait(ready)
+        asyncio.get_running_loop().call_soon(report.set)
+        snapshot = await _result(registry, parent, ticket)
+        assert snapshot["reports"] == ["investigate ranking"] and "latest_report" not in snapshot
+        snapshot = await registry.get_task_result(parent, ticket["agent_id"], wait=True, timeout=0)
+        assert snapshot["wait_timed_out"] and "reports" not in snapshot
+        asyncio.get_running_loop().call_soon(finish.set)
+        assert (await _result(registry, parent, ticket))["result"] == "done"
+        assert not notices
+    finally:
+        report.set()
+        finish.set()
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_queue_capacity_close_and_no_orphans(monkeypatch):
+    parent, registry = _parent(limit=1), SubagentRegistry()
+    started, cancelled = Event(), Event()
+
+    async def stream(child, prompt, config=None):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+            yield RunResponse(content="unreachable")
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    first = await registry.spawn(parent, "hold", background=True)
+    await _wait(started)
+    try:
+        for i in range(32):
+            assert (await registry.spawn(parent, str(i), background=True))["status"] == "queued"
+        assert (await registry.spawn(parent, "full", background=True))["status"] == "error"
+    finally:
+        await asyncio.wait_for(parent.close(), 5)
+    assert cancelled.is_set() and not registry.list_active(parent)
+    assert (await _result(registry, parent, first))["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_busy_writer_and_memory_only_eviction(tmp_path, monkeypatch):
+    async def stream(child, prompt, config=None):
+        yield RunResponse(content="done")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    registry, parent = SubagentRegistry(), _parent(tmp_path)
+    ticket = await registry.spawn(parent, "first")
+    with writer_lock(Path(ticket["transcript_path"])):
+        assert (await registry.send_input(parent, ticket["agent_id"], "again"))["status"] == "busy"
+    await parent.close()
+    memory = _parent()
+    tickets = [await registry.spawn(memory, str(i)) for i in range(17)]
+    assert all(not t["transcript_path"] for t in tickets)
+    assert (await registry.send_input(memory, tickets[0]["agent_id"], "old"))["error"] == "context_unavailable"
+    latest = await registry.send_input(memory, tickets[-1]["agent_id"], "again")
+    assert (await _result(registry, memory, latest))["status"] == "completed"
+    await memory.close()
+    assert (await registry.send_input(memory, latest["agent_id"], "again"))["error"] == "context_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_custom_type_resumes_with_current_tool_permissions(tmp_path, monkeypatch):
+    parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        tools=[BuiltinFileTool(work_dir=str(tmp_path))], enable_session_log=False,
+    )
+    registry = SubagentRegistry()
+    seen = []
+
+    async def stream(child, prompt, config=None):
+        seen.append((child.tool_config.permission_mode, any(isinstance(t, BuiltinFileTool) for t in child.tools)))
+        yield RunResponse(content="ok")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    register_custom_subagent("release-investigator", "inspect builds", "Investigate.", allowed_tools=["read_file"])
+    try:
+        assert "release-investigator" in BuiltinTaskTool().get_system_prompt()
+        first = await registry.spawn(parent, "check", agent_type="release-investigator", background=True)
+        assert (await _result(registry, parent, first))["status"] == "completed"
+        parent.disable_tool("read_file")
+        parent.tool_config.permission_mode = "read-only"
+        resumed = await registry.send_input(parent, first["agent_id"], "continue")
+        result = await _result(registry, parent, resumed)
+        assert result["subagent_type"] == "release-investigator" and result["status"] == "completed"
+        assert seen == [("allow-all", True), ("read-only", False)]
+    finally:
+        await parent.close()
+        unregister_custom_subagent("release-investigator")
+
+
+def test_background_rebinds_file_tools_and_refuses_loop_bound_search(tmp_path):
+    registry = SubagentRegistry()
+    files = BuiltinFileTool(work_dir=str(tmp_path))
+    child, = registry._select_child_tools([files], get_subagent_config("explore"), background=True)
+    assert child is not files and child._file_locks is not files._file_locks
+    custom = BuiltinWebSearchTool(search_fn=lambda q, n: "custom")
+    with pytest.raises(ValueError, match="web_search"):
+        registry._select_child_tools([custom], get_subagent_config("research"), background=True)

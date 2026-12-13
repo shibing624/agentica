@@ -298,13 +298,13 @@ async def take_steer(
     request: Request,
     svc: AgentService = Depends(deps.get_agent_service),
 ):
-    """Pop steering that outlived the run so the web UI can queue it.
+    """Return only human steering. Automated reports are delivered server-side.
 
     ``message`` is ignored; the body reuses SteerRequest so the client always
     posts ``session_id``.
     """
     messages = svc.take_undelivered_steer(body.session_id, owner=_account(request))
-    return {"messages": messages}
+    return {"messages": [item.text for item in messages]}
 
 
 # ============== Standing goal ("/goal <objective>") ==============
@@ -372,15 +372,17 @@ async def _start_chat_run(body: ChatRequest, request: Request, svc: AgentService
     )
 
 
-def start_background_report_run(svc: AgentService, session_id: str, owner: str, report: str) -> live_turn.LiveTurn:
-    """Run a finished background command's report as an automated turn.
+def start_background_report_run(
+    svc: AgentService, session_id: str, owner: str, report: str, *, input_meta: Optional[dict] = None,
+) -> live_turn.LiveTurn:
+    """Run a finished command or subagent's report as an automated turn.
 
     Same live run as a typed message, so an open page attaches to it through
     the activity pulse; the report itself is logged as automated and shows as
     a notice, not as something the user said.
     """
     return _spawn_live(
-        session_id, _chat_turn(svc, session_id, owner, report, None, automated=True),
+        session_id, _chat_turn(svc, session_id, owner, report, None, automated=True, input_meta=input_meta),
         owner=owner, kind="chat", automated_message=report,
     )
 
@@ -778,7 +780,10 @@ async def delete_session(
     request: Request,
     svc: AgentService = Depends(deps.get_agent_service),
 ):
-    success = svc.delete_session(session_id, owner=_account(request))
+    try:
+        success = svc.delete_session(session_id, owner=_account(request))
+    except BlockingIOError as exc:
+        raise HTTPException(status_code=409, detail="Stop active subagents before deleting this session.") from exc
     if not success:
         raise HTTPException(status_code=404, detail="Session not found")
     return {"status": "deleted"}
@@ -953,8 +958,12 @@ async def list_background_jobs(
     request: Request,
     svc: AgentService = Depends(deps.get_agent_service),
 ):
-    """This chat's detached commands (the CLI's ``/ps``)."""
-    return {"jobs": svc.list_background_jobs(session_id, owner=_account(request))}
+    """Detached commands and child runs, including progress between parent turns."""
+    owner = _account(request)
+    return {
+        "jobs": svc.list_background_jobs(session_id, owner=owner),
+        "subagents": svc.list_subagent_runs(session_id, owner=owner),
+    }
 
 
 @router.get("/api/sessions/{session_id}/supervision")

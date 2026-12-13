@@ -27,6 +27,7 @@ from agentica.session.catalog import (
 from agentica.session.log import SessionLog, iso_timestamp
 from agentica.session.rows import strip_image_markers
 from agentica.run.context import RunSource
+from agentica.subagents import SubagentRegistry
 from agentica.tools.background_processes import (
     BackgroundProcess,
     BackgroundProcessCompleted,
@@ -250,8 +251,14 @@ class AgentSessionsMixin:
 
     def delete_session(self, session_id: str, owner: Optional[str] = None) -> bool:
         """Delete a session: cached Agent + persistent SessionLog JSONL + meta."""
-        base_dir, _work_dir = self._locate_session(session_id, owner)
+        base_dir, work_dir = self._locate_session(session_id, owner)
         key = self._sk(session_id, owner)
+        # A queued first execution owns a slot but has no sidecar yet.
+        agent = self._cache.peek(key)
+        if agent is not None and SubagentRegistry().list_active(agent):
+            raise BlockingIOError("Subagents are still active")
+        log = SessionLog(session_id=session_id, base_dir=base_dir)
+        log.delete_subagents(user_id=self._owner(owner), work_dir=work_dir)
         removed = self._cache.delete(key)
         self._schedule_drain_released_agents()
         _pkg().live_turn.drop(session_id, owner=self._owner(owner))
@@ -270,9 +277,9 @@ class AgentSessionsMixin:
         self._session_locks.pop(key, None)
         self._stale_agents.discard(key)
         self._report_wakes.pop(key, None)
+        self._subagent_feeds.pop(key, None)
         log_existed = False
         try:
-            log = SessionLog(session_id=session_id, base_dir=base_dir)
             forget_preview(str(log.path))
             if log.path.exists():
                 log.path.unlink()
@@ -411,6 +418,16 @@ class AgentSessionsMixin:
     def reset_report_wakes(self, session_id: str, owner: Optional[str] = None) -> None:
         """A person starting a turn ends the streak: reports may wake again."""
         self._report_wakes.pop(self._sk(session_id, owner), None)
+
+    def record_quiet_report(self, session_id: str, owner: str, report: str, **meta: Any) -> None:
+        """Persist a notice without starting a turn or passing through command dispatch."""
+        log = self.session_log_for(session_id, owner=owner)
+        log.append("user", report, automated=True, **meta)
+        _pkg().live_turn.bump_pulse(owner)
+
+    def list_subagent_runs(self, session_id: str, owner: str) -> List[Dict[str, Any]]:
+        feed = self._subagent_feeds.get(self._sk(session_id, owner))
+        return [row.copy() for row in feed.runs.values()] if feed else []
 
     def _background_registry_is_current(
         self, session_id: str, owner: Optional[str], registry: BackgroundProcessRegistry,
