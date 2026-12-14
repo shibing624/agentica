@@ -221,6 +221,7 @@ export type TaskResult = {
   background?: boolean;
   delivery?: string;
   latestReport?: string;
+  task?: string;
   agentId?: string;
   runId?: string;
   childSessionId?: string;
@@ -259,6 +260,7 @@ export function parseTaskResult(text: string | undefined): TaskResult | null {
     background: data.background === true,
     delivery: data.delivery,
     latestReport: Array.isArray(data.reports) ? data.reports.join("\n") : data.latest_report,
+    task: data.task ? String(data.task) : undefined,
     agentId: data.agent_id ? String(data.agent_id) : undefined,
     runId: data.run_id ? String(data.run_id) : undefined,
     childSessionId: data.child_session_id ? String(data.child_session_id) : undefined,

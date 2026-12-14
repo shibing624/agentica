@@ -285,3 +285,45 @@ async def test_subagent_feed_assigns_strictly_increasing_timestamps(svc):
     finally:
         sub_mod.time.time_ns = orig_ns
         await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_subagent_feed_preserves_task_and_followup_input(svc):
+    agent = await svc._get_agent("s-task", "alice")
+    feed = svc._subagent_feeds[svc._sk("s-task", "alice")]
+    try:
+        feed._publish({
+            "type": "subagent.queued",
+            "agent_id": "sa_1",
+            "run_id": "r_1",
+            "parent_run_id": "p",
+            "background": True,
+            "agent_name": "explore",
+            "task": "short label",
+        })
+        assert feed.runs["r_1"]["task"] == "short label"
+        feed._publish({
+            "type": "subagent.start",
+            "agent_id": "sa_1",
+            "run_id": "r_1",
+            "parent_run_id": "p",
+            "background": True,
+            "agent_name": "explore",
+            "model_id": "gpt-6.3-astra",
+            "task": "Inspect gateway subagent feed and list missing fields",
+        })
+        feed._publish({
+            "type": "subagent.input",
+            "agent_id": "sa_1",
+            "run_id": "r_1",
+            "parent_run_id": "p",
+            "background": True,
+            "delivery": "steered",
+            "message_id": "m_1",
+            "message": "Also check BackgroundJobs.tsx",
+        })
+        snap = svc.list_subagent_runs("s-task", "alice")[0]
+        assert snap["task"] == "Inspect gateway subagent feed and list missing fields"
+        assert snap["input_message"] == "Also check BackgroundJobs.tsx"
+    finally:
+        await agent.close()

@@ -167,6 +167,8 @@ export type SubagentRun = {
   tool_count: number;
   tool_name?: string;
   info?: string;
+  task?: string;
+  input_message?: string;
   message?: string;
   response?: string;
   delivery?: string;

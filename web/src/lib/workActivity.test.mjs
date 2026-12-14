@@ -237,3 +237,14 @@ test("analyzing detail on streaming thinking shows only closed paragraphs", () =
   // An earlier think whose only line never closed still shows that line.
   assert.equal(A.analyzingDetail([{ kind: "think", text: "只有一句" }, { kind: "think", text: "" }], summarize), "只有一句");
 });
+
+test("parseTaskResult keeps subagent input task when returned by get_task_result", () => {
+  const parsed = A.parseTaskResult(JSON.stringify({
+    agent_id: "sa_1",
+    run_id: "r_1",
+    status: "completed",
+    task: "Audit cost.py refresh backoff",
+    result: "All good",
+  }));
+  assert.equal(parsed?.task, "Audit cost.py refresh backoff");
+});

@@ -491,12 +491,12 @@ export function BackgroundJobs({
                     <span>{S.chat.bgOpenLog}</span>
                   </button>
                 )}
-                {(output || command) && (
+                {!output && command && (
                   <button
                     type="button"
                     className="bg-panel-btn"
                     onClick={() => {
-                      void navigator.clipboard.writeText(output || command).then(() => {
+                      void navigator.clipboard.writeText(command).then(() => {
                         setCopied(true);
                         window.setTimeout(() => setCopied(false), 1500);
                       });
@@ -509,16 +509,36 @@ export function BackgroundJobs({
               </span>
             </div>
             {command && <pre className="bg-panel-cmd" aria-label={S.chat.bgCommand}>{command}</pre>}
-            <pre
-              className="bg-output"
-              ref={outputRef}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12;
-              }}
-            >
-              {output || S.chat.bgNoOutput}
-            </pre>
+            <div className="bg-output-section">
+              {output && (
+                <div className="bg-output-head">
+                  <span>{S.chat.autoOutput}</span>
+                  <button
+                    type="button"
+                    className="bg-panel-btn"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(output).then(() => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 1500);
+                      });
+                    }}
+                  >
+                    <IconCopy />
+                    <span>{copied ? S.common.copied : S.common.copy}</span>
+                  </button>
+                </div>
+              )}
+              <pre
+                className="bg-output"
+                ref={outputRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12;
+                }}
+              >
+                {output || S.chat.bgNoOutput}
+              </pre>
+            </div>
           </div>
         )}
       </li>
@@ -555,7 +575,7 @@ export function BackgroundJobs({
     const liveRow = isLiveSubagent(r);
     const isOpen = expandedSub === r.run_id;
     const name = r.agent_name || r.agent_id;
-    const summaryText = (r.response || r.message || (r.tool_name ? `${r.tool_name} ${r.info || ""}`.trim() : "") || r.run_id)
+    const summaryText = (r.response || r.message || (r.tool_name ? `${r.tool_name} ${r.info || ""}`.trim() : "") || r.task || r.run_id)
       .replace(/\s+/g, " ")
       .trim();
     const detailBody = r.response || r.message || "";
@@ -620,7 +640,31 @@ export function BackgroundJobs({
           <div className="bg-panel">
             <div className="bg-panel-head">
               <span>{r.agent_id} · {r.run_id}{r.model_id ? ` · ${r.model_id}` : ""}</span>
-              <span className="bg-panel-acts">
+            </div>
+            {r.task && (
+              <div className="bg-panel-section">
+                <div className="bg-panel-sechead"><span>{S.chat.subagentInput}</span></div>
+                <pre className="bg-panel-text">{r.task}</pre>
+              </div>
+            )}
+            {r.input_message && (
+              <div className="bg-panel-section">
+                <div className="bg-panel-sechead"><span>{S.chat.subagentFollowupInput}</span></div>
+                <pre className="bg-panel-text">{r.input_message}</pre>
+              </div>
+            )}
+            {r.tool_name && (
+              <pre className="bg-panel-tool">{S.chat.taskMeta(r.tool_count)} · {r.tool_name}{r.info ? ` ${r.info}` : ""}</pre>
+            )}
+            {r.message && r.response && (
+              <div className="bg-panel-section">
+                <div className="bg-panel-sechead"><span>{S.chat.taskMessage}</span></div>
+                <pre className="bg-panel-text">{r.message}</pre>
+              </div>
+            )}
+            <div className="bg-output-section">
+              <div className="bg-output-head">
+                <span>{S.chat.toolResultLabel}</span>
                 {detailBody && (
                   <button
                     type="button"
@@ -636,15 +680,9 @@ export function BackgroundJobs({
                     <span>{copiedSub ? S.common.copied : S.common.copy}</span>
                   </button>
                 )}
-              </span>
+              </div>
+              <pre className="bg-output">{r.response || r.message || S.chat.bgNoOutput}</pre>
             </div>
-            {r.tool_name && (
-              <pre className="bg-panel-cmd">{S.chat.taskMeta(r.tool_count)} · {r.tool_name}{r.info ? ` ${r.info}` : ""}</pre>
-            )}
-            {r.message && r.response && (
-              <pre className="bg-panel-cmd">{S.chat.taskMessage}: {r.message}</pre>
-            )}
-            <pre className="bg-output">{r.response || r.message || S.chat.bgNoOutput}</pre>
           </div>
         )}
       </li>

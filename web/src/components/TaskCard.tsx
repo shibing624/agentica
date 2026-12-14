@@ -1,5 +1,5 @@
-import { lazy, Suspense, useMemo, useState } from "react";
-import { IconChevronDown, IconListCheck } from "../icons";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { IconChevronDown, IconCopy, IconListCheck } from "../icons";
 import { useStrings } from "../i18n";
 import { fmtDurationMs } from "../lib/format";
 import type { TaskResult, Todo } from "../lib/workActivity";
@@ -30,8 +30,27 @@ export function TaskCard({
   const report = result?.result || "";
   const reportPreview = useMemo(() => report.trim().replace(/\s+/g, " ").slice(0, 240), [report]);
   const reportTruncated = report.length > reportPreview.length;
+  const inputPrompt = (brief || result?.task || "").trim();
+  const briefPreview = useMemo(() => inputPrompt.replace(/\s+/g, " ").slice(0, 240), [inputPrompt]);
+  const briefTruncated = inputPrompt.length > briefPreview.length;
+  const [briefOpen, setBriefOpen] = useState(() => Boolean(inputPrompt && (!report || inputPrompt.length <= 400)));
+  const briefToggledRef = useRef(false);
+  useEffect(() => {
+    if (!briefToggledRef.current && inputPrompt && (!report || inputPrompt.length <= 400)) {
+      setBriefOpen(true);
+    }
+  }, [inputPrompt, report]);
+  const [copiedReport, setCopiedReport] = useState(false);
+  const [copiedError, setCopiedError] = useState(false);
   const copy = (value: string) => {
     if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(value);
+  };
+  const copyWithFeedback = (value: string, setter: (v: boolean) => void) => {
+    if (!value || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(value).then(() => {
+      setter(true);
+      window.setTimeout(() => setter(false), 1500);
+    });
   };
   return (
     <div className="task-card">
@@ -60,10 +79,18 @@ export function TaskCard({
           </button>
         )}
       </div>
-      {brief && (
-        <details className="task-sec" open={!result && !running}>
-          <summary>{S.chat.taskBrief}</summary>
-          <div className="task-brief">{brief}</div>
+      {inputPrompt && (
+        <details className="task-sec" open={briefOpen} onToggle={(e) => {
+          briefToggledRef.current = true;
+          setBriefOpen(e.currentTarget.open);
+        }}>
+          <summary>
+            {S.chat.subagentInput}
+            {!briefOpen && briefPreview && (
+              <span className="task-report-preview">{briefPreview}{briefTruncated ? "…" : ""}</span>
+            )}
+          </summary>
+          <div className="task-brief">{inputPrompt}</div>
         </details>
       )}
       {!!result?.steps.length && (
@@ -78,12 +105,43 @@ export function TaskCard({
         </details>
       )}
       {result?.latestReport && <div className="task-brief">{S.chat.taskMessage}: {result.latestReport}</div>}
-      {result && !result.success && result.error && <div className="task-error">{result.error}</div>}
+      {result && !result.success && result.error && (
+        <div className="task-error-box">
+          <div className="task-sec-bar">
+            <span className="task-error-label">{S.chat.toolFailed}</span>
+            <button
+              type="button"
+              className="task-copy-btn"
+              aria-label={S.common.copy}
+              onClick={() => copyWithFeedback(result.error, setCopiedError)}
+            >
+              <IconCopy />
+              <span>{copiedError ? S.common.copied : S.common.copy}</span>
+            </button>
+          </div>
+          <div className="task-error">{result.error}</div>
+        </div>
+      )}
       {report && (
         <details className="task-sec task-report" open={reportOpen} onToggle={(e) => setReportOpen(e.currentTarget.open)}>
-          <summary>
-            {S.chat.taskReport}
-            {!reportOpen && reportPreview && <span className="task-report-preview">{reportPreview}{reportTruncated ? "…" : ""}</span>}
+          <summary className="task-report-summary">
+            <span className="task-summary-main">
+              {S.chat.taskReport}
+              {!reportOpen && reportPreview && <span className="task-report-preview">{reportPreview}{reportTruncated ? "…" : ""}</span>}
+            </span>
+            <button
+              type="button"
+              className="task-copy-btn"
+              aria-label={S.common.copy}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                copyWithFeedback(report, setCopiedReport);
+              }}
+            >
+              <IconCopy />
+              <span>{copiedReport ? S.common.copied : S.common.copy}</span>
+            </button>
           </summary>
           <div className="task-report-body">
             <Suspense fallback={<pre className="markdown-fallback">{report}</pre>}>

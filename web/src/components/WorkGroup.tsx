@@ -445,6 +445,31 @@ function ToolRow({
   );
 }
 
+function CopyResultButton({ text }: { text: string }) {
+  const S = useStrings();
+  const [copied, setCopied] = useState(false);
+  if (!text) return null;
+  return (
+    <button
+      type="button"
+      className="tool-copy-btn"
+      aria-label={S.common.copy}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!navigator.clipboard?.writeText) return;
+        void navigator.clipboard.writeText(text).then(() => {
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+    >
+      <IconCopy />
+      <span>{copied ? S.common.copied : S.common.copy}</span>
+    </button>
+  );
+}
+
 function ToolDetail({
   part, args, running, resultText, isError, duration, bgLogPath, onOpenFile,
 }: {
@@ -464,6 +489,7 @@ function ToolDetail({
       <div className="wr-body">
         <ToolResultCardView
           card={card}
+          rawText={resultText}
           labels={{
             showAll: S.chat.cardShowAll,
             showHidden: S.chat.cardShowHidden,
@@ -472,6 +498,8 @@ function ToolDetail({
             truncated: S.chat.cardTruncated,
             questionsTitle: S.chat.cardQuestionsTitle,
             savedTo: S.chat.cardSavedTo,
+            copy: S.common.copy,
+            copied: S.common.copied,
           }}
           onOpenFile={onOpenFile ? (path) => {
             const normalized = normalizeMentionedPath(path, sessionCwd() || null);
@@ -488,7 +516,10 @@ function ToolDetail({
         {snapshots.map(task => <SupervisionCard key={task.id} task={task} />)}
         {!snapshots.length && S.chat.cardNoMatches}
         <details className="task-sec task-raw">
-          <summary>{S.chat.taskRawResult}</summary>
+          <summary className="task-report-summary">
+            <span className="task-summary-main">{S.chat.taskRawResult}</span>
+            <CopyResultButton text={resultText} />
+          </summary>
           <pre className="step-pre out">{resultText}</pre>
         </details>
       </div>
@@ -504,7 +535,10 @@ function ToolDetail({
                   result={result} running={running} elapsedMs={duration} />
         {(!result || part.name !== "task") && resultText && !running && (
           <details className="task-sec task-raw">
-            <summary>{S.chat.taskRawResult}</summary>
+            <summary className="task-report-summary">
+              <span className="task-summary-main">{S.chat.taskRawResult}</span>
+              <CopyResultButton text={resultText} />
+            </summary>
             <pre className="step-pre out">{resultText}</pre>
           </details>
         )}
@@ -547,7 +581,15 @@ function ToolDetail({
           <CodeFrame code={diff} language="diff" highlight={diff.length <= HIGHLIGHT_LIMIT} />
         </div>
       ) : null}
-      {showResult ? <pre className={"step-pre out" + (isError ? " err" : "")}>{resultText}</pre> : null}
+      {showResult ? (
+        <div className="tool-res-box">
+          <div className="tool-res-head">
+            <span className="tool-res-label">{S.chat.toolResultLabel}</span>
+            <CopyResultButton text={resultText} />
+          </div>
+          <pre className={"step-pre out" + (isError ? " err" : "")}>{resultText}</pre>
+        </div>
+      ) : null}
       {!call && !showDiff && !showResult && !running && (
         <pre className="step-pre">{display && OPEN_FILE_TOOLS.has(part.name) ? display : (part.argsStr || "{}")}</pre>
       )}
@@ -628,7 +670,7 @@ function TerminalCard({
             {S.chat.bgOpenLog}
           </button>
         )}
-        {copyPayload && (
+        {empty && copyPayload && (
           <button type="button" className="term-copy" onClick={onCopy}>
             {copied ? S.common.copied : S.common.copy}
           </button>
@@ -638,7 +680,16 @@ function TerminalCard({
         empty ? (
           <div className="term-empty">(no output)</div>
         ) : (
-          <pre className={"term-output" + (isError ? " err" : "")}>{output}</pre>
+          <div className="term-output-wrap">
+            <div className="tool-res-head term-res-head">
+              <span className="tool-res-label">{S.chat.toolResultLabel}</span>
+              <button type="button" className="tool-copy-btn" onClick={onCopy}>
+                <IconCopy />
+                <span>{copied ? S.common.copied : S.common.copy}</span>
+              </button>
+            </div>
+            <pre className={"term-output" + (isError ? " err" : "")}>{output}</pre>
+          </div>
         )
       )}
     </div>

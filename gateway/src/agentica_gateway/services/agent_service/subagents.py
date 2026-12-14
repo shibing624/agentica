@@ -59,8 +59,12 @@ class SubagentFeed:
         row["updated_us"] = stamp
         if kind == "subagent.queued":
             row["agent_name"] = event.get("agent_name")
+            if event.get("task"):
+                row["task"] = str(event["task"])[:4000]
         elif kind == "subagent.start":
             row.update(status="running", agent_name=event.get("agent_name"), model_id=event.get("model_id"))
+            if event.get("task"):
+                row["task"] = str(event["task"])[:4000]
         elif kind in ("subagent.tool_started", "subagent.tool_completed"):
             row.update(tool_name=event["tool_name"], info=(event.get("info") or "")[:300])
             row.update(elapsed=event.get("elapsed"), is_error=event.get("is_error", False))
@@ -70,6 +74,8 @@ class SubagentFeed:
             row.update(message=event["message"][:2000], report_seq=event.get("report_seq"))
         elif kind == "subagent.input":
             row.update(delivery=event.get("delivery"), message_id=event.get("message_id"))
+            if event.get("message"):
+                row["input_message"] = str(event["message"])[:2000]
         elif kind == "subagent.end":
             row.update(status=event["status"], response=(event.get("response") or "")[:4000])
             row["tool_count"] = event.get("tool_count", row["tool_count"])

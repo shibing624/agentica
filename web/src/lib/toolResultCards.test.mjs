@@ -187,3 +187,15 @@ test("a search_session result that is not a hit list keeps the old row", () => {
 test("web_search has no card: every backend returns its own JSON", () => {
   assert.equal(parseToolResultCard("web_search", '[{"title": "a", "url": "b"}]'), null);
 });
+
+test("ToolResultCardView renders a copy button on the result header when rawText is given", () => {
+  const card = parseToolResultCard("glob", GLOB);
+  const html = renderToStaticMarkup(React.createElement(ToolResultCardView, {
+    card,
+    rawText: GLOB,
+    labels: { ...labels, copy: "复制", copied: "已复制" },
+  }));
+  assert.match(html, /trc-wrap/);
+  assert.match(html, /tool-copy-btn/);
+  assert.match(html, /复制/);
+});
