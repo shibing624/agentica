@@ -1,6 +1,6 @@
 # RFC: 可持续交互的 Subagent — 上下文恢复、后台执行与双向 Steer
 
-状态：Phase 1–3 已实施。改造前代码基线：`41a4eb63`。§2 描述改造前的实现。
+状态：已实施（Implemented）。改造前代码基线：`41a4eb63`；主实现合入提交：`c6c0dce1`，后续运行时/网关/Web 加固：`4627319f`、`ae291595`。§2 描述改造前的基线状态，§3–§6 对应已落地实现与验收入口。
 
 ## 1. 要解决什么问题
 
@@ -18,7 +18,9 @@
 
 `task(background=True)` 管理进程内的子会话。后台命令仍用 `execute(background=True)`，需要跨进程存活的外部作业独立托管并由 `watch` / `supervise` 跟踪。子代理不是子进程，不向命令的 `wait` 传子代理 ID。
 
-## 2. 现状与可复用部分
+## 2. 改造前基线（`41a4eb63`）与可复用部分
+
+> 本节记录改造前的基线行为及当时决定复用的组件；下列限制（`await spawn()` 阻塞整批、`resume_from_run_id` 拼接、未开启 `add_history_to_context`）均已在 `c6c0dce1` 中替换。
 
 - [`BuiltinTaskTool.task`](../../agentica/tools/builtin_task_tool.py) 已注册 `concurrency_safe=True`，同批最多 3 个任务并行，但内部仍 `await spawn()`。主代理要等整个工具批次返回，无法同时发起下一次推理。
 - [`SubagentRegistry.spawn`](../../agentica/subagents/runtime.py) 每次生成新的 `run_id`，由它派生 `child_session_id`。`resume_from_run_id` 只把旧结果和工具摘要拼进新 prompt。`child`、`partial_sink` 都是局部变量，结束后关闭子代理。
@@ -67,7 +69,7 @@ stop_task(agent_id="A", run_id="R2")
 - 不指定 `run_id` 时查询当前执行，空闲时查询最近一次。指定时必须归属于该子会话。`wait=True` 在调用开始时固定目标执行，不能因为随后启动 R2 就把等待 R1 的调用转去等 R2。
 - 运行中返回 `status`、耗时、当前工具、已完成工具数、最近工具摘要及最近主动汇报。返回有界快照，不暴露原始工具参数、思维链或完整流式输出。
 - 等待期间有新汇报可提前返回 `running` 和 `reports` 列表，让主代理有机会纠偏；同一汇报不能反复打断等待。非阻塞查询通过 `latest_report` 查看最近一条。等待超时返回当前快照和 `wait_timed_out=true`，**不能取消子任务**。子任务自身到期才是 `status=timeout`。
-- `get_task_result` 设置 `manages_own_timeout=True`，默认只等 300 秒。R1 因迟到输入续跑时，先登记 R2 再唤醒等待者；返回 R1 的 `continued_by_run_id`，同时给出会话的 `active_run_id`、`pending_input_count`。后续显式唤醒不算 R1 的自动续跑。
+- `get_task_result` 设置 `manages_own_timeout=True`，默认等待 300 秒（单次上限 `MAX_WAIT_SECONDS = 3600`）。R1 因迟到输入续跑时，先登记 R2 再唤醒等待者；返回 R1 的 `continued_by_run_id`，同时给出会话的 `active_run_id`、`pending_input_count`。后续显式唤醒不算 R1 的自动续跑。
 - 终态沿用已有 `completed`、`cancelled`、`timeout`、`max_turns`、`tool_call_limit`、`truncated`、`error`。保留 `partial`、工具证据和本轮用量；大结果沿用 `maybe_persist_result` 与 `can_recover_spill`。
 
 ### 3.4 `stop_task(agent_id, run_id=None)` 与 `report_to_parent(message)`
@@ -148,41 +150,45 @@ stop_task(agent_id="A", run_id="R2")
 - 每轮 `report_seq` 从 1 递增，只有 `report_seq > seen_report_seq` 才可打断等待。已有等待者时只通过工具结果投递，否则才尝试 Steer；领取汇报与推进游标互斥，避免同一内容既进工具正文又进 Steer。显式状态查询仍可见最近汇报。
 - **最终结果**先提交，再发一次有界通知，携带 `agent_id`、`run_id`、状态和结果摘要。用执行 ID 协调显式等待与自动通知，已由等待者取得的结果不再自动开一轮。主动停止只更新状态。
 - 自动消息带明确来源，说明不代表用户、不授权、不审批。晚到重排也保留 `automated` / `relayed`，不得进入用户命令分发。父代理收到的子代理报告也不能被误当作用户插话。
-- CLI 对接 [`hand_to_agent` / `promote_late_steer`](../../agentica/cli/interactive/btw.py)。Gateway 的 [`SubagentFeed`](../../gateway/src/agentica_gateway/services/agent_service/subagents.py) 按原 owner 和 session 路由，复用后台报告的 quiet 模式与唤醒上限。`take_undelivered_steer` 只交还未投递的人类输入，自动报告保留来源单独投递。
+- CLI 对接 [`hand_to_agent` / `promote_late_steer`](../../agentica/cli/interactive/btw.py)（队列满时有界丢弃）。Gateway 的 [`SubagentFeed`](../../gateway/src/agentica_gateway/services/agent_service/subagents.py) 按原 owner 和 session 路由，复用后台报告的 quiet 模式与唤醒上限，并在缓存淘汰/配置刷新/空闲销毁时固定活跃子代理所属会话（`_has_active_subagents`）、对投递失败的报告做重试与 quiet 兜底落盘。`take_undelivered_steer` 只交还未投递的人类输入，自动报告保留来源单独投递。
 - SDK 无宿主回调时只提供查询和等待，不擅自调用 `parent.run()`。宿主的 UI 事件不是结果存储；不能长期持有已结束父轮的 `_event_callback`。
 
 ### 5.4 成本与可观测性
 
-当前 `spawn()` 在 `finally` 合并到 `parent_agent.run_response`。后台 R1 完成时，父代理可能已在处理另一条用户请求。
+改造前 `spawn()` 直接在 `finally` 合并到 `parent_agent.run_response`，在后台跨轮完成时会污染新请求统计；现实现已按轮次严格隔离：
 
 - 启动时固定 `parent_run_id`。每个子执行只结算一次增量，合并到父会话专用 `_subagent_cost_tracker`，不混入主模型统计。仅在父轮仍匹配时更新该轮 `RunResponse`；迟到费用按原父轮关联到执行记录，不能改写新一轮响应。
 - 保留 `subagent.start`、工具进度和 `subagent.end`，补充排队、输入投递、主动汇报事件。每条事件携带稳定 `agent_id` 和本次 `run_id`；结束事件在终态确定后统一发出，覆盖正常、超时、取消和异常。
-- CLI 与 Web 展示当前状态、最近工具、重要汇报和最终结果。Gateway 在父轮存活时通过 SSE 转发后台子代理事件，父轮结束后由会话级快照提供进度。
+- CLI 与 Web 展示当前状态、最近工具、重要汇报和最终结果（Web 监控面板收口到顶部入口，自动报告使用 [`AutomatedNotice`](../../web/src/components/AutomatedNotice.tsx) 卡片呈现）。Gateway 在父轮存活时通过 SSE 转发后台子代理事件，父轮结束后由会话级快照（`/api/sessions/{id}/background`）提供进度。
 
-## 6. 分阶段落地与验收
+## 6. 已落地阶段与验收清单
 
-### Phase 1：先验证可唤醒，不依赖后台调度
+### Phase 1：可唤醒子会话与持久历史（已完成）
 
-拆出单轮执行，新增 `SubagentSession`；调整 handoff、日志继承、归属校验和清理。先用前台 `task` 与 `send_input` 的空闲恢复路径验证，阶段内追问等待本轮完成；Phase 2 接入非阻塞回执后再发布最终工具契约。
+已拆出单轮执行并新增 [`SubagentSession`](../../agentica/subagents/session.py)；调整 handoff、日志继承、归属校验、跨进程 `writer_lock` 文件锁和会话删除清理；删除 `resume_from_run_id` 与 `[RESUME]` 拼接。已覆盖验证：
 
 - 第一轮通过真实 `read_file` 读取随机标识，最终摘要刻意省略它。第二轮只问标识，断言模型请求确有旧工具结果、未再次读文件、`agent_id` 不变、`run_id` 改变、R1 结果仍可查。
 - 重建父代理并清空进程内 Registry 后可恢复；覆盖实际进程重启、压缩后恢复、中断封口、同一会话两个写者冲突、跨用户/项目/父会话拒绝访问。
 - 关闭日志时同实例可追问，不创建子日志。验证稳定配置下系统提示与工具顺序不因换任务而改变，不把 Provider 的缓存命中率当作单测断言。
 
-### Phase 2：后台执行、等待、停止与完成通知
+### Phase 2：后台执行、等待、停止与完成通知（已完成）
 
-接入后台循环、统一槽位、实时快照、取消清理和按轮计费。前台和后台都调用同一个单轮执行函数。
+已接入 `background_loop`、统一 FIFO 槽位（默认 8 并发 + 32 排队上限）、实时快照、`stop_task` 取消清理（含 `/ps`、`/stop sa_…`）和按 `parent_run_id` 隔离计费；前台与后台共用同一单轮执行入口。已覆盖验证：
 
 - 使用同步屏障让子代理保持运行，证明父代理能在它完成前执行另一个工具；父 `run_sync()` 返回后，下一轮仍能查询并等待。
 - 混合提交前台、后台和唤醒任务，实测峰值达到且不超过配置值；覆盖默认 8、显式缩到 3 和扩到 12、队列满与排队取消、等待超时不取消执行、旧 ID 不误停新轮、`close()` 后无孤儿任务。
 - 子代理跨父轮完成，验证费用不串轮、不重计，主动等待与完成通知不会重复唤醒。
 
-### Phase 3：双向 Steer 与宿主展示
+### Phase 3：双向 Steer、宿主展示与网关加固（已完成）
 
-补齐运行中 `send_input`、`report_to_parent`、最后一次推理竞态与 CLI / Web 事件展示。
+已补齐运行中 `send_input`、`report_to_parent`、最后一次推理竞态（`continued_by_run_id` / `SteerItem.source`）、Gateway 投递与缓存固定、CLI / Web 事件与报告卡片展示。已覆盖验证：
 
 - 在工具执行中、最后一次推理中、资源清理中分别注入消息；用可控事件固定时序，验证每条输入只消费一次、同一会话从不并发写入。收尾提醒和用户停止均不能自动续跑。
 - 子代理汇报偏差，父代理收到后调整方向，子代理下一次推理看到新指令。覆盖父代理正在等待、已空闲、切换会话、quiet 模式和纯 SDK。
-- 每阶段在 `tests/agent/` 补回归测试，并在 `tmp/` 提供可运行的端到端 demo：从用户请求进入 `Agent.run` / `run_sync`，使用可控模型响应与真实工具、Runner、会话存储。隔离 `AGENTICA_HOME`，不以直接调用 Registry 代替验收。
 
-验收入口：[`test_persistent_subagents_e2e.py`](../../tests/agent/test_persistent_subagents_e2e.py) 走真实 Runner 和工具链，仅替换模型响应；[`test_subagent_lifecycle.py`](../../tests/agent/test_subagent_lifecycle.py) 用同步事件控制并发和收尾边界。SDK 示例见[子代理指南](../multi-agent/subagent.md)。
+### 验收与回归入口
+
+- 离线端到端 smoke：[`tmp/smoke_persistent_subagents.py`](../../tmp/smoke_persistent_subagents.py)（隔离 `AGENTICA_HOME`，串联冷启动恢复、压缩/中断封口、并发/超时/取消、12 任务共享 8 槽位及运行中汇报+纠偏）。
+- 核心单测与端到端回归：[`tests/agent/test_persistent_subagents_e2e.py`](../../tests/agent/test_persistent_subagents_e2e.py)、[`tests/agent/test_subagent_lifecycle.py`](../../tests/agent/test_subagent_lifecycle.py)、[`tests/agent/test_subagent.py`](../../tests/agent/test_subagent.py)、[`tests/agent/test_subagent_cost_accounting.py`](../../tests/agent/test_subagent_cost_accounting.py)、[`tests/agent/test_steer.py`](../../tests/agent/test_steer.py)、[`tests/tools/test_builtin_task_state.py`](../../tests/tools/test_builtin_task_state.py)。
+- CLI / Gateway / Trace / Web 验收：[`tests/cli/test_persistent_subagents.py`](../../tests/cli/test_persistent_subagents.py)、[`tests/gateway/test_subagent_delivery.py`](../../tests/gateway/test_subagent_delivery.py)、[`tests/session/test_trace_analysis.py`](../../tests/session/test_trace_analysis.py)、[`web/src/lib/workActivity.test.mjs`](../../web/src/lib/workActivity.test.mjs)、[`web/src/lib/automatedReport.test.mjs`](../../web/src/lib/automatedReport.test.mjs)。
+- 用户侧 SDK 与配置说明：[子代理指南](../multi-agent/subagent.md)。
