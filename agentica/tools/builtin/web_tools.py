@@ -333,6 +333,10 @@ class BuiltinFetchUrlTool(Tool):
         self._crawler_instance = None
         self.register(self.fetch_url, concurrency_safe=True, is_read_only=True)
 
+    def clone_for_background(self) -> "BuiltinFetchUrlTool":
+        """Return a fresh BuiltinFetchUrlTool with its own lazy crawler."""
+        return BuiltinFetchUrlTool(max_content_length=self.max_content_length)
+
     @property
     def _crawler(self):
         if self._crawler_instance is None:

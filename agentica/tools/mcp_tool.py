@@ -1391,6 +1391,26 @@ class McpTool(Tool):
         cloned._ask_callback_provider = self._ask_callback_provider
         if self._tool_specs is not None:
             cloned._register_tool_specs(self._tool_specs)
+            if set(cloned.functions) != set(self.functions):
+                cloned.functions = {
+                    name: cloned.functions[name]
+                    for name in self.functions
+                    if name in cloned.functions
+                }
+        return cloned
+
+    def clone_for_background(self) -> Optional["McpTool"]:
+        """Return an isolated McpTool copy for a background subagent, or None.
+
+        External injected sessions cannot be safely shared across loops or closed
+        by a child ``Agent.close()``, so they return ``None`` (never ``self``).
+        Non-external servers intentionally open a fresh lazy connection on first
+        call instead of sharing the parent's live connection (ownership isolation).
+        """
+        if self._external_session:
+            return None
+        cloned = self.clone()
+        cloned._ask_callback_provider = None
         return cloned
 
     @classmethod
@@ -1605,6 +1625,30 @@ class CompositeMultiMcpTool(Tool):
         cloned_tools = [t.clone() for t in self.tools]
         composite = CompositeMultiMcpTool(cloned_tools)
         composite._merge_functions()
+        if self.functions and set(composite.functions) != set(self.functions):
+            composite.functions = {
+                name: composite.functions[name]
+                for name in self.functions
+                if name in composite.functions
+            }
+        return composite
+
+    def clone_for_background(self) -> Optional["CompositeMultiMcpTool"]:
+        """Clone for background execution only if every member is background-safe."""
+        cloned_tools: list[McpTool] = []
+        for member in self.tools:
+            cloned_member = member.clone_for_background()
+            if cloned_member is None:
+                return None
+            cloned_tools.append(cloned_member)
+        composite = CompositeMultiMcpTool(cloned_tools)
+        composite._merge_functions()
+        if self.functions and set(composite.functions) != set(self.functions):
+            composite.functions = {
+                name: composite.functions[name]
+                for name in self.functions
+                if name in composite.functions
+            }
         return composite
 
 

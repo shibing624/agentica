@@ -610,6 +610,23 @@ class BuiltinFileTool(Tool):
         self.functions["glob"].manages_own_timeout = True
         self.functions["grep"].manages_own_timeout = True
 
+    def clone_for_background(self) -> "BuiltinFileTool":
+        """Return a fresh BuiltinFileTool with independent per-loop locks."""
+        cloned = BuiltinFileTool(
+            work_dir=str(self.work_dir),
+            max_read_lines=self.max_read_lines,
+            max_line_length=self.max_line_length,
+            sandbox_config=self._sandbox_config,
+            permission_mode=self._permission_mode,
+        )
+        if set(cloned.functions) != set(self.functions):
+            cloned.functions = OrderedDict(
+                (name, cloned.functions[name])
+                for name in self.functions
+                if name in cloned.functions
+            )
+        return cloned
+
     def _note_seen(self, path: Path) -> None:
         """Record ``path`` as matching what the model now knows of it."""
         key = str(path.resolve())

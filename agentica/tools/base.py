@@ -1074,6 +1074,17 @@ class Tool:
         """
         return self
 
+    def clone_for_background(self) -> Optional["Tool"]:
+        """Return an isolated copy safe for a background subagent loop, or None.
+
+        Background subagents run on a dedicated event loop and call ``Agent.close()``
+        when they finish. Tools holding loop-bound clients/locks, external
+        sessions, or shared registries MUST return a fresh isolated instance
+        here (never sharing live connections or mutating the parent's tool), or
+        return ``None`` if background delegation is unsafe.
+        """
+        return None
+
     def model_label_for(self, tool_args: Optional[dict] = None) -> Optional[str]:
         """Model this tool call will actually run, for CLI display.
 

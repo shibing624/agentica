@@ -305,6 +305,10 @@ class BuiltinTaskTool(Tool):
             )
         return new
 
+    def clone_for_background(self) -> "BuiltinTaskTool":
+        """Return a fresh BuiltinTaskTool for a background subagent."""
+        return self.clone()
+
     async def task(
         self,
         description: str,

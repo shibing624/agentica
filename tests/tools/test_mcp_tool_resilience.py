@@ -447,6 +447,79 @@ async def test_clone_isolation_agent_close_and_gateway_disposal(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_background_subagent_runs_mcp_in_isolated_connection_and_preserves_parent(tmp_path, monkeypatch):
+    from agentica import Agent
+    from agentica.model.openai import OpenAIChat
+    from agentica.run.response import RunResponse
+    from agentica.subagents import (
+        SubagentRegistry,
+        register_custom_subagent,
+        unregister_custom_subagent,
+    )
+    from agentica.tools.mcp_tool import McpTool
+
+    srv = _write_server(tmp_path)
+    original = McpTool(command=sys.executable, args=[str(srv)], server_name="bg-subagent")
+    original._register_tool_specs([
+        {"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}},
+        {"name": "other", "description": "o", "input_schema": {"type": "object", "properties": {}}},
+    ])
+    parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="fake"),
+        tools=[original],
+        enable_session_log=False,
+    )
+    parent_mcp = next(t for t in parent.tools if isinstance(t, McpTool))
+    SubagentRegistry._instance = None
+    register_custom_subagent(
+        "mcp-analyst",
+        "Run isolated MCP query",
+        "Call bump.",
+        allowed_tools=["bump"],
+    )
+    seen_child_pids: list[int] = []
+
+    async def fake_run_stream(child, prompt, config=None):
+        child_mcp = next(t for t in child.tools if isinstance(t, McpTool))
+        assert child_mcp is not parent_mcp
+        assert list(child_mcp.functions.keys()) == ["bump"]
+        res = _parse_kv(await child_mcp.functions["bump"].entrypoint(step=1))
+        seen_child_pids.append(int(res["pid"]))
+        yield RunResponse(content=f"child_pid={res['pid']}")
+
+    monkeypatch.setattr(Agent, "run_stream", fake_run_stream)
+    try:
+        parent_res_1 = _parse_kv(await parent_mcp.functions["bump"].entrypoint(step=1))
+        parent_pid = int(parent_res_1["pid"])
+        assert _pid_alive(parent_pid)
+
+        registry = SubagentRegistry()
+        ticket = await registry.spawn(parent, "run bump", agent_type="mcp-analyst", background=True)
+        result = await registry.get_task_result(parent, ticket["agent_id"], ticket["run_id"], wait=True, timeout=15)
+        assert result["status"] == "completed", result.get("error")
+        assert len(seen_child_pids) == 1
+        child_pid = seen_child_pids[0]
+        assert child_pid != parent_pid
+
+        for _ in range(30):
+            if not _pid_alive(child_pid):
+                break
+            await asyncio.sleep(0.05)
+        assert not _pid_alive(child_pid)
+        assert _pid_alive(parent_pid)
+        # Parent's MCP functions & connection must remain intact.
+        assert set(parent_mcp.functions.keys()) == {"bump", "other"}
+        parent_res_2 = _parse_kv(await parent_mcp.functions["bump"].entrypoint(step=2))
+        assert int(parent_res_2["pid"]) == parent_pid
+        assert int(parent_res_2["count"]) == 3
+    finally:
+        unregister_custom_subagent("mcp-analyst")
+        await parent.close()
+        await original.close()
+        SubagentRegistry._instance = None
+
+
+@pytest.mark.asyncio
 async def test_gateway_lru_eviction_and_overwrite_close_disposed_agent_mcp(tmp_path):
     from agentica import Agent
     from agentica.model.openai import OpenAIChat

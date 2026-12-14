@@ -537,28 +537,8 @@ class SubagentRegistry:
 
     @staticmethod
     def _background_tool(tool):
-        """Rebind entrypoints without sharing loop-bound clients, locks or job registries."""
-        from agentica.tools.builtin import BuiltinExecuteTool, BuiltinFileTool, BuiltinFetchUrlTool, BuiltinWebSearchTool
-        from agentica.tools.builtin_task_tool import BuiltinTaskTool
-
-        if type(tool) is BuiltinFileTool:
-            return BuiltinFileTool(
-                work_dir=str(tool.work_dir), max_read_lines=tool.max_read_lines,
-                max_line_length=tool.max_line_length, sandbox_config=tool._sandbox_config,
-                permission_mode=tool._permission_mode,
-            )
-        if type(tool) is BuiltinExecuteTool:
-            return BuiltinExecuteTool(
-                work_dir=tool._work_dir, timeout=tool._timeout,
-                max_output_length=tool._max_output_length, sandbox_config=tool._sandbox_config,
-            )
-        if type(tool) is BuiltinFetchUrlTool:
-            return BuiltinFetchUrlTool(max_content_length=tool.max_content_length)
-        if type(tool) is BuiltinWebSearchTool:
-            return tool.clone_for_background()
-        if type(tool) is BuiltinTaskTool:
-            return tool.clone()
-        return None
+        """Return an isolated copy safe for the background subagent loop, or None."""
+        return tool.clone_for_background() if isinstance(tool, Tool) else None
 
     def _select_child_tools(self, parent_tools: List[Any], config: SubagentConfig, *, background=False,
                             parent: Optional["Agent"] = None) -> List[Any]:
@@ -570,12 +550,14 @@ class SubagentRegistry:
           names in one helper instead of scattering dynamic lookups.
         """
         child_tools: List[Any] = []
+        available_names: set[str] = set()
         blocked_tools = self.BLOCKED_TOOLS
         if config.can_spawn_subagents:
             blocked_tools = blocked_tools - self.CONTROL_TOOLS
 
         for tool in parent_tools:
             candidate_names = self._tool_names(tool)
+            available_names.update(candidate_names)
             allowed_names = [
                 name
                 for name in candidate_names
@@ -592,6 +574,10 @@ class SubagentRegistry:
                 if tool is None:
                     if config.allowed_tools is not None:
                         raise ValueError(f"Cannot use {allowed_names} on the background loop; use background=False.")
+                    logger.warning(
+                        f"Skipping tool(s) {allowed_names} on background subagent {config.type!r}: "
+                        "not safe for background execution (use background=False if needed)."
+                    )
                     continue
 
             if isinstance(tool, Tool):
@@ -623,6 +609,17 @@ class SubagentRegistry:
                 continue
 
             child_tools.append(tool)
+
+        if config.allowed_tools is not None:
+            missing = [
+                name
+                for name in config.allowed_tools
+                if name not in available_names and name not in blocked_tools
+            ]
+            if missing:
+                logger.warning(
+                    f"Subagent {config.type!r} configured allowed_tools {missing} not present in parent tools."
+                )
 
         return child_tools
 

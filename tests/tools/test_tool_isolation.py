@@ -367,5 +367,175 @@ class TestRunnerStreamToolKeyAlignment(unittest.TestCase):
         self.assertNotIn("None", label)
 
 
+class TestSubagentBackgroundAndMcpToolIsolation(unittest.TestCase):
+    """Verify background tool cloning hook, MCP/Composite MCP background support,
+    external-session member checks, parent mutation safety, and warning semantics.
+    """
+
+    @staticmethod
+    def _make_mcp(name_prefix: str, *, server_name: str, external: bool = False):
+        from unittest.mock import MagicMock
+        from agentica.tools.mcp_tool import McpTool
+
+        if external:
+            mcp = McpTool(session=MagicMock(), server_name=server_name)
+        else:
+            mcp = McpTool(command="echo", args=[server_name], server_name=server_name)
+        mcp._register_tool_specs([
+            {"name": f"query_{name_prefix}", "description": "read", "input_schema": {"type": "object", "properties": {}}},
+            {"name": f"mutate_{name_prefix}", "description": "write", "input_schema": {"type": "object", "properties": {}}},
+        ])
+        return mcp
+
+    def test_explore_default_does_not_inherit_mcp_in_foreground_or_background(self):
+        from agentica.subagents import SubagentRegistry, get_subagent_config
+
+        mcp = self._make_mcp("lens", server_name="agentlens")
+        files = BuiltinFileTool(work_dir="/tmp")
+        explore = get_subagent_config("explore")
+        registry = SubagentRegistry()
+
+        for bg in (False, True):
+            child_tools = registry._select_child_tools([files, mcp], explore, background=bg)
+            child_names = {n for t in child_tools for n in t.functions}
+            self.assertNotIn("query_lens", child_names)
+            self.assertIn("read_file", child_names)
+        self.assertEqual(set(mcp.functions), {"query_lens", "mutate_lens"})
+
+    def test_mcp_allowed_in_custom_subagent_works_fg_and_bg_without_mutating_parent(self):
+        from agentica.subagents import SubagentConfig, SubagentRegistry
+
+        mcp = self._make_mcp("lens", server_name="agentlens")
+        mcp.set_ask_callback_provider(lambda: None)
+        parent = Agent(name="parent", model=_model(), tools=[mcp])
+        parent_mcp = next(t for t in parent.tools if type(t).__name__ == "McpTool")
+        before_keys = list(parent_mcp.functions.keys())
+        cfg = SubagentConfig(
+            type="analyst", name="Analyst", description="d", system_prompt="s",
+            allowed_tools=["query_lens"],
+        )
+        registry = SubagentRegistry()
+
+        for bg in (False, True):
+            child_tools = registry._select_child_tools(parent.tools, cfg, background=bg, parent=parent)
+            self.assertEqual(len(child_tools), 1)
+            child_mcp = child_tools[0]
+            self.assertIsNot(child_mcp, parent_mcp)
+            self.assertEqual(list(child_mcp.functions.keys()), ["query_lens"])
+            if bg:
+                self.assertIsNone(child_mcp._ask_callback_provider)
+                self.assertIsNone(child_mcp._conn)
+            self.assertEqual(list(parent_mcp.functions.keys()), before_keys)
+
+    def test_allowed_tools_none_inherits_non_external_mcp_in_fg_and_bg(self):
+        from agentica.subagents import SubagentConfig, SubagentRegistry
+
+        mcp = self._make_mcp("lens", server_name="agentlens")
+        cfg = SubagentConfig(
+            type="wide", name="Wide", description="d", system_prompt="s",
+            allowed_tools=None,
+        )
+        registry = SubagentRegistry()
+        for bg in (False, True):
+            child_tools = registry._select_child_tools([mcp], cfg, background=bg)
+            self.assertEqual(len(child_tools), 1)
+            self.assertIsNot(child_tools[0], mcp)
+            self.assertEqual(set(child_tools[0].functions), {"query_lens", "mutate_lens"})
+
+    def test_composite_mcp_allowed_in_background_clones_members_and_preserves_parent(self):
+        from agentica.subagents import SubagentConfig, SubagentRegistry
+        from agentica.tools.mcp_tool import CompositeMultiMcpTool
+
+        m1 = self._make_mcp("alpha", server_name="s1")
+        m2 = self._make_mcp("beta", server_name="s2")
+        comp = CompositeMultiMcpTool([m1, m2])
+        comp._merge_functions()
+        before_comp = list(comp.functions.keys())
+        before_m1 = list(m1.functions.keys())
+        cfg = SubagentConfig(
+            type="analyst", name="Analyst", description="d", system_prompt="s",
+            allowed_tools=["query_alpha"],
+        )
+        child_tools = SubagentRegistry()._select_child_tools([comp], cfg, background=True)
+        self.assertEqual(len(child_tools), 1)
+        child_comp = child_tools[0]
+        self.assertIsNot(child_comp, comp)
+        self.assertEqual(list(child_comp.functions.keys()), ["query_alpha"])
+        self.assertTrue(all(cm is not om for cm, om in zip(child_comp.tools, comp.tools)))
+        self.assertEqual(list(comp.functions.keys()), before_comp)
+        self.assertEqual(list(m1.functions.keys()), before_m1)
+
+    def test_external_session_mcp_and_composite_member_refuse_background_and_warn_on_wildcard(self):
+        from agentica.subagents import SubagentConfig, SubagentRegistry
+        from agentica.tools.mcp_tool import CompositeMultiMcpTool
+
+        ext = self._make_mcp("ext", server_name="ext", external=True)
+        self.assertIsNone(ext.clone_for_background())
+
+        normal = self._make_mcp("norm", server_name="norm", external=False)
+        mixed = CompositeMultiMcpTool([normal, ext])
+        mixed._merge_functions()
+        # Member-level check must reject the composite even when allowed_tools only picks normal's function.
+        self.assertIsNone(mixed.clone_for_background())
+
+        registry = SubagentRegistry()
+        explicit_cfg = SubagentConfig(
+            type="analyst", name="Analyst", description="d", system_prompt="s",
+            allowed_tools=["query_norm"],
+        )
+        with self.assertRaises(ValueError):
+            registry._select_child_tools([mixed], explicit_cfg, background=True)
+        with self.assertRaises(ValueError):
+            registry._select_child_tools(
+                [ext],
+                SubagentConfig(type="a", name="a", description="d", system_prompt="s", allowed_tools=["query_ext"]),
+                background=True,
+            )
+
+        # Wildcard mode must warn (not silently skip) and never mutate parent functions.
+        wildcard_cfg = SubagentConfig(
+            type="wide", name="Wide", description="d", system_prompt="s",
+            allowed_tools=None,
+        )
+        with self.assertLogs("agentica", level="WARNING") as logs:
+            child_tools = registry._select_child_tools([ext], wildcard_cfg, background=True)
+        self.assertEqual(child_tools, [])
+        self.assertTrue(any("not safe for background execution" in m for m in logs.output))
+        self.assertEqual(set(ext.functions), {"query_ext", "mutate_ext"})
+
+    def test_missing_allowed_tools_logs_warning_and_parent_disable_is_respected(self):
+        from agentica.subagents import SubagentConfig, SubagentRegistry
+
+        mcp = self._make_mcp("lens", server_name="agentlens")
+        parent = Agent(name="parent", model=_model(), tools=[mcp])
+        parent.disable_tool("query_lens")
+        cfg = SubagentConfig(
+            type="analyst", name="Analyst", description="d", system_prompt="s",
+            allowed_tools=["query_lens", "nonexistent_tool_typo"],
+        )
+        with self.assertLogs("agentica", level="WARNING") as logs:
+            child_tools = SubagentRegistry()._select_child_tools(
+                parent.tools, cfg, background=True, parent=parent,
+            )
+        self.assertEqual(child_tools, [])
+        self.assertTrue(any("nonexistent_tool_typo" in m for m in logs.output))
+
+    def test_custom_tool_default_clone_for_background_is_none_and_builtins_clone(self):
+        from agentica.tools.base import Tool
+        from agentica.tools.builtin import BuiltinExecuteTool, BuiltinFetchUrlTool
+
+        class CustomLoopTool(Tool):
+            pass
+
+        self.assertIsNone(CustomLoopTool().clone_for_background())
+        exec_tool = BuiltinExecuteTool()
+        exec_bg = exec_tool.clone_for_background()
+        self.assertIsNot(exec_bg, exec_tool)
+        fetch_tool = BuiltinFetchUrlTool(max_content_length=4096)
+        fetch_bg = fetch_tool.clone_for_background()
+        self.assertIsNot(fetch_bg, fetch_tool)
+        self.assertEqual(fetch_bg.max_content_length, 4096)
+
+
 if __name__ == "__main__":
     unittest.main()

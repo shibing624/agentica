@@ -227,7 +227,7 @@ finally:
 - `get_task_result(agent_id)` 不阻塞；`wait=True` 等待指定执行（默认 `timeout=300`，上限 `3600` 秒），收到新的 `report_to_parent` 重要汇报可提前返回。`wait_timed_out=true` 只表示本次等待超时，子代理仍在运行。纯 SDK 不自动开父轮，应用需要自行处理报告和结果。
 - `stop_task(agent_id, run_id)` 停止指定执行，SDK 对应 `registry.stop_task(parent, agent_id, run_id)`。`parent.close()` 会停止并等待其余执行。交互终端用 `/ps` 查看、`/stop sa_…` 停止。命令的 `wait` 不接受子代理 ID。
 - 每个父会话默认并发 **8** 个，前台、后台、追问和 `spawn_batch` 共用额度，按提交顺序最多另排 32 个。这个限制针对同时执行的任务，不限制子代理类型数。可在 `config.yaml` 的 `settings` 下设 `max_concurrent_subagents: 12`，SDK 则传 `tool_config=ToolConfig(max_concurrent_subagents=12)`。取值为正整数；并发越高，瞬时模型请求和费用也可能越高。
-- 后台不跨进程存活；无法安全跨事件循环的自定义工具或 MCP 不在后台继承，明确依赖时需前台运行。
+- 后台不跨进程存活；仅实现了 `Tool.clone_for_background()` 的工具可在后台继承（内置文件/执行/网页/任务工具及非外部注入会话的 `McpTool` / `CompositeMultiMcpTool`）。对 MCP 刻意采用连接所有权隔离而非共享父代理活连接——后台子代理会在首次调用时懒建立独立连接，并在结束时仅关闭自身连接；外部注入 `session` 的 `McpTool`（含包含此类成员的组合 MCP）及未支持后台克隆的自定义工具仍禁止跨事件循环共享，配置在 `allowed_tools` 中时将报错提示改用 `background=False`，通配（`allowed_tools: null`）模式下跳过并记录 warning。
 
 ## 预算中断与续跑
 
@@ -244,6 +244,8 @@ finally:
 `execute_policy: read_only` 允许 `rg`/`grep`/`find`/`head`/`cat` 等检查管道，以及 `git diff`、`git log`、测试和 lint；拒绝提交、安装、Shell 重定向写文件等明显的状态修改。
 
 这是命令级 best-effort 约束，不是 OS 沙箱。测试代码本身仍可能写文件，复杂命令也不能只靠字符串分类获得强隔离。处理不可信输入时，应使用 Docker、seccomp 或其他系统级沙箱。
+
+> 注：`execute_policy: read_only` 仅约束 Shell `execute` 命令，不覆盖 MCP 工具。若自定义子代理（如只读分析角色）通过 `allowed_tools` 显式放行了 MCP 工具，其实际读写能力由所配置的 MCP 服务端与白名单工具列表本身决定。
 
 ## 下一步
 

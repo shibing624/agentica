@@ -11,6 +11,7 @@ import signal
 import tempfile
 import time
 from pathlib import Path
+from collections import OrderedDict
 from typing import Optional
 from uuid import uuid4
 
@@ -414,6 +415,22 @@ class BuiltinExecuteTool(Tool):
         execute_fn.parameters["properties"] = {k: props[k] for k in ordered_keys}
         execute_fn.parameters["required"] = ["description", "command"]
         execute_fn.skip_entrypoint_processing = True
+
+    def clone_for_background(self) -> "BuiltinExecuteTool":
+        """Return an isolated BuiltinExecuteTool without sharing the parent's background registry."""
+        cloned = BuiltinExecuteTool(
+            work_dir=self._work_dir,
+            timeout=self._timeout,
+            max_output_length=self._max_output_length,
+            sandbox_config=self._sandbox_config,
+        )
+        if set(cloned.functions) != set(self.functions):
+            cloned.functions = OrderedDict(
+                (name, cloned.functions[name])
+                for name in self.functions
+                if name in cloned.functions
+            )
+        return cloned
 
     def _call_cwd(self, work_dir: str = "") -> Optional[str]:
         """Session cwd, or the directory this call asked to use."""
