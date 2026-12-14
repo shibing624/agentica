@@ -144,7 +144,8 @@ _CATALOG_REFRESH_STARTED = False
 _CATALOG_REFRESH_INFLIGHT = False
 _CATALOG_LAST_REFRESH_AT = 0.0
 _CATALOG_LAST_SUCCEEDED = False
-_REFRESH_RETRY_COOLDOWN = 300.0
+_CATALOG_CONSECUTIVE_FAILURES = 0
+_REFRESH_RETRY_BACKOFFS = (300.0, 900.0, 3600.0)
 _CATALOG_FETCH_TIMEOUT_S = 30.0
 
 
@@ -219,14 +220,16 @@ def _parse_catalog(catalog: dict) -> Dict[str, ModelEntry]:
     return result
 
 
-def _fetch_and_cache() -> Optional[Dict[str, ModelEntry]]:
-    """Fetch models.dev catalog and write to local cache. Returns None on failure.
+class _CatalogFetchResult:
+    __slots__ = ("entries", "permanent_error")
 
-    CLI and Gateway callers run this on a daemon thread via
-    ``refresh_model_catalog_in_background()`` so the 30s request timeout does
-    not block startup or request handling; only an explicit synchronous
-    ``refresh_model_catalog()`` call blocks on it.
-    """
+    def __init__(self, entries: Optional[Dict[str, ModelEntry]], permanent_error: bool = False):
+        self.entries = entries
+        self.permanent_error = permanent_error
+
+
+def _fetch_catalog_result() -> _CatalogFetchResult:
+    """Fetch models.dev catalog and write to local cache, distinguishing permanent 4xx errors."""
     try:
         resp = httpx.get(
             _CATALOG_URL,
@@ -235,13 +238,20 @@ def _fetch_and_cache() -> Optional[Dict[str, ModelEntry]]:
         )
         resp.raise_for_status()
         catalog = resp.json()
+    except httpx.HTTPStatusError as e:
+        status = e.response.status_code if e.response is not None else 0
+        permanent = 400 <= status < 500 and status not in (408, 429)
+        log_fn = logger.warning if _CATALOG_CONSECUTIVE_FAILURES == 0 else logger.debug
+        log_fn(f"Failed to fetch model catalog from {_CATALOG_URL}: {e}")
+        return _CatalogFetchResult(None, permanent_error=permanent)
     except Exception as e:
-        logger.warning(f"Failed to fetch model catalog from {_CATALOG_URL}: {e}")
-        return None
+        log_fn = logger.warning if _CATALOG_CONSECUTIVE_FAILURES == 0 else logger.debug
+        log_fn(f"Failed to fetch model catalog from {_CATALOG_URL}: {e}")
+        return _CatalogFetchResult(None)
 
     entries = _parse_catalog(catalog)
     if not entries:
-        return None
+        return _CatalogFetchResult(None)
 
     cache_path = _get_cache_path()
     try:
@@ -255,7 +265,18 @@ def _fetch_and_cache() -> Optional[Dict[str, ModelEntry]]:
         os.replace(tmp_path, cache_path)
     except OSError:
         pass
-    return entries
+    return _CatalogFetchResult(entries)
+
+
+def _fetch_and_cache() -> Optional[Dict[str, ModelEntry]]:
+    """Fetch models.dev catalog and write to local cache. Returns None on failure.
+
+    CLI and Gateway callers run this on a daemon thread via
+    ``refresh_model_catalog_in_background()`` so the 30s request timeout does
+    not block startup or request handling; only an explicit synchronous
+    ``refresh_model_catalog()`` call blocks on it.
+    """
+    return _fetch_catalog_result().entries
 
 
 def _is_cache_fresh() -> bool:
@@ -337,14 +358,23 @@ def _get_catalog() -> Dict[str, ModelEntry]:
     return _MODEL_CATALOG
 
 
+def _refresh_cooldown_seconds(succeeded: bool, consecutive_failures: int) -> float:
+    if succeeded or consecutive_failures <= 0:
+        return float(_CACHE_TTL)
+    if consecutive_failures <= len(_REFRESH_RETRY_BACKOFFS):
+        return _REFRESH_RETRY_BACKOFFS[consecutive_failures - 1]
+    return float(_CACHE_TTL)
+
+
 def refresh_model_catalog() -> Dict[str, ModelEntry]:
     """Fetch models.dev now, update the cache, and return the merged catalog.
 
     This is intentionally explicit because model construction and CLI startup
     must not perform network I/O just to estimate context windows or costs.
     """
-    global _MODEL_CATALOG, _CATALOG_LAST_REFRESH_AT, _CATALOG_LAST_SUCCEEDED
-    remote = _fetch_and_cache()
+    global _MODEL_CATALOG, _CATALOG_LAST_REFRESH_AT, _CATALOG_LAST_SUCCEEDED, _CATALOG_CONSECUTIVE_FAILURES
+    result = _fetch_catalog_result()
+    remote = result.entries
     succeeded = remote is not None
     if not succeeded:
         remote = _load_cached(ignore_ttl=True)
@@ -357,6 +387,12 @@ def refresh_model_catalog() -> Dict[str, ModelEntry]:
     _MODEL_CATALOG = merged
     _CATALOG_LAST_REFRESH_AT = time.monotonic()
     _CATALOG_LAST_SUCCEEDED = succeeded
+    if succeeded:
+        _CATALOG_CONSECUTIVE_FAILURES = 0
+    elif result.permanent_error:
+        _CATALOG_CONSECUTIVE_FAILURES = len(_REFRESH_RETRY_BACKOFFS) + 1
+    else:
+        _CATALOG_CONSECUTIVE_FAILURES += 1
     return _MODEL_CATALOG
 
 
@@ -382,7 +418,7 @@ def refresh_model_catalog_in_background(force: bool = False) -> bool:
             return False
         if _CATALOG_REFRESH_STARTED and not force:
             elapsed = time.monotonic() - _CATALOG_LAST_REFRESH_AT if _CATALOG_LAST_REFRESH_AT > 0 else 0.0
-            cooldown = _CACHE_TTL if _CATALOG_LAST_SUCCEEDED else _REFRESH_RETRY_COOLDOWN
+            cooldown = _refresh_cooldown_seconds(_CATALOG_LAST_SUCCEEDED, _CATALOG_CONSECUTIVE_FAILURES)
             if elapsed < cooldown:
                 return False
         _CATALOG_REFRESH_STARTED = True

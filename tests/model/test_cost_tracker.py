@@ -17,6 +17,9 @@ from agentica.model.cost import (
     get_model_context_window,
     get_model_supports_images,
     ModelUsageStat,
+    _REFRESH_RETRY_BACKOFFS,
+    _refresh_cooldown_seconds,
+    refresh_model_catalog,
     refresh_model_catalog_if_stale_in_background,
     refresh_model_catalog_in_background,
 )
@@ -523,6 +526,35 @@ class TestGetModelSupportsImages(unittest.TestCase):
                 os.utime(cache_path, (stale_time, stale_time))
                 self.assertTrue(refresh_model_catalog_if_stale_in_background())
                 refresh_bg.assert_called_once_with()
+
+    def test_failed_refresh_backs_off_and_stops_retrying_when_unreachable(self):
+        import httpx
+
+        self.assertEqual(_refresh_cooldown_seconds(True, 0), float(_CACHE_TTL))
+        self.assertEqual(_refresh_cooldown_seconds(False, 1), 300.0)
+        self.assertEqual(_refresh_cooldown_seconds(False, 2), 900.0)
+        self.assertEqual(_refresh_cooldown_seconds(False, 3), 3600.0)
+        self.assertEqual(_refresh_cooldown_seconds(False, 4), float(_CACHE_TTL))
+
+        req = httpx.Request("GET", "https://models.dev/api.json")
+        not_found = httpx.HTTPStatusError(
+            "404", request=req, response=httpx.Response(404, request=req)
+        )
+        with (
+            unittest.mock.patch("agentica.model.cost._MODEL_CATALOG", None),
+            unittest.mock.patch("agentica.model.cost._CATALOG_CONSECUTIVE_FAILURES", 0),
+            unittest.mock.patch("agentica.model.cost._CATALOG_LAST_SUCCEEDED", False),
+            unittest.mock.patch("agentica.model.cost._load_cached", return_value=None),
+            unittest.mock.patch("agentica.model.cost.httpx.get", side_effect=not_found),
+        ):
+            import agentica.model.cost as cost_mod
+            refresh_model_catalog()
+            # Permanent 4xx skips short-interval retries and cools down for full TTL.
+            self.assertGreater(cost_mod._CATALOG_CONSECUTIVE_FAILURES, len(_REFRESH_RETRY_BACKOFFS))
+            self.assertEqual(
+                _refresh_cooldown_seconds(cost_mod._CATALOG_LAST_SUCCEEDED, cost_mod._CATALOG_CONSECUTIVE_FAILURES),
+                float(_CACHE_TTL),
+            )
 
 
 if __name__ == "__main__":
