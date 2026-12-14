@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from agentica.config.profiles import get_profiles
+from agentica.model.cost import get_model_supports_images
 from agentica.session.rows import image_marker
 from agentica.session.trace import last_completed_round, search_conversation
 from agentica.tools.background_processes import read_activity_stamp_us
@@ -28,6 +29,7 @@ from ..models import (
 )
 from ..services.agent_service import AgentService
 from ..services import chat_images, live_turn
+from ..services.media_understanding import is_gemini
 from ..services.uploads import save_upload
 from ..workspace_files import WorkspacePathError, resolve_root
 from .settings import _files_base, show_cli_sessions_pref
@@ -870,13 +872,15 @@ class SessionModelRequest(BaseModel):
 
 def _session_model_payload(svc: AgentService, session_id: str, account: str) -> dict:
     cfg = svc.session_model_config(session_id, owner=account)
+    model_name = str(cfg.get("model_name") or "")
     return {
         "session_id": session_id,
         "profile": cfg["profile"],
         # "session": picked for this chat; "project" / "default": inherited.
         "source": cfg["profile_source"],
         "model_provider": cfg["model_provider"],
-        "model_name": cfg["model_name"],
+        "model_name": model_name,
+        "supports_images": bool(cfg.get("supports_images")) or get_model_supports_images(model_name) or is_gemini(model_name),
         "reasoning_effort": cfg["reasoning"] if cfg["wire_api"] == "responses" else cfg["reasoning_effort"],
         "reasoning_effort_options": cfg["reasoning_effort_options"],
         "reasoning_effort_override": cfg["reasoning_effort_override"],

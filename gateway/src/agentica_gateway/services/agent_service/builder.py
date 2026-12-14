@@ -222,6 +222,8 @@ class AgentBuilderMixin:
 
     def _build_agent(self, session_id: str, owner: Optional[str] = None, under_own_lock: bool = False) -> DeepAgent:
         """Build a new DeepAgent instance (sync, runs in thread)."""
+        from agentica.model.cost import refresh_model_catalog_if_stale_in_background
+        refresh_model_catalog_if_stale_in_background()
         pkg = _pkg()
         cfg = self.session_model_config(session_id, owner)
         model = pkg.create_model(

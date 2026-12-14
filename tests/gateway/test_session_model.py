@@ -540,3 +540,46 @@ def test_a_rebuilt_agent_keeps_the_chats_background_commands(svc, monkeypatch):
 
     assert first is not None and second is first
     assert svc._build_agent("b").background_process_registry is not first
+
+
+def test_session_model_and_profiles_report_per_model_supports_images(svc, monkeypatch):
+    """Switching a session to a vision model (e.g. gemini-4-hydrogen) reports
+    supports_images=True on its own payload even when the default profile does not."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agentica_gateway import deps
+    from agentica_gateway.routes import chat as chat_routes
+    from agentica_gateway.routes import settings as settings_routes
+
+    profiles = {
+        "text-only": {"model_provider": "openai", "model_name": "gpt-4"},
+        "vision-gem": {"model_provider": "openai", "model_name": "gemini-4-hydrogen"},
+    }
+    monkeypatch.setattr("agentica_gateway.routes.chat.get_profiles", lambda: profiles)
+    monkeypatch.setattr("agentica_gateway.services.agent_service.get_profiles", lambda: profiles)
+    monkeypatch.setattr("agentica_gateway.services.agent_service.get_profile", lambda name: profiles.get(name) or {})
+    monkeypatch.setattr("agentica_gateway.routes.settings.get_profiles", lambda: profiles)
+    monkeypatch.setattr("agentica_gateway.routes.settings.get_active_profile_name", lambda: "text-only")
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = SimpleNamespace(user_id=svc._owner(None))
+        return await call_next(request)
+
+    app.include_router(chat_routes.router)
+    app.include_router(settings_routes.router)
+    app.dependency_overrides[deps.get_agent_service] = lambda: svc
+    client = TestClient(app)
+
+    res_profiles = client.get("/api/profiles").json()["profiles"]
+    by_name = {p["name"]: p for p in res_profiles}
+    assert by_name["text-only"]["supports_images"] is False
+    assert by_name["vision-gem"]["supports_images"] is True
+
+    picked = client.post("/api/sessions/a/model", json={"profile": "vision-gem"})
+    assert picked.status_code == 200
+    assert picked.json()["supports_images"] is True
+    assert client.get("/api/sessions/a/model").json()["supports_images"] is True

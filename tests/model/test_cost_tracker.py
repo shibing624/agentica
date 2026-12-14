@@ -17,6 +17,7 @@ from agentica.model.cost import (
     get_model_context_window,
     get_model_supports_images,
     ModelUsageStat,
+    refresh_model_catalog_if_stale_in_background,
     refresh_model_catalog_in_background,
 )
 
@@ -480,6 +481,48 @@ class TestGetModelSupportsImages(unittest.TestCase):
 
         self.assertFalse(get_model_supports_images("gpt-4"))
         self.assertFalse(get_model_supports_images("unknown-company-model"))
+
+    def test_dot_and_hyphen_model_version_aliases(self):
+        catalog = {
+            "gpt-6-3-astra": {
+                "input": 8.0,
+                "output": 40.0,
+                "cache_read": 0.4,
+                "cache_write": 10.0,
+                "context_window": 1_050_000,
+                "input_modalities": ("text", "image", "pdf"),
+            },
+            "claude-opus-5.5": {
+                "input": 5.0,
+                "output": 25.0,
+                "cache_read": 0.5,
+                "cache_write": 6.25,
+                "context_window": 1_000_000,
+                "input_modalities": ("text", "image"),
+            },
+        }
+        with unittest.mock.patch("agentica.model.cost._MODEL_CATALOG", catalog):
+            self.assertEqual(get_model_context_window("gpt-6.3-astra"), 1_050_000)
+            self.assertTrue(get_model_supports_images("gpt-6.3-astra"))
+            self.assertEqual(get_model_context_window("claude-opus-5-5"), 1_000_000)
+            self.assertTrue(get_model_supports_images("claude-opus-5-5"))
+
+    def test_refresh_if_stale_skips_fresh_cache_and_refreshes_expired(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = os.path.join(tmpdir, "model_pricing_cache.json")
+            with open(cache_path, "w") as f:
+                json.dump({"schema_version": _CACHE_SCHEMA_VERSION, "models": {}}, f)
+            with (
+                unittest.mock.patch("agentica.model.cost._get_cache_path", return_value=cache_path),
+                unittest.mock.patch("agentica.model.cost.refresh_model_catalog_in_background", return_value=True) as refresh_bg,
+            ):
+                self.assertFalse(refresh_model_catalog_if_stale_in_background())
+                refresh_bg.assert_not_called()
+
+                stale_time = os.path.getmtime(cache_path) - _CACHE_TTL - 100
+                os.utime(cache_path, (stale_time, stale_time))
+                self.assertTrue(refresh_model_catalog_if_stale_in_background())
+                refresh_bg.assert_called_once_with()
 
 
 if __name__ == "__main__":

@@ -247,22 +247,44 @@ export function ContextUsageTip({ sessionId, fallback }: {
       {apiCalls === 0 && !stats && !loading && (
         <div className="ctx-tip-muted">{S.chat.ctxNoCalls}</div>
       )}
-      {subagents && subagents.length > 0 && (
-        <>
-          <div className="ctx-tip-title">{S.chat.turnUsageSubagents}</div>
-          <dl className="ctx-details">
-            {subagents.map((sub) => (
-              <Fragment key={sub.model}>
-                <dt className="mono">{sub.model}</dt>
-                <dd>
-                  {S.chat.turnUsageSubagentCalls(sub.apiCalls)} · {fmtN(sub.inputTokens + sub.outputTokens)}
-                  {(sub.costUsd || 0) > 0 ? ` · ~${fmtCost(sub.costUsd || 0)}` : ""}
-                </dd>
-              </Fragment>
-            ))}
-          </dl>
-        </>
-      )}
+      {subagents && subagents.length > 0 && (() => {
+        const subCalls = subagents.reduce((n, sub) => n + sub.apiCalls, 0);
+        const subCost = usage?.subagent_cost_usd ?? subagents.reduce((n, sub) => n + (sub.costUsd || 0), 0);
+        return (
+          <>
+            <div className="ctx-tip-title ctx-tip-title-split">
+              <span>{S.chat.turnUsageSubagents}</span>
+              <span className="ctx-tip-sub">
+                {S.chat.turnUsageSubagentCalls(subCalls)}
+                {subCost > 0 ? ` · ~${fmtCost(subCost)}` : ""}
+              </span>
+            </div>
+            <div className="ctx-subagents">
+              {subagents.map((sub) => {
+                const totalTokens = sub.inputTokens + sub.outputTokens;
+                const hasCost = (sub.costUsd || 0) > 0;
+                return (
+                  <div className="ctx-subagent" key={sub.model}>
+                    <div className="ctx-subagent-head">
+                      <span className="ctx-subagent-model" title={sub.model}>{sub.model}</span>
+                      <span className="ctx-subagent-val">
+                        {hasCost ? `~${fmtCost(sub.costUsd || 0)}` : `${fmtN(totalTokens)} tok`}
+                      </span>
+                    </div>
+                    <div className="ctx-subagent-meta">
+                      <span>{S.chat.turnUsageSubagentCalls(sub.apiCalls)}</span>
+                      {hasCost && <span>{fmtN(totalTokens)} tok</span>}
+                      {sub.cacheHitPercent != null && Number.isFinite(sub.cacheHitPercent) && (
+                        <span>{S.chat.ctxCached} {sub.cacheHitPercent.toFixed(0)}%</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        );
+      })()}
     </div>
   );
 }

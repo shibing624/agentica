@@ -158,6 +158,8 @@ async def lifespan(app: FastAPI):
     logger.info("=" * 50)
 
     _install_gateway_hooks()
+    from agentica.model.cost import refresh_model_catalog_in_background
+    refresh_model_catalog_in_background()
 
     # Agent service
     agent_svc = AgentService(workspace_path=str(settings.workspace_path))

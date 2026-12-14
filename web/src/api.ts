@@ -110,6 +110,7 @@ export const organizeSessionApi = (id: string, action: OrganizeAction, snoozedUn
 export type SessionModel = {
   session_id: string; profile: string; source: "session" | "project" | "default";
   model_provider: string; model_name: string; reasoning_effort: string;
+  supports_images?: boolean;
   reasoning_effort_override: string | null;
   reasoning_effort_options: string[];
   detail?: string;

@@ -20,6 +20,7 @@ Usage::
 """
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -140,6 +141,10 @@ ModelEntry = Dict[str, Any]
 _MODEL_CATALOG: Optional[Dict[str, ModelEntry]] = None
 _CATALOG_REFRESH_LOCK = threading.Lock()
 _CATALOG_REFRESH_STARTED = False
+_CATALOG_REFRESH_INFLIGHT = False
+_CATALOG_LAST_REFRESH_AT = 0.0
+_CATALOG_LAST_SUCCEEDED = False
+_REFRESH_RETRY_COOLDOWN = 300.0
 
 
 def _get_cache_path() -> str:
@@ -218,13 +223,13 @@ def _fetch_and_cache() -> Optional[Dict[str, ModelEntry]]:
     try:
         resp = httpx.get(
             _CATALOG_URL,
-            timeout=10,
+            timeout=20,
             headers={"User-Agent": "agentica"},
         )
         resp.raise_for_status()
         catalog = resp.json()
     except Exception as e:
-        logger.debug(f"Failed to fetch model catalog from {_CATALOG_URL}: {e}")
+        logger.warning(f"Failed to fetch model catalog from {_CATALOG_URL}: {e}")
         return None
 
     entries = _parse_catalog(catalog)
@@ -234,14 +239,33 @@ def _fetch_and_cache() -> Optional[Dict[str, ModelEntry]]:
     cache_path = _get_cache_path()
     try:
         os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-        with open(cache_path, "w") as f:
+        tmp_path = f"{cache_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp_path, "w") as f:
             json.dump(
                 {"schema_version": _CACHE_SCHEMA_VERSION, "models": entries},
                 f,
             )
+        os.replace(tmp_path, cache_path)
     except OSError:
         pass
     return entries
+
+
+def _is_cache_fresh() -> bool:
+    cache_path = _get_cache_path()
+    try:
+        mtime = os.path.getmtime(cache_path)
+        if time.time() - mtime > _CACHE_TTL:
+            return False
+        with open(cache_path) as f:
+            payload = json.load(f)
+        return (
+            isinstance(payload, dict)
+            and payload.get("schema_version") == _CACHE_SCHEMA_VERSION
+            and isinstance(payload.get("models"), dict)
+        )
+    except (OSError, json.JSONDecodeError, TypeError):
+        return False
 
 
 def _load_cached(ignore_ttl: bool = False) -> Optional[Dict[str, ModelEntry]]:
@@ -312,9 +336,10 @@ def refresh_model_catalog() -> Dict[str, ModelEntry]:
     This is intentionally explicit because model construction and CLI startup
     must not perform network I/O just to estimate context windows or costs.
     """
-    global _MODEL_CATALOG
+    global _MODEL_CATALOG, _CATALOG_LAST_REFRESH_AT, _CATALOG_LAST_SUCCEEDED
     remote = _fetch_and_cache()
-    if remote is None:
+    succeeded = remote is not None
+    if not succeeded:
         remote = _load_cached(ignore_ttl=True)
 
     merged: Dict[str, ModelEntry] = {
@@ -323,23 +348,41 @@ def refresh_model_catalog() -> Dict[str, ModelEntry]:
     if remote:
         merged.update(remote)
     _MODEL_CATALOG = merged
+    _CATALOG_LAST_REFRESH_AT = time.monotonic()
+    _CATALOG_LAST_SUCCEEDED = succeeded
     return _MODEL_CATALOG
 
 
-def refresh_model_catalog_in_background() -> bool:
+def _run_background_refresh() -> None:
+    global _CATALOG_REFRESH_INFLIGHT
+    try:
+        refresh_model_catalog()
+    finally:
+        with _CATALOG_REFRESH_LOCK:
+            _CATALOG_REFRESH_INFLIGHT = False
+
+
+def refresh_model_catalog_in_background(force: bool = False) -> bool:
     """Start one daemon refresh without delaying SDK or CLI startup.
 
     Returns True when this call started the process-wide refresh and False when
     one was already started. The underlying HTTP request has a 10-second hard
     timeout in ``_fetch_and_cache``.
     """
-    global _CATALOG_REFRESH_STARTED
+    global _CATALOG_REFRESH_STARTED, _CATALOG_REFRESH_INFLIGHT, _CATALOG_LAST_REFRESH_AT
     with _CATALOG_REFRESH_LOCK:
-        if _CATALOG_REFRESH_STARTED:
+        if _CATALOG_REFRESH_INFLIGHT:
             return False
+        if _CATALOG_REFRESH_STARTED and not force:
+            elapsed = time.monotonic() - _CATALOG_LAST_REFRESH_AT if _CATALOG_LAST_REFRESH_AT > 0 else 0.0
+            cooldown = _CACHE_TTL if _CATALOG_LAST_SUCCEEDED else _REFRESH_RETRY_COOLDOWN
+            if elapsed < cooldown:
+                return False
         _CATALOG_REFRESH_STARTED = True
+        _CATALOG_REFRESH_INFLIGHT = True
+        _CATALOG_LAST_REFRESH_AT = time.monotonic()
         thread = threading.Thread(
-            target=refresh_model_catalog,
+            target=_run_background_refresh,
             daemon=True,
             name="agentica-model-catalog-refresh",
         )
@@ -347,28 +390,54 @@ def refresh_model_catalog_in_background() -> bool:
     return True
 
 
+def refresh_model_catalog_if_stale_in_background() -> bool:
+    """Refresh models.dev in the background only when the local cache is missing or expired."""
+    if _is_cache_fresh():
+        return False
+    return refresh_model_catalog_in_background()
+
+
 def get_model_pricing() -> Dict[str, ModelEntry]:
     """Return the pricing table (backward-compatible wrapper)."""
     return _get_catalog()
 
 
-def _get_model_entry(model_id: str) -> Optional[ModelEntry]:
-    """Look up a catalog entry by exact id, then longest matching prefix."""
-    normalised = CostTracker._normalise(model_id)
-    catalog = _get_catalog()
-    entry = catalog.get(normalised)
+def _lookup_exact_or_prefix(catalog: Dict[str, ModelEntry], target: str) -> Optional[ModelEntry]:
+    entry = catalog.get(target)
     if entry is not None:
         return entry
 
     matching_keys = [
         key
         for key in catalog
-        if normalised.startswith(key)
-        and normalised[len(key):].startswith(("-", ".", "_", ":"))
+        if target.startswith(key)
+        and target[len(key):].startswith(("-", ".", "_", ":"))
     ]
     if not matching_keys:
         return None
     return catalog[max(matching_keys, key=len)]
+
+
+def _get_model_entry(model_id: str) -> Optional[ModelEntry]:
+    """Look up a catalog entry by exact id, longest matching prefix, or dot/dash version alias."""
+    normalised = CostTracker._normalise(model_id)
+    catalog = _get_catalog()
+    entry = _lookup_exact_or_prefix(catalog, normalised)
+    if entry is not None:
+        return entry
+
+    if "." in normalised:
+        entry = _lookup_exact_or_prefix(catalog, normalised.replace(".", "-"))
+        if entry is not None:
+            return entry
+
+    dot_alias = re.sub(r"(?<=\d)-(?=\d)", ".", normalised)
+    if dot_alias != normalised:
+        entry = _lookup_exact_or_prefix(catalog, dot_alias)
+        if entry is not None:
+            return entry
+
+    return None
 
 
 def get_model_context_window(model_id: str, default: int = 300_000) -> int:

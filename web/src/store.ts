@@ -301,6 +301,7 @@ export type AppState = {
   sessionModel: {
     id: string; profile: string; source: string; provider: string; model: string; effort: string;
     effortOverride: string | null; effortOptions: string[];
+    supportsImages?: boolean;
   } | null;
   sessionModelSaving: string | null;
   /** A model picked on the new-chat screen, applied when the chat is created. */

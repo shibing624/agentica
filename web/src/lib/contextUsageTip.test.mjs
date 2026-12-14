@@ -82,6 +82,11 @@ test("ContextUsageTip renders subagent usage without crashing when React is not 
     assert.match(html, /explore-aux/);
     assert.match(html, /code-main/);
     assert.match(html, /21%/);
+    assert.match(html, /ctx-subagents/);
+    assert.match(html, /4 次调用 · ~\$0\.02/);
+    assert.match(html, /3 次调用/);
+    assert.match(html, /6\.2K tok/);
+    assert.doesNotMatch(html, /·\s*<\/span>/);
   } finally {
     if (hadReact) globalThis.React = prevReact;
   }

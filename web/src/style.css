@@ -376,7 +376,14 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 .ctx-bar-seg{flex:none;min-width:2px;height:100%;border-radius:1px;background:var(--tint,var(--fg3))}
 .ctx-swatch{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:var(--tint,var(--fg3));flex-shrink:0}
 .ctx-tip-title{margin:10px 0 4px;padding-top:8px;border-top:var(--hair) solid var(--border);font-weight:600;color:var(--fg)}
+.ctx-tip-title-split{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .ctx-tip-sub{margin-left:8px;font-weight:400;color:var(--fg3)}
+.ctx-subagents{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.ctx-subagent{display:flex;flex-direction:column;gap:1px}
+.ctx-subagent-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0}
+.ctx-subagent-model{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg2);font-family:var(--mono);font-size:11px}
+.ctx-subagent-val{flex-shrink:0;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--fg);font-family:var(--mono);font-size:11px;font-weight:500}
+.ctx-subagent-meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px;color:var(--fg3);font-family:var(--mono);font-size:10.5px;line-height:1.4;font-variant-numeric:tabular-nums}
 .ctx-details{display:grid;grid-template-columns:minmax(76px,auto) minmax(0,1fr);gap:2px 16px;margin:0}
 .ctx-details dt{color:var(--fg3)}
 .ctx-details dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;color:var(--fg);font-family:var(--mono);font-size:11px}

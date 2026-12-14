@@ -86,6 +86,7 @@ def _profile_model_config(name: str, profile: Dict[str, Any], model_role: str = 
             "reasoning": aux_fields["auxiliary_reasoning"],
             "reasoning_effort": aux_fields["auxiliary_reasoning_effort"],
             "max_tokens": int(aux_block.get("max_tokens") or profile.get("max_tokens") or 0),
+            "supports_images": aux_block.get("supports_images"),
             "temperature": aux_block.get("temperature") if aux_block.get("temperature") is not None else profile.get("temperature"),
             "top_p": aux_block.get("top_p") if aux_block.get("top_p") is not None else profile.get("top_p"),
             "context_window": resolve_context_window(
@@ -112,6 +113,7 @@ def _profile_model_config(name: str, profile: Dict[str, Any], model_role: str = 
         "reasoning": profile.get("reasoning") or "",
         "reasoning_effort": "" if wire_api == "responses" else (profile.get("reasoning_effort") or ""),
         "max_tokens": int(profile.get("max_tokens") or 0),
+        "supports_images": profile.get("supports_images"),
         "temperature": profile.get("temperature"),
         "top_p": profile.get("top_p"),
         "context_window": resolve_context_window(profile) or 0,

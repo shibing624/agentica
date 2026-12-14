@@ -38,7 +38,7 @@ from agentica.agent.permissions import migrate_permission_mode
 from agentica.cli import self_manage
 from agentica.config import AGENTICA_HOME
 from agentica.utils.log import logger
-from agentica.model.cost import get_model_supports_images
+from agentica.model.cost import get_model_supports_images, refresh_model_catalog_if_stale_in_background
 from agentica.compression.manager import parse_compact_token_limit
 from ..models import (
     ModelSwitchRequest,
@@ -198,6 +198,7 @@ def _files_base(request: Request) -> Path:
 
 @router.get("/api/status")
 async def status(request: Request):
+    refresh_model_catalog_if_stale_in_background()
     from agentica.cron.jobs import list_jobs
     active_jobs = len(list_jobs(include_disabled=False))
     scheduler_status = {"active_jobs": active_jobs}
@@ -220,7 +221,7 @@ async def status(request: Request):
         "model": f"{svc.model_provider}/{svc.model_name}" if svc else f"{settings.model_provider}/{settings.model_name}",
         "model_provider": svc.model_provider if svc else settings.model_provider,
         "model_name": model_name,
-        "supports_images": get_model_supports_images(model_name) or is_gemini(model_name),
+        "supports_images": bool(profile.get("supports_images")) or get_model_supports_images(model_name) or is_gemini(model_name),
         "media_model": media_model_label(),
         "model_thinking": settings.model_thinking or "",
         "context_window": context_window,
@@ -489,12 +490,14 @@ def _profile_summary(name: str, profile: dict) -> dict:
         tuning.append("extra_headers")
     if isinstance(profile.get("fallback_models"), list) and profile["fallback_models"]:
         tuning.append(f"fallbacks={len(profile['fallback_models'])}")
+    model_name = str(profile.get("model_name") or "")
     return {
         "name": name,
         "model_provider": profile.get("model_provider", ""),
-        "model_name": profile.get("model_name", ""),
+        "model_name": model_name,
         "base_url": profile.get("base_url", ""),
         "reasoning_effort": profile.get(reasoning_effort_field(profile)) or "",
+        "supports_images": bool(profile.get("supports_images")) or get_model_supports_images(model_name) or is_gemini(model_name),
         "api_key_masked": _mask_key(profile.get("api_key", "")),
         "has_api_key": bool(profile.get("api_key")),
         "tuning": tuning,
@@ -518,6 +521,7 @@ def _profile_summary(name: str, profile: dict) -> dict:
 @router.get("/api/profiles")
 async def list_profiles():
     """List all config.yaml profiles with the active one marked."""
+    refresh_model_catalog_if_stale_in_background()
     profiles = get_profiles()
     active = get_active_profile_name()
     return {

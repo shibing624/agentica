@@ -651,6 +651,11 @@ export function ChatPage() {
   const shownProvider = pendingProfile?.model_provider || chatModel?.provider || s.serverProvider;
   const shownModel = pendingProfile?.model_name || chatModel?.model || s.serverModelName || s.serverModel;
   const shownEffort = pendingProfile ? pendingProfile.reasoning_effort : chatModel ? chatModel.effort : s.serverReasoningEffort;
+  const shownSupportsImages = pendingProfile
+    ? (pendingProfile.supports_images !== undefined ? Boolean(pendingProfile.supports_images) : s.serverSupportsImages)
+    : chatModel
+      ? (chatModel.supportsImages !== undefined ? chatModel.supportsImages : s.serverSupportsImages)
+      : (modelPending ? true : s.serverSupportsImages);
   const modelSaving = s.curSess !== null && s.sessionModelSaving === s.curSess;
   const skillToken = leadingSkillToken(s.inputText, invocableSkills(s.pluginsData.skills || []));
   // The token is drawn in an overlay under the textarea; hit-test its boxes so
@@ -1107,7 +1112,7 @@ export function ChatPage() {
                 ))}
               </div>
             )}
-            {pendingImages.length > 0 && !s.serverSupportsImages && (
+            {pendingImages.length > 0 && !shownSupportsImages && (
               <div className="vision-note">{S.chat.visionFallback(s.serverMediaModel, s.serverConfigPath)}</div>
             )}
             <div className="input-ta-wrap">

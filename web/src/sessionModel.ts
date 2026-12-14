@@ -56,6 +56,7 @@ function view(id: string, m: api.SessionModel): View {
     id, profile: m.profile, source: m.source,
     provider: m.model_provider, model: m.model_name, effort: m.reasoning_effort,
     effortOptions: m.reasoning_effort_options, effortOverride: m.reasoning_effort_override,
+    supportsImages: m.supports_images,
   };
 }
 
