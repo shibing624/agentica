@@ -51,6 +51,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
             max_size=settings.agent_max_sessions,
             on_evict=self._released_agent_keys.append,
             on_dispose=lambda key, agent: self._disposed_agents.append((key, agent)),
+            is_pinned=self._is_cache_key_pinned,
         )
         self._session_work_dirs: Dict[str, str] = {}
         self._session_log_dirs: Dict[str, str] = {}
@@ -216,8 +217,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
         async with self._init_lock:
             self.extra_tools.append(tool)
             self._initialized = False
-            self._cache.clear()
-            self._schedule_drain_released_agents()
+            self._drop_cached_agents()
 
     def add_instruction(self, instruction: str) -> None:
         """Append an instruction to all existing agents."""

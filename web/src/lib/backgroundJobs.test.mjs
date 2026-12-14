@@ -39,6 +39,32 @@ test("visibleJobBadgeCount shows live count when work is running, else settled c
   assert.equal(B.visibleJobBadgeCount(0, 0), 0);
 });
 
+test("subagents group live runs and clearable settled background runs", () => {
+  const runs = [
+    { run_id: "r_live", status: "running", background: true },
+    { run_id: "r_fg", status: "completed", background: false, response: "inline done" },
+    { run_id: "r_bg1", status: "completed", background: true, response: "bg done 1" },
+    { run_id: "r_bg2", status: "error", background: true, response: "" },
+  ];
+  assert.equal(B.isLiveSubagent(runs[0]), true);
+  assert.equal(B.isLiveSubagent(runs[2]), false);
+  const { live, settled } = B.groupSubagents(runs, new Set(["r_bg2"]));
+  assert.deepEqual(live.map(r => r.run_id), ["r_live"]);
+  assert.deepEqual(settled.map(r => r.run_id), ["r_bg1"]);
+});
+
+test("pickDefaultBackgroundPane surfaces live subagents when they are the active work", () => {
+  assert.equal(B.pickDefaultBackgroundPane({
+    activeSv: 0, svCount: 1, liveSub: 1, subCount: 1, hasLiveJob: false, terminals: 1,
+  }), "subagents");
+  assert.equal(B.pickDefaultBackgroundPane({
+    activeSv: 1, svCount: 1, liveSub: 0, subCount: 1, hasLiveJob: false, terminals: 1,
+  }), "supervision");
+  assert.equal(B.pickDefaultBackgroundPane({
+    activeSv: 0, svCount: 0, liveSub: 0, subCount: 1, hasLiveJob: false, terminals: 0,
+  }), "subagents");
+});
+
 test("parseBackgroundStart extracts id, num, pid, and log path from execute(background=True) receipt", () => {
   const parsed = B.parseBackgroundStart(
     "Started background command #3 (PID 74981, id: term_3).\nLog: /Users/me/.agentica/projects/default/x/background/20261111-term_3.log",

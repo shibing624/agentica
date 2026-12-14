@@ -231,7 +231,7 @@ class AgentSessionsMixin:
         """Make every session rebuild its agent with the current settings."""
         running = {key for key, lock in self._session_locks.items() if lock.locked()}
         for key in self._cache.keys():
-            if key in running:
+            if key in running or self._has_active_subagents(key):
                 self._stale_agents.add(key)
             else:
                 self._cache.delete(key)
@@ -243,7 +243,7 @@ class AgentSessionsMixin:
         """Make one session rebuild its agent after its cwd/settings changed."""
         key = self._sk(session_id, owner)
         lock = self._session_locks.get(key)
-        if lock is not None and lock.locked():
+        if (lock is not None and lock.locked()) or self._has_active_subagents(key):
             self._stale_agents.add(key)
             return
         self._cache.delete(key)
@@ -421,9 +421,12 @@ class AgentSessionsMixin:
 
     def record_quiet_report(self, session_id: str, owner: str, report: str, **meta: Any) -> None:
         """Persist a notice without starting a turn or passing through command dispatch."""
-        log = self.session_log_for(session_id, owner=owner)
-        log.append("user", report, automated=True, **meta)
-        _pkg().live_turn.bump_pulse(owner)
+        try:
+            log = self.session_log_for(session_id, owner=owner)
+            log.append("user", report, automated=True, **meta)
+            _pkg().live_turn.bump_pulse(owner)
+        except Exception as exc:
+            logger.warning(f"Failed to record quiet report for {session_id}: {exc}")
 
     def list_subagent_runs(self, session_id: str, owner: str) -> List[Dict[str, Any]]:
         feed = self._subagent_feeds.get(self._sk(session_id, owner))

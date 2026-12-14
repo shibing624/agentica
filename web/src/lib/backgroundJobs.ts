@@ -1,7 +1,38 @@
-import type { BackgroundJob, SupervisionTask } from "../api";
+import type { BackgroundJob, SubagentRun, SupervisionTask } from "../api";
 
 export const isLiveJob = (job: BackgroundJob) =>
   job.status === "running" || job.status === "unwatched" || job.status === "stop_unknown";
+
+export const isLiveSubagent = (run: Pick<SubagentRun, "status" | "response">) =>
+  run.response == null && ["queued", "running", "stopping"].includes(run.status);
+
+export function groupSubagents(runs: ReadonlyArray<SubagentRun>, dismissed?: ReadonlySet<string>) {
+  const live: SubagentRun[] = [];
+  const settled: SubagentRun[] = [];
+  for (const r of runs) {
+    if (isLiveSubagent(r)) {
+      live.push(r);
+    } else if (r.background && !dismissed?.has(r.run_id)) {
+      settled.push(r);
+    }
+  }
+  return { live, settled };
+}
+
+export type BackgroundPane = "supervision" | "subagents" | "terminals";
+
+export function pickDefaultBackgroundPane({
+  activeSv, svCount, liveSub, subCount, hasLiveJob, terminals,
+}: {
+  activeSv: number; svCount: number; liveSub: number; subCount: number; hasLiveJob: boolean; terminals: number;
+}): BackgroundPane {
+  if (liveSub > 0 && !activeSv && !hasLiveJob) return "subagents";
+  if (svCount > 0 && (activeSv || (!hasLiveJob && !liveSub && !terminals))) return "supervision";
+  if (terminals > 0 && (hasLiveJob || !subCount)) return "terminals";
+  if (subCount > 0) return "subagents";
+  if (svCount > 0) return "supervision";
+  return "terminals";
+}
 
 /** Live jobs oldest-first, then finished ones newest-first (tie-broken by start). */
 export function orderJobs(jobs: BackgroundJob[]): BackgroundJob[] {

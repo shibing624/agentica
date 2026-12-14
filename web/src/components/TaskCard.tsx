@@ -1,6 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from "react";
-import type { SubagentRun } from "../api";
-import { IconChevronDown, IconListCheck, IconUsers } from "../icons";
+import { IconChevronDown, IconListCheck } from "../icons";
 import { useStrings } from "../i18n";
 import { fmtDurationMs } from "../lib/format";
 import type { TaskResult, Todo } from "../lib/workActivity";
@@ -93,41 +92,6 @@ export function TaskCard({
           </div>
         </details>
       )}
-    </div>
-  );
-}
-
-/** Child activity belongs to the session: a run can outlive the parent's reply. */
-export function SubagentDock({ runs }: { runs: SubagentRun[] }) {
-  const S = useStrings().chat;
-  const [open, setOpen] = useState(false);
-  const latest = runs[0];
-  const active = runs.filter(r => r.response == null).length;
-  return (
-    <div className={"todo-dock" + (open ? " open" : "")}>
-      <button type="button" className="todo-dock-head" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-        <span className="todo-dock-icon"><IconUsers /></span>
-        <span className="todo-dock-title">{S.turnUsageSubagents}</span>
-        <span className="todo-dock-counts">{active ? `${active} · ` : ""}{S.taskStatus(latest.status)}</span>
-        <span className="todo-dock-cur">{latest.response || latest.message || latest.tool_name || latest.agent_name || latest.agent_id}</span>
-        <span className="todo-dock-chev"><IconChevronDown /></span>
-      </button>
-      {open && <div className="todo-dock-body">
-        {runs.map(r => (
-          <div key={r.run_id} className="task-card">
-            <div className="task-meta">
-              <span className="task-status">{S.taskStatus(r.status)}</span>
-              <span className="task-agent">{r.agent_name}</span>
-              <span className="task-run">{r.agent_id} · {r.run_id}</span>
-              {r.model_id && <span className="task-model">{r.model_id}</span>}
-              {r.delivery && <span>{S.taskStatus(r.delivery)}</span>}
-            </div>
-            {r.tool_name && <div className="task-report-preview">{S.taskMeta(r.tool_count)} · {r.tool_name} {r.info}</div>}
-            {r.message && <div className="task-brief">{S.taskMessage}: {r.message}</div>}
-            {r.response && <div className="task-brief">{S.taskReport}: {r.response}</div>}
-          </div>
-        ))}
-      </div>}
     </div>
   );
 }

@@ -36,6 +36,7 @@ from agentica.config.profiles import get_setting, human_wait_timeout
 from agentica.run.config import RunConfig
 from agentica.run.context import RunSource
 from agentica.skills import load_system_skills
+from agentica.subagents import SubagentRegistry
 from agentica.tools.ask_user_question_tool import AskUserQuestionTimeout
 from agentica.tools.background_processes import undelivered_job_records
 from agentica.tools.browser_tool import AgentBrowserDriver, BrowserTool
@@ -44,7 +45,7 @@ from agentica.workspace import Workspace
 
 from ...config import settings
 from .subagents import SubagentFeed
-from .types import _AGENT_BUILD_TIMEOUT_S
+from .types import _AGENT_BUILD_TIMEOUT_S, _cache_key_is_pinned
 
 
 def _pkg():
@@ -55,6 +56,28 @@ class AgentBuilderMixin:
     """Workspace init, DeepAgent construction, session locks, approvals, and ask callback."""
 
     _agent_builds: Dict[str, "asyncio.Future[DeepAgent]"]
+
+    def _has_active_subagents(self, key: str) -> bool:
+        registry = SubagentRegistry()
+        agent = self._cache.peek(key)
+        if isinstance(agent, Agent) and registry.list_active(agent):
+            return True
+        for disposed_key, disposed_agent in self._disposed_agents:
+            if disposed_key == key and isinstance(disposed_agent, Agent) and registry.list_active(disposed_agent):
+                return True
+        feed = self._subagent_feeds.get(key)
+        if feed is not None:
+            if feed.delivery_lock.locked():
+                return True
+            if any(
+                r.get("response") is None and r.get("status") in ("queued", "running", "stopping")
+                for r in feed.runs.values()
+            ):
+                return True
+        return False
+
+    def _is_cache_key_pinned(self, key: str) -> bool:
+        return _cache_key_is_pinned(key) or self._has_active_subagents(key)
 
     @staticmethod
     async def _close_browser_tools(tools: List[BrowserTool]) -> None:
@@ -89,6 +112,7 @@ class AgentBuilderMixin:
             if (
                 (lock is not None and lock.locked())
                 or key in self._bg_delivery_inflight
+                or self._has_active_subagents(key)
                 or (background is not None and (
                     background.running_count() > 0
                     or undelivered_job_records(background.records_dir)
@@ -101,6 +125,7 @@ class AgentBuilderMixin:
             self._subagent_feeds.pop(key, None)
         await self._close_browser_tools(orphaned)
         if disposed:
+            registry = SubagentRegistry()
             still_active = []
             to_close = []
             for key, agent in disposed:
@@ -109,8 +134,8 @@ class AgentBuilderMixin:
                 if not isinstance(agent, Agent):
                     continue
                 lock = self._session_locks.get(key)
-                if lock is not None and lock.locked():
-                    # Wait if this exact agent instance might still be unwinding a run.
+                if (lock is not None and lock.locked()) or registry.list_active(agent):
+                    # Wait if this exact agent instance might still be unwinding a run or child.
                     still_active.append((key, agent))
                     continue
                 to_close.append(agent)
@@ -357,7 +382,7 @@ class AgentBuilderMixin:
         for _ in range(2):
             agent = self._cache.get(key)
             if agent is not None and agent.user_id == self._owner(owner):
-                if (not for_run and self.is_session_active(session_id, owner)) or current(agent):
+                if (not for_run and (self.is_session_active(session_id, owner) or self._has_active_subagents(key))) or current(agent):
                     return agent
             build = self._agent_builds.get(key)
             if build is None:

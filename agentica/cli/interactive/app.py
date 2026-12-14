@@ -324,7 +324,17 @@ def _bind_subagent_callbacks(
 
     def _event(event: dict) -> None:
         if event.get("background") and _selected():
-            state.subagent_events.put((parent, event))
+            try:
+                state.subagent_events.put_nowait((parent, event))
+            except queue.Full:
+                try:
+                    state.subagent_events.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    state.subagent_events.put_nowait((parent, event))
+                except queue.Full:
+                    pass
 
     def _queue(text: str, *, automated: bool) -> None:
         hand_to_agent(state, pending_queue, text, automated=automated, parent_session_id=session_id)

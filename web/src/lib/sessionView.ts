@@ -10,6 +10,7 @@ export type SessionView = {
   chat?: { fromBottom: number; stick: boolean };
   trace?: { call?: number; scrollTop?: number };
   clearedSupervision?: string[];
+  clearedSubagents?: string[];
 };
 
 type ViewStorage = Pick<Storage, "getItem" | "setItem">;

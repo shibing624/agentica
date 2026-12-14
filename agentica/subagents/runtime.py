@@ -1029,10 +1029,19 @@ class SubagentRegistry:
         session.state = "idle"
 
     async def _start(self, session, parent, config, model, depth, task, background, item=None, prompt=""):
+        with self._lock:
+            if session.active:
+                return self._enqueue(session, item)
         try:
             tools = self._select_child_tools(parent.tools or [], config, background=background, parent=parent)
         except ValueError as exc:
-            return {"status": "error", "error": str(exc), "agent_type": config.type, "content": ""}
+            if not (background and item is not None):
+                return {"status": "error", "error": str(exc), "agent_type": config.type, "content": ""}
+            background = False
+            try:
+                tools = self._select_child_tools(parent.tools or [], config, background=False, parent=parent)
+            except ValueError as fg_exc:
+                return {"status": "error", "error": str(fg_exc), "agent_type": config.type, "content": ""}
         run = SubagentRun(
             self._new_id("r_", self._runs), config.type, parent.agent_id, task[:80],
             task, datetime.now(), status="queued", agent_id=session.agent_id,
@@ -1227,16 +1236,17 @@ class SubagentRegistry:
 
         run = execution.run
         cancelled = None
+        status, error = "error", "cancelled by user"
         try:
-            status, error = await self._execute(session, execution)
-        except (asyncio.CancelledError, AgentCancelledError) as exc:
-            cancelled = exc
-            status, error = "cancelled", "cancelled by user"
-        except Exception as exc:
-            # Convert operational child failures to a structured tool result.
-            status, error = "error", str(exc)
-        child = execution.child
-        try:
+            try:
+                status, error = await self._execute(session, execution)
+            except (asyncio.CancelledError, AgentCancelledError) as exc:
+                cancelled = exc
+                status, error = "cancelled", "cancelled by user"
+            except Exception as exc:
+                # Convert operational child failures to a structured tool result.
+                status, error = "error", str(exc)
+            child = execution.child
             with self._lock:
                 if session.state == "stopping":
                     status, error = "cancelled", "cancelled by user"
@@ -1250,6 +1260,7 @@ class SubagentRegistry:
                 child._on_steer_ready = None
                 await child.close(include_browser=False)
         finally:
+            child = execution.child
             with self._lock:
                 if session.state == "stopping":
                     status, error = "cancelled", "cancelled by user"
@@ -1328,12 +1339,12 @@ class SubagentRegistry:
             execution.lease.close()
             execution.changed.set_result(None)
         execution.done.set_result(None)
-        if successor:
-            self._submit(session, successor)
         emit = self._events(execution)
         if emit:
             emit(dict(type="subagent.end", status=run.status, response=(run.result or run.error or "")[:2000],
                       tool_count=len(run.tool_calls_summary), agent_name=execution.config.name))
+        if successor:
+            self._submit(session, successor)
         callback = parent._subagent_report_callback
         if notify and callback and owner_of(parent) == session.owner:
             callback(self._notice(run, run.status, run.result or run.error or ""))
@@ -1473,6 +1484,8 @@ class SubagentRegistry:
                     run.status = "busy"
             return run
 
+    MAX_WAIT_SECONDS = 3600
+
     async def get_task_result(self, parent_agent, agent_id: str, run_id=None, wait=False, timeout=300):
         session = self._lookup(parent_agent, agent_id)
         run = self._find_run(session, run_id) if session else None
@@ -1491,7 +1504,8 @@ class SubagentRegistry:
         timed_out = False
         try:
             if not unread:
-                await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(signal)), timeout=max(timeout, 0))
+                bounded = min(max(timeout, 0), self.MAX_WAIT_SECONDS)
+                await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(signal)), timeout=bounded)
         except asyncio.TimeoutError:
             timed_out = True
         finally:

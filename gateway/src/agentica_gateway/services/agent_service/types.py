@@ -267,11 +267,13 @@ class LRUAgentCache:
         max_size: int = 50,
         on_evict: Optional[Callable[[str], None]] = None,
         on_dispose: Optional[Callable[[str, DeepAgent], None]] = None,
+        is_pinned: Optional[Callable[[str], bool]] = None,
     ):
         self._cache: OrderedDict[str, DeepAgent] = OrderedDict()
         self.max_size = max_size
         self.on_evict = on_evict
         self.on_dispose = on_dispose
+        self.is_pinned = is_pinned
 
     def _release(self, key: str, agent: Optional[DeepAgent] = None) -> None:
         if agent is not None and self.on_dispose is not None:
@@ -299,7 +301,7 @@ class LRUAgentCache:
         while len(self._cache) > self.max_size:
             evicted = False
             for key in list(self._cache.keys()):
-                if _cache_key_is_pinned(key):
+                if self.is_pinned(key) if self.is_pinned is not None else _cache_key_is_pinned(key):
                     continue
                 removed_agent = self._cache.pop(key)
                 self._release(key, removed_agent)

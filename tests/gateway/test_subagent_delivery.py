@@ -163,3 +163,125 @@ async def test_idle_subagent_honors_quiet_and_shared_wake_budget(svc, monkeypatc
         assert bot.deliver_background_report.await_args.args == ("alice", "s", "one")
         assert bot.deliver_background_report.await_args.kwargs["input_meta"]["source"] == "subagent"
         assert svc.report_wake_allowed("s", "bob")
+
+
+@pytest.mark.asyncio
+async def test_cache_invalidation_and_eviction_do_not_kill_active_subagents(svc, tmp_path, monkeypatch):
+    from agentica.run.response import RunResponse
+    from agentica.subagents import SubagentRegistry
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stream(child, prompt, config=None):
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        yield RunResponse(content="child survived eviction")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    real_agent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="sk-test"),
+        user_id="alice",
+        session_id="s-active",
+        session_base_dir=str(tmp_path / "sess"),
+    )
+    monkeypatch.setattr(svc, "_build_agent", lambda sid, owner, locked: (
+        real_agent if sid == "s-active" else Agent(user_id=owner, session_id=sid)
+    ))
+    delivered = asyncio.Event()
+    received = []
+
+    async def handler(sid, owner, item):
+        received.append((sid, owner, item.text))
+        delivered.set()
+
+    svc.background_report_handler = handler
+    agent = await svc._get_agent("s-active", "alice")
+    registry = SubagentRegistry()
+    await registry.spawn(agent, "long task", background=True)
+    await asyncio.wait_for(started.wait(), 5)
+
+    key = svc._sk("s-active", "alice")
+    assert svc._is_cache_key_pinned(key)
+
+    # Real LRU eviction must skip the session with an active subagent.
+    svc._cache.max_size = 1
+    await svc._get_agent("s-other", "alice")
+    assert svc._cache.contains(key)
+    assert registry.list_active(agent)
+
+    # Invalidating cache or session must mark stale, not drop feed or cancel child.
+    await svc._invalidate_cache()
+    svc.invalidate_session_agent("s-active", "alice")
+    assert svc._cache.contains(key)
+    assert key in svc._subagent_feeds
+    assert registry.list_active(agent)
+
+    # Even if a replacement agent is built and put into cache, the old agent is not closed mid-child.
+    replacement = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="sk-test"),
+        user_id="alice",
+        session_id="s-active",
+        session_base_dir=str(tmp_path / "sess"),
+    )
+    replacement._session_model_selection = agent._session_model_selection
+    svc._subagent_feeds[key].bind(replacement)
+    svc._cache.put(key, replacement)
+    await svc._drain_released_agents()
+    assert registry.list_active(agent)
+
+    release.set()
+    await asyncio.wait_for(delivered.wait(), 5)
+    assert received and "child survived eviction" in received[0][2]
+    assert not registry.list_active(agent)
+    await svc._drain_released_agents()
+    await replacement.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_report_delivery_falls_back_to_quiet_log(svc, tmp_path, monkeypatch):
+    agent = Agent(user_id="alice", session_id="s-dur", session_base_dir=str(tmp_path))
+    monkeypatch.setattr(svc, "_build_agent", lambda *args: agent)
+    attempts = 0
+
+    async def broken_handler(sid, owner, item):
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("wake failed")
+
+    svc.background_report_handler = broken_handler
+    monkeypatch.setattr(
+        "agentica_gateway.services.agent_service.subagents._REPORT_RETRY_DELAY_S",
+        0.01,
+        raising=False,
+    )
+    await svc._get_agent("s-dur", "alice")
+    await asyncio.to_thread(agent._subagent_report_callback, "important finding")
+    log_path = svc.session_log_for("s-dur", "alice").path
+    for _ in range(100):
+        if log_path.exists():
+            break
+        await asyncio.sleep(0.02)
+    assert attempts >= 2
+    rows = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert any(r.get("content") == "important finding" and r.get("source") == "subagent" for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_subagent_feed_assigns_strictly_increasing_timestamps(svc):
+    agent = await svc._get_agent("s-ts", "alice")
+    feed = svc._subagent_feeds[svc._sk("s-ts", "alice")]
+    # Force identical nanosecond timestamps to simulate same-microsecond batching.
+    import agentica_gateway.services.agent_service.subagents as sub_mod
+    orig_ns = sub_mod.time.time_ns
+    sub_mod.time.time_ns = lambda: 1_000_000_000_000
+    try:
+        feed._publish({"type": "subagent.start", "agent_id": "sa_1", "run_id": "r_1", "parent_run_id": "p", "background": True})
+        t1 = feed.runs["r_1"]["updated_us"]
+        feed._publish({"type": "subagent.tool_started", "agent_id": "sa_1", "run_id": "r_1", "parent_run_id": "p", "background": True, "tool_name": "glob"})
+        t2 = feed.runs["r_1"]["updated_us"]
+        assert t2 > t1
+    finally:
+        sub_mod.time.time_ns = orig_ns
+        await agent.close()

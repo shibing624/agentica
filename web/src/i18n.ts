@@ -457,6 +457,7 @@ const en = {
     taskStatus: (status: string) => ({
       completed: "Completed", max_turns: "Stopped at turn limit", timeout: "Timed out", cancelled: "Cancelled",
       error: "Failed", running: "Running", queued: "Queued", submitted: "Submitted",
+      stopping: "Stopping…",
       tool_call_limit: "Tool limit reached", truncated: "Truncated", steered: "Input sent", resumed: "Resumed",
     } as Record<string, string>)[status] || status,
     taskMessage: "Update",
@@ -496,6 +497,8 @@ const en = {
     } as Record<string, string>,
     bgCount: (n: number) => `${n} background job${n === 1 ? "" : "s"}`,
     bgTerminals: "Terminals",
+    bgSubagents: "Subagents",
+    bgDismiss: "Dismiss",
     bgWatch: "Watch",
     bgStopWatch: "Stop watching only (leaves the external job running)",
     bgStale: "Refresh failed. Showing the last available data.",
@@ -1695,6 +1698,7 @@ const zh: Strings = {
     taskStatus: (status: string) => ({
       completed: "已完成", max_turns: "达到轮数上限", timeout: "超时", cancelled: "已取消",
       error: "失败", running: "执行中", queued: "排队中", submitted: "已提交",
+      stopping: "正在停止…",
       tool_call_limit: "达到工具调用上限", truncated: "已截断", steered: "已发送输入", resumed: "已唤醒",
     } as Record<string, string>)[status] || status,
     taskMessage: "进展汇报",
@@ -1734,6 +1738,8 @@ const zh: Strings = {
     } as Record<string, string>,
     bgCount: (n: number) => `${n} 个后台任务`,
     bgTerminals: "后台终端",
+    bgSubagents: "后台子代理",
+    bgDismiss: "关闭",
     bgWatch: "探针",
     bgStopWatch: "仅停止监控，不终止外部任务",
     bgStale: "刷新失败，当前显示上次获取的数据。",

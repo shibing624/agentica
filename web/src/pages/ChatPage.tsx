@@ -17,7 +17,7 @@ import { CollapsibleUserText, FeedbackDialog, SkillTurn } from "../components/Me
 import { TurnUsagePanel } from "../components/TurnUsagePanel";
 import { normalizeSubagentUsage } from "../lib/turnUsage";
 import type { ChatFileContext } from "../components/ChatFileLink";
-import { SubagentDock, TodoDock } from "../components/TaskCard";
+import { TodoDock } from "../components/TaskCard";
 import { AutomatedNotice, ScheduledRunCard } from "../components/AutomatedNotice";
 import { dockTodos, updateSubagentRuns } from "../lib/workActivity";
 import { leadingSkillToken, parseSkillTurn } from "../lib/skillInvocation";
@@ -904,7 +904,6 @@ export function ChatPage() {
               onStop={() => void stopGen()}
             />
           )}
-          {!!cur?.subagents?.length && <SubagentDock key={s.curSess} runs={cur.subagents} />}
           {cur && <TodoDock todos={dockTodos(cur.msgs, busy)} live={streaming} />}
           {goalRun && (
             <div className="goal-bar" title={goalRun.progress}>

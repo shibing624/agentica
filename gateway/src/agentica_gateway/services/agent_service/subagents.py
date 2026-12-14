@@ -7,12 +7,15 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from agentica.agent.base import Agent, SteerItem
+from agentica.utils.log import logger
 
 from .. import live_turn
 from .types import _log_report_failure
 
 if TYPE_CHECKING:
     from .core import AgentService
+
+_REPORT_RETRY_DELAY_S = 2.0
 
 
 class SubagentFeed:
@@ -28,6 +31,7 @@ class SubagentFeed:
         self.late_user: list[SteerItem] = []
         self.final_steers: set[str] = set()
         self.delivery_lock = asyncio.Lock()
+        self._last_stamp = 0
 
     def bind(self, agent: Agent) -> None:
         agent._subagent_event_callback = self.on_event
@@ -50,7 +54,9 @@ class SubagentFeed:
             "status": "queued", "tool_count": 0,
         })
         row["type"] = kind
-        row["updated_us"] = time.time_ns() // 1000
+        stamp = max(time.time_ns() // 1000, self._last_stamp + 1)
+        self._last_stamp = stamp
+        row["updated_us"] = stamp
         if kind == "subagent.queued":
             row["agent_name"] = event.get("agent_name")
         elif kind == "subagent.start":
@@ -78,6 +84,8 @@ class SubagentFeed:
             turn.publish({"event": "subagent", "data": row.copy()})
         else:
             live_turn.bump_pulse(self.owner)
+        if kind == "subagent.end" and (self.service._disposed_agents or self.service._released_agent_keys):
+            self.service._schedule_drain_released_agents()
 
     def on_report(self, text: str) -> None:
         if not self.loop.is_closed():
@@ -115,17 +123,40 @@ class SubagentFeed:
         future.add_done_callback(_log_report_failure)
 
     async def _deliver(self, item: SteerItem) -> None:
-        async with self.delivery_lock:
-            while self.service._subagent_feeds.get(self.key) is self:
-                if not (self.service.is_session_active(self.session_id, self.owner)
-                        or live_turn.active(self.session_id, self.owner)):
-                    handler = self.service.background_report_handler
-                    if handler is None:
-                        self.service.record_quiet_report(
-                            self.session_id, self.owner, item.text, source=item.source,
-                            message_id=item.message_id, relayed=True,
-                        )
-                    else:
-                        await handler(self.session_id, self.owner, item)
-                    return
-                await asyncio.sleep(0.1)
+        try:
+            async with self.delivery_lock:
+                attempts = 0
+                while self.service._subagent_feeds.get(self.key) is self:
+                    if not (self.service.is_session_active(self.session_id, self.owner)
+                            or live_turn.active(self.session_id, self.owner)):
+                        handler = self.service.background_report_handler
+                        if handler is None:
+                            await asyncio.to_thread(
+                                self.service.record_quiet_report,
+                                self.session_id, self.owner, item.text, source=item.source,
+                                message_id=item.message_id, relayed=True,
+                            )
+                            return
+                        try:
+                            await handler(self.session_id, self.owner, item)
+                            return
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            attempts += 1
+                            logger.warning(
+                                f"Subagent report delivery attempt {attempts} failed for {self.session_id}: {exc}"
+                            )
+                            if attempts >= 2:
+                                await asyncio.to_thread(
+                                    self.service.record_quiet_report,
+                                    self.session_id, self.owner, item.text, source=item.source,
+                                    message_id=item.message_id, relayed=True,
+                                )
+                                return
+                            await asyncio.sleep(_REPORT_RETRY_DELAY_S)
+                            continue
+                    await asyncio.sleep(0.1)
+        finally:
+            if self.service._disposed_agents or self.service._released_agent_keys:
+                self.service._schedule_drain_released_agents()

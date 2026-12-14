@@ -4,12 +4,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
-import type { BackgroundJob, SupervisionTask } from "../api";
+import type { BackgroundJob, SubagentRun, SupervisionTask } from "../api";
 import { useStrings } from "../i18n";
-import { IconChevronDown, IconClock, IconCopy, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal } from "../icons";
+import { IconChevronDown, IconClock, IconClose, IconCopy, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconUsers } from "../icons";
 import { SupervisionCard } from "./SupervisionCard";
 import {
-  currentRequestStartMs, groupSupervision, isLiveJob, jobDuration, orderJobs, settledInRequest, visibleJobBadgeCount,
+  type BackgroundPane, currentRequestStartMs, groupSubagents, groupSupervision, isLiveJob, isLiveSubagent, jobDuration, orderJobs, pickDefaultBackgroundPane, settledInRequest, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { updateSubagentRuns } from "../lib/workActivity";
@@ -97,10 +97,13 @@ export function BackgroundJobs({
   const cacheKey = JSON.stringify([appState.accountId, sessionId]);
   const [tasks, setTasks] = useState<SupervisionTask[]>(() => supervisionCache.get(cacheKey) ?? []);
   const [dismissed, setDismissed] = useState(() => new Set(sessionViews.get(sessionId)?.clearedSupervision));
-  const [pane, setPane] = useState<"terminals" | "supervision" | null>(null);
+  const [dismissedSubs, setDismissedSubs] = useState(() => new Set(sessionViews.get(sessionId)?.clearedSubagents));
+  const [pane, setPane] = useState<BackgroundPane | null>(null);
   const [historyLimit, setHistoryLimit] = useState(3);
   const [mode, setMode] = useState<MenuMode>("closed");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [expandedSub, setExpandedSub] = useState<string | null>(null);
+  const [copiedSub, setCopiedSub] = useState(false);
   const [output, setOutput] = useState("");
   const [copied, setCopied] = useState(false);
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
@@ -178,16 +181,27 @@ export function BackgroundJobs({
     setDismissed(next);
   }, [active, dismissed, sessionId]);
   const svCount = active.length || history.length;
+  const subRuns = sess?.subagents ?? [];
+  const { live: liveSubs, settled: settledSubs } = useMemo(
+    () => groupSubagents(subRuns, dismissedSubs),
+    [subRuns, dismissedSubs],
+  );
+  const subCount = liveSubs.length + settledSubs.length;
   const byId = useMemo(() => new Map(rows.map(job => [job.id, job])), [rows]);
   const terminals = visibleJobBadgeCount(live.length, settled.length);
-  const visibleCount = terminals + svCount;
-  const showSupervision = svCount > 0 && (!terminals || (pane ? pane === "supervision" : active.length > 0 || !hasLive));
+  const visibleCount = terminals + svCount + subCount;
+  const defaultPane = pickDefaultBackgroundPane({
+    activeSv: active.length, svCount, liveSub: liveSubs.length, subCount, hasLiveJob: hasLive, terminals,
+  });
+  const paneCounts: Record<BackgroundPane, number> = { supervision: svCount, subagents: subCount, terminals };
+  const currentPane: BackgroundPane = pane && paneCounts[pane] > 0 ? pane : defaultPane;
+  const showSupervision = currentPane === "supervision";
   const running = active.some(t => t.status === "running");
 
   // Keep the selected pane in place if the last active monitor finishes mid-inspection.
   useEffect(() => {
-    if (open && pane === null) setPane(showSupervision ? "supervision" : "terminals");
-  }, [open, pane, showSupervision]);
+    if (open && (pane === null || paneCounts[pane] === 0)) setPane(defaultPane);
+  }, [open, pane, defaultPane, svCount, subCount, terminals]);
 
   // Refresh immediately on mount, session switch, and whenever remote pulse / catalog lands.
   useEffect(() => {
@@ -196,7 +210,7 @@ export function BackgroundJobs({
 
   // Idle supervision does not need the terminal's fast refresh cadence.
   const needsFastPoll = open || streaming || remoteRunning || live.some(j => j.kind !== "watch")
-    || sess?.subagents?.some(r => r.response == null);
+    || liveSubs.length > 0;
   const pollMs = needsFastPoll ? POLL_MS : hasLive || active.length || stale ? 30000 : 0;
   useEffect(() => { if (open) void refresh(); }, [open, refresh]);
   useEffect(() => {
@@ -217,11 +231,11 @@ export function BackgroundJobs({
   }, [refresh]);
 
   useEffect(() => {
-    if (!open || (!hasLive && !running)) return;
+    if (!open || (!hasLive && !running && !liveSubs.length)) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), showSupervision ? 30000 : 1000);
     return () => window.clearInterval(timer);
-  }, [hasLive, running, open, showSupervision]);
+  }, [hasLive, running, liveSubs.length, open, showSupervision]);
 
   // Auto-expand the sole running job once per opening, for quick inspection.
   // Keyed on the opening, not on ``expanded === null``: that also holds right
@@ -233,12 +247,12 @@ export function BackgroundJobs({
       autoExpandedRef.current = false;
       return;
     }
-    if (!showSupervision && !autoExpandedRef.current && expanded === null && live.length === 1) {
+    if (currentPane === "terminals" && !autoExpandedRef.current && expanded === null && live.length === 1) {
       autoExpandedRef.current = true;
       followRef.current = true;
       setExpanded(live[0].id);
     }
-  }, [open, expanded, live, showSupervision]);
+  }, [open, expanded, live, currentPane]);
 
   useEffect(() => {
     if (!visibleCount && open) setMenuMode("closed");
@@ -358,14 +372,28 @@ export function BackgroundJobs({
     sessionViews.flush();
     setDismissed(ids);
     setHistoryLimit(3);
-    if (!active.length) setMenuMode("closed");
+    if (!active.length && !subCount && !terminals) setMenuMode("closed");
+  };
+
+  const dismissSubagents = (runIds: string[]) => {
+    if (!runIds.length) return;
+    const ids = new Set([...dismissedSubs, ...runIds]);
+    sessionViews.update(sessionId, { clearedSubagents: [...ids] });
+    sessionViews.flush();
+    setDismissedSubs(ids);
+    if (expandedSub && ids.has(expandedSub)) setExpandedSub(null);
+    if (!liveSubs.length && settledSubs.every(r => ids.has(r.run_id)) && !svCount && !terminals) {
+      setMenuMode("closed");
+    }
   };
 
   if (!visibleCount) return null;
   const triggerLabel = [
     svCount ? `${S.chat.bgSupervision} · ${active.length ? svCount : `${S.chat.svHistory} ${svCount}`}` : "",
+    subCount ? `${S.chat.bgSubagents} · ${subCount}` : "",
     terminals ? S.chat.bgCount(terminals) : "",
   ].filter(Boolean).join(" · ");
+  const activeTabCount = Number(svCount > 0) + Number(subCount > 0) + Number(terminals > 0);
   const cwd = sess?.dir || appState.serverDir || "";
 
   const renderItem = (job: BackgroundJob) => {
@@ -506,6 +534,123 @@ export function BackgroundJobs({
     </li>
   );
 
+  const subDotClass = (r: SubagentRun) => {
+    if (isLiveSubagent(r)) return "running";
+    if (r.status === "completed") return "completed";
+    if (r.status === "cancelled" || r.status === "timeout" || r.status === "max_turns" || r.status === "tool_call_limit" || r.status === "truncated") {
+      return "stalled";
+    }
+    return "failed";
+  };
+
+  const subStatusClass = (r: SubagentRun) => {
+    if (r.status === "error") return "failed";
+    if (r.status === "timeout" || r.status === "max_turns" || r.status === "tool_call_limit" || r.status === "truncated") {
+      return "stalled";
+    }
+    return "";
+  };
+
+  const renderSubagent = (r: SubagentRun) => {
+    const liveRow = isLiveSubagent(r);
+    const isOpen = expandedSub === r.run_id;
+    const name = r.agent_name || r.agent_id;
+    const summaryText = (r.response || r.message || (r.tool_name ? `${r.tool_name} ${r.info || ""}`.trim() : "") || r.run_id)
+      .replace(/\s+/g, " ")
+      .trim();
+    const detailBody = r.response || r.message || "";
+
+    return (
+      <li key={r.run_id} className={"bg-item" + (liveRow ? " live" : " settled") + (isOpen ? " open" : "")}>
+        <div className={"bg-line" + (liveRow ? " live" : "")}>
+          <button
+            type="button"
+            className={"bg-row" + (liveRow ? " live" : " settled")}
+            aria-expanded={isOpen}
+            title={isOpen ? S.chat.bgCollapseRow : S.chat.bgExpandRow}
+            onClick={() => {
+              setMenuMode("pinned");
+              setExpandedSub(isOpen ? null : r.run_id);
+            }}
+          >
+            <span className={"bg-dot " + subDotClass(r)}>
+              {liveRow && <IconSpinner />}
+            </span>
+            {liveRow ? (
+              <span className="bg-main">
+                <span className="bg-primary">
+                  <span className="bg-label" title={name}>{name}</span>
+                  <span className="bg-status">{S.chat.taskStatus(r.status)}</span>
+                </span>
+                <span className="bg-secondary">
+                  <span className="bg-kind">{r.agent_id}</span>
+                  {summaryText !== r.run_id && (
+                    <span className="bg-progress" title={summaryText}>{summaryText}</span>
+                  )}
+                  {r.tool_count > 0 && <span className="bg-dur">{S.chat.taskMeta(r.tool_count)}</span>}
+                </span>
+              </span>
+            ) : (
+              <>
+                <span className="bg-kind">{r.agent_id}</span>
+                <span className="bg-label" title={name}>{name}</span>
+                {!isOpen && summaryText && summaryText !== r.run_id && (
+                  <span className="bg-progress" title={summaryText}>{summaryText}</span>
+                )}
+                <span className={"bg-status " + subStatusClass(r)}>{S.chat.taskStatus(r.status)}</span>
+              </>
+            )}
+            <span className={"bg-chev-box" + (isOpen ? " open" : "")}>
+              <IconChevronDown />
+            </span>
+          </button>
+          {!liveRow && (
+            <button
+              type="button"
+              className="bg-dismiss"
+              title={S.chat.bgDismiss}
+              aria-label={`${S.chat.bgDismiss} ${name}`}
+              onClick={() => dismissSubagents([r.run_id])}
+            >
+              <IconClose />
+            </button>
+          )}
+        </div>
+        {isOpen && (
+          <div className="bg-panel">
+            <div className="bg-panel-head">
+              <span>{r.agent_id} · {r.run_id}{r.model_id ? ` · ${r.model_id}` : ""}</span>
+              <span className="bg-panel-acts">
+                {detailBody && (
+                  <button
+                    type="button"
+                    className="bg-panel-btn"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(detailBody).then(() => {
+                        setCopiedSub(true);
+                        window.setTimeout(() => setCopiedSub(false), 1500);
+                      });
+                    }}
+                  >
+                    <IconCopy />
+                    <span>{copiedSub ? S.common.copied : S.common.copy}</span>
+                  </button>
+                )}
+              </span>
+            </div>
+            {r.tool_name && (
+              <pre className="bg-panel-cmd">{S.chat.taskMeta(r.tool_count)} · {r.tool_name}{r.info ? ` ${r.info}` : ""}</pre>
+            )}
+            {r.message && r.response && (
+              <pre className="bg-panel-cmd">{S.chat.taskMessage}: {r.message}</pre>
+            )}
+            <pre className="bg-output">{r.response || r.message || S.chat.bgNoOutput}</pre>
+          </div>
+        )}
+      </li>
+    );
+  };
+
   return (
     <div
       className="bg-jobs"
@@ -523,10 +668,13 @@ export function BackgroundJobs({
         onClick={() => setMenuMode(!open || mode !== "pinned" ? "pinned" : "closed")}
       >
         {svCount > 0 && <span className={"bg-counter" + (active.some(t => t.status === "blocked") ? " alert" : running ? " live" : "")}>
-          <IconClock />{!terminals && <span>{S.chat.bgSupervision}</span>}{svCount}
+          <IconClock />{activeTabCount === 1 && <span>{S.chat.bgSupervision}</span>}{svCount}
+        </span>}
+        {subCount > 0 && <span className={"bg-counter" + (liveSubs.length > 0 ? " live" : "")}>
+          <IconUsers />{activeTabCount === 1 && <span>{S.chat.bgSubagents}</span>}{subCount}
         </span>}
         {terminals > 0 && <span className={"bg-counter" + (hasLive ? " live" : "")}>
-          <IconTerminal />{!svCount && <span>{S.chat.bgTerminals}</span>}{terminals}
+          <IconTerminal />{activeTabCount === 1 && <span>{S.chat.bgTerminals}</span>}{terminals}
         </span>}
       </button>
       {open && createPortal(
@@ -538,19 +686,22 @@ export function BackgroundJobs({
           onPointerLeave={hoverLeave}
           onPointerDownCapture={() => { if (mode === "hover") setMenuMode("pinned"); }}
         >
-          {svCount > 0 && <div className="bg-switch">
-            {terminals ? <>
-              <button type="button" aria-pressed={showSupervision} onClick={() => { setPane("supervision"); setArmed(null); }}>
+          {(activeTabCount > 1 || svCount > 0 || subCount > 0) && <div className="bg-switch">
+            {activeTabCount > 1 ? <>
+              {svCount > 0 && <button type="button" aria-pressed={currentPane === "supervision"} onClick={() => { setPane("supervision"); setArmed(null); }}>
                 {S.chat.bgSupervision} <span>{svCount}</span>
-              </button>
-              <button type="button" aria-pressed={!showSupervision} onClick={() => setPane("terminals")}>
+              </button>}
+              {subCount > 0 && <button type="button" aria-pressed={currentPane === "subagents"} onClick={() => { setPane("subagents"); setArmed(null); }}>
+                {S.chat.bgSubagents} <span>{subCount}</span>
+              </button>}
+              {terminals > 0 && <button type="button" aria-pressed={currentPane === "terminals"} onClick={() => setPane("terminals")}>
                 {S.chat.bgTerminals} <span>{terminals}</span>
-              </button>
-            </> : <strong>{S.chat.bgSupervision}</strong>}
+              </button>}
+            </> : <strong>{currentPane === "supervision" ? S.chat.bgSupervision : S.chat.bgSubagents}</strong>}
             <button type="button" className="bg-refresh" aria-label={S.common.refresh} title={S.common.refresh} onClick={() => void refresh()}><IconRefresh /></button>
           </div>}
           {stale && <p className="sv-stale" role="status">{S.chat.bgStale}</p>}
-          {showSupervision ? <ul className="bg-list" aria-label={S.chat.bgSupervision}>
+          {currentPane === "supervision" ? <ul className="bg-list" aria-label={S.chat.bgSupervision}>
             {active.map(renderSupervision)}
             {history.length > 0 && <li className="bg-section settled-head">
               <span className="bg-section-label">{S.chat.svHistory} ({history.length})</span>
@@ -561,6 +712,22 @@ export function BackgroundJobs({
             {history.length > historyLimit && <li><button className="sv-more" type="button" onClick={() => setHistoryLimit(n => n + 10)}>
               {S.chat.showMore(Math.min(history.length - historyLimit, 10))}
             </button></li>}
+          </ul> : currentPane === "subagents" ? <ul className="bg-list" aria-label={S.chat.bgSubagents}>
+            {liveSubs.length > 0 && <li className="bg-section">{S.chat.bgLive}</li>}
+            {liveSubs.map(renderSubagent)}
+            {settledSubs.length > 0 && (
+              <li className="bg-section settled-head">
+                <span className="bg-section-label">{S.chat.bgSettled(settledSubs.length)}</span>
+                <button
+                  type="button"
+                  className="bg-clear"
+                  onClick={() => dismissSubagents(settledSubs.map(r => r.run_id))}
+                >
+                  {S.chat.bgClear}
+                </button>
+              </li>
+            )}
+            {settledSubs.map(renderSubagent)}
           </ul> : <ul className="bg-list" aria-label={S.chat.bgCount(terminals)}>
             {hasLive && <li className="bg-section">{S.chat.bgLive}</li>}
             {live.map(renderItem)}

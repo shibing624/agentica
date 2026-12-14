@@ -298,3 +298,111 @@ def test_background_rebinds_file_tools_and_refuses_loop_bound_search(tmp_path):
     custom = BuiltinWebSearchTool(search_fn=lambda q, n: "custom")
     with pytest.raises(ValueError, match="web_search"):
         registry._select_child_tools([custom], get_subagent_config("research"), background=True)
+
+
+@pytest.mark.asyncio
+async def test_send_input_falls_back_to_foreground_for_loop_bound_tools(tmp_path, monkeypatch):
+    async def stream(child, prompt, config=None):
+        yield RunResponse(content=f"saw:{prompt.splitlines()[-1]}")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    custom_search = BuiltinWebSearchTool(search_fn=lambda q, n: "custom")
+    parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        tools=[custom_search],
+        session_id="parent-research",
+        session_base_dir=str(tmp_path / "sessions"),
+    )
+    registry = SubagentRegistry()
+    try:
+        first = await registry.spawn(parent, "initial search", agent_type="research", background=False)
+        assert first["status"] == "completed"
+        resumed = await registry.send_input(parent, first["agent_id"], "follow up search")
+        assert resumed["status"] == "completed"
+        assert "saw:follow up search" in resumed["content"]
+    finally:
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_drive_still_settles_on_base_exception(tmp_path, monkeypatch):
+    async def crash(self, session, execution):
+        raise KeyboardInterrupt("ctrl-c")
+
+    registry, parent = SubagentRegistry(), _parent(tmp_path)
+    monkeypatch.setattr(registry, "_execute", crash.__get__(registry, SubagentRegistry))
+    with pytest.raises(KeyboardInterrupt):
+        await registry.spawn(parent, "boom", background=False)
+    assert registry.list_active(parent) == []
+    await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_get_task_result_clamps_excessive_timeout(tmp_path, monkeypatch):
+    gate = asyncio.Event()
+    seen_timeouts = []
+
+    async def stream(child, prompt, config=None):
+        await gate.wait()
+        yield RunResponse(content="done")
+
+    orig_wait_for = asyncio.wait_for
+
+    async def spy_wait_for(aw, timeout=None):
+        seen_timeouts.append(timeout)
+        gate.set()
+        return await orig_wait_for(aw, timeout=timeout)
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    monkeypatch.setattr(asyncio, "wait_for", spy_wait_for)
+    registry, parent = SubagentRegistry(), _parent(tmp_path)
+    try:
+        ticket = await registry.spawn(parent, "work", background=True)
+        await registry.get_task_result(parent, ticket["agent_id"], wait=True, timeout=86400)
+        assert seen_timeouts and seen_timeouts[0] <= 3600
+    finally:
+        gate.set()
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_continued_run_emits_end_before_successor_queued(tmp_path, monkeypatch):
+    started, release_first = asyncio.Event(), asyncio.Event()
+    turns = 0
+
+    async def stream(child, prompt, config=None):
+        nonlocal turns
+        turns += 1
+        if turns == 1:
+            started.set()
+            await asyncio.to_thread(lambda: None)
+            while not release_first.is_set():
+                await asyncio.sleep(0.01)
+        yield RunResponse(content=f"turn-{turns}")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    events = []
+    parent = _parent(tmp_path)
+    parent._subagent_event_callback = events.append
+    registry = SubagentRegistry()
+    try:
+        first = await registry.spawn(parent, "first", background=True)
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+        # Force queued continuation rather than mid-run steer.
+        child_session = registry._lookup(parent, first["agent_id"])
+        child_session.active.child._end_steer_window()
+        second = await registry.send_input(parent, first["agent_id"], "second")
+        assert second["delivery"] == "queued"
+        release_first.set()
+        await _result(registry, parent, first)
+        await asyncio.sleep(0.05)
+        end_idx = next(i for i, e in enumerate(events) if e["type"] == "subagent.end" and e["run_id"] == first["run_id"])
+        queued_idx = next(i for i, e in enumerate(events) if e["type"] == "subagent.queued" and e["run_id"] != first["run_id"])
+        assert end_idx < queued_idx
+    finally:
+        release_first.set()
+        await parent.close()
