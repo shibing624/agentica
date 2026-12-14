@@ -581,3 +581,57 @@ def test_replay_origin_is_the_model_and_endpoint_that_produced_the_output():
 def test_reasoning_summary_none_leaves_it_out_of_the_request():
     model = OpenAIResponses(id="gpt-5.6-sol", api_key="k", reasoning="high", reasoning_summary=None)
     assert model.request_kwargs["reasoning"] == {"effort": "high"}
+
+
+def test_nested_token_details_dict_accumulates_without_typeerror():
+    """Providers that nest sub-dicts inside input/output_tokens_details must not crash `0 + dict`."""
+    from types import SimpleNamespace
+    from pydantic import BaseModel
+    from agentica.model.metrics import Metrics
+
+    class _WriteTTL(BaseModel):
+        ttl_12h_tokens: int = 0
+        ttl_30m_tokens: int = 0
+
+    class _InputDetails(BaseModel):
+        cached_tokens: int = 0
+        cache_write_tokens: int = 0
+        cache_write_tokens_details: _WriteTTL
+
+    class _OutputDetails(BaseModel):
+        reasoning_tokens: int = 0
+
+    model = OpenAIResponses(id="gpt-6.3-astra", api_key="fake", base_url="https://api.example/v1")
+    for write_12h, out_tok in ((10, 15), (25, 20)):
+        resp = SimpleNamespace(
+            status="completed",
+            incomplete_details=None,
+            output=[
+                SimpleNamespace(
+                    type="message",
+                    content=[SimpleNamespace(type="output_text", text="ok")],
+                ),
+            ],
+            usage=SimpleNamespace(
+                input_tokens=100,
+                output_tokens=out_tok,
+                total_tokens=100 + out_tok,
+                input_tokens_details=_InputDetails(
+                    cached_tokens=5,
+                    cache_write_tokens=write_12h,
+                    cache_write_tokens_details=_WriteTTL(ttl_12h_tokens=write_12h, ttl_30m_tokens=2),
+                ),
+                output_tokens_details=_OutputDetails(reasoning_tokens=3),
+            ),
+            model_dump=lambda **kw: {"object": "response", "output": []},
+        )
+        msg = model._assistant_message(resp, Metrics())
+        assert msg.content == "ok"
+
+    assert model.metrics["prompt_tokens_details"]["cached_tokens"] == 10
+    assert model.metrics["prompt_tokens_details"]["cache_write_tokens"] == 35
+    assert model.metrics["prompt_tokens_details"]["cache_write_tokens_details"] == {
+        "ttl_12h_tokens": 35,
+        "ttl_30m_tokens": 4,
+    }
+    assert model.metrics["completion_tokens_details"]["reasoning_tokens"] == 6

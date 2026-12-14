@@ -1771,6 +1771,29 @@ class Model(ABC):
             return details_obj.model_dump(exclude_none=True)
         return None
 
+    @staticmethod
+    def _int_token_detail(details: Dict[str, Any], *keys: str) -> int:
+        for key in keys:
+            val = details.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                return val
+        return 0
+
+    @classmethod
+    def _merge_token_details_bucket(cls, bucket: Dict[str, Any], incoming: Dict[str, Any]) -> None:
+        for k, v in incoming.items():
+            if isinstance(v, bool):
+                continue
+            if isinstance(v, (int, float)):
+                prev = bucket.get(k, 0)
+                bucket[k] = (prev if isinstance(prev, (int, float)) and not isinstance(prev, bool) else 0) + v
+            elif isinstance(v, dict):
+                sub = bucket.get(k)
+                if not isinstance(sub, dict):
+                    sub = {}
+                    bucket[k] = sub
+                cls._merge_token_details_bucket(sub, v)
+
     def _record_usage_entry(self, assistant_message: Message, metrics: Metrics) -> None:
         """Commit populated ``metrics`` onto ``assistant_message``, ``self.metrics``, ``self.usage``, and cost tracker."""
         for field in ("input_tokens", "output_tokens", "prompt_tokens", "completion_tokens", "total_tokens"):
@@ -1789,30 +1812,26 @@ class Model(ABC):
         if metrics.prompt_tokens_details is not None:
             assistant_message.metrics["prompt_tokens_details"] = metrics.prompt_tokens_details
             entry.input_tokens_details = TokenDetails(
-                cached_tokens=metrics.prompt_tokens_details.get("cached_tokens", 0),
-                cache_read_tokens=metrics.prompt_tokens_details.get(
-                    "cache_read_tokens",
-                    metrics.prompt_tokens_details.get("cached_tokens", 0),
+                cached_tokens=self._int_token_detail(metrics.prompt_tokens_details, "cached_tokens"),
+                cache_read_tokens=self._int_token_detail(
+                    metrics.prompt_tokens_details, "cache_read_tokens", "cached_tokens",
                 ),
-                cache_creation_tokens=metrics.prompt_tokens_details.get(
-                    "cache_creation_tokens",
-                    metrics.prompt_tokens_details.get("cache_write_tokens", 0),
+                cache_creation_tokens=self._int_token_detail(
+                    metrics.prompt_tokens_details, "cache_creation_tokens", "cache_write_tokens",
                 ),
             )
             bucket = self.metrics.setdefault("prompt_tokens_details", {})
-            for k, v in metrics.prompt_tokens_details.items():
-                bucket[k] = bucket.get(k, 0) + v
+            self._merge_token_details_bucket(bucket, metrics.prompt_tokens_details)
         if metrics.input_tokens:
             record_context_tokens(assistant_message, metrics.input_tokens, metrics.prompt_tokens_details)
 
         if metrics.completion_tokens_details is not None:
             assistant_message.metrics["completion_tokens_details"] = metrics.completion_tokens_details
             entry.output_tokens_details = TokenDetails(
-                reasoning_tokens=metrics.completion_tokens_details.get("reasoning_tokens", 0),
+                reasoning_tokens=self._int_token_detail(metrics.completion_tokens_details, "reasoning_tokens"),
             )
             bucket = self.metrics.setdefault("completion_tokens_details", {})
-            for k, v in metrics.completion_tokens_details.items():
-                bucket[k] = bucket.get(k, 0) + v
+            self._merge_token_details_bucket(bucket, metrics.completion_tokens_details)
 
         self.usage.add(entry)
         if self._cost_tracker is not None:
