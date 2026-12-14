@@ -86,6 +86,11 @@ def set_default_ask_user_question_callback(callback: Optional[Callable]) -> None
     _default_callback_holder[0] = callback
 
 
+def get_default_ask_user_question_callback() -> Optional[Callable]:
+    """Return the process-wide default ask_user_question callback, if registered."""
+    return _default_callback_holder[0]
+
+
 class AskUserQuestionTool(Tool):
     """
     Human-in-the-loop tool that lets the agent pause and ask the user a

@@ -29,38 +29,70 @@ touching the desktop. Use the `browser` skill for ordinary browser tasks.
 
 ## `dsh_cua` MCP workflow
 
-1. Call `cua_get_api_reference` before your first `cua_run_code` call in the
-   conversation, and again whenever it is no longer in context or a call fails
-   on an unknown `cua` method. Follow every rule it returns (`inspect(...)`
-   instead of `console`, erasable TypeScript syntax, no top-level `return`, and
-   retain app/window objects across calls).
-2. **Persistent session & state**: Agentica reuses one persistent MCP session
-   across `cua_run_code` calls, so variables, `app`, and `win` objects stay
-   alive between calls. Check current state (screenshot / tree) before retrying
-   after any failure or timeout — never blindly replay a partially executed
-   mutation.
-3. **Targeting & input rules**:
-   - Prefer `cua.getApp("<bundleId>")` (e.g. `com.google.Chrome`) when the
-     target app is known rather than relying on `cua.listApps()` alone.
-   - Take a fresh `getScreenshot()` in the same `cua_run_code` call before any
-     coordinate click (`STALE_SNAPSHOT` / `WINDOW_CHANGED` invalidates older
-     coordinates; coordinates do not transfer across resized windows).
+1. Call `cua_get_api_reference` before your first `cua_run_code` call in each
+   conversation, whenever the reference is no longer in context, or after an
+   unknown-method failure. Use `inspect(...)`, not `console`; only erasable
+   TypeScript syntax is accepted, and top-level `return` is not supported.
+2. Call `cua.getCapabilities()` before using platform-specific APIs. Its
+   `methods`, `permissions`, `systemInput`, `keyboard`, and `sessionLocked`
+   values are authoritative. If `sessionLocked` is true (or `SESSION_LOCKED`
+   occurs), stop UI actions and ask the user to unlock it. If app access is
+   denied (`Deny` / `Always deny`) or revoked, stop using that app and never
+   bypass the refusal with another driver.
+3. **Persistent session & state**: variables and `app` / `win` objects persist
+   across `cua_run_code` calls on the connection. Check current state before
+   retrying after any failure or timeout; never blindly replay a mutation.
+4. **Targeting & input rules**:
+   - Follow the four disruption levels from least to most disruptive: start
+     with background element actions (`invoke(id)` / `setValue`), then
+     background window restore (`window.show()`), then foreground focus
+     (`app.activate()`), and only use `{ useSystemInput: true }` when
+     `capabilities.systemInput` is `true` and less disruptive actions cannot
+     complete the task (system input is disabled by default in DSH settings).
+   - Prefer `cua.getApp("<bundleId>")` (e.g. `com.google.Chrome`), returned
+     `id` / `identity`, or `String(pid)` when the target app is known.
+     `cua.getApp()` implicitly launches a stopped app in the background; call
+     `app.launch()` only when the task requires a new application instance.
+     `cua.findApps(query)` accepts `""` or `null` to list all discoverable
+     apps.
+   - Select an explicit window for screenshots and pointer input. Before
+     coordinate input, read that window's accessibility tree or capture a
+     screenshot; absolute coordinates use screenshot pixels. Refresh the
+     observation after `STALE_SNAPSHOT` or `WINDOW_CHANGED`. Pass
+     `{ showDiff: true }` to `getAccessibilityTree` when incremental updates
+     are useful.
    - Prefer accessibility actions (`invoke` / element actions) over keystrokes.
      When an app ignores non-system hotkeys (e.g. Chrome `Cmd+A`/`Cmd+C`),
-     call `app.activate()` and pass `{ useSystemInput: true }` to `pressKey`.
+     explain the foreground change first, call `app.activate()`, and pass
+     `{ useSystemInput: true }` to `pressKey` only if `capabilities.systemInput`
+     is `true`.
+   - Action results report dispatch, not completion. Re-observe the app to
+     verify the requested effect before continuing.
+   - `WINDOW_OBSCURED` means another window or system surface covers the
+     target point — do not repeat the same input; follow the alternative named
+     in the error. `USER_ACTIVE` means the user was active and the input wait
+     budget expired — continue background work or wait for the user.
+   - Ask for desktop unlock if `sessionLocked` is true or `SESSION_LOCKED`
+     occurs. Do not act when the session state is unknown until a usable
+     unlocked desktop is verified.
    - When reading or restoring clipboard text via `node:child_process`
      (`pbpaste` / `pbcopy`), always pass `env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" }`
      because CUA starts with an empty `process.env` and non-UTF-8 locales
      corrupt non-ASCII text.
-4. Observe and act via `cua_run_code`. Keep actions scoped to the window the
+5. Observe and act via `cua_run_code`. Keep actions scoped to the window the
    user asked about; if the task requires taking over foreground focus or shared
    keyboard/mouse input, explain what will happen and ask once first.
-5. Call `cua_reset` only when the retained REPL environment becomes unusable or
+6. Call `cua_reset` only when the retained environment becomes unusable or
    its state must be cleared before a new task.
 
-If configuring `dsh_cua` in `mcp.json`, set `timeout` >= `120` (startup) and
-`read_timeout` >= `600` (program budget), and `DSH_CUA_CONSENT=allow` in `env`
-when no interactive elicitation prompt is available.
+When configuring `dsh_cua` in `mcp.json`, set `timeout` >= `120` (startup and
+helper preparation) and `read_timeout` >= `600` (matching `cua_run_code` max
+`timeoutMs` of `600000`). Leave `DSH_CUA_CONSENT` at its default (`elicit`)
+in interactive sessions so approval prompts (`Allow for this session`, `Deny`,
+`Always allow`, `Always deny`) route through `ask_user_question`; use
+`DSH_CUA_CONSENT=allow` only for unattended runs with no interactive prompt,
+and set `DSH_CUA_WORKSPACE` (absolute path) if programs need a specific
+`workspace-write` directory.
 
 ## OpenAI Codex `cua_repl` MCP workflow
 

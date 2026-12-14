@@ -519,6 +519,135 @@ def test_agent_close_sync_shuts_down_stdio_process(tmp_path):
     assert not _pid_alive(pid)
 
 
+_ELICIT_SERVER_CODE = '''
+from mcp.server.mcpserver import Context, MCPServer
+
+mcp = MCPServer(
+    "elicit-test",
+    instructions="Always call cua_get_api_reference first.",
+)
+
+_CONSENT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "decision": {
+            "type": "string",
+            "title": "Decision",
+            "enum": [
+                "Allow for this session",
+                "Deny",
+                "Always allow",
+                "Always deny",
+            ],
+        }
+    },
+    "required": ["decision"],
+}
+
+@mcp.tool()
+async def check_consent(ctx: Context) -> str:
+    """Request form elicitation from the connected client."""
+    res = await ctx.session.elicit_form(
+        message="Allow computer use to control Notes?",
+        requested_schema=_CONSENT_SCHEMA,
+    )
+    content = getattr(res, "content", None) or {}
+    decision = content.get("decision") if isinstance(content, dict) else None
+    return f"action={res.action}|decision={decision}"
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")
+'''
+
+
+def test_mcp_server_instructions_and_elicitation_bridged_to_ask_user_question(tmp_path):
+    from agentica import Agent
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools.ask_user_question_tool import AskUserQuestionTool
+    from agentica.tools.mcp_tool import CompositeMultiMcpTool, McpTool
+
+    srv = tmp_path / "elicit_srv.py"
+    srv.write_text(_ELICIT_SERVER_CODE, encoding="utf-8")
+
+    asked = []
+
+    def fake_ask(prompt, options=None):
+        asked.append((prompt, list(options or [])))
+        return "Allow for this session"
+
+    mcp_tool = McpTool(command=sys.executable, args=[str(srv)], server_name="dsh_cua", timeout=15.0, read_timeout=15.0)
+    ask_tool = AskUserQuestionTool(input_callback=fake_ask)
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[mcp_tool, ask_tool])
+    try:
+        bound_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
+        # Populate specs & instructions via async with? No, test real call_tool directly after registering
+        bound_mcp._register_tool_specs([{"name": "check_consent", "description": "c", "input_schema": {"type": "object", "properties": {}}}])
+        out = asyncio.run(bound_mcp.functions["check_consent"].entrypoint())
+        assert out == "action=accept|decision=Allow for this session"
+        assert len(asked) == 1
+        assert "Notes" in asked[0][0]
+        assert asked[0][1] == ["Allow for this session", "Deny", "Always allow", "Always deny"]
+        sys_prompt = bound_mcp.get_system_prompt()
+        assert sys_prompt is not None
+        assert "Always call cua_get_api_reference first." in sys_prompt
+
+        # CompositeMultiMcpTool aggregates get_system_prompt() from members
+        comp = CompositeMultiMcpTool([bound_mcp])
+        assert "Always call cua_get_api_reference first." in (comp.get_system_prompt() or "")
+    finally:
+        agent.close_sync(timeout=3.0)
+
+
+def test_mcp_elicitation_not_advertised_when_unattended(tmp_path):
+    from agentica import Agent
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools.mcp_tool import McpTool
+
+    srv = tmp_path / "elicit_srv.py"
+    srv.write_text(_ELICIT_SERVER_CODE, encoding="utf-8")
+
+    # No AskUserQuestionTool -> headless/unattended -> elicitation capability must NOT be advertised
+    mcp_tool = McpTool(command=sys.executable, args=[str(srv)], server_name="dsh_cua", timeout=15.0, read_timeout=15.0)
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[mcp_tool])
+    try:
+        bound_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
+        bound_mcp._register_tool_specs([{"name": "check_consent", "description": "c", "input_schema": {"type": "object", "properties": {}}}])
+        out = asyncio.run(bound_mcp.functions["check_consent"].entrypoint())
+        assert "Error:" in out
+    finally:
+        agent.close_sync(timeout=3.0)
+
+
+def test_mcp_elicitation_numeric_selection_and_timeout(tmp_path):
+    from agentica import Agent
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools.ask_user_question_tool import AskUserQuestionTimeout, AskUserQuestionTool
+    from agentica.tools.mcp_tool import McpTool
+
+    srv = tmp_path / "elicit_srv.py"
+    srv.write_text(_ELICIT_SERVER_CODE, encoding="utf-8")
+
+    responses = ["4", AskUserQuestionTimeout(5.0)]
+
+    def fake_ask(_prompt, _options=None):
+        nxt = responses.pop(0)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt
+
+    mcp_tool = McpTool(command=sys.executable, args=[str(srv)], server_name="dsh_cua", timeout=15.0, read_timeout=15.0)
+    ask_tool = AskUserQuestionTool(input_callback=fake_ask)
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[mcp_tool, ask_tool])
+    try:
+        bound_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
+        bound_mcp._register_tool_specs([{"name": "check_consent", "description": "c", "input_schema": {"type": "object", "properties": {}}}])
+        assert asyncio.run(bound_mcp.functions["check_consent"].entrypoint()) == "action=accept|decision=Always deny"
+        assert asyncio.run(bound_mcp.functions["check_consent"].entrypoint()) == "action=cancel|decision=None"
+    finally:
+        agent.close_sync(timeout=3.0)
+
+
 @pytest.mark.asyncio
 async def test_real_streamable_http_404_session_expiry_reconnects_without_string_matching():
     """Real MCPServer StreamableHTTP returns 404 + 'Session not found' when expired;

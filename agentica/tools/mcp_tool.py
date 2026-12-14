@@ -515,6 +515,7 @@ class McpTool(Tool):
             terminate_on_close: bool = True,
             defer_schema: bool = False,
             server_name: Optional[str] = None,
+            elicitation_callback: Optional[Callable[..., Any]] = None,
     ):
         super().__init__(name="McpTool")
 
@@ -607,6 +608,9 @@ class McpTool(Tool):
         self._last_stderr: str = ""
         self._last_cleanup_error: Optional[BaseException] = None
         self._initialized = False
+        self._elicitation_callback: Optional[Callable[..., Any]] = elicitation_callback
+        self._ask_callback_provider: Optional[Callable[[], Optional[Callable[..., Any]]]] = None
+        self._server_instructions: Optional[str] = None
 
         self.include_tools = include_tools
         self.exclude_tools = exclude_tools or []
@@ -632,6 +636,129 @@ class McpTool(Tool):
 
     def _server_label(self) -> str:
         return self._config_server_name or self.name
+
+    def set_ask_callback_provider(
+        self, provider: Optional[Callable[[], Optional[Callable[..., Any]]]]
+    ) -> None:
+        """Bind (or clear) a lazy resolver for an interactive question callback."""
+        self._ask_callback_provider = provider
+
+    def get_system_prompt(self) -> Optional[str]:
+        """Return server-supplied MCP instructions when provided during initialize."""
+        if not self._server_instructions:
+            return None
+        return f"## MCP Server `{self._server_label()}`\n{self._server_instructions}"
+
+    @staticmethod
+    def _match_elicitation_option(answer: str, options: list[str]) -> Optional[str]:
+        if answer in options:
+            return answer
+        stripped = answer.strip()
+        if not stripped:
+            return None
+        if stripped in options:
+            return stripped
+        if stripped.isdigit():
+            idx = int(stripped)
+            if 1 <= idx <= len(options):
+                return options[idx - 1]
+        lowered = stripped.lower()
+        matches = [opt for opt in options if opt.lower() == lowered]
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
+    def _resolve_elicitation_handler(self) -> Optional[Callable[..., Any]]:
+        """Build an MCP elicitation handler when an explicit or interactive callback exists."""
+        if self._elicitation_callback is not None:
+            explicit_cb = self._elicitation_callback
+
+            async def _explicit_handler(context: Any, params: Any) -> Any:
+                res = explicit_cb(context, params)
+                if inspect.isawaitable(res):
+                    return await res
+                return res
+
+            return _explicit_handler
+
+        provider = self._ask_callback_provider
+        ask_cb = provider() if provider is not None else None
+        if ask_cb is None:
+            return None
+
+        async def _ask_handler(_context: Any, params: Any) -> Any:
+            from mcp.types import ElicitResult
+            from agentica.tools.ask_user_question_tool import AskUserQuestionTimeout
+
+            mode = getattr(params, "mode", "form") or "form"
+            if mode != "form":
+                return ElicitResult(action="decline")
+            schema = getattr(params, "requested_schema", None)
+            props = schema.get("properties") if isinstance(schema, dict) else None
+            if not isinstance(props, dict) or len(props) != 1:
+                return ElicitResult(action="decline")
+
+            field_name, field_schema = next(iter(props.items()))
+            if not isinstance(field_schema, dict):
+                return ElicitResult(action="decline")
+
+            message = getattr(params, "message", None) or "MCP server requests your input:"
+            enum_vals = field_schema.get("enum")
+            field_type = field_schema.get("type")
+
+            options: Optional[list[str]] = None
+            if isinstance(enum_vals, list) and enum_vals:
+                options = [str(v) for v in enum_vals]
+            elif field_type == "boolean":
+                options = ["Yes", "No"]
+            elif field_type not in ("string", "integer", "number", None):
+                return ElicitResult(action="decline")
+
+            current_cb = (provider() if provider is not None else None) or ask_cb
+            try:
+                if inspect.iscoroutinefunction(current_cb):
+                    raw = await current_cb(message, options)
+                else:
+                    raw = await asyncio.to_thread(current_cb, message, options)
+            except AskUserQuestionTimeout:
+                return ElicitResult(action="cancel")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if exc.__class__.__name__ == "AgentCancelledError":
+                    return ElicitResult(action="cancel")
+                logger.warning(f"MCP elicitation callback failed for '{self._server_label()}': {exc}")
+                return ElicitResult(action="cancel")
+
+            if not isinstance(raw, str) or not raw.strip():
+                return ElicitResult(action="cancel")
+
+            if isinstance(enum_vals, list) and enum_vals and options is not None:
+                matched = self._match_elicitation_option(raw, options)
+                if matched is None:
+                    return ElicitResult(action="decline")
+                return ElicitResult(action="accept", content={field_name: matched})
+
+            if field_type == "boolean":
+                matched = self._match_elicitation_option(raw, ["Yes", "No"])
+                if matched is None:
+                    return ElicitResult(action="decline")
+                return ElicitResult(action="accept", content={field_name: matched == "Yes"})
+
+            val: Any = raw.strip()
+            if field_type == "integer":
+                try:
+                    val = int(val)
+                except ValueError:
+                    return ElicitResult(action="decline")
+            elif field_type == "number":
+                try:
+                    val = float(val)
+                except ValueError:
+                    return ElicitResult(action="decline")
+            return ElicitResult(action="accept", content={field_name: val})
+
+        return _ask_handler
 
     def _stdio_command_and_args(self) -> tuple[Optional[str], list]:
         if self.server_params is not None:
@@ -730,12 +857,18 @@ class McpTool(Tool):
             # order in the task that entered them.
             async with transport_ctx as (read, write):
                 observed_read = _ObservedReadStream(read, closed_event.set)
+                session_kwargs: Dict[str, Any] = {
+                    # Session-level default governs initialize() and list_tools();
+                    # call_tool() passes read_timeout_seconds=self._read_timeout per call.
+                    "read_timeout_seconds": self._timeout,
+                }
+                elicit_handler = self._resolve_elicitation_handler()
+                if elicit_handler is not None:
+                    session_kwargs["elicitation_callback"] = elicit_handler
                 async with ClientSession(
                     observed_read,
                     write,
-                    # Session-level default governs initialize() and list_tools();
-                    # call_tool() passes read_timeout_seconds=self._read_timeout per call.
-                    read_timeout_seconds=self._timeout,
+                    **session_kwargs,
                 ) as session:
                     if self._transport_type == "stdio":
                         setattr(session, "_server_params", self.server_params)
@@ -758,7 +891,12 @@ class McpTool(Tool):
                                 pass
                         if init_task not in done:
                             raise asyncio.CancelledError("MCP connection closed during handshake")
-                        await init_task
+                        init_result = await init_task
+                        raw_instructions = getattr(init_result, "instructions", None)
+                        if isinstance(raw_instructions, str) and raw_instructions.strip():
+                            self._server_instructions = raw_instructions.strip()
+                        else:
+                            self._server_instructions = None
                     except BaseException:
                         if not init_task.done():
                             init_task.cancel()
@@ -1096,7 +1234,12 @@ class McpTool(Tool):
         from agentica.mcp.client import list_all_tools
 
         try:
-            await asyncio.wait_for(self.session.initialize(), timeout=self._timeout)
+            init_result = await asyncio.wait_for(self.session.initialize(), timeout=self._timeout)
+            raw_instructions = getattr(init_result, "instructions", None)
+            if isinstance(raw_instructions, str) and raw_instructions.strip():
+                self._server_instructions = raw_instructions.strip()
+            else:
+                self._server_instructions = None
         except Exception as e:
             logger.error(f"Error initializing MCP session: {e}")
             raise ValueError(f"Error initializing MCP session: {e}")
@@ -1239,10 +1382,13 @@ class McpTool(Tool):
             terminate_on_close=self._terminate_on_close,
             defer_schema=self.defer_schema,
             server_name=self._config_server_name,
+            elicitation_callback=self._elicitation_callback,
         )
         cloned._cache_identity = self._cache_identity
         cloned._config_server_name = self._config_server_name
         cloned._config_path = self._config_path
+        cloned._server_instructions = self._server_instructions
+        cloned._ask_callback_provider = self._ask_callback_provider
         if self._tool_specs is not None:
             cloned._register_tool_specs(self._tool_specs)
         return cloned
@@ -1365,6 +1511,16 @@ class CompositeMultiMcpTool(Tool):
         self.functions = {}
         self._initialized = False
 
+    def set_ask_callback_provider(
+        self, provider: Optional[Callable[[], Optional[Callable[..., Any]]]]
+    ) -> None:
+        for tool in self.tools:
+            tool.set_ask_callback_provider(provider)
+
+    def get_system_prompt(self) -> Optional[str]:
+        sections = [p for tool in self.tools if (p := tool.get_system_prompt())]
+        return "\n\n".join(sections) if sections else None
+
     async def _enter_tool(self, tool: McpTool) -> tuple[Optional[McpTool], Optional[Exception]]:
         """Helper method to enter a single tool context."""
         try:
@@ -1485,18 +1641,27 @@ def _tools_cache_path(tool: McpTool) -> Optional[str]:
 
 def load_cached_tool_specs(tool: McpTool) -> Optional[list[dict]]:
     """Tool specs cached for this server's config, or None (no entry / unreadable)."""
+    entry = load_cached_tool_entry(tool)
+    return entry[0] if entry is not None else None
+
+
+def load_cached_tool_entry(tool: McpTool) -> Optional[tuple[list[dict], Optional[str]]]:
+    """Return cached ``(specs, instructions)`` for this server's config, or None."""
     path = _tools_cache_path(tool)
     if path is None or not os.path.exists(path):
         return None
     try:
         with open(path, "r", encoding="utf-8") as f:
-            specs = json.load(f)["tools"]
+            data = json.load(f)
+            specs = data["tools"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         logger.debug(f"MCP tool cache unreadable ({path}): {e}")
         return None
     if not isinstance(specs, list) or not all(isinstance(t, dict) and t.get("name") for t in specs):
         return None
-    return specs
+    raw_instructions = data.get("instructions")
+    instructions = raw_instructions.strip() if isinstance(raw_instructions, str) and raw_instructions.strip() else None
+    return specs, instructions
 
 
 def write_tool_specs_cache(tool: McpTool, specs: list[dict]) -> None:
@@ -1508,8 +1673,14 @@ def write_tool_specs_cache(tool: McpTool, specs: list[dict]) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"server": tool._config_server_name, "written_at": time.time(), "tools": specs},
-                      f, ensure_ascii=False, default=str)
+            payload: Dict[str, Any] = {
+                "server": tool._config_server_name,
+                "written_at": time.time(),
+                "tools": specs,
+            }
+            if tool._server_instructions:
+                payload["instructions"] = tool._server_instructions
+            json.dump(payload, f, ensure_ascii=False, default=str)
         os.replace(tmp, path)
     except OSError as e:
         logger.debug(f"MCP tool cache not written ({path}): {e}")
@@ -1576,7 +1747,9 @@ def _refresh_in_background(tools: list[McpTool]) -> None:
             return
 
         async def _all():
-            return await asyncio.gather(*(_discover(fresh, MCP_DISCOVERY_TIMEOUT_S) for _, fresh in pairs))
+            return await asyncio.gather(
+                *(_discover(fresh, max(MCP_DISCOVERY_TIMEOUT_S, fresh._timeout)) for _, fresh in pairs)
+            )
 
         try:
             results = asyncio.run(_all())
@@ -1586,7 +1759,10 @@ def _refresh_in_background(tools: list[McpTool]) -> None:
         if _refresh_shutdown.is_set():
             return
         for (old, _), new in zip(pairs, results):
-            if new is not None and new._tool_specs != old._tool_specs:
+            if new is not None and (
+                new._tool_specs != old._tool_specs
+                or new._server_instructions != old._server_instructions
+            ):
                 logger.info(f"MCP server '{old._config_server_name}' tool list changed; "
                             "the new list applies from the next session")
 
@@ -1597,8 +1773,10 @@ def prepare_mcp_servers(servers: list[McpTool], timeout: float = MCP_DISCOVERY_T
     """Register tools on each server; return the usable ones, in config order."""
     cached, missing = [], []
     for tool in servers:
-        specs = load_cached_tool_specs(tool)
-        if specs is not None:
+        entry = load_cached_tool_entry(tool)
+        if entry is not None:
+            specs, instructions = entry
+            tool._server_instructions = instructions
             tool._register_tool_specs(specs)
             cached.append(tool)
         else:
@@ -1606,10 +1784,12 @@ def prepare_mcp_servers(servers: list[McpTool], timeout: float = MCP_DISCOVERY_T
 
     discovered: list[McpTool] = []
     if missing:
-        async def _all():
-            return await asyncio.gather(*(_discover(t, timeout) for t in missing))
+        discover_timeout = max(timeout, max((t._timeout for t in missing), default=0.0))
 
-        discovered = [t for t in _run_blocking(_all(), timeout) if t is not None]
+        async def _all():
+            return await asyncio.gather(*(_discover(t, max(timeout, t._timeout)) for t in missing))
+
+        discovered = [t for t in _run_blocking(_all(), discover_timeout) if t is not None]
 
     _refresh_in_background(cached)
     ready = {id(t) for t in cached + discovered}

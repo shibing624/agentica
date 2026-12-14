@@ -921,6 +921,21 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         from agentica.tools.builtin_task_tool import BuiltinTaskTool
         from agentica.tools.skill_tool import SkillTool
 
+        ask_tool = None
+        for tool in self.tools:
+            if hasattr(tool, "input_callback") and "ask_user_question" in getattr(tool, "functions", {}):
+                ask_tool = tool
+                break
+
+        def _ask_provider():
+            if ask_tool is None:
+                return None
+            if ask_tool.input_callback is not None:
+                return ask_tool.input_callback
+            from agentica.tools.ask_user_question_tool import get_default_ask_user_question_callback
+
+            return get_default_ask_user_question_callback()
+
         for tool in self.tools:
             if isinstance(tool, Tool):
                 tool.set_agent_model(self.model)
@@ -938,6 +953,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
                 tool.set_agent(self)
             elif isinstance(tool, SkillTool):
                 tool._agent = self
+            elif hasattr(tool, "set_ask_callback_provider"):
+                tool.set_ask_callback_provider(_ask_provider if ask_tool is not None else None)
 
     def _inject_generated_skill_dirs(self) -> None:
         """Attach workspace generated skill dirs to any SkillTool before prompt merge."""

@@ -53,6 +53,7 @@ class _FakeConnect:
                 await asyncio.sleep(fake.delay)
                 if tool._config_server_name in fake.fail:
                     raise ConnectionError("server down")
+                tool._server_instructions = f"Instructions for {tool._config_server_name}"
                 tool._register_tool_specs(LISTS[tool._config_server_name])
                 return tool
             finally:
@@ -87,6 +88,7 @@ class TestPrepareMcpServers(unittest.TestCase):
         self.assertEqual(fake.max_active, 2)
         self.assertLess(elapsed, 0.55)  # one delay, not two
         self.assertEqual(ready[0].functions["a_search"].parameters["required"], ["q"])
+        self.assertIn("Instructions for alpha", ready[0].get_system_prompt() or "")
         files = os.listdir(os.path.join(self._home.name, "cache", "mcp_tools"))
         self.assertEqual(len(files), 2)
 
@@ -99,6 +101,8 @@ class TestPrepareMcpServers(unittest.TestCase):
         self.assertEqual(fake.calls, [])
         self.assertEqual(sorted(f for t in ready for f in t.functions), ["a_search", "b_echo"])
         self.assertEqual(ready[1].functions["b_echo"].description, "echo")
+        self.assertIn("Instructions for alpha", ready[0].get_system_prompt() or "")
+        self.assertIn("Instructions for beta", ready[1].get_system_prompt() or "")
         refreshed = self.refresh.call_args_list[-1].args[0]
         self.assertEqual([t._config_server_name for t in refreshed], ["alpha", "beta"])
 
