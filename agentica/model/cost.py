@@ -145,7 +145,7 @@ _CATALOG_REFRESH_INFLIGHT = False
 _CATALOG_LAST_REFRESH_AT = 0.0
 _CATALOG_LAST_SUCCEEDED = False
 _REFRESH_RETRY_COOLDOWN = 300.0
-_CATALOG_FETCH_TIMEOUT_S = 20.0
+_CATALOG_FETCH_TIMEOUT_S = 30.0
 
 
 def _get_cache_path() -> str:
@@ -223,7 +223,7 @@ def _fetch_and_cache() -> Optional[Dict[str, ModelEntry]]:
     """Fetch models.dev catalog and write to local cache. Returns None on failure.
 
     CLI and Gateway callers run this on a daemon thread via
-    ``refresh_model_catalog_in_background()`` so the 20s request timeout does
+    ``refresh_model_catalog_in_background()`` so the 30s request timeout does
     not block startup or request handling; only an explicit synchronous
     ``refresh_model_catalog()`` call blocks on it.
     """
@@ -373,7 +373,7 @@ def refresh_model_catalog_in_background(force: bool = False) -> bool:
     """Start one daemon refresh without delaying SDK or CLI startup.
 
     Returns True when this call started the process-wide refresh and False when
-    one was already started. The underlying HTTP request has a 20-second hard
+    one was already started. The underlying HTTP request has a 30-second hard
     timeout (``_CATALOG_FETCH_TIMEOUT_S``) in ``_fetch_and_cache``.
     """
     global _CATALOG_REFRESH_STARTED, _CATALOG_REFRESH_INFLIGHT, _CATALOG_LAST_REFRESH_AT
