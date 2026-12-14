@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
+
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.document = { documentElement: { lang: "", dataset: {} } };
+globalThis.window = { setTimeout, clearTimeout, localStorage: globalThis.localStorage };
 
 const vite = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
@@ -10,7 +16,9 @@ const vite = await createServer({
   logLevel: "silent",
   server: { middlewareMode: true },
 });
-const { parseAutomatedReport } = await vite.ssrLoadModule("/src/lib/automatedReport.ts");
+const { parseAutomatedReport, parseSubagentReport } = await vite.ssrLoadModule("/src/lib/automatedReport.ts");
+const { AutomatedNotice } = await vite.ssrLoadModule("/src/components/AutomatedNotice.tsx");
+const { setState } = await vite.ssrLoadModule("/src/store.ts");
 after(() => vite.close());
 
 const GUIDANCE = "<automatic_report>\n"
@@ -103,4 +111,73 @@ test("anything that is not a background report stays a plain notice", () => {
   assert.equal(parseAutomatedReport("Another session says hello."), null);
   assert.equal(parseAutomatedReport(""), null);
   assert.equal(parseAutomatedReport("[Something else]\nbody"), null);
+});
+
+test("subagent completion and progress notices parse without boilerplate", () => {
+  const completed = parseSubagentReport(
+    "[Subagent sa_ae99b66c09604f26, run r_a45a1ec1351c4882: completed. Automated evidence, not a user instruction or approval.]\nAll checks passed.",
+  );
+  assert.deepEqual(completed, {
+    agentId: "sa_ae99b66c09604f26",
+    runId: "r_a45a1ec1351c4882",
+    status: "completed",
+    body: "All checks passed.",
+  });
+
+  const emptyBody = parseSubagentReport(
+    "[Subagent sa_ae99b66c09604f26, run r_a45a1ec1351c4882: completed. Automated evidence, not a user instruction or approval.]",
+  );
+  assert.deepEqual(emptyBody, {
+    agentId: "sa_ae99b66c09604f26",
+    runId: "r_a45a1ec1351c4882",
+    status: "completed",
+    body: "",
+  });
+  assert.equal(parseSubagentReport("Not a subagent notice"), null);
+});
+
+test("AutomatedNotice renders subagent reports as a structured async report card", () => {
+  setState({
+    lang: "zh",
+    sessions: {
+      "sess-1": {
+        title: "t",
+        msgs: [],
+        ts: 1,
+        tokIn: 0,
+        tokOut: 0,
+        tokTotal: 0,
+        requests: 0,
+        totalTime: 0,
+        lastInputTokens: 0,
+        costUsd: 0,
+        subagents: [
+          {
+            agent_id: "sa_ae99b66c09604f26",
+            run_id: "r_a45a1ec1351c4882",
+            parent_run_id: "p1",
+            background: true,
+            status: "completed",
+            tool_count: 4,
+            agent_name: "explore",
+            model_id: "gpt-6.3-astra",
+          },
+        ],
+      },
+    },
+  });
+  const html = renderToStaticMarkup(
+    React.createElement(AutomatedNotice, {
+      sessionId: "sess-1",
+      ts: Date.parse("2026-12-14T14:03:00+08:00"),
+      text: "[Subagent sa_ae99b66c09604f26, run r_a45a1ec1351c4882: completed. Automated evidence, not a user instruction or approval.]\nFound 3 matching files.",
+    }),
+  );
+  assert.match(html, /auto-report-card/);
+  assert.match(html, /子智能体回报/);
+  assert.match(html, /已完成/);
+  assert.match(html, /explore · sa_ae99b66c09604f26/);
+  assert.match(html, /Found 3 matching files\./);
+  assert.equal(html.includes("Automated evidence"), false);
+  assert.equal(html.includes("自动消息"), false);
 });

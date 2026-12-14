@@ -26,9 +26,11 @@ export function parseTokenBudget(text: string): number | null {
 }
 
 export function fmtCost(cost: number) {
-  if (cost > 0 && cost < 0.00005) return "<$0.0001";
-  if (cost < 0.00995) return `$${cost.toFixed(4)}`;
-  return `$${cost.toFixed(2)}`;
+  const n = Number(cost);
+  if (!Number.isFinite(n) || n <= 0) return "$0.0000";
+  if (n < 0.00005) return "<$0.0001";
+  if (n < 0.00995) return `$${n.toFixed(4)}`;
+  return `$${n.toFixed(2)}`;
 }
 
 export function fmtTime(sec: number) {
@@ -114,8 +116,9 @@ export type SpanUnits = Record<SpanUnit, (n: number) => string> & {
   join: string;
 };
 export function fmtSpan(ms: number, u: SpanUnits) {
-  if (ms < 1000) return u.ms(Math.round(ms));
-  const sec = ms / 1000;
+  const safe = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  if (safe < 1000) return u.ms(Math.round(safe));
+  const sec = safe / 1000;
   if (sec < 60) return u.sec(sec.toFixed(1));
   return spanParts(sec).map(([unit, n]) => u[unit](n)).join(u.join);
 }

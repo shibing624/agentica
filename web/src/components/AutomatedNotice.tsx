@@ -1,14 +1,22 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { IconChevronDown, IconClock, IconTerminal } from "../icons";
+import { IconChevronDown, IconClock, IconTerminal, IconUsers } from "../icons";
 import { useStrings } from "../i18n";
 import { useAppState } from "../store";
-import { parseAutomatedReport, type AutomatedJob } from "../lib/automatedReport";
+import { parseAutomatedReport, parseSubagentReport, type AutomatedJob } from "../lib/automatedReport";
 
 const STATUS_TONE: Record<string, string> = {
   finished: "ok",
+  completed: "ok",
+  report: "info",
   failed: "bad",
+  error: "bad",
   stopped: "warn",
+  cancelled: "warn",
+  timeout: "warn",
+  max_turns: "warn",
+  tool_call_limit: "warn",
+  truncated: "warn",
   "lost contact": "warn",
   stalled: "warn",
   "result unknown": "warn",
@@ -90,15 +98,24 @@ function AutomatedJobDetail({
 export function AutomatedNotice({
   text,
   ts,
+  sessionId,
   onOpenFile,
 }: {
   text: string;
   ts?: number;
+  sessionId?: string | null;
   onOpenFile?: (path: string) => void;
 }) {
   const S = useStrings();
+  const s = useAppState();
   const [open, setOpen] = useState(false);
   const report = useMemo(() => parseAutomatedReport(text), [text]);
+  const subagent = useMemo(() => (report ? null : parseSubagentReport(text)), [report, text]);
+  const subMeta = useMemo(() => {
+    if (!subagent || !sessionId) return null;
+    const runs = s.sessions[sessionId]?.subagents || [];
+    return runs.find((r) => r.run_id === subagent.runId) ?? runs.find((r) => r.agent_id === subagent.agentId) ?? null;
+  }, [subagent, sessionId, s.rev]);
   if (report) {
     const single = report.jobs.length === 1 ? report.jobs[0] : null;
     const headStatus = single ? single.status : batchSummaryStatus(report.jobs);
@@ -134,6 +151,58 @@ export function AutomatedNotice({
                 onOpenFile={onOpenFile}
               />
             ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (subagent) {
+    const tone = STATUS_TONE[subagent.status] ?? "warn";
+    const statusLabel = S.chat.taskStatus(subagent.status);
+    const agentLabel = subMeta?.agent_name ? `${subMeta.agent_name} · ${subagent.agentId}` : subagent.agentId;
+    const preview = subagent.body.replace(/\s+/g, " ").trim();
+    const hasDetails = Boolean(subagent.body || subMeta?.model_id);
+    const head = (
+      <>
+        <span className="auto-report-title">
+          <span className="auto-report-icon"><IconUsers /></span>
+          <span>{S.chat.subagentReportLabel}</span>
+        </span>
+        {ts != null && <span className="auto-report-ts">{S.chat.msgStamp(ts)}</span>}
+        <span className={`auto-job-status ${tone}`}>{statusLabel}</span>
+        <span className="auto-job-name" title={`${agentLabel} · ${subagent.runId}`}>{agentLabel}</span>
+        <span className="auto-job-detail preview" title={preview || subagent.runId}>
+          {!open && preview ? preview : subagent.runId}
+        </span>
+        {hasDetails && <span className="auto-report-chev"><IconChevronDown /></span>}
+      </>
+    );
+    return (
+      <div className={"auto-report-card" + (open ? " open" : "")}>
+        {hasDetails ? (
+          <button type="button" className="auto-report-head" aria-expanded={open}
+                  onClick={() => setOpen((v) => !v)}>
+            {head}
+          </button>
+        ) : (
+          <div className="auto-report-head static">{head}</div>
+        )}
+        {open && hasDetails && (
+          <div className="auto-report-body">
+            <div className="auto-report-grid">
+              <span className="auto-report-key">{S.chat.subagentAgent}</span>
+              <code className="auto-report-path">{agentLabel}</code>
+              <span className="auto-report-key">{S.chat.subagentRun}</span>
+              <code className="auto-report-path">
+                {subagent.runId}{subMeta?.model_id ? ` · ${subMeta.model_id}` : ""}
+              </code>
+              {subagent.body && (
+                <>
+                  <span className="auto-report-key">{S.chat.autoOutput}</span>
+                  <pre className="auto-report-output">{subagent.body}</pre>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>

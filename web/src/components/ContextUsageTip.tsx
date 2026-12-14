@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import { fmtCost, fmtN, fmtSpan } from "../lib/format";
@@ -152,12 +152,12 @@ export function ContextUsageTip({ sessionId, fallback }: {
   // where the model's hard limit is spelled out.
   const windowSize = usage?.window || getState().serverContextWindow || 128000;
   const contextTokens = usage?.context_tokens ?? fallback?.contextTokens ?? fallback?.lastInputTokens ?? 0;
-  const messages = usage?.messages ?? fallback?.msgs.length ?? 0;
+  const messages = usage?.messages ?? fallback?.msgs?.length ?? 0;
   const apiCalls = usage?.api_calls ?? fallback?.requests ?? 0;
   const cost = usage?.cost_usd ?? fallback?.costUsd ?? 0;
   const inputTokens = usage?.input_tokens ?? fallback?.tokIn ?? 0;
   const outputTokens = usage?.output_tokens ?? fallback?.tokOut ?? 0;
-  const sections = (usage?.sections || []).filter((sec) => sec.tokens > 0);
+  const sections = Array.isArray(usage?.sections) ? usage.sections.filter((sec) => sec && sec.tokens > 0) : [];
   const pct = Math.min(100, Math.round((contextTokens / windowSize) * 100));
   // Bar length is the occupancy; sections split it in proportion.
   const sectionTotal = sections.reduce((n, sec) => n + sec.tokens, 0);
@@ -166,10 +166,13 @@ export function ContextUsageTip({ sessionId, fallback }: {
     : [{ key: "total", tint: undefined, width: pct }];
   const stats = usage?.stats && usage.stats.steps > 0 ? usage.stats : null;
   const tokenTotal = stats
-    ? stats.uncached_input_tokens + stats.cache_read_tokens + stats.cache_write_tokens + stats.output_tokens
+    ? (stats.uncached_input_tokens || 0)
+      + (stats.cache_read_tokens || 0)
+      + (stats.cache_write_tokens || 0)
+      + (stats.output_tokens || 0)
     : 0;
   const subagents = normalizeSubagentUsage(usage?.subagent_usage);
-  const tok = (n: number) => `${n.toLocaleString("en-US")} tok`;
+  const tok = (n: number) => `${Math.round(Number(n) || 0).toLocaleString("en-US")} tok`;
 
   return (
     <div className="ctx-tip" role="dialog" aria-label={S.chat.ctxWindowTitle}>
@@ -215,7 +218,7 @@ export function ContextUsageTip({ sessionId, fallback }: {
           <div className="ctx-tip-title">{S.chat.ctxTokenUsage}</div>
           <dl className="ctx-details">
             <dt>{S.chat.ctxTokenTotal}</dt><dd>{tok(tokenTotal)}</dd>
-            {stats.cache_hit_percent != null && (
+            {typeof stats.cache_hit_percent === "number" && Number.isFinite(stats.cache_hit_percent) && (
               <><dt>{S.chat.ctxCached}</dt><dd>{stats.cache_hit_percent.toFixed(1)}%</dd></>
             )}
             <dt>{S.chat.ctxUncached}</dt><dd>{tok(stats.uncached_input_tokens)}</dd>
@@ -224,7 +227,9 @@ export function ContextUsageTip({ sessionId, fallback }: {
               <><dt>{S.chat.ctxCacheWrite}</dt><dd>{tok(stats.cache_write_tokens)}</dd></>
             )}
             <dt>{S.chat.ctxOutput}</dt><dd>{tok(stats.output_tokens)}</dd>
-            {stats.cost_usd != null && <><dt>{S.chat.ctxCost}</dt><dd>~{fmtCost(stats.cost_usd)}</dd></>}
+            {typeof stats.cost_usd === "number" && Number.isFinite(stats.cost_usd) && (
+              <><dt>{S.chat.ctxCost}</dt><dd>~{fmtCost(stats.cost_usd)}</dd></>
+            )}
           </dl>
         </>
       ) : loading && !usage ? null : (
@@ -247,13 +252,13 @@ export function ContextUsageTip({ sessionId, fallback }: {
           <div className="ctx-tip-title">{S.chat.turnUsageSubagents}</div>
           <dl className="ctx-details">
             {subagents.map((sub) => (
-              <React.Fragment key={sub.model}>
+              <Fragment key={sub.model}>
                 <dt className="mono">{sub.model}</dt>
                 <dd>
                   {S.chat.turnUsageSubagentCalls(sub.apiCalls)} · {fmtN(sub.inputTokens + sub.outputTokens)}
                   {(sub.costUsd || 0) > 0 ? ` · ~${fmtCost(sub.costUsd || 0)}` : ""}
                 </dd>
-              </React.Fragment>
+              </Fragment>
             ))}
           </dl>
         </>

@@ -21,6 +21,13 @@ export type AutomatedJob = {
 
 export type AutomatedReport = { jobs: AutomatedJob[] };
 
+export type SubagentNoticeReport = {
+  agentId: string;
+  runId: string;
+  status: string;
+  body: string;
+};
+
 const GUIDANCE = /<automatic_report>\n([\s\S]*?)\n<\/automatic_report>/;
 const SINGLE = /^\[Background terminal #(\d+) \(([^)]+)\) (.+?): (.+?) after (.+)\]$/;
 const BATCH = /^\[(\d+) background terminals finished\]$/;
@@ -28,6 +35,7 @@ const BATCH_JOB = /^- #(\d+) \(([^)]+)\) (.+?): (.+?) after (.+?) — (.*)$/;
 const TAIL = /^Output tail(?: \(last \d+ lines\))?:$/;
 const BATCH_TAIL = /^ {2}Output tail \(#(\d+)(?:, last \d+ lines)?\):$/;
 const BATCH_LOG = /^ {2}Log: (.*)$/;
+const SUBAGENT = /^\[Subagent ([^,\]]+), run ([^:\]]+): ([^.\]]+)\.[^\]\n]*\]$/;
 
 function emptyJob(): AutomatedJob {
   return { num: "", id: "", status: "", detail: "", elapsed: "", command: "", log: "", note: "", tail: "" };
@@ -124,4 +132,18 @@ export function parseAutomatedReport(text: string): AutomatedReport | null {
   if (single) return { jobs: [single] };
   const batch = parseBatch(lines);
   return batch ? { jobs: batch } : null;
+}
+
+export function parseSubagentReport(text: string): SubagentNoticeReport | null {
+  const clean = text.replace(GUIDANCE, "").trim();
+  if (!clean) return null;
+  const lines = clean.split("\n");
+  const match = SUBAGENT.exec((lines[0] ?? "").trim());
+  if (!match) return null;
+  return {
+    agentId: match[1].trim(),
+    runId: match[2].trim(),
+    status: match[3].trim(),
+    body: lines.slice(1).join("\n").trim(),
+  };
 }

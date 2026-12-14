@@ -6,6 +6,7 @@ import { ComposerDir } from "../components/ComposerDir";
 import { ProjectBadge } from "../components/ProjectBadge";
 import { SessionActionMenu } from "../components/SessionActionMenu";
 import { SessionDetailsPopover } from "../components/SessionDetailsPopover";
+import { gitChangesSignature, shouldAutoOpenSessionDetails } from "../lib/sessionDetailsAutoOpen";
 import { TerminalDrawer } from "../components/TerminalDrawer";
 import { ForkTimelineDivider, ModelSwitchDivider, TimelineSystemDivider } from "../components/TimelineDivider";
 import { SteerChip, WorkGroup, ApprovalCard } from "../components/WorkGroup";
@@ -148,6 +149,12 @@ export function ChatPage() {
   const [titleEditing, setTitleEditing] = useState(false);
   const [headerMenu, setHeaderMenu] = useState<{ anchor: DOMRect } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsOpenRef = useRef(detailsOpen);
+  detailsOpenRef.current = detailsOpen;
+  const [prefetchedGitStatus, setPrefetchedGitStatus] = useState<api.GitStatus | null>(null);
+  const handledDetailsSigRef = useRef<string | null>(null);
+  const detailsScopeRef = useRef<string>("");
+  const prevBusyForDetailsRef = useRef<boolean>(false);
   const [terminalDrawerOpen, setTerminalDrawerOpen] = useState(false);
   const [goalBudgetOpen, setGoalBudgetOpen] = useState(false);
   const modelWrapRef = useRef<HTMLDivElement>(null);
@@ -568,12 +575,60 @@ export function ChatPage() {
   const fileContext = useMemo<ChatFileContext | undefined>(() => s.curSess ? {
     sessionId: s.curSess, workspace, canOpenHost: true, scope: files.scope,
   } : undefined, [s.curSess, workspace, files.scope]);
+  const detailsScopeKey = JSON.stringify([s.accountId, s.curSess ?? "", workspace]);
   useEffect(() => {
     setCtxOpen(false);
     setTitleEditing(false);
     setHeaderMenu(null);
     setDetailsOpen(false);
   }, [s.curSess]);
+  useEffect(() => {
+    if (detailsScopeRef.current !== detailsScopeKey) {
+      detailsScopeRef.current = detailsScopeKey;
+      handledDetailsSigRef.current = null;
+      prevBusyForDetailsRef.current = false;
+      setPrefetchedGitStatus(null);
+      setDetailsOpen(false);
+    }
+    if (!workspace || s.booting) return;
+    const wasBusy = prevBusyForDetailsRef.current;
+    prevBusyForDetailsRef.current = busy;
+    const initialVisit = handledDetailsSigRef.current === null;
+    if (busy && !initialVisit) return;
+    let cancelled = false;
+    const scopeAtStart = detailsScopeKey;
+    const checkGitChanges = async () => {
+      const res = await api.gitStatusApi(workspace, []);
+      if (cancelled || detailsScopeRef.current !== scopeAtStart) return;
+      if (!res.ok || !res.data) {
+        setPrefetchedGitStatus(null);
+        handledDetailsSigRef.current = "";
+        return;
+      }
+      setPrefetchedGitStatus(res.data);
+      const decision = shouldAutoOpenSessionDetails({
+        status: res.data,
+        handledSignature: handledDetailsSigRef.current,
+        detailsOpen: detailsOpenRef.current,
+      });
+      handledDetailsSigRef.current = decision.nextHandledSignature;
+      if (decision.open) setDetailsOpen(true);
+    };
+    if (initialVisit || wasBusy || !busy) {
+      void checkGitChanges();
+    }
+    const onWake = () => {
+      if (document.visibilityState === "hidden" || busy) return;
+      void checkGitChanges();
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [detailsScopeKey, workspace, s.booting, busy, cur?.sizeBytes]);
   // This page is where the session was left; reopening it comes back here.
   useEffect(() => {
     if (s.curSess && !s.booting) sessionViews.update(s.curSess, { page: "chat" });
@@ -712,6 +767,13 @@ export function ChatPage() {
                       anchorRef={detailsBtnRef}
                       sessionId={s.curSess}
                       workspace={workspace}
+                      initialGitStatus={prefetchedGitStatus}
+                      onGitStatus={(st) => {
+                        setPrefetchedGitStatus(st);
+                        if (detailsOpenRef.current) {
+                          handledDetailsSigRef.current = gitChangesSignature(st);
+                        }
+                      }}
                       onClose={() => setDetailsOpen(false)}
                       onOpenDiff={(diffFiles, focusPath) => {
                         if (!s.curSess && workspace) createSession(workspace);
@@ -1534,7 +1596,7 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
       <div id={"msg-" + idx} className="m m-a m-auto">
         {m.cronJob
           ? <ScheduledRunCard job={m.cronJob} text={m.content} ts={m.ts} />
-          : <AutomatedNotice text={m.content} ts={m.ts} onOpenFile={onOpenFile} />}
+          : <AutomatedNotice text={m.content} ts={m.ts} sessionId={sessionId} onOpenFile={onOpenFile} />}
       </div>
     );
   }

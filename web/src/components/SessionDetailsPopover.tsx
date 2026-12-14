@@ -43,6 +43,8 @@ export function SessionDetailsPopover({
   anchorRef,
   sessionId,
   workspace,
+  initialGitStatus,
+  onGitStatus,
   onClose,
   onOpenDiff,
   onOpenFiles,
@@ -50,6 +52,8 @@ export function SessionDetailsPopover({
   anchorRef: { current: HTMLElement | null };
   sessionId: string | null;
   workspace: string;
+  initialGitStatus?: api.GitStatus | null;
+  onGitStatus?: (status: api.GitStatus | null) => void;
   onClose: () => void;
   onOpenDiff: (files: FileEdits[], path: string) => void;
   onOpenFiles: () => void;
@@ -59,7 +63,7 @@ export function SessionDetailsPopover({
   const ref = useRef<HTMLDivElement>(null);
   const cur = sessionId ? s.sessions[sessionId] : null;
 
-  const [gitStatus, setGitStatus] = useState<api.GitStatus | null>(null);
+  const [gitStatus, setGitStatus] = useState<api.GitStatus | null>(() => initialGitStatus ?? null);
   const [branches, setBranches] = useState<api.GitBranchEntry[]>([]);
   const [branchesOpen, setBranchesOpen] = useState(false);
   const [branchQuery, setBranchQuery] = useState("");
@@ -70,11 +74,14 @@ export function SessionDetailsPopover({
   const [apps, setApps] = useState<api.OpenApp[]>([]);
   const [appChoice, setAppChoice] = useState(() => localStorage.getItem(APP_CHOICE_KEY) || "cursor");
   const [appsOpen, setAppsOpen] = useState(false);
+  const onGitStatusRef = useRef(onGitStatus);
+  onGitStatusRef.current = onGitStatus;
 
   const refreshGit = useCallback(async () => {
     if (!workspace) {
       setGitStatus(null);
       setBranches([]);
+      onGitStatusRef.current?.(null);
       return;
     }
     const [stRes, brRes] = await Promise.all([
@@ -83,8 +90,10 @@ export function SessionDetailsPopover({
     ]);
     if (stRes.ok && stRes.data) {
       setGitStatus(stRes.data);
+      onGitStatusRef.current?.(stRes.data);
     } else {
       setGitStatus(null);
+      onGitStatusRef.current?.(null);
     }
     if (brRes.ok && brRes.data?.branches) {
       setBranches(brRes.data.branches);
