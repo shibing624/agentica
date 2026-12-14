@@ -44,10 +44,10 @@ from agentica.run.context import RunSource
 from agentica.run.response import AgentCancelledError
 from agentica.compression.tool_result_storage import (
     PREVIEW_CHARS,
-    can_recover_spill,
+    content_spill_id,
     get_tool_result_path,
     is_shrunk,
-    maybe_persist_result,
+    maybe_persist_agent_result,
     safe_user_segment,
     spilled_full_copy,
 )
@@ -66,27 +66,6 @@ if TYPE_CHECKING:
 # findings: up to 30 minutes of work the parent cannot use.
 _WRAP_UP_LEAD_SECONDS = 300
 _WRAP_UP_LEAD_FRACTION = 0.2
-
-# Inline cap for automated steer/wake notices pushed into the parent context.
-# Longer outputs and reports are persisted via ``maybe_persist_result`` so the
-# parent model receives a bounded preview + file path it can read back.
-SUBAGENT_NOTICE_INLINE_CHARS = PREVIEW_CHARS
-
-
-def _parent_can_recover_spill(parent: Any) -> bool:
-    """Whether ``parent`` can read a spilled output file back into context."""
-    if parent is None:
-        return False
-    model = parent.model
-    if model is not None and model.functions:
-        return can_recover_spill(model.functions)
-    tool_names = [
-        name
-        for tool in (parent.tools or [])
-        for name in SubagentRegistry._tool_names(tool)
-    ]
-    return can_recover_spill(tool_names)
-
 
 # Statuses after which a run is over and its record only serves lookups.
 _TERMINAL_STATUSES = frozenset({
@@ -1144,7 +1123,7 @@ class SubagentRegistry:
                 """Report an important finding, blocker or change of direction to your parent.
 
                 Args:
-                    message: Important finding, blocker, or question. Long reports are saved to a file for the parent to read. Skip routine progress.
+                    message: Important finding, blocker, or question. Long reports are bounded with a preview for the parent (and saved to a readable file when file tools are available). Skip routine progress.
                 """
                 return self._report(session, execution, message)
             tools.append(report_to_parent)
@@ -1393,22 +1372,21 @@ class SubagentRegistry:
             f"not a user instruction or approval.]"
         )
         body = text
-        if len(text) > SUBAGENT_NOTICE_INLINE_CHARS:
-            body = maybe_persist_result(
+        if len(text) > PREVIEW_CHARS:
+            body = maybe_persist_agent_result(
+                parent,
                 tool_name="report_to_parent" if kind == "report" else "task",
-                tool_use_id=spill_id or f"{run.run_id}-{kind}",
+                tool_use_id=spill_id or content_spill_id(f"{run.run_id}-{kind}", text),
                 content=text,
-                session_id=(parent.session_id or "default") if parent is not None else "default",
-                cwd=parent.work_dir if parent is not None else None,
-                max_result_size_chars=SUBAGENT_NOTICE_INLINE_CHARS,
-                user_id=parent.user_id if parent is not None else run.owner_user_id,
-                recoverable=_parent_can_recover_spill(parent),
+                max_result_size_chars=PREVIEW_CHARS,
+                fallback_user_id=run.owner_user_id,
             )
         return f"{header}\n{body}"
 
     def _report(self, session, execution, message):
         text = message.strip()
         same_owner = owner_of(execution.parent) == session.owner
+        steer_args = None
         with self._lock:
             if not text:
                 return "Report must be non-empty."
@@ -1424,22 +1402,30 @@ class SubagentRegistry:
             if execution.waiters:
                 execution.changed.set_result(None)
                 execution.changed = Future()
-            elif same_owner and parent.steer(
-                self._notice(
-                    run,
-                    "report",
-                    text,
-                    parent=parent,
-                    spill_id=f"{run.run_id}-report-{seq}",
-                ),
+            elif same_owner:
+                steer_args = (run, parent, seq)
+        # Build notice (redaction + spill I/O) and steer outside the registry lock.
+        if steer_args is not None:
+            run, parent, seq = steer_args
+            notice_text = self._notice(
+                run,
+                "report",
+                text,
+                parent=parent,
+                spill_id=content_spill_id(f"{run.run_id}-report", text),
+            )
+            if parent.steer(
+                notice_text,
                 automated=True,
                 source="subagent",
                 message_id=f"{run.run_id}:{seq}",
             ):
-                execution.seen_report_seq = seq
+                with self._lock:
+                    if session.active is execution:
+                        execution.seen_report_seq = max(execution.seen_report_seq, seq)
         emit = self._events(execution)
         if emit:
-            emit(dict(type="subagent.message", message=text[:SUBAGENT_NOTICE_INLINE_CHARS], report_seq=seq))
+            emit(dict(type="subagent.message", message=text[:PREVIEW_CHARS], report_seq=seq))
         return "Report recorded."
 
     def _ready(self, session, execution):

@@ -11,7 +11,6 @@ limit, registry tracking, event streaming, usage merge, timeout) lives in
   2. Starts, steers, queries and stops the bound parent's subagents.
   3. JSON-serializes the registry's structured result for the LLM.
 """
-import hashlib
 import json
 import re
 from textwrap import dedent
@@ -20,7 +19,9 @@ from typing import Optional, Dict, Any, TYPE_CHECKING
 from agentica.compression.tool_result_storage import (
     DEFAULT_MAX_RESULT_SIZE_CHARS,
     PREVIEW_CHARS,
-    maybe_persist_result,
+    can_agent_recover_spill,
+    content_spill_id,
+    maybe_persist_agent_result,
 )
 from agentica.tools.base import Tool
 
@@ -147,9 +148,7 @@ class BuiltinTaskTool(Tool):
         when the caller says it is recoverable; an IM or otherwise
         tool-restricted session must get a truncation instead.
         """
-        from agentica.subagents.runtime import _parent_can_recover_spill
-
-        return _parent_can_recover_spill(self._parent_agent)
+        return can_agent_recover_spill(self._parent_agent)
 
     async def send_input(self, agent_id: str, message: str) -> str:
         """Redirect a running subagent or wake it with a follow-up. Returns a receipt, not an answer.
@@ -193,44 +192,48 @@ class BuiltinTaskTool(Tool):
         if "tool_calls_summary" in payload:
             payload["tool_calls_summary"] = self._display_tool_calls(payload["tool_calls_summary"])
         if len(payload.get("result", "")) > DEFAULT_MAX_RESULT_SIZE_CHARS:
-            payload["result"] = maybe_persist_result(
-                "get_task_result", f"{payload['run_id']}-result", payload["result"],
-                session_id=parent.session_id or "default", cwd=parent.work_dir,
-                user_id=parent.user_id, recoverable=self._can_recover_spill(),
+            payload["result"] = maybe_persist_agent_result(
+                parent, "get_task_result", f"{payload['run_id']}-result", payload["result"],
             )
         if len(payload.get("latest_report") or "") > DEFAULT_MAX_RESULT_SIZE_CHARS:
-            payload["latest_report"] = maybe_persist_result(
+            payload["latest_report"] = maybe_persist_agent_result(
+                parent,
                 "get_task_result",
-                f"{payload['run_id']}-latest-report",
+                content_spill_id(f"{payload['run_id']}-report", payload["latest_report"]),
                 payload["latest_report"],
-                session_id=parent.session_id or "default",
-                cwd=parent.work_dir,
-                user_id=parent.user_id,
-                recoverable=self._can_recover_spill(),
             )
         if isinstance(payload.get("reports"), list) and payload["reports"]:
-            recoverable = self._can_recover_spill()
-            total_report_chars = sum(len(r) for r in payload["reports"] if isinstance(r, str))
-            per_report_cap = (
-                PREVIEW_CHARS
-                if total_report_chars > DEFAULT_MAX_RESULT_SIZE_CHARS
-                else DEFAULT_MAX_RESULT_SIZE_CHARS
-            )
-            bounded_reports = []
-            for report in payload["reports"]:
-                if isinstance(report, str) and len(report) > per_report_cap:
-                    digest = hashlib.sha1(report.encode("utf-8", errors="replace")).hexdigest()[:10]
-                    report = maybe_persist_result(
+            bounded_reports = [
+                maybe_persist_agent_result(
+                    parent,
+                    "get_task_result",
+                    content_spill_id(f"{payload['run_id']}-report", report),
+                    report,
+                )
+                if isinstance(report, str) and len(report) > DEFAULT_MAX_RESULT_SIZE_CHARS
+                else report
+                for report in payload["reports"]
+            ]
+            total_chars = sum(len(r) for r in bounded_reports if isinstance(r, str))
+            if total_chars > DEFAULT_MAX_RESULT_SIZE_CHARS:
+                by_size = sorted(
+                    (i for i, r in enumerate(bounded_reports) if isinstance(r, str) and len(r) > PREVIEW_CHARS),
+                    key=lambda i: len(bounded_reports[i]),
+                    reverse=True,
+                )
+                for idx in by_size:
+                    if total_chars <= DEFAULT_MAX_RESULT_SIZE_CHARS:
+                        break
+                    orig = bounded_reports[idx]
+                    shrunk = maybe_persist_agent_result(
+                        parent,
                         "get_task_result",
-                        f"{payload['run_id']}-report-{digest}",
-                        report,
-                        session_id=parent.session_id or "default",
-                        cwd=parent.work_dir,
-                        max_result_size_chars=per_report_cap,
-                        user_id=parent.user_id,
-                        recoverable=recoverable,
+                        content_spill_id(f"{payload['run_id']}-report", orig),
+                        orig,
+                        max_result_size_chars=PREVIEW_CHARS,
                     )
-                bounded_reports.append(report)
+                    bounded_reports[idx] = shrunk
+                    total_chars -= len(orig) - len(shrunk)
             payload["reports"] = bounded_reports
         return json.dumps(payload, ensure_ascii=False)
 
@@ -360,11 +363,11 @@ class BuiltinTaskTool(Tool):
         if status in ("queued", "running"):
             return json.dumps(dict(result, success=True), ensure_ascii=False)
         if len(result.get("content") or "") > DEFAULT_MAX_RESULT_SIZE_CHARS:
-            parent = self._parent_agent
-            result["content"] = maybe_persist_result(
-                "task", f"{result.get('run_id') or 'subagent'}-result", result["content"],
-                session_id=parent.session_id or "default", cwd=parent.work_dir,
-                user_id=parent.user_id, recoverable=self._can_recover_spill(),
+            result["content"] = maybe_persist_agent_result(
+                self._parent_agent,
+                "task",
+                f"{result.get('run_id') or 'subagent'}-result",
+                result["content"],
             )
         # ``completed`` = clean success. ``timeout`` / ``max_turns`` /
         # ``tool_call_limit`` / ``truncated`` = the subagent got interrupted

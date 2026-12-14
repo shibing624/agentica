@@ -37,8 +37,10 @@ from agentica.compression.token_budget import (
 )
 from agentica.compression.tool_result_storage import (
     maybe_persist_result,
+    maybe_persist_agent_result,
     enforce_tool_batch_budget,
     can_recover_spill,
+    can_agent_recover_spill,
     DEFAULT_MAX_RESULT_SIZE_CHARS,
     TOOL_BATCH_BUDGET_RATIO,
 )
@@ -72,8 +74,10 @@ __all__ = [
     "is_irreducible_prompt_too_long",
     "PRUNE_TARGET_RATIO",
     "maybe_persist_result",
+    "maybe_persist_agent_result",
     "enforce_tool_batch_budget",
     "can_recover_spill",
+    "can_agent_recover_spill",
     "DEFAULT_MAX_RESULT_SIZE_CHARS",
     "TOOL_BATCH_BUDGET_RATIO",
     "ToolResultClass",

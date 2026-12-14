@@ -40,8 +40,9 @@ Usage (automatic - called from Model.run_function_calls):
 import hashlib
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Iterable, List, Optional, TYPE_CHECKING
+from typing import Any, Iterable, List, Optional, TYPE_CHECKING
 
 from agentica.security.redact import redact_sensitive_text
 from agentica.utils.log import logger
@@ -76,7 +77,55 @@ RECOVERY_TOOL_NAMES = frozenset({"read_file", "execute", "run_python"})
 
 def can_recover_spill(function_names: Iterable[str]) -> bool:
     """Whether this session could read a persisted result back into context."""
+    if isinstance(function_names, Mapping):
+        from agentica.tools.base import Function
+
+        names = (
+            name
+            for name, fn in function_names.items()
+            if not (isinstance(fn, Function) and (fn.deferred or not fn.is_available()))
+        )
+        return bool(RECOVERY_TOOL_NAMES.intersection(names))
     return bool(RECOVERY_TOOL_NAMES.intersection(function_names))
+
+
+def can_agent_recover_spill(agent: Optional[Any]) -> bool:
+    """Whether ``agent`` currently exposes a tool that can read a spilled file back."""
+    if agent is None:
+        return False
+    from agentica.tools.base import Function, ModelTool, Tool
+
+    model = agent.model
+    if model is not None and model.functions:
+        return can_recover_spill(model.functions)
+
+    candidate_names: List[str] = []
+    for tool in agent.tools or ():
+        if isinstance(tool, Function):
+            if not tool.deferred and tool.is_available():
+                candidate_names.append(tool.name)
+        elif isinstance(tool, Tool):
+            for name, fn in tool.functions.items():
+                if not (isinstance(fn, Function) and (fn.deferred or not fn.is_available())):
+                    candidate_names.append(name)
+        elif isinstance(tool, ModelTool):
+            if tool.type == "function" and isinstance(tool.function, dict):
+                name = tool.function.get("name")
+                if name:
+                    candidate_names.append(str(name))
+        elif isinstance(tool, dict):
+            fn_dict = tool.get("function") if tool.get("type") == "function" else tool
+            if isinstance(fn_dict, dict) and fn_dict.get("name"):
+                candidate_names.append(str(fn_dict["name"]))
+        elif callable(tool):
+            candidate_names.append(tool.__name__)
+    return can_recover_spill(n for n in candidate_names if agent._is_tool_enabled(n))
+
+
+def content_spill_id(prefix: str, content: str) -> str:
+    """Deterministic content-addressed spill id so identical outputs reuse one file."""
+    digest = hashlib.sha1(content.encode("utf-8", errors="replace")).hexdigest()[:10]
+    return f"{prefix}-{digest}"
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +238,12 @@ def _line_count(content: str) -> int:
 
 def is_shrunk(content: str) -> bool:
     """Whether ``content`` is already a spill / truncation message from this module."""
-    return "<persisted-output>" in content or "<truncated-output>" in content
+    stripped = content.lstrip()
+    return (
+        stripped.startswith("<persisted-output>") and "</persisted-output>" in stripped
+    ) or (
+        stripped.startswith("<truncated-output>") and "</truncated-output>" in stripped
+    )
 
 
 def _build_persisted_message(
@@ -357,6 +411,28 @@ def maybe_persist_result(
     except Exception as persist_err:
         logger.warning(f"Tool result persistence failed: {persist_err}")
         return _build_truncated_message(content[: PREVIEW_CHARS * 3])
+
+
+def maybe_persist_agent_result(
+    agent: Optional[Any],
+    tool_name: str,
+    tool_use_id: str,
+    content: str,
+    *,
+    max_result_size_chars: Optional[int] = DEFAULT_MAX_RESULT_SIZE_CHARS,
+    fallback_user_id: Optional[str] = None,
+) -> str:
+    """Convenience wrapper over :func:`maybe_persist_result` bound to an ``Agent``."""
+    return maybe_persist_result(
+        tool_name=tool_name,
+        tool_use_id=tool_use_id,
+        content=content,
+        session_id=(agent.session_id or "default") if agent is not None else "default",
+        cwd=agent.work_dir if agent is not None else None,
+        max_result_size_chars=max_result_size_chars,
+        user_id=agent.user_id if agent is not None else fallback_user_id,
+        recoverable=can_agent_recover_spill(agent),
+    )
 
 
 def _maybe_persist_result_inner(

@@ -664,6 +664,48 @@ class TestEnforceToolBatchBudget(unittest.TestCase):
         from agentica.compression.tool_result_storage import enforce_tool_batch_budget
         self.assertEqual(enforce_tool_batch_budget([], context_window=100_000), 0)
 
+    def test_is_shrunk_ignores_mid_body_tag_mentions(self):
+        from agentica.compression.tool_result_storage import is_shrunk, maybe_persist_result
+
+        prose = "Review note: mentions <persisted-output>inline</persisted-output> here.\n" + ("detail line\n" * 300)
+        self.assertFalse(is_shrunk(prose))
+        self.assertTrue(is_shrunk("<persisted-output>\nfoo\n</persisted-output>"))
+        self.assertTrue(is_shrunk("<truncated-output>\nbar\n</truncated-output>"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.dict(os.environ, {"AGENTICA_PROJECTS_DIR": tmpdir}):
+                out = maybe_persist_result(
+                    "task", "r_quote", prose, cwd="/test", max_result_size_chars=2000, recoverable=True,
+                )
+        self.assertTrue(out.startswith("<persisted-output>\n"))
+
+    def test_can_agent_recover_spill_respects_disabled_and_deferred_tools(self):
+        from agentica.agent import Agent
+        from agentica.compression.tool_result_storage import can_agent_recover_spill
+        from agentica.model.openai import OpenAIChat
+        from agentica.tools.base import Function
+        from agentica.tools.builtin import BuiltinFileTool
+
+        deferred_read = Function(name="read_file", entrypoint=lambda: None, deferred=True)
+        agent_deferred = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="mock"), tools=[deferred_read])
+        self.assertFalse(can_agent_recover_spill(agent_deferred))
+
+        agent_whitelisted = Agent(
+            model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+            tools=[BuiltinFileTool()],
+        )
+        agent_whitelisted._enabled_tools = ["write_file"]
+        self.assertFalse(can_agent_recover_spill(agent_whitelisted))
+
+        agent_disabled = Agent(
+            model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+            tools=[BuiltinFileTool()],
+        )
+        agent_disabled.disable_tool("read_file")
+        self.assertFalse(can_agent_recover_spill(agent_disabled))
+
+        agent_ok = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="mock"), tools=[BuiltinFileTool()])
+        self.assertTrue(can_agent_recover_spill(agent_ok))
+
 
 # ===========================================================================
 # CompressionManager tests

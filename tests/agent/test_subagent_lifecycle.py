@@ -546,6 +546,10 @@ async def test_long_report_to_parent_is_accepted_and_spilled_to_file(tmp_path, m
         assert "<persisted-output>" in snapshot["latest_report"]
         latest_path = spilled_full_copy(snapshot["latest_report"])
         assert latest_path is not None and Path(latest_path).read_text(encoding="utf-8") == huge_report
+        # Deduplication: huge_report steered once + queried via latest_report creates one file, not two.
+        second_path = spilled_full_copy(steered[1].split("\n", 1)[1])
+        assert latest_path == second_path
+        assert len(list((tmp_path / "projects").rglob("*.txt"))) == 2
     finally:
         finish.set()
         parent._end_steer_window()
@@ -592,3 +596,112 @@ async def test_wait_get_task_result_spills_oversized_reports_list(tmp_path, monk
         send_gate.set()
         finish.set()
         await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_notice_still_spills_when_output_quotes_persisted_tag(tmp_path, monkeypatch):
+    from agentica.compression.tool_result_storage import spilled_full_copy
+
+    monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+    quoted_answer = (
+        "Found <persisted-output>quoted in code review</persisted-output> inside module.\n"
+        + ("detail line\n" * 400)
+        + "END_MARKER"
+    )
+    assert len(quoted_answer) > 2000
+
+    async def stream(child, prompt, config=None):
+        yield RunResponse(content=quoted_answer)
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    notices = []
+    delivered = Event()
+    parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        tools=[BuiltinFileTool(work_dir=str(tmp_path))],
+        work_dir=str(tmp_path),
+        session_id="parent-quoted-tag",
+        enable_session_log=False,
+    )
+    parent._subagent_report_callback = lambda t: (notices.append(t), delivered.set())
+    registry = SubagentRegistry()
+    try:
+        await registry.spawn(parent, "quoted tag", background=True)
+        await _wait(delivered)
+        assert len(notices) == 1
+        body = notices[0].split("\n", 1)[1]
+        assert body.startswith("<persisted-output>\n")
+        assert len(notices[0]) < 4000
+        full_path = spilled_full_copy(body)
+        assert full_path is not None and Path(full_path).read_text(encoding="utf-8") == quoted_answer
+    finally:
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_multiline_spilled_report_is_readable_via_read_file_and_truncates_without_reader(tmp_path, monkeypatch):
+    import json
+
+    from agentica.compression.tool_result_storage import DEFAULT_MAX_RESULT_SIZE_CHARS, spilled_full_copy
+
+    monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+    multiline_report = "\n".join(f"line-{i:04d}: finding payload" for i in range(2500))
+    assert len(multiline_report) > DEFAULT_MAX_RESULT_SIZE_CHARS
+    send_gate, finish = Event(), Event()
+
+    async def stream(child, prompt, config=None):
+        await _wait(send_gate)
+        send = next(tool for tool in child.tools if callable(tool) and tool.__name__ == "report_to_parent")
+        assert send(multiline_report) == "Report recorded."
+        await _wait(finish)
+        yield RunResponse(content="done")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    file_tool = BuiltinFileTool(work_dir=str(tmp_path))
+    parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        tools=[file_tool, BuiltinTaskTool()],
+        work_dir=str(tmp_path),
+        session_id="parent-read-back",
+        enable_session_log=False,
+    )
+    task_tool = next(t for t in parent.tools if isinstance(t, BuiltinTaskTool))
+    registry = SubagentRegistry()
+    try:
+        ticket = await registry.spawn(parent, "multiline report", background=True)
+        asyncio.get_running_loop().call_later(0.02, send_gate.set)
+        payload = json.loads(await task_tool.get_task_result(ticket["agent_id"], ticket["run_id"], wait=True, timeout=5))
+        saved_path = spilled_full_copy(payload["reports"][0])
+        assert saved_path is not None
+        first_half = await file_tool.read_file(saved_path, offset=0, limit=1500)
+        second_half = await file_tool.read_file(saved_path, offset=1500, limit=1500)
+        assert "line-0000: finding payload" in first_half
+        assert "line-2499: finding payload" in second_half
+    finally:
+        send_gate.set()
+        finish.set()
+        await parent.close()
+
+    # Non-recoverable parent gets <truncated-output> on get_task_result without writing spill files.
+    send_gate.clear()
+    finish.clear()
+    no_reader_parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        tools=[BuiltinTaskTool()],
+        work_dir=str(tmp_path),
+        session_id="parent-no-reader-get",
+        enable_session_log=False,
+    )
+    no_reader_task_tool = next(t for t in no_reader_parent.tools if isinstance(t, BuiltinTaskTool))
+    try:
+        ticket = await registry.spawn(no_reader_parent, "multiline no reader", background=True)
+        asyncio.get_running_loop().call_later(0.02, send_gate.set)
+        payload = json.loads(
+            await no_reader_task_tool.get_task_result(ticket["agent_id"], ticket["run_id"], wait=True, timeout=5)
+        )
+        assert "<truncated-output>" in payload["reports"][0]
+        assert "Full output saved to:" not in payload["reports"][0]
+    finally:
+        send_gate.set()
+        finish.set()
+        await no_reader_parent.close()
