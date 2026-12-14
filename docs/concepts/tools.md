@@ -309,8 +309,10 @@ tools = get_builtin_tools(work_dir="./")
 | `fetch_url` | `BuiltinFetchUrlTool` | 抓取指定网页正文 |
 | `analyze_image` | `BuiltinVisionTool` | 查看并分析本地或指定路径的图片 |
 | `write_todos` | `BuiltinTodoTool` | 创建并更新多步骤任务清单 |
-| `task` | `BuiltinTaskTool` | 在同进程内启动只读 Subagent 处理子任务（默认使用便宜的 `auxiliary_model`）；返回 `run_id` / `child_session_id` / `transcript_path` 与 `output_path` 定位符 |
-| `get_task_result` | `BuiltinTaskTool` | 按 `run_id` 取回子任务结果、状态、工具摘要与轨迹定位符（按租户校验） |
+| `task` | `BuiltinTaskTool` | 在同进程内启动只读 Subagent 处理子任务（默认使用便宜的 `auxiliary_model`），支持前台等待与 `background=True` 后台异步执行；返回稳定 `agent_id`、`run_id` / `child_session_id` / `transcript_path` 与 `output_path` 定位符 |
+| `send_input` | `BuiltinTaskTool` | 向已有子代理（`agent_id`）持续发送消息：运行中会中途纠偏（`steered`）、启动/收尾阶段会排队（`queued`），空闲时基于保留历史续跑新轮（`resumed`） |
+| `get_task_result` | `BuiltinTaskTool` | 按 `agent_id`（与可选 `run_id`）查询或等待（`wait=True`，单次上限 3600s）子任务进度、重要汇报和结果，不取消后台任务 |
+| `stop_task` | `BuiltinTaskTool` | 取消指定子代理的排队或运行中执行，保留其会话上下文以便后续 `send_input` 唤醒 |
 | `search_session` | `BuiltinContextTool` | 检索当前会话的完整 JSONL 历史（含换窗前的对话与工具结果，可用 `role="tool"` + `uuid` 取全文）及当前 `<session>.notes.md` |
 | `save_memory` / `search_memory` | `BuiltinMemoryTool` | 写入或检索跨会话的 Workspace 长期记忆 |
 
@@ -318,14 +320,15 @@ tools = get_builtin_tools(work_dir="./")
 
 `read_file`、`write_file`、`apply_patch` 会记下文件当时的 `mtime` 和大小（最多 200 个，按最近使用保留）。这些文件之后在磁盘上被改动或删除时，比如你在编辑器里改了、git 切了分支、或者 Agent 自己用 shell 改了，下一次请求模型前会附一条 `[File change notice]`，列出变化的文件，提示模型重读。工具批之间的提示是追加的 user 消息，两轮对话之间的提示放在你这条消息前面。同一次变化只提示一次。只看 `stat`，不读文件内容。
 
-#### `task` vs 后台进程
+#### `task`（含后台异步）vs 后台进程
 
-| | `task` | `execute(background=True)` 运行 `agentica --query ...` |
+| | `task`（支持 `background=True`） | `execute(background=True)` 运行 `agentica --query ...` |
 |---|---|---|
 | 场景 | SDK / CLI 都可用 | 仅交互 CLI（需要 `BackgroundProcessRegistry`） |
 | 进程 | 同进程 | 新 OS 进程 |
+| 交互 | `send_input` 可运行中纠偏或空闲后多轮续聊 | 仅通过退出码/日志查看，无法对子模型中途插话 |
 | 成本 | 低（aux 模型） | 高（完整 agentica run） |
-| 选用 | 搜代码、查资料 | 独立 context / 换目录的大活 |
+| 选用 | 搜代码、查资料、多路并行/持续追问的只读调查 | 独立 context / 换目录 / 需写文件或跨进程存活的大活 |
 
 选型见 [Subagent](../multi-agent/subagent.md)；CLI 行为见 [终端文档](../getting-started/terminal.md)。
 

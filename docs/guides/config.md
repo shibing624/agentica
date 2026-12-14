@@ -69,6 +69,7 @@ settings:
   # compact_token_limit: 300000    # 全局压缩工作上限（可选）
   # num_history_turns: 20          # 限制最多重放最近 N 轮（默认不限，重放当前窗口全部轮次）
   # sandbox: workspace-write       # 开启系统级沙箱（macOS Seatbelt / Linux bwrap）
+  # max_concurrent_subagents: 8    # 单会话同时运行的子代理（task 前台/后台/续跑）上限，默认 8
   # cron.enabled: true             # 开启定时任务调度器
 
 # 附加环境变量（会自动注入进程环境，适合放搜索引擎等第三方 Key）

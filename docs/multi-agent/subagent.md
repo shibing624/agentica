@@ -2,7 +2,7 @@
 
 Subagent 用于把边界清楚的调查任务放进独立上下文，例如定位文件、追踪调用链、收集外部资料。主 Agent 负责理解结果、修改代码、正确性审查和最终决策。
 
-CLI 里模型通过 **`task` 工具**调用 Subagent（同进程、默认 auxiliary 模型、内置类型只读）。若需要**另一个完整 agentica 进程**（独立 context / cwd、可写），用后台命令 `execute(background=True)` 运行 `agentica --query ...`，经 `/ps`/`wait` 托管——见 [终端文档](../getting-started/terminal.md)。
+CLI 里模型通过 **`task` 工具**调用 Subagent（同进程、默认 auxiliary 模型、内置类型只读），支持前台等待与 `background=True` 后台异步执行，并可通过 `send_input`、`get_task_result`、`stop_task` 与同一子代理持续对话、中途纠偏及控制生命周期。若需要**另一个完整 agentica 进程**（独立 context / cwd、可写或跨进程存活），用后台命令 `execute(background=True)` 运行 `agentica --query ...`，经 `/ps`/`wait` 托管——见 [终端文档](../getting-started/terminal.md)。
 
 ## 选择协作方式
 
@@ -189,7 +189,27 @@ if result["status"] == "completed":
 
 ## 后台调查、纠偏与追问
 
-默认的 `task` 等子代理完成才返回。要同时推进别的工作，用 `background=True`。记住 `agent_id` 就能继续对话；用 `run_id` 区分每一次执行。以下示例沿用上面的 `parent`：
+默认的 `task` 等子代理完成才返回。要同时推进别的工作，用 `background=True` 立即返回 `agent_id` 与 `run_id`（状态为 `queued` 或 `running`），主代理可以继续调用其他工具或结束当前轮而不中断后台子代理。
+
+### 模型侧工具流
+
+1. **启动**：`task(description=..., prompt=..., subagent_type=..., background=True)` 启动子会话，返回稳定 `agent_id`（`sa_…`）与本次执行 `run_id`（`r_…`）。
+2. **持续发消息（中途纠偏 / 空闲续聊）**：`send_input(agent_id, message)` 立即返回回执而不阻塞等待答案：
+   - 子代理运行中：`delivery="steered"`，消息在下一次模型推理前注入（不影响已经发出的推理/工具）；
+   - 排队、启动或收尾中：`delivery="queued"`，按发送顺序转交或衔接下一轮；
+   - 空闲（已结束/已停止/超时）：`delivery="resumed"`，基于子代理保留的上下文开启新 `run_id` 继续作答；
+   - 正在停止（`stopping`）阶段调用会返回拒绝错误。
+3. **查看进度与等待结果**：`get_task_result(agent_id, run_id=None, wait=False, timeout=300)`
+   - `wait=False` 立即返回状态快照（当前工具、已完成工具数、最近工具摘要、`latest_report` 或终态结果）；
+   - `wait=True` 阻塞等待指定执行完成或收到新的 `report_to_parent` 重要汇报（单次等待上限 `3600` 秒）；`wait_timed_out=true` 仅表示本次等待超时，不会取消后台子代理。
+4. **主动停止**：`stop_task(agent_id, run_id=None)` 取消排队或运行中的执行，不销毁子会话上下文；之后仍可用 `send_input` 再次唤醒。
+5. **子代理主动汇报**：仅对 `background=True` 的子代理注入 `report_to_parent(message)`（单轮最多 8 条不重复汇报，每条 1–2000 字符，不重置超时）。正在 `wait=True` 时优先唤醒等待者；否则经 `steer` 或宿主回报机制送达父代理。
+
+> 在 CLI 与 Gateway（Web/Desktop/IM）中，后台子代理的实时进度会分别通过 CLI 终端状态与 SSE/会话快照（顶部后台任务面板）展示；最终完成通知与普通后台命令共用 `background_report_mode`（`wakeup` / `quiet`）与 `background_report_max_wakes` 预算控制。
+
+### SDK 异步调用示例
+
+以下示例沿用上面的 `parent`：
 
 ```python
 registry = SubagentRegistry()
@@ -203,8 +223,8 @@ finally:
     await parent.close()
 ```
 
-- `send_input` 返回接收回执，运行中是插话，空闲时新开一轮。若消息错过最后一次推理，正常完成的旧轮会返回 `continued_by_run_id`，用它查询新轮。旧版 `resume_from_run_id` 已删除。
-- `get_task_result(agent_id)` 不阻塞；`wait=True` 等待指定执行，收到新的 `report_to_parent` 重要汇报可提前返回。`wait_timed_out=true` 只表示本次等待超时，子代理仍在运行。纯 SDK 不自动开父轮，应用需要自行处理报告和结果。
+- `send_input` 返回接收回执，运行中是插话（`steered`），排队/收尾中为 `queued`，空闲时新开一轮（`resumed`）。若消息错过最后一次推理，正常完成的旧轮会返回 `continued_by_run_id`，用它查询新轮。旧版 `resume_from_run_id` 已删除。
+- `get_task_result(agent_id)` 不阻塞；`wait=True` 等待指定执行（默认 `timeout=300`，上限 `3600` 秒），收到新的 `report_to_parent` 重要汇报可提前返回。`wait_timed_out=true` 只表示本次等待超时，子代理仍在运行。纯 SDK 不自动开父轮，应用需要自行处理报告和结果。
 - `stop_task(agent_id, run_id)` 停止指定执行，SDK 对应 `registry.stop_task(parent, agent_id, run_id)`。`parent.close()` 会停止并等待其余执行。交互终端用 `/ps` 查看、`/stop sa_…` 停止。命令的 `wait` 不接受子代理 ID。
 - 每个父会话默认并发 **8** 个，前台、后台、追问和 `spawn_batch` 共用额度，按提交顺序最多另排 32 个。这个限制针对同时执行的任务，不限制子代理类型数。可在 `config.yaml` 的 `settings` 下设 `max_concurrent_subagents: 12`，SDK 则传 `tool_config=ToolConfig(max_concurrent_subagents=12)`。取值为正整数；并发越高，瞬时模型请求和费用也可能越高。
 - 后台不跨进程存活；无法安全跨事件循环的自定义工具或 MCP 不在后台继承，明确依赖时需前台运行。

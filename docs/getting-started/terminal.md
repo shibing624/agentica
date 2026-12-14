@@ -83,7 +83,7 @@ agentica --profile deepseek_pro
 | `/steer <指令>` / `/queue <指令>` | 运行中途立刻纠偏当前轮次（`/steer`），或把新任务排进下一轮队列（`/queue`） |
 | `/worktree [new\|merge\|remove] <名>` | 为任务创建独立的 Git 分支与目录，改完一键合回（详见 [Worktree](../multi-agent/worktrees.md)） |
 | `/list-agents`（或 `/peers`） | 查看本机正在运行的其他 CLI 会话、所在分支与正在修改的文件 |
-| `/ps` / `/stop <id\|all>` | 查看正在后台运行的命令；用 `/stop <id>` 或 `/stop all` 停止它们 |
+| `/ps` / `/stop <id\|all>` | 查看后台运行中的命令与子代理（`sa_…`）；用 `/stop <id>`（如 `/stop sa_…`）或 `/stop all` 停止 |
 
 ### 后台命令完成后怎么通知
 

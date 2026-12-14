@@ -139,9 +139,9 @@ OCR 没有单独暴露成 tool，因为「走哪条路」是这套安装的能�
 `wait`，`execute` 的 schema 里也不会保留 `background` 参数。**工具表是否一致
 以 `tests/gateway/test_surface_parity.py` 的字节比对为准，不靠手写工具数量。**
 
-`BUILTIN_TOOLS`（`agentica/cli/runtime.py`）包含 `task` 与 `get_task_result`：
-后者是 `task` 定位符的只读回读工具；`tests/cli/test_builtin_tools_listing.py`
-会在展示清单漏掉工厂新增函数时失败。
+`BUILTIN_TOOLS`（`agentica/cli/runtime.py`）包含 `task`、`send_input`、`get_task_result` 与
+`stop_task`（控制、查询与停止同进程可恢复/后台子代理）；
+`tests/cli/test_builtin_tools_listing.py` 会在展示清单漏掉工厂新增函数时失败。
 
 
 ## 下一步
