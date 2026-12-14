@@ -203,7 +203,7 @@ if result["status"] == "completed":
    - `wait=False` 立即返回状态快照（当前工具、已完成工具数、最近工具摘要、`latest_report` 或终态结果）；
    - `wait=True` 阻塞等待指定执行完成或收到新的 `report_to_parent` 重要汇报（单次等待上限 `3600` 秒）；`wait_timed_out=true` 仅表示本次等待超时，不会取消后台子代理。
 4. **主动停止**：`stop_task(agent_id, run_id=None)` 取消排队或运行中的执行，不销毁子会话上下文；之后仍可用 `send_input` 再次唤醒。
-5. **子代理主动汇报**：仅对 `background=True` 的子代理注入 `report_to_parent(message)`（单轮最多 8 条不重复汇报，每条 1–2000 字符，不重置超时）。正在 `wait=True` 时优先唤醒等待者；否则经 `steer` 或宿主回报机制送达父代理。
+5. **子代理主动汇报与长输出落盘**：仅对 `background=True` 的子代理注入 `report_to_parent(message)`（单轮最多 8 条不重复汇报，不限制字数，不重置超时）。正在 `wait=True` 时优先唤醒等待者；否则经 `steer` 或宿主回报机制送达父代理。后台完成通知与主动汇报超过 2,000 字符时（以及 `task` / `get_task_result` 返回的 `result` / `latest_report` / `reports` 超过 50,000 字符时），若父代理拥有 `read_file` / `execute` / `run_python`，会将完整文本写入父会话 `tool-results/` 文件并把文件路径与 2,000 字符预览交给父代理按需读取；无文件读取能力时退化为 `<truncated-output>` 预览。
 
 > 在 CLI 与 Gateway（Web/Desktop/IM）中，后台子代理的实时进度会分别通过 CLI 终端状态与 SSE/会话快照（顶部后台任务面板）展示；最终完成通知与普通后台命令共用 `background_report_mode`（`wakeup` / `quiet`）与 `background_report_max_wakes` 预算控制。
 

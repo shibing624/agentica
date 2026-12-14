@@ -11,6 +11,7 @@ limit, registry tracking, event streaming, usage merge, timeout) lives in
   2. Starts, steers, queries and stops the bound parent's subagents.
   3. JSON-serializes the registry's structured result for the LLM.
 """
+import hashlib
 import json
 import re
 from textwrap import dedent
@@ -18,7 +19,7 @@ from typing import Optional, Dict, Any, TYPE_CHECKING
 
 from agentica.compression.tool_result_storage import (
     DEFAULT_MAX_RESULT_SIZE_CHARS,
-    can_recover_spill,
+    PREVIEW_CHARS,
     maybe_persist_result,
 )
 from agentica.tools.base import Tool
@@ -146,7 +147,9 @@ class BuiltinTaskTool(Tool):
         when the caller says it is recoverable; an IM or otherwise
         tool-restricted session must get a truncation instead.
         """
-        return can_recover_spill(self._parent_agent.model.functions or {})
+        from agentica.subagents.runtime import _parent_can_recover_spill
+
+        return _parent_can_recover_spill(self._parent_agent)
 
     async def send_input(self, agent_id: str, message: str) -> str:
         """Redirect a running subagent or wake it with a follow-up. Returns a receipt, not an answer.
@@ -195,6 +198,40 @@ class BuiltinTaskTool(Tool):
                 session_id=parent.session_id or "default", cwd=parent.work_dir,
                 user_id=parent.user_id, recoverable=self._can_recover_spill(),
             )
+        if len(payload.get("latest_report") or "") > DEFAULT_MAX_RESULT_SIZE_CHARS:
+            payload["latest_report"] = maybe_persist_result(
+                "get_task_result",
+                f"{payload['run_id']}-latest-report",
+                payload["latest_report"],
+                session_id=parent.session_id or "default",
+                cwd=parent.work_dir,
+                user_id=parent.user_id,
+                recoverable=self._can_recover_spill(),
+            )
+        if isinstance(payload.get("reports"), list) and payload["reports"]:
+            recoverable = self._can_recover_spill()
+            total_report_chars = sum(len(r) for r in payload["reports"] if isinstance(r, str))
+            per_report_cap = (
+                PREVIEW_CHARS
+                if total_report_chars > DEFAULT_MAX_RESULT_SIZE_CHARS
+                else DEFAULT_MAX_RESULT_SIZE_CHARS
+            )
+            bounded_reports = []
+            for report in payload["reports"]:
+                if isinstance(report, str) and len(report) > per_report_cap:
+                    digest = hashlib.sha1(report.encode("utf-8", errors="replace")).hexdigest()[:10]
+                    report = maybe_persist_result(
+                        "get_task_result",
+                        f"{payload['run_id']}-report-{digest}",
+                        report,
+                        session_id=parent.session_id or "default",
+                        cwd=parent.work_dir,
+                        max_result_size_chars=per_report_cap,
+                        user_id=parent.user_id,
+                        recoverable=recoverable,
+                    )
+                bounded_reports.append(report)
+            payload["reports"] = bounded_reports
         return json.dumps(payload, ensure_ascii=False)
 
     @staticmethod
