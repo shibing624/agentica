@@ -860,6 +860,18 @@ def make_approve(
                 "grant": None,
             }
             return "deny"
+        # Only requests that need a decision are turn-bound. Never let a
+        # late worker borrow the next turn's reviewer, grants or human card.
+        origin = get_registry() if fc.subagent is not None else None
+
+        def stale_delegation() -> bool:
+            return fc.subagent is not None and (
+                origin is None or get_registry() is not origin
+                or (fc.subagent_turn_active is not None and not fc.subagent_turn_active())
+            )
+
+        if stale_delegation():
+            return "deny"
         # A write aimed at a ``work_dir`` that does not exist cannot be approved:
         # there is nothing to approve, and parking it held a whole turn for ten
         # minutes over a typo (``Docs`` for ``Documents``). It is not run, so a
@@ -962,6 +974,8 @@ def make_approve(
                 outcome = await review(fc)
             except Exception as e:  # a reviewer must never break the call path
                 logger.warning(f"Auto reviewer failed: {e}")
+            if stale_delegation():
+                return "deny"
             if outcome is not None:
                 reviewer_trace = outcome.trace()
                 reviewer_note = outcome.note()
@@ -1072,6 +1086,8 @@ def make_approve(
         wait_s = round(time.monotonic() - started, 2)
         expired_after = registry.pop_expired(pending.tool_call_id)
         mode_resolved = registry.pop_mode_resolved(pending.tool_call_id)
+        if stale_delegation():
+            decision = "deny"
         if expired_after is not None:
             fc.denied_result = APPROVAL_TIMED_OUT_RESULT.format(
                 seconds=round(expired_after)

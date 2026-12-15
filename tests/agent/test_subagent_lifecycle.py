@@ -92,6 +92,109 @@ async def test_worker_delegation_scope(tmp_path, monkeypatch, background):
         await parent.close()
 
 
+@pytest.mark.parametrize("background", [False, True])
+async def test_product_worker_tool_snapshot(tmp_path, background):
+    from agentica.agent.config import SandboxConfig
+    from agentica.tools.builtin import get_builtin_tools
+    from agentica.tools.product import build_product_tools
+
+    root = str(tmp_path)
+    sandbox = SandboxConfig(enabled=True, writable_dirs=[root], blocked_paths=["private"])
+    tools = get_builtin_tools(work_dir=root, include_skills=True, include_ask_user_question=True,
+                              sandbox_config=sandbox) + build_product_tools(surface="cli", work_dir=root)
+    parent = Agent(model=OpenAIChat(api_key="fake"), tools=tools, work_dir=root,
+                   sandbox_config=sandbox, enable_session_log=False)
+    delegated = {"read_file", "write_file", "apply_patch", "glob", "grep", "execute", "web_search",
+                 "fetch_url", "list_skills", "get_skill_info"}
+    withheld = {"task", "get_task_result", "send_input", "stop_task", "write_todos", "ask_user_question",
+                "self_manage", "worktree", "cronjob", "supervise"}
+    unavailable = []
+    try:
+        assert {n for t in tools for n in t.functions} == delegated | withheld | {"analyze_image"}
+        selected = SubagentRegistry()._select_child_tools(
+            tools, get_subagent_config("worker"), background=background, parent=parent, unavailable=unavailable,
+        )
+        assert {n for t in selected for n in t.functions} == delegated
+        assert unavailable == ["analyze_image"]
+        for mode, enabled in (("allow-all", False), ("read-only", True)):
+            parent.set_permission_mode(mode)
+            for tool in selected:
+                if {"execute", "write_file"}.intersection(tool.functions):
+                    assert tool._sandbox_config is sandbox and sandbox.enabled is enabled
+    finally:
+        await parent.close()
+
+
+@pytest.mark.parametrize("background", [False, True])
+async def test_custom_writer_parks_on_read_only_parent(tmp_path, monkeypatch, background):
+    from agentica.agent.approvals import ApprovalRegistry, SessionGrants, make_approve
+    from agentica.tools.base import FunctionCall
+
+    parent = Agent(model=OpenAIChat(api_key="fake"), tools=[BuiltinFileTool(str(tmp_path))],
+                   work_dir=str(tmp_path), enable_session_log=False, tool_config=ToolConfig(permission_mode="read-only"))
+    pending, cards = ApprovalRegistry(), asyncio.Queue()
+    parent.approve = make_approve(get_mode=lambda: parent.tool_config.permission_mode, get_grants=SessionGrants,
+                                  get_registry=lambda: pending, get_work_dir=lambda: parent.work_dir,
+                                  publish=cards.put_nowait, apply_path_grant=lambda *_: None)
+
+    async def stream(child, prompt, config):
+        assert child.tool_config.permission_mode == "read-only"
+        fc = FunctionCall(function=child.tools[0].functions["write_file"], call_id="edit", arguments={"file_path": "a"})
+        yield RunResponse(content=await child.approve(fc))
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    registry = SubagentRegistry()
+    register_custom_subagent("test-writer", "Writer", "Write files", allowed_tools=["write_file"])
+    try:
+        task = asyncio.create_task(registry.spawn(parent, "edit", agent_type="test-writer", background=background))
+        card = await asyncio.wait_for(cards.get(), 5)
+        assert card.subagent["role"] == "test-writer" and pending.size == 1
+        assert pending.expire(card.tool_call_id, 10)
+        result = await task
+        if background:
+            result = await _result(registry, parent, result)
+        assert result["status"] == "completed" and result["result" if background else "content"] == "deny", result
+    finally:
+        pending.deny_all()
+        unregister_custom_subagent("test-writer")
+        await parent.close()
+
+
+async def test_background_approval_cannot_move_to_next_parent_run(tmp_path, monkeypatch):
+    from agentica.agent.approvals import ApprovalRegistry, SessionGrants, make_approve
+    from agentica.tools.base import FunctionCall
+
+    parent = Agent(model=OpenAIChat(api_key="fake"), tools=[BuiltinFileTool(str(tmp_path))],
+                   work_dir=str(tmp_path), enable_session_log=False, tool_config=ToolConfig(permission_mode="read-only"))
+    parent.run_id, parent._run_loop = "first", asyncio.get_running_loop()
+    pending, cards, release = ApprovalRegistry(), [], Event()
+
+    def publish(card):
+        cards.append(card)
+        pending.decide(card.tool_call_id, "allow")
+
+    parent.approve = make_approve(get_mode=lambda: "read-only", get_grants=SessionGrants, get_registry=lambda: pending,
+                                  get_work_dir=lambda: parent.work_dir, publish=publish, apply_path_grant=lambda *_: None)
+
+    async def stream(child, prompt, config):
+        await _wait(release)
+        files = child.tools[0].functions
+        assert await child.approve(FunctionCall(function=files["read_file"], arguments={"file_path": "a"})) == "allow"
+        fc = FunctionCall(function=files["write_file"], call_id="edit", arguments={"file_path": "a"})
+        yield RunResponse(content=await child.approve(fc))
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    registry = SubagentRegistry()
+    try:
+        ticket = await registry.spawn(parent, "edit", agent_type="worker", background=True)
+        parent.run_id = "second"
+        release.set()
+        result = await _result(registry, parent, ticket)
+        assert result["result"] == "deny" and not cards, result
+    finally:
+        await parent.close()
+
+
 async def test_worker_reports_unavailable_tools_and_never_reintroduces_filtered_functions(tmp_path, monkeypatch):
     from agentica.tools.base import Tool
     from agentica.tools.mcp_tool import McpTool
@@ -134,14 +237,16 @@ async def test_worker_reports_unavailable_tools_and_never_reintroduces_filtered_
         await parent.close()
 
 
-async def test_worker_approval_denies_without_channel_and_respects_whitelist(tmp_path, monkeypatch):
+@pytest.mark.parametrize("initial_mode", ["read-only", "allow-all"])
+async def test_worker_approval_denies_without_channel_and_respects_whitelist(tmp_path, monkeypatch, initial_mode):
     from agentica.tools.base import FunctionCall
 
     parent = Agent(model=OpenAIChat(api_key="fake"), tools=[BuiltinFileTool(str(tmp_path))],
-                   tool_config=ToolConfig(permission_mode="read-only"), enable_session_log=False)
+                   tool_config=ToolConfig(permission_mode=initial_mode), enable_session_log=False)
     parent._enabled_tools = ["write_file"]
 
     async def stream(child, prompt, config):
+        parent.set_permission_mode("read-only")
         files, = child.tools
         assert list(files.functions) == ["write_file"]
         fc = FunctionCall(function=files.functions["write_file"], call_id="write", arguments={"file_path": "a"})

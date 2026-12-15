@@ -1154,21 +1154,32 @@ class SubagentRegistry:
         parent, run = execution.parent, execution.run
         if fc.function.name == "report_to_parent":
             return "allow"
-        if owner_of(parent) != session.owner or not parent._is_tool_enabled(fc.function.name):
+        if parent._cancelled or owner_of(parent) != session.owner or not parent._is_tool_enabled(fc.function.name):
             return "deny"
         if parent.approve is None:
+            if parent.tool_config.permission_mode == "allow-all":
+                return "allow"
             grants = SessionGrants()
             sync_grants_from_project(grants, work_dir=parent.work_dir, user_id=parent.user_id)
             route = classify(parent.tool_config.permission_mode, fc, grants, work_dir=parent.work_dir)
             return "allow" if route == "allow" else "deny"
 
+        # The CLI can start a fresh loop for the next turn; the gateway
+        # reuses one. Neither is an approval channel for an earlier run.
+        loop = execution.parent_loop
+
+        def turn_active():
+            return not parent._cancelled and (
+                not run.parent_run_id or (parent._run_loop is loop and parent.run_id == run.parent_run_id)
+            )
+
         label = " ".join((run.display_label or run.task_label).split())
         delegated = fc.model_copy(update={
             "call_id": f"{run.run_id}_{uuid.uuid4().hex}",
+            "subagent_turn_active": turn_active,
             "subagent": {"agent_id": run.agent_id, "run_id": run.run_id, "role": run.subagent_type,
                          "label": redact_sensitive_text(label)},
         })
-        loop = parent._run_loop or execution.parent_loop
         if loop is asyncio.get_running_loop():
             decision = await parent.approve(delegated)
         elif loop.is_running():
@@ -1189,7 +1200,7 @@ class SubagentRegistry:
         fc.approval_trace = delegated.approval_trace
         fc.denied_result = delegated.denied_result
         fc.file_write_approval = delegated.file_write_approval
-        if owner_of(parent) != session.owner or not parent._is_tool_enabled(fc.function.name):
+        if parent._cancelled or owner_of(parent) != session.owner or not parent._is_tool_enabled(fc.function.name):
             return "deny"
         return decision
 
@@ -1228,8 +1239,7 @@ class SubagentRegistry:
             context={"_subagent_depth": execution.depth, "_can_spawn_subagents": config.can_spawn_subagents},
         )
         child._skill_runtime_configs.update(parent._skill_runtime_configs)
-        if parent.approve is not None or parent.tool_config.permission_mode != "allow-all":
-            child.approve = functools.partial(self._approve_child_call, session, execution)
+        child.approve = functools.partial(self._approve_child_call, session, execution)
         session.restore_memory(child)
         child._max_turns = config.max_turns
         child._parent_run_id = execution.run.parent_run_id or None

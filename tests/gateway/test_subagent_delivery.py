@@ -93,6 +93,38 @@ async def test_late_report_opens_one_automated_web_turn_without_command_dispatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["active", "ended", "replaced"])
+async def test_worker_auto_review_is_bound_to_the_original_live_turn(svc, monkeypatch, phase):
+    from pathlib import Path
+
+    from agentica.agent.reviewer import ReviewOutcome
+    from agentica.tools.base import Function, FunctionCall
+
+    agent = await svc._get_agent("s", "alice")
+    svc.set_session_approval_mode("s", "auto", owner="alice")
+    approve = svc._make_session_approve("s", "alice")
+    turn = live_turn.start("s", "alice")
+    if phase == "ended":
+        turn.finish("completed")
+
+    async def review(fc):
+        if phase == "replaced":
+            turn.finish("completed")
+            live_turn.start("s", "alice")
+        return ReviewOutcome(decision="allow", risk="medium", reason="requested edit")
+
+    reviewer = AsyncMock(side_effect=review)
+    monkeypatch.setattr(agent, "review_tool_call", reviewer)
+    fc = FunctionCall(function=Function(name="write_file"), call_id="r_1_edit",
+                      arguments={"file_path": str(Path.home() / "outside-review.txt")},
+                      subagent={"agent_id": "sa_a", "run_id": "r_1", "role": "worker"})
+    assert await asyncio.wait_for(approve(fc), 2) == ("allow" if phase == "active" else "deny")
+    assert reviewer.await_count == (0 if phase == "ended" else 1)
+    assert not turn.approvals.list()
+    assert not live_turn.get("s", "alice").approvals.list()
+
+
+@pytest.mark.asyncio
 async def test_worker_approval_origin_replay_and_cancel(svc):
     from agentica.tools.base import Function, FunctionCall
 

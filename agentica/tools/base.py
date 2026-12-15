@@ -487,6 +487,7 @@ class FunctionCall(BaseModel):
     approval_waited: bool = False
     # Host-assigned only. Provider call IDs are local to a model conversation.
     subagent: dict[str, str] | None = Field(default=None, exclude=True)
+    subagent_turn_active: Callable[[], bool] | None = Field(default=None, exclude=True)
     # Filled by ``make_approve`` after a human decision: request card, wait
     # duration, and any similar-grant that was recorded. Logged onto the
     # ``approval_decision`` session event.
