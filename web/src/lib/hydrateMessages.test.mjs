@@ -11,7 +11,9 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const {
+  consumeMatchingPendingSteer,
   eventsToChatMsgs: hydrate, reconcileLiveTurnMsgs,
+  shouldAppendPendingSteer,
 } = await vite.ssrLoadModule("/src/lib/hydrateMessages.ts");
 after(() => vite.close());
 
@@ -766,4 +768,63 @@ test("switching back to the original model drops the redundant model_switch mark
     },
   ]);
   assert.equal(msgs.length, 2);
+});
+
+test("reattaching a live turn with a logged steer never duplicates it when SSE steer replays before tool_result", async () => {
+  const { appendSteerPart } = await vite.ssrLoadModule("/src/lib/msgParts.ts");
+  const msgs = eventsToChatMsgs([
+    { type: "user", content: "long task", timestamp: "2026-12-15T13:30:00.000Z" },
+    {
+      type: "assistant",
+      content: "",
+      finish_reason: "tool_calls",
+      timestamp: "2026-12-15T13:32:00.000Z",
+      tool_calls: [{ id: "tc_run", function: { name: "execute", arguments: "{\"command\":\"sleep 120\"}" } }],
+    },
+    { type: "tool", tool_call_id: "tc_run", tool_name: "execute", content: "timeout", timestamp: "2026-12-15T13:33:00.000Z" },
+    { type: "user", steer: true, content: "gpu环境下的ceph盘", timestamp: "2026-12-15T13:33:01.000Z" },
+    { type: "compact_boundary", trigger: "auto", timestamp: "2026-12-15T13:45:00.000Z" },
+    windowRow("long task", { window: { notes: "- notes", notes_path: "/tmp/s.notes.md" } }),
+    // Simulated raw window_replay tool copy carrying a folded steer (e.g. direct trace/events call)
+    {
+      type: "tool",
+      window_replay: true,
+      tool_call_id: "tc_run",
+      tool_name: "execute",
+      content: "timeout\n\n[User guidance received while you were working]\ngpu环境下的ceph盘",
+    },
+  ]);
+  // window_replay tool row is dropped, so only 1 steer exists after hydration.
+  assert.equal(msgs[1].parts.filter((p) => p.kind === "steer").length, 1);
+
+  const { aiMsg, pendingSteers } = reconcileLiveTurnMsgs("s_dup", msgs, {
+    run_id: "r_dup",
+    session_id: "s_dup",
+    status: "running",
+    kind: "chat",
+    seq: 20,
+    first_seq: 1,
+    started_at_ms: Date.parse("2026-12-15T13:30:00.000Z"),
+    user_message: "long task",
+  });
+  assert.equal(pendingSteers.length, 1);
+
+  // Replay SSE: `steer` (with steer_id) was published while `tc_run` was still running,
+  // so it arrives BEFORE `tool_result(tc_run)`.
+  appendSteerPart(aiMsg, "gpu环境下的ceph盘", Date.now(), [], "steer_live_1");
+  assert.equal(consumeMatchingPendingSteer(pendingSteers, "gpu环境下的ceph盘", "steer_live_1"), true);
+  assert.equal(pendingSteers.length, 0);
+
+  // When `tool_result(tc_run)` later replays, it must not add a second steer chip.
+  for (let i = 0; i < pendingSteers.length;) {
+    if (pendingSteers[i].afterToolCallId === "tc_run") {
+      const st = pendingSteers.splice(i, 1)[0];
+      if (shouldAppendPendingSteer(aiMsg, st)) {
+        appendSteerPart(aiMsg, st.text, st.ts, [], st.steerId || "");
+      }
+    } else {
+      i += 1;
+    }
+  }
+  assert.equal(aiMsg.parts.filter((p) => p.kind === "steer").length, 1);
 });

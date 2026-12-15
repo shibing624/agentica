@@ -46,6 +46,7 @@ export function eventsToChatMsgs(events: unknown[]): ChatMsg[] {
     if (!raw || typeof raw !== "object") continue;
     const e = raw as Record<string, unknown>;
     const type = String(e.type || "");
+    if (e.window_replay === true && type !== "user") continue;
     const explicitTs = rawTsOf(e);
     if (type === "user") {
       const row = rowOf(e);
@@ -481,6 +482,12 @@ function isValidSteerText(text: unknown): text is string {
   return typeof text === "string" && Boolean(text.trim());
 }
 
+export function steerTextMatches(a: string, b: string): boolean {
+  if (a === b) return true;
+  const strip = (s: string) => s.replace(/(?:\n\n)?\[图片: [^\]]+\]/g, "").trim();
+  return strip(a) === strip(b);
+}
+
 function readSteerStore(): Record<string, ClientSteerAnchor[]> {
   if (typeof localStorage === "undefined") return {};
   try {
@@ -635,8 +642,8 @@ export function mergeClientSteers(sessionId: string, msgs: ChatMsg[], olderTurns
     // Already hydrated from JSONL?
     const alreadyPresent = msgs.some(
       (m) =>
-        (m.role === "user" && m.steer && m.content === item.text)
-        || (m.role === "assistant" && m.parts?.some((p) => p.kind === "steer" && p.text === item.text)),
+        (m.role === "user" && m.steer && steerTextMatches(m.content, item.text))
+        || (m.role === "assistant" && m.parts?.some((p) => p.kind === "steer" && steerTextMatches(p.text, item.text))),
     );
     if (alreadyPresent) continue;
     if (item.afterToolCallId) {
@@ -681,6 +688,27 @@ export function mergeClientSteers(sessionId: string, msgs: ChatMsg[], olderTurns
 }
 
 export type PendingSteer = { text: string; ts: number; afterToolCallId?: string; steerId?: string };
+
+export function consumeMatchingPendingSteer(
+  pending: PendingSteer[],
+  text: string,
+  steerId = "",
+): boolean {
+  if (!pending.length) return false;
+  let idx = steerId ? pending.findIndex((p) => p.steerId === steerId) : -1;
+  if (idx < 0) idx = pending.findIndex((p) => !p.steerId && steerTextMatches(p.text, text));
+  if (idx < 0) return false;
+  pending.splice(idx, 1);
+  return true;
+}
+
+export function shouldAppendPendingSteer(aiMsg: ChatMsg, st: PendingSteer): boolean {
+  const parts = aiMsg.parts || [];
+  if (st.steerId) {
+    return !parts.some((p) => p.kind === "steer" && p.steerId === st.steerId);
+  }
+  return !parts.some((p) => p.kind === "steer" && steerTextMatches(p.text, st.text));
+}
 
 function isDisconnectedMessageErr(err: string | undefined): boolean {
   if (!err) return false;

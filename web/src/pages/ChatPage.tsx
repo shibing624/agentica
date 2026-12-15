@@ -47,7 +47,8 @@ import {
 } from "../store";
 import { applySessionUsage, ContextUsageTip, prefetchSessionUsage, sessionRingPercent, syncSessionUsage } from "../components/ContextUsageTip";
 import {
-  forgetClientSteer, reconcileLiveTurnMsgs, rememberSteersFromMsgs, removeUndeliveredSteers,
+  consumeMatchingPendingSteer, forgetClientSteer, reconcileLiveTurnMsgs,
+  rememberSteersFromMsgs, removeUndeliveredSteers, shouldAppendPendingSteer,
 } from "../lib/hydrateMessages";
 import {
   appendSteerPart, appendText, appendThink, appendTool, applyCompactStep, assistantCopyText, ensureTrailingFinalAnswer,
@@ -2502,7 +2503,9 @@ function applyLiveSseEvent(aiMsg: ChatMsg, evt: any, sessId?: string): boolean {
         for (let i = 0; i < pending.length;) {
           if (pending[i].afterToolCallId === resolvedId) {
             const st = pending.splice(i, 1)[0];
-            appendSteerPart(aiMsg, st.text, st.ts, [], st.steerId || "");
+            if (shouldAppendPendingSteer(aiMsg, st)) {
+              appendSteerPart(aiMsg, st.text, st.ts, [], st.steerId || "");
+            }
           } else {
             i += 1;
           }
@@ -2522,8 +2525,7 @@ function applyLiveSseEvent(aiMsg: ChatMsg, evt: any, sessId?: string): boolean {
       appendSteerPart(aiMsg, text, ts, [], steerId);
       const pending = sessId ? getState().streams[sessId]?.pendingSteers : undefined;
       if (pending?.length) {
-        const idx = pending.findIndex((p) => p.steerId === steerId);
-        if (idx >= 0) pending.splice(idx, 1);
+        consumeMatchingPendingSteer(pending, text, steerId);
       }
       // The echo is the server's confirmation that this steer was accepted, so
       // this is the first moment it may be written down. The optimistic chip in
@@ -2691,12 +2693,7 @@ async function finishLive(sessId: string, aiMsg: ChatMsg, t0: number, disconnect
   const leftoverSteers = getState().streams[sessId]?.pendingSteers;
   if (leftoverSteers?.length) {
     for (const st of leftoverSteers) {
-      // A steer the server echoed is already on screen (its chip was confirmed
-      // by the SSE event). Re-showing the parked copy here is how one click
-      // used to end up as two chips.
-      if (st.steerId && (aiMsg.parts || []).some(
-        (p) => p.kind === "steer" && p.steerId === st.steerId,
-      )) continue;
+      if (!shouldAppendPendingSteer(aiMsg, st)) continue;
       appendSteerPart(aiMsg, st.text, st.ts, [], st.steerId || "");
     }
   }
