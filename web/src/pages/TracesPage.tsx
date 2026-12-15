@@ -13,6 +13,14 @@ import { RenameInput } from "../components/SessionTree";
 import { TaskCard } from "../components/TaskCard";
 import { isDraftSession } from "../lib/sessionDrafts";
 import { taskModelLabel, type TaskResult } from "../lib/workActivity";
+import {
+  bucketLaneSpans,
+  bucketMarks,
+  maxRoundTotal,
+  splitRounds as split,
+  type BucketedSpan,
+  type TimelineSpan,
+} from "../lib/traceTimeline";
 
 const ChatMarkdown = lazy(() => import("../components/ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
 
@@ -132,25 +140,6 @@ function roundLabel(r: Round, ordinal: number, S: Strings) {
 /** Tools whose run is the user answering, not work being done. */
 const HUMAN_TOOLS = new Set(["ask_user_question"]);
 
-/** Wall clock of rounds split three ways: input (waiting on the user —
- *  approvals and questions), model (its requests, approval waits excluded),
- *  and tools (the rest: tools running between requests). */
-function split(rounds: Round[]) {
-  let input = 0;
-  let model = 0;
-  let wall = 0;
-  for (const r of rounds) {
-    wall += r.durationMs;
-    model += r.llmMs;
-    input += r.waitMs;
-    for (const c of r.calls) {
-      if (c.kind === "tool" && HUMAN_TOOLS.has(c.toolName || "")) input += c.durationMs || 0;
-    }
-  }
-  const tool = Math.max(0, wall - model - input);
-  return { input, model, tool, total: input + model + tool };
-}
-
 export function TracesPage() {
   const S = useStrings();
   const s = useAppState();
@@ -191,8 +180,6 @@ export function TracesPage() {
     return () => { current = false; };
   }, [sessionId]);
 
-  if (!sessionId) return <Navigate to="/chat" replace />;
-
   const sessTitle = s.sessions[sessionId]?.title || analysis?.file.name || sessionId;
   const sess = s.sessions[sessionId];
   const projectDir = sess ? (sess.projectDir || sess.dir) : (analysis?.meta.cwd || "");
@@ -202,6 +189,8 @@ export function TracesPage() {
     const matched = (s.workspaces || []).find((w) => normDir(w.dir) === target);
     return matched?.name || projectNameForDir(projectDir);
   }, [projectDir, s.workspaces]);
+
+  if (!sessionId) return <Navigate to="/chat" replace />;
 
   return (
     <div className="main">
@@ -316,6 +305,7 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
   // -1 = all rounds. Scopes both the top duration timeline and the call table.
   const [scope, setScope] = useState(-1);
   const [focus, setFocus] = useState<number | null>(focusInit);
+  useEffect(() => { setFocus(focusInit); }, [focusInit]);
   const [query, setQuery] = useState("");
   const hits = useTraceSearch(a.session_id, query);
   const [collapsedRounds, setCollapsedRounds] = useState<Set<number>>(() => new Set());
@@ -445,7 +435,7 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
             <option value={-1}>{S.traces.allRounds}</option>
             {a.rounds.map((r, i) => (
               <option key={r.taskIndex} value={i}>
-                {roundLabel(r, ordinalOf(a.rounds, i), S)} · {r.title.slice(0, 40)}
+                {roundLabel(r, ordinalOf(a.rounds, i), S)} · {(r.title || "").slice(0, 40)}
               </option>
             ))}
           </select>
@@ -532,14 +522,14 @@ function SplitBar({ parts, scale = 1 }: { parts: ReturnType<typeof split>; scale
 
 const at = (ts?: string) => (ts ? Date.parse(ts) || 0 : 0);
 
-type Span = { lane: 0 | 1 | 2; start: number; end: number; call: Call };
+type Span = TimelineSpan<Call>;
 
 /** Every timed stretch of the scope, on three lanes: input (waiting on the
  *  user's approval), model (one request), tool (running after approval). */
 function spansOf(rounds: Round[]): Span[] {
   const out: Span[] = [];
   for (const r of rounds) {
-    for (const c of r.calls) {
+    for (const c of r.calls || []) {
       const s0 = at(c.startTs);
       const e0 = at(c.endTs);
       if (!s0 || !e0 || e0 < s0) continue;
@@ -583,7 +573,7 @@ function compress(spans: Span[], rounds: Round[]) {
   const placed = sorted.map((sp) => ({ ...sp, start: sp.start - shift.get(sp)! - origin, end: sp.end - shift.get(sp)! - origin }));
   const total = placed.reduce((m, sp) => Math.max(m, sp.end), 0);
   const marks = rounds
-    .map((r) => r.calls.find((c) => c.kind === "model" && at(c.startTs)))
+    .map((r) => (r.calls || []).find((c) => c.kind === "model" && at(c.startTs)))
     .filter((c): c is Call => !!c)
     .map((c) => proj(at(c.startTs)))
     .filter((v) => v >= 0 && v <= total);
@@ -594,21 +584,32 @@ const LANE_CLS = ["ph-input", "ph-model", "ph-tool"] as const;
 
 function Timeline({ rounds, onOpenCall }: { rounds: Round[]; onOpenCall: (index: number) => void }) {
   const S = useStrings();
-  const { spans, total, marks } = useMemo(() => compress(spansOf(rounds), rounds), [rounds]);
-  if (!spans.length || total <= 0) return <p className="trace-note">{S.traces.noTiming}</p>;
+  const { laneSegments, marks, total } = useMemo(() => {
+    const compressed = compress(spansOf(rounds), rounds);
+    const laneSegments = ([0, 1, 2] as const).map((lane) =>
+      bucketLaneSpans(compressed.spans.filter((sp) => sp.lane === lane), compressed.total),
+    );
+    return {
+      laneSegments,
+      marks: bucketMarks(compressed.marks, compressed.total),
+      total: compressed.total,
+    };
+  }, [rounds]);
+  if (!laneSegments.some((l) => l.length) || total <= 0) return <p className="trace-note">{S.traces.noTiming}</p>;
   const lanes = [S.traces.phaseInput, S.traces.phaseModel, S.traces.phaseTool];
   const pos = (sp: { start: number; end: number }) => ({
     left: (sp.start / total) * 100 + "%",
     width: Math.max(((sp.end - sp.start) / total) * 100, 0.15) + "%",
   });
-  const label = (sp: Span) => {
+  const label = (sp: BucketedSpan<Call>, lane: number) => {
     const c = sp.call;
     const head = c.kind === "tool" ? c.toolName || "tool" : S.traces.kind.model;
-    const what = sp.lane === 0 ? S.traces.phaseInput : "";
+    const what = lane === 0 ? S.traces.phaseInput : "";
     const sum = c.kind === "tool"
       ? (c.resultSummary ? `${toolArgsSummary(c)} → ${c.resultSummary}` : toolArgsSummary(c))
-      : c.summary;
-    return `${head}${what ? " · " + what : ""} · ${fmtDurationMs(sp.end - sp.start)}\n${sum}`;
+      : (c.summary || "");
+    const countTag = sp.count > 1 ? ` (${sp.count}×)` : "";
+    return `${head}${what ? " · " + what : ""}${countTag} · ${fmtDurationMs(sp.end - sp.start)}\n${sum}`;
   };
   return (
     <div className="tr-tl">
@@ -617,9 +618,9 @@ function Timeline({ rounds, onOpenCall }: { rounds: Round[]; onOpenCall: (index:
           <span className="tr-tl-name">{name}</span>
           <div className="tr-tl-lane">
             {marks.map((m, i) => <i key={i} className="tr-tl-mark" style={{ left: (m / total) * 100 + "%" }} />)}
-            {spans.filter((sp) => sp.lane === lane).map((sp, i) => (
-              <span key={i} className={"tr-tl-seg " + LANE_CLS[lane] + (sp.call.isError ? " err" : "")}
-                    style={pos(sp)} title={label(sp)} onClick={() => onOpenCall(sp.call.index)} />
+            {laneSegments[lane].map((sp, i) => (
+              <span key={i} className={"tr-tl-seg " + LANE_CLS[lane] + (sp.isError ? " err" : "")}
+                    style={pos(sp)} title={label(sp, lane)} onClick={() => onOpenCall(sp.call.index)} />
             ))}
           </div>
         </div>
@@ -640,10 +641,9 @@ function DurationBanner({ a, scope, setScope, onOpenCall }: {
   a: Analysis; scope: number; setScope: (i: number) => void; onOpenCall: (index: number) => void;
 }) {
   const S = useStrings();
-  const scoped = useMemo(() => (scope >= 0 ? [a.rounds[scope]] : a.rounds), [a, scope]);
-  const total = scope >= 0
-    ? split([a.rounds[scope]])
-    : split(a.rounds);
+  const activeScope = scope >= 0 && scope < a.rounds.length ? scope : -1;
+  const scoped = useMemo(() => (activeScope >= 0 ? [a.rounds[activeScope]] : a.rounds), [a, activeScope]);
+  const total = useMemo(() => split(scoped), [scoped]);
   const legend: Array<[string, string, number, string?]> = [
     ["ph-input", S.traces.phaseInput, total.input, S.traces.phaseInputTip],
     ["ph-model", S.traces.phaseModel, total.model],
@@ -653,9 +653,9 @@ function DurationBanner({ a, scope, setScope, onOpenCall }: {
     <section className="tr-card tr-duration-banner">
       <div className="tr-banner-top">
         <span className="tr-card-title">
-          {scope >= 0 ? roundLabel(a.rounds[scope], ordinalOf(a.rounds, scope), S) : S.traces.allRounds}
+          {activeScope >= 0 ? roundLabel(a.rounds[activeScope], ordinalOf(a.rounds, activeScope), S) : S.traces.allRounds}
         </span>
-        {scope >= 0 && <button type="button" className="tr-chip" onClick={() => setScope(-1)}>{S.traces.allRounds} ×</button>}
+        {activeScope >= 0 && <button type="button" className="tr-chip" onClick={() => setScope(-1)}>{S.traces.allRounds} ×</button>}
         <div className="tr-legend">
           {legend.map(([cls, label, ms, tip]) => (
             <span key={cls} className="tr-legend-item" title={tip}>
@@ -696,12 +696,13 @@ function CallsView({
   collapsedAssistants: Set<number>; onToggleAssistant: (modelIndex: number) => void;
 }) {
   const S = useStrings();
-  const longestRound = useMemo(() => Math.max(1, ...a.rounds.map((r) => split([r]).total)), [a.rounds]);
+  const longestRound = useMemo(() => maxRoundTotal(a.rounds), [a.rounds]);
   const rows = useMemo<Row[]>(() => {
     const out: Row[] = [];
     a.rounds.forEach((r, i) => {
       if (roundFilter >= 0 && roundFilter !== i) return;
-      const calls = hits ? r.calls.filter((c) => hits.has(c.index)) : r.calls;
+      const list = r.calls || [];
+      const calls = hits ? list.filter((c) => hits.has(c.index)) : list;
       if (!calls.length) return;
       const roundFolded = !hits && collapsedRounds.has(i);
       out.push({ type: "head", round: i, collapsed: roundFolded });
@@ -866,7 +867,8 @@ function RoundHead({ r, label, collapsed, longest }: { r: Round; label: string; 
 
 function toolArgsSummary(c: Call) {
   const name = c.toolName || "";
-  return name && c.summary.startsWith(name + " ") ? c.summary.slice(name.length + 1) : c.summary;
+  const summary = c.summary || "";
+  return name && summary.startsWith(name + " ") ? summary.slice(name.length + 1) : summary;
 }
 
 /**
@@ -944,7 +946,16 @@ function CallRow({ c, toolsCollapsed, onToggleTools }: { c: Call; toolsCollapsed
   );
 }
 
+const MAX_BODY_CACHE = 100;
 const bodyCache = new Map<string, Body>();
+
+function cacheBody(key: string, body: Body) {
+  bodyCache.delete(key);
+  bodyCache.set(key, body);
+  while (bodyCache.size > MAX_BODY_CACHE) {
+    bodyCache.delete(bodyCache.keys().next().value as string);
+  }
+}
 
 function deriveModelToolCalls(round: Round, modelCall: Call, fromBody?: ModelToolCall[]): ModelToolCall[] {
   if (fromBody && fromBody.length > 0) return fromBody;
@@ -988,7 +999,7 @@ function CallDetail({ sessionId, c, round, roundName, onOpenCall }: {
       void api.fetchTraceCallBody(sessionId, c.index, ctrl.signal).then(({ ok, data }) => {
         if (ctrl.signal.aborted) return;
         if (!ok || !data) { setFailed(true); return; }
-        bodyCache.set(key, data as Body);
+        cacheBody(key, data as Body);
         setBody(data as Body);
       });
     }, 120);
@@ -1063,9 +1074,10 @@ function AssistantOverview({ body, modelTools, onOpenCall }: {
       {modelTools.length > 0 && (
         <ul className="tr-assistant-tools">
           {modelTools.map((tc) => {
-            const args = tc.toolName && tc.summary.startsWith(tc.toolName + " ")
-              ? tc.summary.slice(tc.toolName.length + 1)
-              : tc.summary;
+            const summary = tc.summary || "";
+            const args = tc.toolName && summary.startsWith(tc.toolName + " ")
+              ? summary.slice(tc.toolName.length + 1)
+              : summary;
             const modelBadge = formatToolModelBadge(tc.toolModel, tc.toolModelTier);
             return (
               <li key={tc.toolCallId || tc.index}>

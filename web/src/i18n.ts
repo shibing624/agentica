@@ -497,7 +497,6 @@ const en = {
     subagentRun: "Run",
     autoCommand: "Command",
     autoLog: "Log",
-    autoNote: "Note",
     autoOutput: "Output",
     autoJobCount: (n: number) => `${n} jobs`,
     autoStatus: {
@@ -1747,7 +1746,6 @@ const zh: Strings = {
     subagentRun: "运行",
     autoCommand: "命令",
     autoLog: "日志",
-    autoNote: "说明",
     autoOutput: "输出",
     autoJobCount: (n: number) => `${n} 个任务`,
     autoStatus: {

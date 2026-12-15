@@ -54,20 +54,31 @@ function parseSingle(lines: string[]): AutomatedJob | null {
   };
   const tail: string[] = [];
   const note: string[] = [];
-  let inTail = false;
+  const commandLines: string[] = [];
+  let section: "before" | "command" | "postLog" | "tail" = "before";
   for (const raw of lines.slice(1)) {
     if (TAIL.test(raw)) {
-      inTail = true;
+      section = "tail";
       continue;
     }
-    if (inTail) {
+    if (section === "tail") {
       tail.push(raw);
       continue;
     }
-    if (raw.startsWith("Command: ")) job.command = raw.slice("Command: ".length);
-    else if (raw.startsWith("Log: ")) job.log = raw.slice("Log: ".length);
+    if (raw.startsWith("Command: ")) {
+      section = "command";
+      commandLines.push(raw.slice("Command: ".length));
+      continue;
+    }
+    if (raw.startsWith("Log: ")) {
+      section = "postLog";
+      job.log = raw.slice("Log: ".length);
+      continue;
+    }
+    if (section === "command") commandLines.push(raw);
     else if (raw) note.push(raw);
   }
+  job.command = commandLines.join("\n").trimEnd();
   job.tail = tail.join("\n").trim();
   job.note = note.join("\n").trim();
   return job;
@@ -78,13 +89,16 @@ function parseBatch(lines: string[]): AutomatedJob[] | null {
   const jobs: AutomatedJob[] = [];
   let current: AutomatedJob | null = null;
   let tail: string[] = [];
+  let inCommand = false;
   let inTail = false;
   const flush = () => {
     if (!current) return;
+    current.command = current.command.trimEnd();
     current.tail = tail.join("\n").trim();
     jobs.push(current);
     current = null;
     tail = [];
+    inCommand = false;
     inTail = false;
   };
   for (const raw of lines.slice(1)) {
@@ -100,21 +114,26 @@ function parseBatch(lines: string[]): AutomatedJob[] | null {
         elapsed: job[5],
         command: job[6],
       };
+      inCommand = true;
       continue;
     }
     if (!current) continue;
     const batchTail = BATCH_TAIL.exec(raw);
     if (batchTail) {
+      inCommand = false;
       inTail = true;
       continue;
     }
     const log = BATCH_LOG.exec(raw);
     if (log) {
       current.log = log[1];
+      inCommand = false;
       inTail = false;
       continue;
     }
-    if (inTail) {
+    if (inCommand) {
+      current.command += "\n" + raw;
+    } else if (inTail) {
       // `read_log_tail` lines are not indented in `render_batch_report`; accept
       // unindented lines as well as legacy two-space-indented ones.
       tail.push(raw.startsWith("  ") ? raw.slice(2) : raw);

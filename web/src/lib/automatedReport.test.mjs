@@ -17,7 +17,7 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const { parseAutomatedReport, parseSubagentReport } = await vite.ssrLoadModule("/src/lib/automatedReport.ts");
-const { AutomatedNotice } = await vite.ssrLoadModule("/src/components/AutomatedNotice.tsx");
+const { AutomatedJobDetail, AutomatedNotice } = await vite.ssrLoadModule("/src/components/AutomatedNotice.tsx");
 const { setState } = await vite.ssrLoadModule("/src/store.ts");
 after(() => vite.close());
 
@@ -180,4 +180,61 @@ test("AutomatedNotice renders subagent reports as a structured async report card
   assert.match(html, /Found 3 matching files\./);
   assert.equal(html.includes("Automated evidence"), false);
   assert.equal(html.includes("自动消息"), false);
+});
+
+test("a multi-line command in a single or batch report stays intact instead of spilling into note", () => {
+  const singleMulti = [
+    "[Background terminal #9 (term_9) finished: exit 0 after 12s]",
+    "Command: python3 - <<'EOF'",
+    "print('line 1')",
+    "print('line 2')",
+    "EOF",
+    "Log: /tmp/term_9.log",
+    "",
+    "Output tail (last 20 lines):",
+    "line 1",
+    "line 2",
+    "",
+    GUIDANCE,
+  ].join("\n");
+  const single = parseAutomatedReport(singleMulti).jobs[0];
+  assert.equal(single.command, "python3 - <<'EOF'\nprint('line 1')\nprint('line 2')\nEOF");
+  assert.equal(single.log, "/tmp/term_9.log");
+  assert.equal(single.note, "");
+  assert.equal(single.tail, "line 1\nline 2");
+
+  const batchMulti = [
+    "[2 background terminals finished]",
+    "- #1 (term_1) failed: exit 1 after 5s — python3 - <<'EOF'",
+    "raise SystemExit(1)",
+    "EOF",
+    "",
+    "  Output tail (#1, last 15 lines):",
+    "boom",
+    "  Log: /tmp/term_1.log",
+    "- #2 (term_2) finished: exit 0 after 1s — echo ok",
+    "  Log: /tmp/term_2.log",
+  ].join("\n");
+  const batch = parseAutomatedReport(batchMulti).jobs;
+  assert.equal(batch[0].command, "python3 - <<'EOF'\nraise SystemExit(1)\nEOF");
+  assert.equal(batch[0].log, "/tmp/term_1.log");
+  assert.equal(batch[0].tail, "boom");
+});
+
+test("AutomatedJobDetail shows only command, log, and output without 说明, using ToolResultBox style", () => {
+  setState({ lang: "zh", sessions: {} });
+  const job = parseAutomatedReport(SINGLE).jobs[0];
+  const html = renderToStaticMarkup(
+    React.createElement(AutomatedJobDetail, {
+      job: { ...job, note: "legacy note" },
+      showHeader: false,
+    }),
+  );
+  assert.match(html, /命令/);
+  assert.match(html, /日志/);
+  assert.match(html, /输出/);
+  assert.match(html, /tool-res-box/);
+  assert.match(html, /tool-copy-btn/);
+  assert.doesNotMatch(html, /说明/);
+  assert.doesNotMatch(html, /legacy note/);
 });

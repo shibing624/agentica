@@ -4,6 +4,7 @@ import { IconChevronDown, IconClock, IconTerminal, IconUsers } from "../icons";
 import { useStrings } from "../i18n";
 import { useAppState } from "../store";
 import { parseAutomatedReport, parseSubagentReport, type AutomatedJob } from "../lib/automatedReport";
+import { ToolResultBox } from "./ToolResultCardView";
 
 const STATUS_TONE: Record<string, string> = {
   finished: "ok",
@@ -28,7 +29,7 @@ function batchSummaryStatus(jobs: AutomatedJob[]): string {
   return nonOk ? nonOk.status : "finished";
 }
 
-function AutomatedJobDetail({
+export function AutomatedJobDetail({
   job,
   showHeader,
   onOpenFile,
@@ -53,7 +54,7 @@ function AutomatedJobDetail({
         {job.command && (
           <>
             <span className="auto-report-key">{S.chat.autoCommand}</span>
-            <pre className="auto-report-code">{job.command}</pre>
+            <pre className="step-tool-call auto-report-code">{job.command}</pre>
           </>
         )}
         {job.log && (
@@ -68,16 +69,12 @@ function AutomatedJobDetail({
             )}
           </>
         )}
-        {job.note && (
-          <>
-            <span className="auto-report-key">{S.chat.autoNote}</span>
-            <div className="auto-report-note">{job.note}</div>
-          </>
-        )}
         {job.tail && (
           <>
             <span className="auto-report-key">{S.chat.autoOutput}</span>
-            <pre className="auto-report-output">{job.tail}</pre>
+            <ToolResultBox text={job.tail}>
+              <pre className="step-pre out">{job.tail}</pre>
+            </ToolResultBox>
           </>
         )}
       </div>
@@ -199,7 +196,9 @@ export function AutomatedNotice({
               {subagent.body && (
                 <>
                   <span className="auto-report-key">{S.chat.autoOutput}</span>
-                  <pre className="auto-report-output">{subagent.body}</pre>
+                  <ToolResultBox text={subagent.body}>
+                    <pre className="step-pre out">{subagent.body}</pre>
+                  </ToolResultBox>
                 </>
               )}
             </div>

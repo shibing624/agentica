@@ -12,20 +12,21 @@ import { shouldAutoReload } from "../lib/staleBundle";
  * message and a Reload button; a stale-bundle failure just reloads once.
  */
 
-export class ErrorBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
-  state = { error: null as unknown };
+export class ErrorBoundary extends Component<{ children: ReactNode }, { error: unknown; reloading: boolean }> {
+  state = { error: null as unknown, reloading: false };
 
   static getDerivedStateFromError(error: unknown) {
-    return { error: error ?? new Error("unknown") };
+    return { error: error ?? new Error("unknown"), reloading: shouldAutoReload(error) };
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error("[ErrorBoundary]", error, info.componentStack);
-    if (shouldAutoReload(error)) window.location.reload();
+    if (this.state.reloading) window.location.reload();
   }
 
   render() {
     if (this.state.error === null) return this.props.children;
+    if (this.state.reloading) return null;
     const S = getStrings();
     return (
       <div className="crash" role="alert">
