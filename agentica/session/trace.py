@@ -221,6 +221,8 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
         "tools": [],
         "systemPromptTokens": 0,
     }
+    current_model: Optional[str] = None
+    current_provider: Optional[str] = None
 
     for mi, entry in enumerate(messages):
         ts = entry.get("timestamp") or ""
@@ -237,15 +239,60 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
             for src, dst in (("model", "model"), ("provider", "provider"), ("context_window", "contextWindow")):
                 if entry.get(src) is not None:
                     meta[dst] = entry.get(src)
+            if entry.get("model") is not None:
+                current_model = str(entry.get("model") or "").strip() or None
+                current_provider = str(entry.get("provider") or "").strip() or None
+            elif entry.get("provider") is not None:
+                current_provider = str(entry.get("provider") or "").strip() or None
+        elif event_name == "model_switch":
+            sw_from = _switch_endpoint(entry.get("from"))
+            sw_to = _switch_endpoint(entry.get("to"))
+            if sw_from["model"]:
+                if meta["model"] is None:
+                    meta["model"] = sw_from["model"]
+                    if meta["provider"] is None and sw_from["provider"]:
+                        meta["provider"] = sw_from["provider"]
+                for req in requests:
+                    if not req.get("model"):
+                        req["model"] = sw_from["model"]
+                        if sw_from["provider"]:
+                            req["provider"] = sw_from["provider"]
+                for ts_stat in task_stats.values():
+                    if not ts_stat.get("compaction") and not ts_stat.get("model"):
+                        ts_stat["model"] = sw_from["model"]
+                        if sw_from["provider"]:
+                            ts_stat["provider"] = sw_from["provider"]
+            if sw_to["model"]:
+                current_model = sw_to["model"]
+                current_provider = sw_to["provider"] or None
+                if meta["model"] is None:
+                    meta["model"] = current_model
+                    if current_provider:
+                        meta["provider"] = current_provider
         elif event_name == "tool_list_ready":
             tools = entry.get("tools")
             if isinstance(tools, list):
                 meta["tools"] = [str(x) for x in tools]
         elif event_name == "system_prompt":
             meta["systemPromptTokens"] = _system_prompt_tokens(entry, meta.get("model"))
-        elif entry_type == "assistant" and meta["model"] is None and entry.get("model"):
-            meta["model"] = entry.get("model")
         if entry_type == "assistant":
+            asst_model = str(entry.get("model") or "").strip()
+            if asst_model:
+                if meta["model"] is None:
+                    meta["model"] = asst_model
+                if task_index >= 0:
+                    t = _ensure_task(task_stats, task_index)
+                    if not t.get("model"):
+                        t["model"] = asst_model
+                    if not entry.get("tool_calls"):
+                        for req in reversed(requests):
+                            if req["taskIndex"] != task_index:
+                                break
+                            if not req.get("model") or (
+                                req["model"] != asst_model and not req.get("modelExplicit")
+                            ):
+                                req["model"] = asst_model
+                            break
             ttft = (entry.get("metrics") or {}).get("time_to_first_token")
             if isinstance(ttft, (int, float)) and ttft > 0:
                 ttfts.append(float(ttft))
@@ -293,11 +340,27 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
             if not continuation:
                 task_index += 1
             saw_tool_call_this_request = False
-            open_request = {"beginTs": ts, "taskIndex": task_index, "index": mi}
+            req_model = str(entry.get("model") or "").strip() or current_model
+            req_provider = (
+                str(entry.get("provider") or "").strip()
+                or (current_provider if not entry.get("model") else None)
+            )
+            open_request = {
+                "beginTs": ts,
+                "taskIndex": task_index,
+                "index": mi,
+                **({"model": req_model} if req_model else {}),
+                **({"provider": req_provider} if req_provider else {}),
+                **({"modelExplicit": True} if entry.get("model") else {}),
+            }
             requests.append(open_request)
             t = _ensure_task(task_stats, task_index)
             if t["startTs"] == "":
                 t["startTs"] = ts
+            if req_model and not t.get("model"):
+                t["model"] = req_model
+                if req_provider:
+                    t["provider"] = req_provider
             if pending_from is not None:
                 for k in range(pending_from, mi):
                     msg_task[k] = task_index
@@ -334,6 +397,11 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
                 reconnect_count += 1
             if open_request is not None:
                 open_request["endTs"] = ts
+                if entry.get("model"):
+                    open_request["model"] = str(entry["model"]).strip()
+                    open_request["modelExplicit"] = True
+                if entry.get("provider"):
+                    open_request["provider"] = str(entry["provider"]).strip()
                 dur = _ms_between(open_request["beginTs"], ts)
                 if dur is not None:
                     open_request["durationMs"] = dur
@@ -566,7 +634,7 @@ def search_calls_in(analysis: Dict[str, Any], query: str, limit: int = 500) -> L
     hits: List[int] = []
     for r in analysis["rounds"]:
         for c in r["calls"]:
-            texts = [c.get("summary"), c.get("toolName"), c.get("resultSummary")]
+            texts = [c.get("summary"), c.get("toolName"), c.get("resultSummary"), c.get("model"), c.get("provider")]
             texts.extend(v for v in c["body"].values() if isinstance(v, str))
             if any(needle in t.lower() for t in texts if t):
                 hits.append(c["index"])
@@ -1071,6 +1139,15 @@ def _entry_row(
             content = entry.get("content") or ""
             row["summary"] = f"{_system_prompt_tokens(entry)} tokens"
             row["detail"] = _detail(content)
+        elif name == "model_switch":
+            sw_from = _switch_endpoint(entry.get("from"))
+            sw_to = _switch_endpoint(entry.get("to"))
+            left = "/".join(x for x in (sw_from["provider"], sw_from["model"]) if x) or sw_from["profile"]
+            right = "/".join(x for x in (sw_to["provider"], sw_to["model"]) if x) or sw_to["profile"]
+            if sw_to["effort"] and sw_to["effort"] != sw_from["effort"]:
+                right = f"{right} ({sw_to['effort']})" if right else sw_to["effort"]
+            row["summary"] = f"{left} → {right}" if (left or right) else ""
+            row["detail"] = _pretty_json({"from": entry.get("from"), "to": entry.get("to")})
         elif name == "request_end":
             row["summary"] = f"status={entry.get('status') or 'unknown'}"
         elif name == "token_usage":
@@ -1176,6 +1253,8 @@ def _entry_row(
         content = entry.get("content") or ""
         reasoning = entry.get("reasoning_content") or ""
         row["kind"] = "assistant"
+        if isinstance(entry.get("model"), str) and entry["model"].strip():
+            row["model"] = entry["model"].strip()
         row["summary"] = _clip(content or reasoning, SUMMARY_CHAR_CAP)
         row["detail"] = _detail(f"{reasoning}\n\n---\n\n{content}" if reasoning and content else (content or reasoning))
         return row
@@ -1388,6 +1467,32 @@ def _build_rounds(
 
         llm_ms = task["llmMs"]
         spans_by_id = {s["toolCallId"]: s for s in tool_spans if s["taskIndex"] == ti}
+        round_models: List[str] = []
+        round_providers: Dict[str, str] = {}
+        if not task.get("compaction"):
+            for req in task_requests:
+                rm = req.get("model")
+                if isinstance(rm, str) and rm:
+                    if rm not in round_models:
+                        round_models.append(rm)
+                    rp = req.get("provider")
+                    if isinstance(rp, str) and rp and rm not in round_providers:
+                        round_providers[rm] = rp
+            for mi in indices:
+                msg = messages[mi]
+                if msg.get("type") == "assistant" and isinstance(msg.get("model"), str) and msg["model"].strip():
+                    rm = msg["model"].strip()
+                    if rm not in round_models:
+                        round_models.append(rm)
+            if not round_models:
+                fallback_m = task.get("model") or model_id
+                if isinstance(fallback_m, str) and fallback_m:
+                    round_models.append(fallback_m)
+                    fallback_p = task.get("provider") or meta.get("provider")
+                    if isinstance(fallback_p, str) and fallback_p:
+                        round_providers[fallback_m] = fallback_p
+        round_model = round_models[-1] if round_models else None
+        round_provider = round_providers.get(round_model) if round_model else None
         # The reply bubble the chat draws for this round ends at its last
         # assistant / tool row and carries that row's uuid: the footer is
         # matched by it, not by counting bubbles.
@@ -1414,12 +1519,24 @@ def _build_rounds(
             "toolResults": len(tool_results),
             "toolErrors": tool_errors,
             "tokens": _token_view(tokens),
-            "costUsd": _cost(model_id, tokens),
+            "costUsd": _cost(round_model or model_id, tokens),
             "tps": (tokens["output"] / (llm_ms / 1000)) if llm_ms > 0 else 0.0,
             "phases": _phase_breakdown(task, model_segments, tool_spans, duration_ms),
-            "calls": _round_calls(entries, task_requests, spans_by_id),
+            "calls": _round_calls(
+                entries,
+                task_requests,
+                spans_by_id,
+                fallback_model=round_model,
+                fallback_provider=round_provider,
+            ),
             "entries": entries,
         }
+        if round_model:
+            round_row["model"] = round_model
+            if round_provider:
+                round_row["provider"] = round_provider
+            if len(round_models) > 1:
+                round_row["models"] = round_models
         sub_usage = _aggregate_subagent_usage(entries)
         if sub_usage:
             round_row["subagentUsage"] = sub_usage
@@ -1436,6 +1553,9 @@ def _round_calls(
     entries: List[Dict[str, Any]],
     requests: List[Dict[str, Any]],
     spans_by_id: Dict[str, Dict[str, Any]],
+    *,
+    fallback_model: Optional[str] = None,
+    fallback_provider: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """A round as the Trace page lists it: prompts, model calls, tool calls.
 
@@ -1454,6 +1574,8 @@ def _round_calls(
         kind = e["kind"]
         if kind == "request_begin":
             req = by_begin.get(e["index"], {})
+            req_model = req.get("model") or fallback_model
+            req_provider = req.get("provider") or (fallback_provider if req_model == fallback_model else None)
             model = {
                 "kind": "model",
                 "index": e["index"],
@@ -1466,6 +1588,8 @@ def _round_calls(
                 "status": req.get("status") or "",
                 "tokens": _token_view(req["tokens"]) if req.get("tokens") else None,
                 "toolCalls": 0,
+                **({"model": req_model} if req_model else {}),
+                **({"provider": req_provider} if req_provider else {}),
                 "body": {"thinking": "", "text": "", "toolCalls": []},
             }
             calls.append(model)
@@ -1573,14 +1697,21 @@ def _round_calls(
         if kind == "assistant" and not e["detail"].strip():
             # Carried only tool calls, which are rows already.
             continue
-        calls.append({
+        row_entry: Dict[str, Any] = {
             "kind": kind,
             "index": e["index"],
             "ts": e["ts"],
             "summary": e["summary"],
             **{key: e[key] for key in ("steer", "source", *_SUBAGENT_LINKS.values()) if key in e},
             "body": {"text": e["detail"]},
-        })
+        }
+        if kind == "assistant":
+            asst_m = e.get("model") or fallback_model
+            if asst_m:
+                row_entry["model"] = asst_m
+                if asst_m == fallback_model and fallback_provider:
+                    row_entry["provider"] = fallback_provider
+        calls.append(row_entry)
     return calls
 
 
@@ -1757,7 +1888,9 @@ def format_trace_text(analysis: Dict[str, Any], *, round_n: Optional[int] = None
             if len(title) > 72:
                 title = title[:69] + "…"
             mark = " [compact]" if round_row.get("compaction") else ""
-            lines.append(f"  {i:>3}.{mark} {title}")
+            rm = round_row.get("model")
+            model_mark = f" [{rm}]" if rm and not round_row.get("compaction") else ""
+            lines.append(f"  {i:>3}.{mark}{model_mark} {title}")
             lines.append(
                 f"       {_fmt_ms(round_row.get('durationMs') or 0)}  "
                 f"{_fmt_tokens(rtok.get('prompt') or 0)}/{_fmt_tokens(rtok.get('output') or 0)}  "

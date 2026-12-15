@@ -16,7 +16,11 @@ import { taskModelLabel, type TaskResult } from "../lib/workActivity";
 import {
   bucketLaneSpans,
   bucketMarks,
+  collectSessionModels,
+  formatFullModelLabel,
+  formatRoundModelBadge,
   maxRoundTotal,
+  shortModelName,
   splitRounds as split,
   type BucketedSpan,
   type TimelineSpan,
@@ -46,6 +50,8 @@ type Call = {
   waitMs?: number;
   status?: string;
   tokens?: Tokens | null;
+  model?: string;
+  provider?: string;
   toolCalls?: number;
   toolName?: string;
   toolCallId?: string;
@@ -94,6 +100,9 @@ type Round = {
   /** Opened by an automatic report (background job, subagent, peer), not by the user. */
   automated?: boolean;
   compaction: boolean;
+  model?: string | null;
+  provider?: string | null;
+  models?: string[];
   startTs: string;
   durationMs: number;
   llmMs: number;
@@ -312,6 +321,10 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
   const [collapsedAssistants, setCollapsedAssistants] = useState<Set<number>>(() => new Set());
 
   const allRoundIndices = useMemo(() => a.rounds.map((_, i) => i), [a.rounds]);
+  const sessionModels = useMemo(
+    () => collectSessionModels(a.meta.model, a.rounds),
+    [a.meta.model, a.rounds],
+  );
   const collapsibleAssistantIndices = useMemo(() => {
     const ids: number[] = [];
     for (const r of a.rounds) {
@@ -373,7 +386,11 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
   return (
     <>
       <div className="trace-meta-bar">
-        {a.meta.model && <span className="trace-meta-item">{a.meta.model}</span>}
+        {sessionModels.length > 0 && (
+          <span className="trace-meta-item" title={sessionModels.join(" → ")}>
+            {sessionModels.map((m) => shortModelName(m)).join(" · ")}
+          </span>
+        )}
         {a.meta.gitBranch && <span className="trace-meta-item">git:{a.meta.gitBranch}</span>}
         <span className="trace-meta-item">{fmtFileSize(a.file.sizeBytes)}</span>
         <span className="trace-meta-path" title={a.file.path}>
@@ -435,7 +452,10 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
             <option value={-1}>{S.traces.allRounds}</option>
             {a.rounds.map((r, i) => (
               <option key={r.taskIndex} value={i}>
-                {roundLabel(r, ordinalOf(a.rounds, i), S)} · {(r.title || "").slice(0, 40)}
+                {roundLabel(r, ordinalOf(a.rounds, i), S)}
+                {!r.compaction && r.model ? ` [${formatRoundModelBadge(r)}]` : ""}
+                {" · "}
+                {(r.title || "").slice(0, 40)}
               </option>
             ))}
           </select>
@@ -604,12 +624,13 @@ function Timeline({ rounds, onOpenCall }: { rounds: Round[]; onOpenCall: (index:
   const label = (sp: BucketedSpan<Call>, lane: number) => {
     const c = sp.call;
     const head = c.kind === "tool" ? c.toolName || "tool" : S.traces.kind.model;
+    const modelTag = c.kind === "model" && c.model ? ` (${shortModelName(c.model)})` : "";
     const what = lane === 0 ? S.traces.phaseInput : "";
     const sum = c.kind === "tool"
       ? (c.resultSummary ? `${toolArgsSummary(c)} → ${c.resultSummary}` : toolArgsSummary(c))
       : (c.summary || "");
     const countTag = sp.count > 1 ? ` (${sp.count}×)` : "";
-    return `${head}${what ? " · " + what : ""}${countTag} · ${fmtDurationMs(sp.end - sp.start)}\n${sum}`;
+    return `${head}${modelTag}${what ? " · " + what : ""}${countTag} · ${fmtDurationMs(sp.end - sp.start)}\n${sum}`;
   };
   return (
     <div className="tr-tl">
@@ -853,10 +874,15 @@ function VirtualList({ rows, selected, initialScrollTop, onScrolled, onSelect, o
 function RoundHead({ r, label, collapsed, longest }: { r: Round; label: string; collapsed: boolean; longest: number }) {
   const S = useStrings();
   const parts = split([r]);
+  const modelBadge = !r.compaction ? formatRoundModelBadge(r) : "";
+  const modelTitle = r.models && r.models.length > 1
+    ? r.models.join(" → ")
+    : formatFullModelLabel(r.model, r.provider);
   return (
     <>
       <span className="tr-fold-chev" aria-hidden="true">{collapsed ? "▸" : "▾"}</span>
       <span className="tr-row-round">{label}</span>
+      {modelBadge && <span className="tr-round-model" title={modelTitle}>{modelBadge}</span>}
       <span className="tr-row-sum" title={r.title}>{r.title}</span>
       <span className="tr-round-inline-meta">{S.traces.roundMeta(r.requests, r.toolCalls)}</span>
       <span className="tr-round-inline-bar"><SplitBar parts={parts} scale={parts.total / longest} /></span>
@@ -903,9 +929,12 @@ function CallRow({ c, toolsCollapsed, onToggleTools }: { c: Call; toolsCollapsed
   const S = useStrings();
   if (c.kind === "model") {
     const text = c.summary || ((c.toolCalls || 0) > 0 ? S.traces.toolCallOnly : "");
+    const modelBadge = shortModelName(c.model);
+    const modelTitle = formatFullModelLabel(c.model, c.provider);
     return (
       <>
         <span className="tr-tag k-model">{S.traces.kind.model}</span>
+        {modelBadge && <span className="tr-call-model" title={modelTitle}>{modelBadge}</span>}
         <span className={"tr-row-sum" + (!c.summary ? " muted" : "")} title={text}>{text}</span>
         {!!c.toolCalls && (
           <button
@@ -941,6 +970,11 @@ function CallRow({ c, toolsCollapsed, onToggleTools }: { c: Call; toolsCollapsed
   return (
     <>
       <span className={"tr-tag k-" + c.kind}>{S.traces.kind[c.kind] || c.kind}</span>
+      {c.kind === "assistant" && c.model && (
+        <span className="tr-call-model" title={formatFullModelLabel(c.model, c.provider)}>
+          {shortModelName(c.model)}
+        </span>
+      )}
       <span className="tr-row-sum" title={c.summary}>{c.summary}</span>
     </>
   );
@@ -1018,13 +1052,20 @@ function CallDetail({ sessionId, c, round, roundName, onOpenCall }: {
   );
 
   const title = c.kind === "tool" ? c.toolName || "tool" : S.traces.kind[c.kind] || c.kind;
+  const detailModel = c.kind === "model" || c.kind === "assistant" ? (c.model || round.model || "") : "";
+  const detailProvider = c.kind === "model" || c.kind === "assistant" ? (c.provider || round.provider || "") : "";
   return (
     <div className="tr-detail">
       <div className="tr-detail-head">
         <span className={"tr-tag k-" + c.kind + (c.isError ? " err" : "")}>{title}</span>
+        {detailModel && (
+          <span className="tr-call-model" title={formatFullModelLabel(detailModel, detailProvider)}>
+            {shortModelName(detailModel)}
+          </span>
+        )}
         <span className="tr-detail-round">{roundName}</span>
       </div>
-      <Facts c={c} />
+      <Facts c={c} round={round} />
       <div className="tr-dtabs" role="tablist">
         {tabs.map(([k, label]) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k}
@@ -1147,7 +1188,7 @@ function BodyView({ sessionId, c, body, tab, modelTools, onOpenCall }: {
   );
 }
 
-function Facts({ c }: { c: Call }) {
+function Facts({ c, round }: { c: Call; round: Round }) {
   const S = useStrings();
   const rows: Array<[string, string]> = [];
   if (c.ts) rows.push([S.traces.dStarted, new Date(c.ts).toLocaleTimeString()]);
@@ -1155,6 +1196,9 @@ function Facts({ c }: { c: Call }) {
   if (c.waitMs) rows.push([S.traces.dWait, fmtDurationMs(c.waitMs)]);
   if (c.kind === "tool" && (c.toolModel || c.toolModelTier)) {
     rows.push([S.traces.dModel, c.toolModelTier && c.toolModel ? `${c.toolModel} (${c.toolModelTier})` : (c.toolModel || c.toolModelTier!)]);
+  }
+  if ((c.kind === "model" || c.kind === "assistant") && (c.model || round.model)) {
+    rows.push([S.traces.dModel, formatFullModelLabel(c.model || round.model, c.provider || round.provider)]);
   }
   if (c.kind === "tool" && c.decision) rows.push([S.traces.dDecision, c.decision]);
   if (c.kind === "model") {

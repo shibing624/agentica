@@ -1697,7 +1697,15 @@ class LoopMixin:
                                 _trace_status = "completed"
                                 self._trace_token_usage(agent, messages_for_model)
                             finally:
-                                self._trace_event(agent, "request_end", status=_trace_status)
+                                _req_end_extra: Dict[str, Any] = {}
+                                if (
+                                    active_model is not None
+                                    and (agent.model is None or active_model.id != agent.model.id)
+                                ):
+                                    _req_end_extra["model"] = active_model.id
+                                    if active_model.provider:
+                                        _req_end_extra["provider"] = active_model.provider
+                                self._trace_event(agent, "request_end", status=_trace_status, **_req_end_extra)
                             break
                         if _restart_turn:
                             continue
@@ -1888,7 +1896,15 @@ class LoopMixin:
                             _trace_status = "completed"
                             self._trace_token_usage(agent, messages_for_model)
                         finally:
-                            self._trace_event(agent, "request_end", status=_trace_status)
+                            _req_end_extra_ns: Dict[str, Any] = {}
+                            if (
+                                active_model is not None
+                                and (agent.model is None or active_model.id != agent.model.id)
+                            ):
+                                _req_end_extra_ns["model"] = active_model.id
+                                if active_model.provider:
+                                    _req_end_extra_ns["provider"] = active_model.provider
+                            self._trace_event(agent, "request_end", status=_trace_status, **_req_end_extra_ns)
 
                         # --- Runner-owned tool execution ---
                         tool_result = await self._handle_tool_calls_in_runner(

@@ -1380,3 +1380,93 @@ def test_fork_exposes_fork_provenance_in_session_listing(tmp_path, monkeypatch):
     listed = {r["session_id"]: r for r in list_catalog(user_id="default", work_dir=str(proj), scope="all").rows}
     assert listed["fork-1"]["forked_from"] == "src-1"
     assert listed["fork-1"]["forked_at_uuid"] == a1_uuid
+
+
+def test_trace_tracks_per_round_and_per_call_models_across_switches_and_fallback():
+    from agentica.session.trace import analyze_entries, lite_view, search_calls_in
+
+    entries = [
+        _e("2026-01-01T00:00:00.000Z", type="event", name="session_meta", model="gpt-4o", provider="openai"),
+        _e("2026-01-01T00:00:00.100Z", type="user", content="first turn", uuid="u1"),
+        _e("2026-01-01T00:00:01.000Z", type="event", name="request_begin"),
+        _e("2026-01-01T00:00:02.000Z", type="event", name="token_usage",
+           request={"input": 1000, "cache_read": 0, "cache_write": 0, "output": 100, "total": 1100}),
+        _e("2026-01-01T00:00:02.100Z", type="event", name="request_end", status="completed"),
+        _e("2026-01-01T00:00:02.200Z", type="assistant", content="reply from 4o", model="gpt-4o", uuid="a1"),
+        {
+            "type": "event",
+            "name": "model_switch",
+            "timestamp": "2026-01-01T00:01:00.000Z",
+            "from": {"profile": "p1", "provider": "openai", "model": "gpt-4o"},
+            "to": {"profile": "p2", "provider": "anthropic", "model": "claude-sonnet-4-5"},
+        },
+        _e("2026-01-01T00:01:01.000Z", type="user", content="second turn", uuid="u2"),
+        _e("2026-01-01T00:01:01.100Z", type="event", name="session_meta",
+           model="claude-sonnet-4-5", provider="anthropic"),
+        _e("2026-01-01T00:01:01.200Z", type="event", name="request_begin"),
+        _e("2026-01-01T00:01:02.000Z", type="event", name="token_usage",
+           request={"input": 2000, "cache_read": 0, "cache_write": 0, "output": 200, "total": 2200}),
+        _e("2026-01-01T00:01:02.100Z", type="event", name="request_end",
+           status="completed", model="claude-3-5-haiku", provider="anthropic"),
+        _e("2026-01-01T00:01:02.200Z", type="assistant", content="fallback reply",
+           model="claude-3-5-haiku", uuid="a2"),
+    ]
+    full = analyze_entries(entries)
+    lite = lite_view(full)
+
+    assert len(lite["rounds"]) == 2
+    r1, r2 = lite["rounds"]
+    assert r1["model"] == "gpt-4o"
+    assert r1["provider"] == "openai"
+    r1_model_calls = [c for c in r1["calls"] if c["kind"] == "model"]
+    assert r1_model_calls[0]["model"] == "gpt-4o"
+    assert r1_model_calls[0]["provider"] == "openai"
+
+    assert r2["model"] == "claude-3-5-haiku"
+    assert r2["provider"] == "anthropic"
+    r2_model_calls = [c for c in r2["calls"] if c["kind"] == "model"]
+    assert r2_model_calls[0]["model"] == "claude-3-5-haiku"
+    assert r2_model_calls[0]["provider"] == "anthropic"
+
+    # Searching by model name locates the calls that ran on that model.
+    hits = search_calls_in(full, "gpt-4o")
+    assert r1_model_calls[0]["index"] in hits
+    assert r2_model_calls[0]["index"] not in hits
+    sw_calls = [c for c in r1["calls"] if c["kind"] == "model_switch"]
+    assert sw_calls and "openai/gpt-4o → anthropic/claude-sonnet-4-5" in sw_calls[0]["summary"]
+
+
+def test_trace_round_models_support_pre_event_logs_and_cost_attribution():
+    from agentica.session.trace import analyze_entries
+
+    pre_event = [
+        _e("2026-01-01T00:00:00.000Z", type="user", content="q1", uuid="u1"),
+        _e("2026-01-01T00:00:01.000Z", type="assistant", content="a1", model="gpt-4o", uuid="a1"),
+        _e("2026-01-01T00:01:00.000Z", type="user", content="q2", uuid="u2"),
+        _e("2026-01-01T00:01:01.000Z", type="assistant", content="a2", model="deepseek-chat", uuid="a2"),
+    ]
+    legacy = analyze_entries(pre_event)
+    assert legacy["rounds"][0]["models"] == ["gpt-4o", "deepseek-chat"]
+    asst_calls = [c for c in legacy["rounds"][0]["calls"] if c["kind"] == "assistant"]
+    assert [c["model"] for c in asst_calls] == ["gpt-4o", "deepseek-chat"]
+
+    # Per-round cost attribution uses each round's own model rather than the last session_meta model.
+    switched = [
+        _e("2026-01-01T00:00:00.000Z", type="event", name="session_meta", model="gpt-4o", provider="openai"),
+        _e("2026-01-01T00:00:00.100Z", type="user", content="q1", uuid="u1"),
+        _e("2026-01-01T00:00:01.000Z", type="event", name="request_begin"),
+        _e("2026-01-01T00:00:02.000Z", type="event", name="token_usage",
+           request={"input": 10000, "cache_read": 0, "cache_write": 0, "output": 1000, "total": 11000}),
+        _e("2026-01-01T00:00:02.100Z", type="event", name="request_end", status="completed"),
+        _e("2026-01-01T00:00:02.200Z", type="assistant", content="a1", model="gpt-4o", uuid="a1"),
+        _e("2026-01-01T00:01:00.000Z", type="event", name="session_meta", model="gpt-4o-mini", provider="openai"),
+        _e("2026-01-01T00:01:00.100Z", type="user", content="q2", uuid="u2"),
+        _e("2026-01-01T00:01:01.000Z", type="event", name="request_begin"),
+        _e("2026-01-01T00:01:02.000Z", type="event", name="token_usage",
+           request={"input": 10000, "cache_read": 0, "cache_write": 0, "output": 1000, "total": 11000}),
+        _e("2026-01-01T00:01:02.100Z", type="event", name="request_end", status="completed"),
+        _e("2026-01-01T00:01:02.200Z", type="assistant", content="a2", model="gpt-4o-mini", uuid="a2"),
+    ]
+    out = analyze_entries(switched)
+    assert [r["model"] for r in out["rounds"]] == ["gpt-4o", "gpt-4o-mini"]
+    assert out["rounds"][0]["costUsd"] > out["rounds"][1]["costUsd"]

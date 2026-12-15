@@ -114,3 +114,49 @@ export function bucketMarks(marks: ReadonlyArray<number>, total: number, maxMark
   }
   return out;
 }
+
+export function shortModelName(model?: string | null): string {
+  const raw = (model || "").trim();
+  if (!raw) return "";
+  const slash = raw.indexOf("/");
+  return slash >= 0 && slash < raw.length - 1 ? raw.slice(slash + 1) : raw;
+}
+
+export function formatFullModelLabel(model?: string | null, provider?: string | null): string {
+  const m = (model || "").trim();
+  const p = (provider || "").trim();
+  if (!m) return p;
+  if (!p || m.includes("/")) return m;
+  return `${p}/${m}`;
+}
+
+export function formatRoundModelBadge(round: { model?: string | null; models?: ReadonlyArray<string> }): string {
+  const list = round.models && round.models.length ? round.models : (round.model ? [round.model] : []);
+  if (!list.length) return "";
+  const first = shortModelName(list[0]);
+  const last = shortModelName(list[list.length - 1]);
+  return list.length > 1 && first !== last ? `${first} → ${last}` : last;
+}
+
+export function collectSessionModels(
+  metaModel?: string | null,
+  rounds?: ReadonlyArray<{ compaction?: boolean; model?: string | null; models?: ReadonlyArray<string> }>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of rounds || []) {
+    if (!r || r.compaction) continue;
+    const list = r.models && r.models.length ? r.models : (r.model ? [r.model] : []);
+    for (const m of list) {
+      const clean = (m || "").trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+  }
+  if (!out.length && metaModel && metaModel.trim()) {
+    out.push(metaModel.trim());
+  }
+  return out;
+}

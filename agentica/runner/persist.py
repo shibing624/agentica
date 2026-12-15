@@ -855,6 +855,10 @@ class PersistMixin:
             # the entire surviving conversation so far, not just this turn.
             self._persist_assistant_tool_calls(agent, messages=turn_msgs)
             _assistant_meta = PersistMixin._provider_replay_meta(last_asst) if last_asst is not None else {}
+            if agent.run_response.model:
+                _assistant_meta["model"] = agent.run_response.model
+            elif agent.model:
+                _assistant_meta["model"] = agent.model.id
             _assistant_meta["finish_reason"] = finish_reason
             # ``content`` must keep the marker (the model reads it to know the
             # turn stopped); UIs render ``partial_content`` + ``finish_reason``.

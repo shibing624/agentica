@@ -596,7 +596,6 @@ export async function syncSessionRoundStats(id: string) {
   const sess = getState().sessions[id];
   if (!sess) return;
   const rounds = data.rounds;
-  // The log records the session's model once; per-round ids are not kept.
   const model = typeof data.meta?.model === "string" ? data.meta.model : "";
   const byReply = new Map(rounds.filter((r) => r.replyUuid && !r.inFlight).map((r) => [r.replyUuid, r]));
   let changed = false;
@@ -609,6 +608,7 @@ export async function syncSessionRoundStats(id: string) {
     if (m.role !== "assistant" || m.compact || m.modelSwitch || !m.uuid) continue;
     const rd = byReply.get(m.uuid);
     if (!rd) continue;
+    const rdModel = typeof rd.model === "string" && rd.model ? rd.model : model;
     const nextSub = normalizeSubagentUsage(rd.subagentUsage);
     const subSame = JSON.stringify(m.subagentUsage || []) === JSON.stringify(nextSub || []);
     if (
@@ -618,7 +618,7 @@ export async function syncSessionRoundStats(id: string) {
       && m.tokOut === rd.tokens.output
       && m.cacheWrite === (rd.tokens.cacheWrite ?? m.cacheWrite)
       && m.requests === (rd.requests ?? m.requests)
-      && (!model || m.model)
+      && (!rdModel || m.model === rdModel)
       && subSame
     ) continue;
     m.llmMs = rd.llmMs;
@@ -630,7 +630,7 @@ export async function syncSessionRoundStats(id: string) {
     if (rd.tokens.cacheWrite != null) m.cacheWrite = rd.tokens.cacheWrite;
     m.cacheHitPercent = rd.tokens.cacheHitPercent;
     if (rd.requests != null) m.requests = rd.requests;
-    if (model && !m.model) m.model = model;
+    if (rdModel) m.model = rdModel;
     if (rd.costUsd != null) m.costUsd = rd.costUsd;
     if (nextSub) m.subagentUsage = nextSub;
     else delete m.subagentUsage;

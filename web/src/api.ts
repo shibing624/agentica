@@ -317,6 +317,9 @@ export type TraceRound = {
   replyUuid: string;
   compaction?: boolean;
   inFlight?: boolean;
+  model?: string | null;
+  provider?: string | null;
+  models?: string[];
   durationMs: number;
   llmMs: number;
   requests?: number;
