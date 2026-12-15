@@ -1,16 +1,18 @@
 ---
 name: computer-use
 description: >-
-  Use when a user asks a local interactive macOS session to inspect or operate
-  a native app window, such as a music player, spreadsheet, or document editor.
+  Use when a user asks a local interactive desktop session to inspect or
+  operate a native app window, such as a spreadsheet or document editor.
 ---
 
-# Computer use on macOS
+# Computer use on the desktop
 
 Use this workflow only for a person’s request in a local interactive desktop
-session, not for a remote gateway, IM, headless run, or scheduled job. Prefer a
-purpose-built app API, connector, or CLI when it can finish the task without
-touching the desktop. Use the `browser` skill for ordinary browser tasks.
+session, not for a remote gateway, IM, headless run, or scheduled job. The
+`dsh_cua` driver supports macOS and native Windows; other drivers may support
+fewer platforms. Prefer a purpose-built app API, connector, or CLI when it can
+finish the task without touching the desktop. Use the `browser` skill for
+ordinary browser tasks.
 
 ## Choose a driver
 
@@ -85,13 +87,15 @@ touching the desktop. Use the `browser` skill for ordinary browser tasks.
 6. Call `cua_reset` only when the retained environment becomes unusable or
    its state must be cleared before a new task.
 
-When configuring `dsh_cua` in `mcp.json`, set `timeout` >= `120` (startup and
-helper preparation) and `read_timeout` >= `600` (matching `cua_run_code` max
-`timeoutMs` of `600000`). Leave `DSH_CUA_CONSENT` at its default (`elicit`)
-in interactive sessions so approval prompts (`Allow for this session`, `Deny`,
-`Always allow`, `Always deny`) route through `ask_user_question`; use
-`DSH_CUA_CONSENT=allow` only for unattended runs with no interactive prompt,
-and set `DSH_CUA_WORKSPACE` (absolute path) if programs need a specific
+When configuring `dsh_cua`, set the client's startup timeout to at least 120
+seconds and its tool/read timeout to at least 600 seconds, matching
+`cua_run_code`'s maximum `timeoutMs` of 600000. Use
+`DSH_CUA_CONSENT=elicit` only when the MCP client supports and has enabled
+elicitation; this lets the client present DSH's access request to the user. If
+the client cannot forward elicitation, do not assume a prompt will appear.
+`DSH_CUA_CONSENT=allow` grants application and pointer access without a human,
+so use it only when that unattended authorization is intended. Set
+`DSH_CUA_WORKSPACE` to an absolute path when programs need a specific
 `workspace-write` directory.
 
 ## OpenAI Codex `cua_repl` MCP workflow
