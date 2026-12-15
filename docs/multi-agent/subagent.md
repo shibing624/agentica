@@ -239,8 +239,8 @@ finally:
 - `send_input` 返回接收回执，运行中是插话（`steered`），排队/收尾中为 `queued`，空闲时新开一轮（`resumed`）。若消息错过最后一次推理，正常完成的旧轮会返回 `continued_by_run_id`，用它查询新轮。旧版 `resume_from_run_id` 已删除。
 - `get_task_result(agent_id)` 不阻塞；`wait=True` 等待指定执行（默认 `timeout=300`，上限 `3600` 秒），收到新的 `report_to_parent` 重要汇报可提前返回。`wait_timed_out=true` 只表示本次等待超时，子代理仍在运行。纯 SDK 不自动开父轮，应用需要自行处理报告和结果。
 - `stop_task(agent_id, run_id)` 停止指定执行，SDK 对应 `registry.stop_task(parent, agent_id, run_id)`。`parent.close()` 会停止并等待其余执行。交互终端用 `/ps` 查看、`/stop sa_…` 停止。命令的 `wait` 不接受子代理 ID。
-- 每个父会话默认并发 **8** 个，允许设置为 **1–16** 的整数。前台、后台、追问唤醒和 `spawn_batch` 共用额度，按提交顺序最多另排 32 个。Web / Desktop 保留全部活动任务和最近 16 条完成记录。
-- 提高到 16 并发时，在 `config.yaml` 的 `settings` 下写 `max_concurrent_subagents: 16`（数字不要加引号），SDK 则传 `tool_config=ToolConfig(max_concurrent_subagents=16)`。配置在构建 Agent 时读取，已有缓存不会热更新；重启 CLI 或 Gateway 可确保生效。并发越高，模型请求峰值与费用也可能越高，需留意上游限流。
+- 每个父会话默认并发 **8** 个，允许设置为 **1–16** 的整数；所有子代理类型共用这一额度，前台、后台、追问唤醒和 `spawn_batch` 也按提交顺序共用，最多另排 32 个。Web / Desktop 保留全部活动任务和最近 16 条完成记录。
+- 提高到 16 并发时，在 `config.yaml` 的 `settings` 下写 `max_concurrent_subagents: 16`（数字不要加引号，且须在 1–16 之间），SDK 则传 `tool_config=ToolConfig(max_concurrent_subagents=16)`。配置在构建 Agent 时读取，已有缓存不会热更新；重启 CLI 或 Gateway 可确保生效。并发越高，模型请求峰值与费用也可能越高，需留意上游限流。
 - 后台不跨进程存活；仅实现了 `Tool.clone_for_background()` 的工具可在后台继承（内置文件/执行/网页/任务工具及非外部注入会话的 `McpTool` / `CompositeMultiMcpTool`）。对 MCP 刻意采用连接所有权隔离而非共享父代理活连接——后台子代理会在首次调用时懒建立独立连接，并在结束时仅关闭自身连接；外部注入 `session` 的 `McpTool`（含包含此类成员的组合 MCP）及未支持后台克隆的自定义工具仍禁止跨事件循环共享，配置在 `allowed_tools` 中时将报错提示改用 `background=False`，通配（`allowed_tools: null`）模式下跳过并记录 warning。
 
 ## 预算中断与续跑

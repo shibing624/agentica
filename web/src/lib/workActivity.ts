@@ -23,6 +23,10 @@ const BY_NAME: Record<string, Category> = {
   ask_user_question: "questions",
 };
 
+// Keep in sync with MAX_CONCURRENT_SUBAGENTS in agentica/agent/config.py; the
+// gateway's SubagentFeed keeps the same number of finished runs for reconnect.
+const MAX_FINISHED_SUBAGENT_RUNS = 16;
+
 export function toolCategory(name: string): Category {
   return BY_NAME[name] || "tools";
 }
@@ -215,7 +219,7 @@ export function updateSubagentRuns(current: SubagentRun[] = [], incoming: Subage
   }
   const newest = [...runs.values()].sort((a, b) => b.updated_us - a.updated_us);
   // Match the gateway's reconnect window: one full batch plus every active run.
-  return [...newest.filter(r => r.response == null), ...newest.filter(r => r.response != null).slice(0, 16)];
+  return [...newest.filter(r => r.response == null), ...newest.filter(r => r.response != null).slice(0, MAX_FINISHED_SUBAGENT_RUNS)];
 }
 
 export type TaskResult = {
