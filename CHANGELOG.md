@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- **新增通用子代理 `worker`**：主 Agent 可并行委派实现、测试和 MCP 数据分析。Worker 默认继承当前主模型和可隔离的工具，审批回到父会话并标注来源。省略角色时仍使用只读 `explore`。多个 Worker 共享工作目录，需明确文件分工。
+- **`task` 默认启动通用子代理 `worker`**：继承当前主模型与可隔离的工具，可并行委派实现、测试和 MCP 数据分析。多个 Worker 共享工作目录，需明确文件分工。轻量只读调查请显式选 `subagent_type="explore"`；底层 SDK `spawn()` / `spawn_batch()` 仍默认 `explore`。
+- **子代理审批绑定原回合**：前后台都沿用父会话的权限、沙箱和用户或专用快审通道，卡片标注来源。原回合结束后需审批的操作会被拒绝，不会沿用过期的快审结果或转到下一轮。
 - **子代理可持续追问**：`task` / `SubagentRegistry.spawn()` 返回稳定 `agent_id` 和单次执行 `run_id`。删除 `resume_from_run_id`，改用 `send_input(agent_id, message)`，空闲时从同一子会话的有效历史继续，不再把上一轮摘要当成全部上下文。查询和控制按用户、项目、父会话隔离；禁用父日志时子代理也不写会话日志，仅在原实例保留最近 16 个空闲上下文。
 - **修复 SDK 直接调用 `SubagentRegistry.spawn()` 后无法查询或追问的问题**：没有 `parent_run_id` 时也显式标记 `RunSource.subagent`，避免 Runner 把子会话来源覆盖为 `sdk`。
 - **子代理支持后台执行和双向纠偏**：`task(background=True)` 立即返回回执，默认仍前台等待。`get_task_result(agent_id, run_id=None, wait=False, timeout=300)` 可查进度、等待重要汇报或终态；`stop_task` 停止指定执行。运行中 `send_input` 在下一次推理前注入，后台子代理可用 `report_to_parent` 汇报。命令工具 `wait` 不变。

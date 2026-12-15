@@ -379,6 +379,7 @@ class TestBuiltinTaskTool:
         assert tool.functions["task"].is_read_only is False
         prompt = tool.get_system_prompt()
         assert "worker" in prompt and "ownership" in prompt and "MCP" in prompt
+        assert "`worker` (default)" in prompt and 'subagent_type="explore"' in prompt
         assert "You do all edits yourself" not in prompt
 
     def test_task_passes_auxiliary_model_to_spawn(self, task_parent):
@@ -438,9 +439,10 @@ class TestTaskModelLabel:
         finally:
             unregister_custom_subagent("label-probe")
 
-    def test_no_subagent_type_defaults_to_the_explore_tier(self):
+    def test_no_subagent_type_uses_worker_and_respects_tier_override(self):
         tool = self._tool_with_models()
-        assert tool.model_label_for({}) == tool.model_label_for({"subagent_type": "explore"})
+        assert tool.model_label_for({}) == tool.model_label_for({"subagent_type": "worker"}) == "openai/main-model"
+        assert tool.model_label_for({"model_tier": "auxiliary"}) == "openai/aux-model"
 
     def test_an_unknown_type_still_labels_the_tier_spawn_would_pick(self):
         """A bad type is refused by spawn; the call line should not go blank

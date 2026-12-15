@@ -890,6 +890,8 @@ _SUBAGENT_LINKS = {
 
 def _task_call_fields(raw_args: Any) -> Optional[Dict[str, Any]]:
     """``task`` arguments the Trace page shows as a header, not as JSON."""
+    from agentica.tools.builtin_task_tool import DEFAULT_TASK_ROLE
+
     try:
         args = fast_json.loads(raw_args) if isinstance(raw_args, str) else raw_args
     except (ValueError, TypeError):
@@ -898,7 +900,7 @@ def _task_call_fields(raw_args: Any) -> Optional[Dict[str, Any]]:
         return None
     out = {
         "description": str(args.get("description") or ""),
-        "subagentType": str(args.get("subagent_type") or "explore"),
+        "subagentType": str(args.get("subagent_type") or DEFAULT_TASK_ROLE),
     }
     for src, dst in (
         ("prompt", "prompt"),
@@ -1003,7 +1005,7 @@ def _resolve_legacy_task_model(
     """Resolve ``(model_label, model_tier)`` for a ``task`` row when older logs did not record ``model``."""
     from agentica.subagents import get_subagent_config
 
-    cfg = get_subagent_config(subagent_type or "explore")
+    cfg = get_subagent_config(subagent_type)
     tier = (
         explicit_tier
         if explicit_tier in ("auxiliary", "main")
@@ -1118,7 +1120,7 @@ def _entry_row(
                 task = _task_call_fields(raw_args)
                 if task is not None:
                     fallback_model, fallback_tier = _resolve_legacy_task_model(
-                        str(task.get("subagentType") or "explore"),
+                        task["subagentType"],
                         str(task.get("modelTier") or "").strip().lower(),
                         meta,
                     )
@@ -1186,7 +1188,7 @@ def _entry_row(
             if task is not None:
                 if not task.get("agentId"):
                     fallback_model, fallback_tier = _resolve_legacy_task_model(
-                        str(task.get("subagentType") or "explore"),
+                        task["subagentType"],
                         str(task.get("modelTier") or "").strip().lower(),
                         meta,
                     )
@@ -1342,10 +1344,26 @@ def _build_rounds(
         paired = _pair_markers(messages, indices)
         consumed = set(paired.values())
         entries: List[Dict[str, Any]] = []
+        task_calls = {}
         for mi in indices:
             row = _entry_row(messages, mi, paired, consumed, args_by_id, meta)
-            if row is not None:
-                entries.append(row)
+            if row is None:
+                continue
+            entries.append(row)
+            if row.get("toolName") != "task" or not row.get("task") or not row.get("toolCallId"):
+                continue
+            call_id = row["toolCallId"]
+            if row["kind"] == "tool_call":
+                task_calls[call_id] = row
+            elif row["kind"] == "tool_result" and call_id in task_calls:
+                # Receipts preserve the actual role when an older call omitted it.
+                call = task_calls.pop(call_id)
+                role = row["task"]["subagentType"]
+                if role and role != call["task"]["subagentType"]:
+                    call["task"]["subagentType"] = role
+                    for key in ("toolModel", "toolModelTier"):
+                        if key in row:
+                            call[key] = row[key]
 
         duration_ms = (_ms_between(task["startTs"], task["endTs"]) or 0) if task["startTs"] else 0
         task_requests = [r for r in requests if r["taskIndex"] == ti]

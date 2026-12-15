@@ -423,6 +423,24 @@ class TestRoundView:
         assert result["isError"] is False
         assert result["durationMs"] == 250
 
+    def test_implicit_task_role_uses_worker_unless_history_records_otherwise(self):
+        entries = [
+            _e("2026-01-01T00:00:00.100Z", type="user", content="inspect"),
+            _e("2026-01-01T00:00:01.000Z", type="event", name="tool_call", tool_call_id="t1", tool_name="task"),
+            _e("2026-01-01T00:00:02.000Z", type="assistant", content="",
+               tool_calls=[{"id": "t1", "type": "function", "function": {
+                   "name": "task", "arguments": json.dumps({"description": "Inspect", "prompt": "inspect"})}}]),
+        ]
+        def call():
+            return next(e for e in analyze_entries(entries)["rounds"][0]["entries"] if e["kind"] == "tool_call")
+
+        current = call()
+        assert current["task"]["subagentType"] == "worker" and current["toolModelTier"] == "main"
+        entries.append(_e("2026-01-01T00:00:03.000Z", type="tool", tool_call_id="t1", tool_name="task",
+                          content=json.dumps({"success": True, "subagent_type": "explore", "result": "ok"})))
+        historical = call()
+        assert historical["task"]["subagentType"] == "explore" and historical["toolModelTier"] == "auxiliary"
+
     def test_task_rows_carry_structured_subagent_fields(self):
         report = "x" * 50000  # past DETAIL_CHAR_CAP: the JSON in `detail` is cut
         result = {

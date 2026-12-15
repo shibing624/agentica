@@ -275,8 +275,7 @@ def test_worker_write_approval_reaches_the_real_runner(tmp_path, background):
     async def parent(messages):
         last = messages[-1]
         if last.role == "user":
-            return _call("task", description="Write report", prompt="Write blocked.txt", subagent_type="worker",
-                         background=background)
+            return _call("task", description="Write report", prompt="Write blocked.txt", background=background)
         if background and last.tool_name == "task":
             return _call("get_task_result", **_ids(_result(messages, "task")), wait=True)
         result = _result(messages, last.tool_name)
@@ -307,11 +306,12 @@ def test_three_workers_plan_execute_and_integrate_independent_edits(tmp_path):
 
     async def parent(messages):
         if messages[-1].role == "user":
-            return [_call("task", description=f"Write part {i}", prompt=f"part{i}.txt", subagent_type="worker")
+            return [_call("task", description=f"Write part {i}", prompt=f"part{i}.txt")
                     for i in range(3)]
         results = [json.loads(m.content) for m in messages if m.tool_name == "task"]
         assert len({r["agent_id"] for r in results}) == 3
-        assert all(r["model_tier"] == "main" and r["result"] == "done" for r in results), results
+        assert all(r["subagent_type"] == "worker" and r["model_tier"] == "main" and r["result"] == "done"
+                   for r in results), results
         return "Integrated three parts."
 
     with _conversation(tmp_path, parent, child) as agent:

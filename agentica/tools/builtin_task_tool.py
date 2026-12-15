@@ -30,6 +30,9 @@ if TYPE_CHECKING:
     from agentica.model.base import Model
 
 
+DEFAULT_TASK_ROLE = "worker"
+
+
 class BuiltinTaskTool(Tool):
     """LLM-facing wrapper around the subagent runtime.
 
@@ -47,12 +50,12 @@ class BuiltinTaskTool(Tool):
     TASK_SYSTEM_PROMPT_TEMPLATE = dedent("""\
     ## task Tool (Subagent Spawner)
 
-    Coordinate independent assignments in separate contexts. For implementation,
-    testing, data analysis or MCP work, explicitly select `worker`: it defaults
-    to your current model and inherits delegable tools, subject to approvals.
-    `explore` (default), `code` and `research` are read-only specialists.
-    Omit model_tier unless an override is needed. For a simple lookup in a
-    known file, look there yourself.
+    Delegate independent assignments with task(description, prompt). `worker` (default)
+    uses your current model and delegable tools, including MCP, for implementation,
+    testing and analysis. It gets a brief handoff, not the full conversation.
+    Choose subagent_type="explore" for lightweight read-only repository searches;
+    `code` and `research` are also read-only. Omit model_tier unless overriding it.
+    For a simple lookup in a known file, look there yourself.
 
     {subagent_table}
 
@@ -73,6 +76,8 @@ class BuiltinTaskTool(Tool):
       limit the subagent is told to stop and report what it has.
     - Use parallel foreground calls when you need all results together. Use
       background=True to continue other work or steer. Submission is not completion.
+      Only the user or the session's dedicated reviewer can approve actions.
+      Keep this turn open if background workers may need approval.
       Follow up or redirect with send_input(agent_id, message). An idle agent resumes
       its own history. Each execution gets a distinct run_id.
     - Inspect progress with get_task_result(agent_id), or wait=True when blocked.
@@ -267,7 +272,7 @@ class BuiltinTaskTool(Tool):
         from agentica.subagents import get_subagent_config
 
         args = tool_args or {}
-        agent_type = str(args.get("subagent_type") or "explore").strip().lower()
+        agent_type = str(args.get("subagent_type") or DEFAULT_TASK_ROLE).strip().lower()
         config = get_subagent_config(agent_type)
         if config is not None and config.profile:
             from agentica.subagents.runtime import profile_model
@@ -310,7 +315,7 @@ class BuiltinTaskTool(Tool):
         self,
         description: str,
         prompt: str,
-        subagent_type: str = "explore",
+        subagent_type: str = DEFAULT_TASK_ROLE,
         timeout: Optional[int] = None,
         max_turns: Optional[int] = None,
         background: bool = False,
@@ -322,7 +327,7 @@ class BuiltinTaskTool(Tool):
         Args:
             description: Short (3-5 word) label for this task, shown to the user.
             prompt: Self-contained assignment with goal, constraints, files or scope owned, and verification expected. The child does not share the full conversation.
-            subagent_type: Subagent type id from the "task Tool" table (default "explore").
+            subagent_type: Subagent type id (default "worker"). Choose "explore" for lightweight read-only searches.
             timeout: Wall-clock limit in seconds for this call; defaults to the type's configured timeout. Pass only to raise it; a lower value is ignored.
             max_turns: ReAct turn budget; defaults to the type's own (100-200). Pass only to raise it, e.g. when resuming.
             background: Return agent_id and run_id immediately so you can keep working.

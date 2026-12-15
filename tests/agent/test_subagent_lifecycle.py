@@ -93,29 +93,34 @@ async def test_worker_delegation_scope(tmp_path, monkeypatch, background):
 
 
 @pytest.mark.parametrize("background", [False, True])
-async def test_product_worker_tool_snapshot(tmp_path, background):
+async def test_product_worker_tool_snapshot(tmp_path, monkeypatch, background):
     from agentica.agent.config import SandboxConfig
-    from agentica.tools.builtin import get_builtin_tools
+    from agentica.agent.deep import DeepAgent
+    from agentica.tools.background_processes import BackgroundProcessRegistry
     from agentica.tools.product import build_product_tools
 
+    monkeypatch.setattr("agentica.tools.cos_tool.cos_configured", lambda: True)
     root = str(tmp_path)
     sandbox = SandboxConfig(enabled=True, writable_dirs=[root], blocked_paths=["private"])
-    tools = get_builtin_tools(work_dir=root, include_skills=True, include_ask_user_question=True,
-                              sandbox_config=sandbox) + build_product_tools(surface="cli", work_dir=root)
-    parent = Agent(model=OpenAIChat(api_key="fake"), tools=tools, work_dir=root,
-                   sandbox_config=sandbox, enable_session_log=False)
+    parent = DeepAgent(
+        model=OpenAIChat(api_key="fake"), tools=build_product_tools(surface="cli", work_dir=root),
+        work_dir=root, workspace=root, tool_config=ToolConfig(auto_load_mcp=False),
+        include_ask_user_question=True, background_process_registry=BackgroundProcessRegistry(),
+        sandbox_config=sandbox, enable_session_log=False,
+    )
     delegated = {"read_file", "write_file", "apply_patch", "glob", "grep", "execute", "web_search",
-                 "fetch_url", "list_skills", "get_skill_info"}
+                 "fetch_url", "list_skills", "get_skill_info", "search_session"}
     withheld = {"task", "get_task_result", "send_input", "stop_task", "write_todos", "ask_user_question",
-                "self_manage", "worktree", "cronjob", "supervise"}
+                "self_manage", "worktree", "cronjob", "supervise", "wait", "save_memory", "forget_memory"}
+    not_cloneable = {"analyze_image", "publish_markdown", "publish_html", "publish_file", "search_memory"}
     unavailable = []
     try:
-        assert {n for t in tools for n in t.functions} == delegated | withheld | {"analyze_image"}
+        assert {n for t in parent.tools for n in t.functions} == delegated | withheld | not_cloneable
         selected = SubagentRegistry()._select_child_tools(
-            tools, get_subagent_config("worker"), background=background, parent=parent, unavailable=unavailable,
+            parent.tools, get_subagent_config("worker"), background=background, parent=parent, unavailable=unavailable,
         )
         assert {n for t in selected for n in t.functions} == delegated
-        assert unavailable == ["analyze_image"]
+        assert set(unavailable) == not_cloneable
         for mode, enabled in (("allow-all", False), ("read-only", True)):
             parent.set_permission_mode(mode)
             for tool in selected:

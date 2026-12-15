@@ -138,6 +138,7 @@ is right and your memory is stale.
 
 To isolate *this* session in a git worktree of the current repo, use the
 `worktree` skill. Scheduling unattended jobs is the `cron` skill (the
-`cronjob` tool). Use `task` for read-only investigation (default `explore`)
-or `task(subagent_type="worker")` for execution and MCP data analysis.
+`cronjob` tool). Use `task(description, prompt)` for execution and MCP data
+analysis (default `worker`), or `task(..., subagent_type="explore")` for
+lightweight read-only investigation.
 Use `execute(background=True)` for background commands.

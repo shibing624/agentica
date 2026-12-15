@@ -1576,19 +1576,17 @@ def test_task_system_prompt_is_not_indented():
     assert not indented, f"prompt lines must not be block-indented: {indented[:3]}"
 
 
-def test_task_tool_default_subagent_type_is_explore():
-    """The ``task`` tool must default to the read-only ``explore`` type, not
-    ``code`` — delegating implementation by default is what caused the aux-model
-    garbage-code bug."""
+def test_task_tool_defaults_to_worker():
     sig = inspect.signature(BuiltinTaskTool.task)
-    assert sig.parameters["subagent_type"].default == "explore"
+    assert sig.parameters["subagent_type"].default == "worker"
+    assert 'default "worker"' in BuiltinTaskTool().functions["task"].parameters["properties"]["subagent_type"]["description"]
     assert sig.parameters["background"].default is False
     assert "resume_from_run_id" not in sig.parameters
     assert "tool_call_limit" not in sig.parameters
 
 
 def test_registry_spawn_defaults_to_explore():
-    """Direct SDK callers must not silently create a Code child."""
+    """Direct SDK callers must explicitly opt into a writable child."""
     sig = inspect.signature(SubagentRegistry.spawn)
     assert sig.parameters["agent_type"].default == "explore"
     assert sig.parameters["background"].default is False
@@ -1718,6 +1716,7 @@ def test_task_takes_the_common_description_plus_prompt_shape():
     with patch("agentica.subagents.runtime.SubagentRegistry.spawn", new=fake_spawn):
         assert asyncio.run(call.execute()) is True, call.error
     assert captured["task"] == "Read agentica/skills/bundled and report path:line."
+    assert captured["agent_type"] == "explore"
     assert "system_prompt_override" not in tool.functions["task"].parameters["properties"]
     assert "resume_from_run_id" not in tool.functions["task"].parameters["properties"]
     assert "background" in tool.functions["task"].parameters["properties"]

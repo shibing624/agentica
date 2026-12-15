@@ -20,27 +20,28 @@ Subagent 在独立上下文里完成边界清楚的任务。主 Agent 负责拆�
 
 ## 内置 Subagent
 
-省略 `subagent_type` 仍默认只读 `explore`。三个只读专家默认使用辅助模型；显式选 `worker` 才会启用内置通用执行角色。
+`task(description, prompt)` 默认启动 `worker`，使用当前主模型，在父会话的权限和沙箱内独立工作。只想让子代理查找文件或梳理仓库时，显式指定 `subagent_type="explore"`。三个只读专家默认使用辅助模型。
 
 | ID | 用途 | 是否继承主上下文 |
 |----|------|------------------|
+| `worker`（默认） | 实现功能、测试、数据分析、调用可委派的 MCP | 是，限交接摘要 |
 | `explore` | 定位文件、搜索源码、梳理仓库结构 | 否 |
 | `research` | 网页搜索、资料收集和证据整理 | 否 |
-| `code` | 解释代码、追踪调用链和数据流 | 是 |
-| `worker` | 实现功能、测试、数据分析、调用可委派的 MCP | 是，限交接摘要 |
+| `code` | 解释代码、追踪调用链和数据流 | 是，限交接摘要 |
 
 默认不提供 `review`。代码审查依赖完整对话、diff 和实现意图，应由主 Agent 完成。
 
 ### 并行 Worker
 
-例如直接说「并行 3 个 subagent，分别统计最近两天的平均耗时、搜索调用占比和模型总 token，最后汇总」。主 Agent 根据需求规划范围，在同一轮发出三个独立的 `task(subagent_type="worker", ...)`。需要一起收结果时用前台并行；主 Agent 还要继续工作或中途纠偏时用后台。实际并发受会话配额限制，人数不是靠关键词匹配强制执行的。
+例如直接说「并行 3 个 subagent，分别统计最近两天的平均耗时、搜索调用占比和模型总 token，最后汇总」。主 Agent 根据需求规划范围，在同一轮发出三个独立的 `task(description, prompt)`。需要一起收结果时用前台并行；主 Agent 还要继续工作或中途纠偏时用后台。实际并发受会话配额限制，人数不是靠关键词匹配强制执行的。
 
 - **模型**：新 Worker 默认用当前父模型的配置和独立运行状态，不另设模型选项。可用 `model_tier="auxiliary"` 降低成本。自定义定义固定的 `profile` 优先；续跑按原模型身份校验，不静默切换。多个 Worker 分别计费。
 - **工具**：前后台 Worker 都只拿父会话已启用、可隔离克隆的工具，包括文件、Shell、网页、技能读取、普通及组合 MCP。不会重新扫描 MCP 配置或复用父连接。外部注入会话、不能安全克隆的工具不委派；`unavailable_tools` 会列出跳过的候选工具或缺失的白名单项。未注册的服务无法凭任务描述自动获得。Worker 不接管用户问答、任务调度、配置、工作树管理和内置记忆写入，也不能派生子代理。
-- **审批**：子任务仍经父会话审批。卡片显示角色、`agent_id` 和 `run_id`；停止任务会撤销未决请求。没有人工审批通道时，需要人工批准的操作不会执行。Worker 不复用父代理的 MCP 交互回调，需要交互的调用交回主代理。`execute_policy` 只约束 Shell，不能把有副作用的 MCP 变成只读工具。
+- **审批**：沿用父会话的权限模式，主模型不负责审批。需要决策时，由用户或 `auto` 模式下已启用的专用快审处理。卡片显示角色、`agent_id` 和 `run_id`；停止任务会撤销未决请求。原回合结束、审批通道不可用或请求超时，需审批的操作不会执行，也不会转到下一轮。后台任务若可能需要审批，请保持原回合并用 `get_task_result(..., wait=True)` 等待。静态策略允许的操作可继续。
+- **MCP**：Worker 不复用父代理的 MCP 交互回调，需要交互的调用交回主代理。`execute_policy` 只约束 Shell，不能把有副作用的 MCP 变成只读工具。
 - **范围**：Worker 共用父工作目录，独立上下文不等于独立文件系统。提前约定文件归属和验证标准；冲突修改要串行，或由主代理另开绑定独立 worktree 的会话。主代理统一审查、集成和提交。
 
-SDK 可复用 `await SubagentRegistry().spawn_batch(parent, [{"type": "worker", "task": brief} for brief in briefs])`，返回顺序与 `briefs` 相同。
+为兼容已有脚本，直接调用 SDK 的 `SubagentRegistry.spawn()` / `spawn_batch()` 仍默认 `explore`。需要 Worker 时传 `agent_type="worker"`，批量调用用 `await SubagentRegistry().spawn_batch(parent, [{"type": "worker", "task": brief} for brief in briefs])`，返回顺序与 `briefs` 相同。
 
 ## Markdown 配置格式
 

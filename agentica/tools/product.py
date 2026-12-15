@@ -95,8 +95,8 @@ on the Automations page of the web / desktop app.
 # Long-running supervision
 
 Use the `supervise` tool for durable multi-hour/day work that contains several
-background commands or external watches. It is separate from `task` (read-only
-subagent delegation) and `write_todos` (this conversation's checklist). Create a
+background commands or external watches. It is separate from `task` (worker or
+read-only specialist delegation) and `write_todos` (this conversation's checklist). Create a
 supervision task, attach `execute(background=True)` or `agentica watch` ids, and
 record structured events / completion there. Normal monitoring should update
 supervision state or a task card; do not schedule hourly LLM cron turns just to
