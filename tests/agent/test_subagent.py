@@ -1813,6 +1813,19 @@ def test_task_timeout_can_raise_the_wall_clock_but_not_cut_it():
         assert captured["timeout_override"] == default + 60
 
 
+def test_registry_does_not_rescan_recent_runs_on_every_submission():
+    registry = SubagentRegistry()
+    now = datetime.now()
+    with patch.object(registry, "cleanup_completed", wraps=registry.cleanup_completed) as cleanup:
+        for i in range(130):
+            run = SubagentRun(f"r_{i}", "worker", "parent", "inspect", "inspect", now,
+                              status="completed", result="ok", ended_at=now if i else now - timedelta(days=2))
+            registry.register(run)
+        assert cleanup.call_count == 1
+    assert registry.get("r_0") is None
+    assert registry.get("r_1").result == "ok"
+
+
 def test_spilled_full_copy_reads_only_a_complete_spill():
     from agentica.compression.tool_result_storage import (
         _build_persisted_message, _build_truncated_message, spilled_full_copy,

@@ -17,9 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, List, Dict, Tuple
 
-import aiofiles
-
-from agentica.tools.base import Tool
+from agentica.tools.base import Tool, run_in_tool_pool
 from agentica.tools.helpers import ToolDisplayOutput, file_change_meta, file_display_meta
 from agentica.tools.os_sandbox import cache_roots, repository_paths, writable_temp_roots
 from agentica.tools.patch import (
@@ -48,6 +46,12 @@ _GREP_TIMEOUT = 20
 _READ_TIMEOUT = 20
 # How many seen files are stat-checked for external changes; the oldest drop.
 EXTERNAL_CHANGE_TRACK_LIMIT = 200
+
+
+def _read_patch_text(path: Path) -> str:
+    # Preserve CRLF when apply_diff writes the result back.
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return handle.read()
 
 
 def format_external_change_note(paths: List[str]) -> str:
@@ -796,18 +800,14 @@ class BuiltinFileTool(Tool):
         """
         if self.diagnostics_checker is None:
             return
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, self.diagnostics_checker.snapshot_before, str(path))
+        await run_in_tool_pool(self.diagnostics_checker.snapshot_before, str(path))
 
     async def _diagnostics_after(self, path: "Path") -> str:
         """Return formatted newly-introduced diagnostics (off the event loop)."""
         if self.diagnostics_checker is None:
             return ""
-        loop = asyncio.get_event_loop()
         try:
-            return await loop.run_in_executor(
-                None, self.diagnostics_checker.report_after, str(path)
-            )
+            return await run_in_tool_pool(self.diagnostics_checker.report_after, str(path))
         except Exception as e:
             logger.warning(f"Diagnostics check failed for {path}: {e}")
             return ""
@@ -1076,27 +1076,15 @@ class BuiltinFileTool(Tool):
         if not path.is_file():
             raise IsADirectoryError(f"Not a file: {file_path}")
 
-        # Before any decoding, and before the tail/size branches below: a tail
-        # read is exempt from the size guard but must not be exempt from this.
-        refusal = _binary_refusal(path)
-        if refusal is not None:
-            raise ValueError(f"Cannot read '{file_path}': {refusal}")
-
         n_tail = _effective_tail(tail)
         if n_tail is not None:
             offset, limit = -n_tail, n_tail
 
         limit = limit if limit is not None else self.max_read_lines
-        max_line_len = self.max_line_length
-
+        scan = self._read_window(path, file_path, offset, limit)
         if offset < 0:
             try:
-                result, total_lines, start_shown, actual_end = await asyncio.wait_for(
-                    self._read_from_end(
-                        path, keep=abs(offset), take=limit, max_line_len=max_line_len,
-                    ),
-                    timeout=_READ_TIMEOUT,
-                )
+                result, total_lines, start_shown, actual_end = await asyncio.wait_for(scan, timeout=_READ_TIMEOUT)
             except asyncio.TimeoutError:
                 raise TimeoutError(
                     f"read_file timed out after {_READ_TIMEOUT} seconds while "
@@ -1104,9 +1092,7 @@ class BuiltinFileTool(Tool):
                     f"or a narrower file."
                 ) from None
         else:
-            result, total_lines, start_shown, actual_end = await self._read_from_start(
-                path, offset=offset, limit=limit, max_line_len=max_line_len,
-            )
+            result, total_lines, start_shown, actual_end = await scan
             # The guard bounds what enters the context, so it measures the
             # window, not the file: it used to refuse `limit=1` on any file
             # over 256KB — the first record of a big JSONL was unreadable,
@@ -1134,53 +1120,39 @@ class BuiltinFileTool(Tool):
         self._note_seen(path)
         return result
 
-    async def _read_from_start(
-            self,
-            path: Path,
-            *,
-            offset: int,
-            limit: int,
-            max_line_len: int,
-    ) -> Tuple[str, int, int, int]:
-        output_lines: List[str] = []
-        total_lines = 0
-        end_line = offset + limit
-        async with aiofiles.open(path, 'r', encoding='utf-8', errors='ignore') as f:
-            async for line in f:
-                total_lines += 1
-                if total_lines > offset and total_lines <= end_line:
+    async def _read_window(self, path: Path, file_path: str, offset: int, limit: int) -> Tuple[str, int, int, int]:
+        # One submission per file, not per line. A cancelled await cannot stop
+        # a running thread, so long scans also observe cancellation between lines.
+        stop = threading.Event()
+        max_line_len = self.max_line_length
+
+        def scan() -> Tuple[str, int, int, int]:
+            refusal = _binary_refusal(path)
+            if refusal is not None:
+                raise ValueError(f"Cannot read '{file_path}': {refusal}")
+            tail = offset < 0
+            lines: deque[str] = deque(maxlen=-offset if tail else None)
+            total = 0
+            with path.open("r", encoding="utf-8", errors="ignore") as handle:
+                for total, line in enumerate(handle, 1):
+                    if stop.is_set():
+                        break
+                    if not tail and not offset < total <= offset + limit:
+                        continue
                     text = line.rstrip('\n\r')
                     if len(text) > max_line_len:
                         text = text[:max_line_len] + "..."
-                    output_lines.append(f"{total_lines:6d}\t{text}")
-        if not output_lines:
-            return "", total_lines, offset + 1, offset
-        start_shown = offset + 1
-        actual_end = offset + len(output_lines)
-        return "\n".join(output_lines), total_lines, start_shown, actual_end
+                    lines.append(f"{total:6d}\t{text}")
+            if tail:
+                window = list(lines)[:limit]
+                start = total - len(lines) + 1 if window else 1
+                return "\n".join(window), total, start, start + len(window) - 1
+            return "\n".join(lines), total, offset + 1, offset + len(lines)
 
-    async def _read_from_end(
-            self,
-            path: Path,
-            *,
-            keep: int,
-            take: int,
-            max_line_len: int,
-    ) -> Tuple[str, int, int, int]:
-        buf: deque = deque(maxlen=keep)
-        total_lines = 0
-        async with aiofiles.open(path, 'r', encoding='utf-8', errors='ignore') as f:
-            async for line in f:
-                total_lines += 1
-                text = line.rstrip('\n\r')
-                if len(text) > max_line_len:
-                    text = text[:max_line_len] + "..."
-                buf.append((total_lines, text))
-        window = list(buf)[:take]
-        if not window:
-            return "", total_lines, 1, 0
-        output_lines = [f"{n:6d}\t{text}" for n, text in window]
-        return "\n".join(output_lines), total_lines, window[0][0], window[-1][0]
+        try:
+            return await run_in_tool_pool(scan)
+        finally:
+            stop.set()
 
     async def write_file(self, file_path: str, content: str, work_dir: str = "") -> str:
         """Create or fully replace a UTF-8 text file.
@@ -1213,7 +1185,7 @@ class BuiltinFileTool(Tool):
 
         if path.exists() and path.is_file():
             try:
-                old_content = path.read_text(encoding='utf-8', errors='ignore')
+                old_content = await run_in_tool_pool(path.read_text, encoding="utf-8", errors="ignore")
             except OSError:
                 pass
 
@@ -1221,8 +1193,7 @@ class BuiltinFileTool(Tool):
         tmp_fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
         try:
             os.close(tmp_fd)
-            async with aiofiles.open(tmp_path, 'w', encoding='utf-8') as f:
-                await f.write(content)
+            await run_in_tool_pool(Path(tmp_path).write_text, content, encoding="utf-8")
             # Atomic rename
             self._recheck_approved_write(path)
             os.replace(tmp_path, str(path))
@@ -1370,9 +1341,7 @@ class BuiltinFileTool(Tool):
                             )
                         if not path.is_file():
                             raise IsADirectoryError("Path is not a file.")
-                        # newline="" keeps CRLF intact so apply_diff preserves it on disk.
-                        async with aiofiles.open(path, "r", encoding="utf-8", newline="") as handle:
-                            old_content = await handle.read()
+                        old_content = await run_in_tool_pool(_read_patch_text, path)
                         if operation.action == "update":
                             new_content = (
                                 apply_diff(old_content, operation.diff, mode="default")
@@ -1483,8 +1452,7 @@ class BuiltinFileTool(Tool):
                         tmp_fd, tmp_path = tempfile.mkstemp(dir=str(target.parent), suffix=".tmp")
                         try:
                             os.close(tmp_fd)
-                            async with aiofiles.open(tmp_path, "w", encoding="utf-8", newline="") as handle:
-                                await handle.write(new_text)
+                            await run_in_tool_pool(Path(tmp_path).write_text, new_text, encoding="utf-8", newline="")
                             self._recheck_approved_write(target)
                             os.replace(tmp_path, str(target))
                         except Exception:
@@ -1609,10 +1577,9 @@ class BuiltinFileTool(Tool):
                 if not _in_noise_dir(m, effective_base, _NOISE_DIRS, nested):
                     found.append(str(m))
 
-        loop = asyncio.get_running_loop()
         try:
             await asyncio.wait_for(
-                loop.run_in_executor(None, _glob_sync),
+                run_in_tool_pool(_glob_sync),
                 timeout=_GLOB_TIMEOUT,
             )
         except asyncio.TimeoutError:
@@ -1747,13 +1714,10 @@ class BuiltinFileTool(Tool):
             path: str,
             limit: int,
     ) -> str:
-        loop = asyncio.get_event_loop()
         timeout = _GREP_TIMEOUT
         try:
             return await asyncio.wait_for(
-                loop.run_in_executor(
-                    None, self._grep_fallback, pattern, path, limit,
-                ),
+                run_in_tool_pool(self._grep_fallback, pattern, path, limit),
                 timeout=timeout,
             )
         except asyncio.TimeoutError:

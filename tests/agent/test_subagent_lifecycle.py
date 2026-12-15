@@ -319,14 +319,57 @@ async def test_parallel_worker_approvals_use_owner_loop_and_unique_ids(tmp_path,
 
 def test_product_and_sdk_limits(monkeypatch):
     assert ToolConfig().max_concurrent_subagents == 8
-    for bad in (True, 0, -1, 1.5, "8"):
-        with pytest.raises(ValueError, match="max_concurrent_subagents"):
+    for bad in (True, 0, -1, 1.5, "16", 17):
+        with pytest.raises(ValueError, match="max_concurrent_subagents.*1.*16"):
             ToolConfig(max_concurrent_subagents=bad)
-    monkeypatch.setattr("agentica.agent.runtime_spec.get_setting", lambda k, d: {"max_concurrent_subagents": 12}[k])
+    monkeypatch.setattr("agentica.agent.runtime_spec.get_setting", lambda k, d: {"max_concurrent_subagents": 16}[k])
     config, _, _ = build_product_agent_configs(
         permission_mode="allow-all", enable_evict=True, enable_auto_compact=True, compact_token_limit=None,
     )
-    assert config.max_concurrent_subagents == 12
+    assert config.max_concurrent_subagents == 16
+
+
+async def test_sixteen_blocking_tools_leave_host_io_and_parent_tools_responsive(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import ContextVar
+
+    from agentica.tools.base import Function, FunctionCall
+
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=16))
+    registry, parent = SubagentRegistry(), _parent(limit=16)
+    trace = ContextVar("trace")
+    started, release, lock = asyncio.Event(), Event(), Lock()
+    seen = set()
+
+    def block():
+        with lock:
+            seen.add(trace.get())
+            if len(seen) == 16:
+                loop.call_soon_threadsafe(started.set)
+        assert release.wait(10)
+        return trace.get()
+
+    async def stream(child, prompt, config):
+        trace.set(child.session_id)
+        fc = FunctionCall(function=Function(name="block", entrypoint=block))
+        assert await fc.execute(), fc.error
+        yield RunResponse(content=fc.result)
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    tasks = [{"type": "worker", "task": f"lookup {i}"} for i in range(16)]
+    batch = asyncio.create_task(registry.spawn_batch(parent, tasks))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        trace.set("parent")
+        probe = FunctionCall(function=Function(name="probe", entrypoint=lambda: trace.get()))
+        results = await asyncio.wait_for(asyncio.gather(asyncio.to_thread(trace.get), probe.execute()), 2)
+        assert results == ["parent", True] and probe.result == "parent"
+    finally:
+        release.set()
+        rows = await batch
+        await parent.close()
+    assert all(row["content"] == row["child_session_id"] for row in rows)
 
 
 @pytest.mark.asyncio
@@ -355,9 +398,11 @@ async def test_direct_sdk_spawn_without_parent_turn_can_resume(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_mixed_runs_share_slots_and_queued_stop_survives_replay(tmp_path, monkeypatch):
-    registry, parent = SubagentRegistry(), _parent(tmp_path)
+@pytest.mark.parametrize("limit", [8, 16])
+async def test_mixed_runs_share_slots_and_queued_stop_survives_replay(tmp_path, monkeypatch, limit):
+    registry, parent = SubagentRegistry(), _parent(tmp_path, limit=limit)
     lock, full, release = Lock(), Event(), Event()
+    free_one, first_started = Event(), Event()
     prompts = []
     live = peak = 0
 
@@ -368,10 +413,12 @@ async def test_mixed_runs_share_slots_and_queued_stop_survives_replay(tmp_path, 
                 prompts.append(prompt)
                 live += 1
                 peak = max(peak, live)
-                if live == 8:
+                if live == limit:
                     full.set()
+                if prompt == "extra":
+                    first_started.set()
             try:
-                await _wait(release)
+                await _wait(free_one if prompt == "foreground" else release)
             finally:
                 with lock:
                     live -= 1
@@ -380,26 +427,34 @@ async def test_mixed_runs_share_slots_and_queued_stop_survives_replay(tmp_path, 
     monkeypatch.setattr(Agent, "run_stream", stream)
     seed = await registry.spawn(parent, "seed")
     foreground = asyncio.create_task(registry.spawn(parent, "foreground"))
+    batch = asyncio.create_task(registry.spawn_batch(parent, [{"task": "batch"}]))
     tickets = [await registry.send_input(parent, seed["agent_id"], "follow-up")]
     try:
-        for i in range(6):
+        for i in range(limit - 3):
             tickets.append(await registry.spawn(parent, f"job {i}", background=True))
         await _wait(full)
-        assert "foreground" in prompts and any("follow-up" in text for text in prompts)
+        assert {"foreground", "batch"} <= set(prompts) and any("follow-up" in text for text in prompts)
         extra = await registry.spawn(parent, "extra", background=True)
         cancelled = await registry.spawn(parent, "never start", background=True)
+        last = await registry.spawn(parent, "last", background=True)
+        tickets.extend([extra, last])
         assert (await registry.get_task_result(parent, extra["agent_id"]))["status"] == "queued"
         registry.stop_task(parent, cancelled["agent_id"])
         assert (await _result(registry, parent, cancelled))["status"] == "cancelled"
         assert (await registry.get_task_result(parent, cancelled["agent_id"]))["status"] == "cancelled"
-        tickets.append(extra)
+        free_one.set()
+        await _wait(first_started)
+        assert (await registry.get_task_result(parent, last["agent_id"]))["status"] == "queued"
     finally:
+        free_one.set()
         release.set()
         await foreground
+        batch_results = await batch
         results = await asyncio.gather(*(_result(registry, parent, t) for t in tickets))
         await parent.close()
-    assert all(r["status"] == "completed" for r in results)
-    assert peak == 8 and len(prompts) == 9 and "never start" not in prompts
+    assert all(r["status"] == "completed" for r in results + batch_results)
+    assert peak == limit and len(prompts) == limit + 2 and "never start" not in prompts
+    assert prompts[-2:] == ["extra", "last"]
     assert not registry.list_active(parent)
 
 

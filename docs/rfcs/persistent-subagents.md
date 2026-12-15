@@ -124,7 +124,7 @@ stop_task(agent_id="A", run_id="R2")
 
 - 前台调用保留当前执行循环。后台使用 [`background_loop.submit`](../../agentica/utils/background_loop.py) 提交完整执行，Registry 持有线程安全 Future。跨循环等待使用 `asyncio.wrap_future`，隔离等待方取消；停止通过执行所属循环发起，不能从别的线程直接操作 `asyncio.Task`。
 - 创建时捕获父会话、项目、用户、发起轮次和必要配置。子代理独立创建模型客户端。后台只继承已验证可独立克隆的工具；未验证的 MCP、绑定父循环的工具和未知自定义工具默认剥离。显式允许列表要求不安全的工具时，提交前拒绝并指出工具名，提示使用前台。不能只按函数名判定安全。
-- 将 `BuiltinTaskTool._free_slot()` 的按循环限流移到统一执行入口。父会话的 `ToolConfig.max_concurrent_subagents` 默认 **8**，CLI / Gateway 从 `settings.max_concurrent_subagents` 读取正整数；工具提示使用同一值。前台、后台、唤醒共享 FIFO 队列，`spawn_batch(max_concurrent=...)` 只能收紧批内并发。队列非空期间固定上限，排空后按下一次提交的配置重新建立。排队不占执行槽，最多排队 32 个，满时明确拒绝。
+- 将 `BuiltinTaskTool._free_slot()` 的按循环限流移到统一执行入口。父会话的 `ToolConfig.max_concurrent_subagents` 默认 **8**，CLI / Gateway 从 `settings.max_concurrent_subagents` 读取 1–16 的整数；工具提示使用同一值。前台、后台、唤醒共享 FIFO 队列，`spawn_batch(max_concurrent=...)` 只能收紧批内并发。队列非空期间固定上限，排空后按下一次提交的配置重新建立。排队不占执行槽，最多排队 32 个，满时明确拒绝。
 - **类型数、会话数和并发数彼此独立**。内置、Markdown 和 SDK 注册的类型走相同路径；同类型也可以有多个独立 `agent_id`。CLI 和 Web 按 ID 展示所有活跃执行，Web 最近完成列表只保留 12 条，不限制活跃数量和历史结果查询。
 - 槽位从实际启动持有到清理完成，超时从获得槽位开始计。构造失败、取消、异常都必须释放。正常父轮结束不取消后台工作；用户取消本轮时终止本轮发起的未完成任务。宿主销毁会话或 SDK `Agent.close()` 时停止并等待其拥有的任务，不能只取消 Future 就认为资源已回收。
 - CLI `/ps` 列出当前会话仍在执行或排队的子代理，`/stop sa_…` 可跨轮人工停止。沿用同一归属校验，不影响原有命令作业。

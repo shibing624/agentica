@@ -43,6 +43,22 @@ class BlockingSubprocess:
 
 
 class TestBuiltinFileToolReadFile:
+    async def test_parallel_reads_do_not_dispatch_every_line_to_the_host_executor(self, file_tool, tmp_dir, monkeypatch):
+        path = Path(tmp_dir, "rows.txt")
+        path.write_text("row\n" * 300)
+        loop = asyncio.get_running_loop()
+        submit = loop.run_in_executor
+        pools = []
+
+        def record(executor, fn, *args):
+            pools.append(executor)
+            return submit(executor, fn, *args)
+
+        monkeypatch.setattr(loop, "run_in_executor", record)
+        head, tail = await asyncio.gather(file_tool.read_file(str(path), limit=1), file_tool.read_file(str(path), tail=1))
+        assert "1-1 of 300" in head and "300-300 of 300" in tail
+        assert len(pools) == 2 and None not in pools
+
     def test_empty_file_returns_empty_notice(self, file_tool, tmp_dir):
         fp = os.path.join(tmp_dir, "empty.txt")
         Path(fp).touch()
@@ -389,7 +405,7 @@ class TestBuiltinFileToolReadCorrectness:
             await asyncio.sleep(1)
             return "", 0, 1, 0
 
-        with patch.object(file_tool, "_read_from_end", hang), \
+        with patch.object(file_tool, "_read_window", hang), \
              patch("agentica.tools.builtin.file_tool._READ_TIMEOUT", 0.05):
             with pytest.raises(TimeoutError, match="from the end"):
                 asyncio.run(file_tool.read_file(str(p), tail=1))
@@ -556,20 +572,18 @@ class TestBuiltinFileToolGrep:
         assert "line_len=10013" in result
         assert "col=5001" in result
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX shell script stands in for rg")
-    def test_grep_timeout_reports_matches_found_before_it(self, file_tool, tmp_dir):
-        """rg on a slow mount that found the definition, then kept walking."""
-        fake_rg = Path(tmp_dir, "rg")
-        fake_rg.write_text(
-            "#!/bin/sh\n"
-            f"echo '{tmp_dir}/data/sample.py:12:1:def stratified_sample(rows):'\n"
-            "exec sleep 30\n"
-        )
-        fake_rg.chmod(0o755)
-        with patch("agentica.tools.builtin.file_tool.shutil.which", return_value=str(fake_rg)), \
-             patch("agentica.tools.builtin.file_tool._GREP_TIMEOUT", 0.5):
+    async def test_grep_timeout_reports_matches_found_before_it(self, file_tool, tmp_dir):
+        """Preload a match so the timeout measures a stalled walk, not process startup."""
+        process = BlockingSubprocess()
+        process.stdout = asyncio.StreamReader()
+        process.stdout.feed_data(f"{tmp_dir}/data/sample.py:12:1:def stratified_sample(rows):\n".encode())
+        with patch("agentica.tools.builtin.file_tool.shutil.which", return_value="rg"), \
+             patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=process)), \
+             patch("agentica.tools.builtin.file_tool.terminate_subprocess", new=AsyncMock()) as cleanup, \
+             patch("agentica.tools.builtin.file_tool._GREP_TIMEOUT", 0.05):
             with pytest.raises(TimeoutError) as exc:
-                asyncio.run(file_tool.grep("def stratified_sample", tmp_dir, limit=3))
+                await file_tool.grep("def stratified_sample", tmp_dir, limit=3)
+        cleanup.assert_awaited_once_with(process)
         message = str(exc.value)
         assert "the search is incomplete" in message
         assert "sample.py:12:" in message and "def stratified_sample(rows)" in message

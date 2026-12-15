@@ -330,6 +330,20 @@ async def test_failed_report_delivery_falls_back_to_quiet_log(svc, tmp_path, mon
 
 
 @pytest.mark.asyncio
+async def test_feed_retains_a_full_batch_of_completions_plus_active_runs(svc):
+    agent = await svc._get_agent("burst", "alice")
+    feed = svc._subagent_feeds[svc._sk("burst", "alice")]
+    try:
+        feed._publish(dict(type="subagent.start", agent_id="live", run_id="live", parent_run_id="p", background=True))
+        for i in range(17):
+            feed._publish(dict(type="subagent.end", agent_id=f"sa_{i}", run_id=f"r_{i}", parent_run_id="p",
+                               background=True, status="completed", response="ok"))
+        assert set(feed.runs) == {"live"} | {f"r_{i}" for i in range(1, 17)}
+    finally:
+        await agent.close()
+
+
+@pytest.mark.asyncio
 async def test_subagent_feed_assigns_strictly_increasing_timestamps(svc):
     agent = await svc._get_agent("s-ts", "alice")
     feed = svc._subagent_feeds[svc._sk("s-ts", "alice")]

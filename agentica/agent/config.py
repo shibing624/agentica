@@ -30,6 +30,8 @@ from typing import (
 # undefined and raises ``PydanticUserError: ... is not fully defined``.
 from agentica.experience.skill_lifecycle_hooks import SkillLifecycleHooks
 
+MAX_CONCURRENT_SUBAGENTS = 16
+
 
 @dataclass
 class PromptConfig:
@@ -140,8 +142,11 @@ class ToolConfig:
     def __post_init__(self) -> None:
         from agentica.agent.permissions import validate_permission_mode
         validate_permission_mode(self.permission_mode)
-        if type(self.max_concurrent_subagents) is not int or self.max_concurrent_subagents < 1:
-            raise ValueError("max_concurrent_subagents must be a positive integer")
+        limit = self.max_concurrent_subagents
+        if type(limit) is not int or not 1 <= limit <= MAX_CONCURRENT_SUBAGENTS:
+            raise ValueError(
+                f"max_concurrent_subagents must be an integer from 1 to {MAX_CONCURRENT_SUBAGENTS}, got {limit!r}"
+            )
 
 
 @dataclass

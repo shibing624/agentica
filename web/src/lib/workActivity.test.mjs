@@ -180,12 +180,13 @@ test("toolResultPreview keeps execute output for inline arrow display and copy/p
 
 test("a full snapshot retires a large finished batch without dropping newer SSE updates", () => {
   const jobs = Array.from({ length: 20 }, (_, i) => ({ run_id: `r_${i}`, updated_us: i + 1 }));
-  const recent = jobs.slice(-12).map(r => ({ ...r, updated_us: r.updated_us + 20, response: "done" }));
+  const recent = jobs.slice(-16).map(r => ({ ...r, updated_us: r.updated_us + 20, response: "done" }));
   const fresh = { run_id: "next", updated_us: 45 };
   assert.equal(A.updateSubagentRuns([], jobs).length, 20);
   const rows = A.updateSubagentRuns([...jobs, fresh], recent, true);
   assert.deepEqual(rows.filter(r => r.response == null), [fresh]);
-  assert.equal(rows.length, 13);
+  assert.equal(rows.length, 17);
+  assert.deepEqual(A.updateSubagentRuns(rows, [{ run_id: "old", updated_us: 1, response: "done" }]), rows);
   const wait = A.parseTaskResult(JSON.stringify({
     agent_id: "sa_a", run_id: "r_0", status: "running", reports: ["recall ok", "ranking drift"],
   }));

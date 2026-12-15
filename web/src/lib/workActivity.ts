@@ -214,7 +214,8 @@ export function updateSubagentRuns(current: SubagentRun[] = [], incoming: Subage
     runs.set(row.run_id, { ...next, activity: activity.slice(-64) });
   }
   const newest = [...runs.values()].sort((a, b) => b.updated_us - a.updated_us);
-  return [...newest.filter(r => r.response == null), ...newest.filter(r => r.response != null).slice(0, 12)];
+  // Match the gateway's reconnect window: one full batch plus every active run.
+  return [...newest.filter(r => r.response == null), ...newest.filter(r => r.response != null).slice(0, 16)];
 }
 
 export type TaskResult = {

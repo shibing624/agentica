@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import ast
+import contextvars
 import inspect
 import json
 import re
 import weakref
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import TYPE_CHECKING, Callable, get_type_hints, Any, Dict, Union, Optional, Type, TypeVar, List
 from pydantic import BaseModel, Field, ValidationError, field_validator, validate_call
 from agentica.tools.origin import ToolOrigin
@@ -25,6 +28,16 @@ if TYPE_CHECKING:
     from agentica.model.message import Message
 
 T = TypeVar("T")
+
+# One pool across short-lived CLI loops, the gateway and background workers.
+# Threads start on demand; leave the loop's default pool free for host I/O.
+_TOOL_POOL = ThreadPoolExecutor(max_workers=64, thread_name_prefix="agentica-tool")
+
+
+async def run_in_tool_pool(func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    ctx = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(_TOOL_POOL, ctx.run, partial(func, *args, **kwargs))
+
 
 # OpenAI / Anthropic / most providers require tool names to match this pattern.
 # See: https://platform.openai.com/docs/api-reference/chat/create#chat-create-tools
@@ -539,15 +552,9 @@ class FunctionCall(BaseModel):
         (and anything else context-scoped) stay attached to the caller's
         trace instead of becoming detached root spans.
         """
-        import contextvars
-        import functools
         if inspect.iscoroutinefunction(func):
             return await func(**kwargs)
-        loop = asyncio.get_running_loop()
-        ctx = contextvars.copy_context()
-        return await loop.run_in_executor(
-            None, functools.partial(ctx.run, functools.partial(func, **kwargs))
-        )
+        return await run_in_tool_pool(func, **kwargs)
 
     def _build_args(self, func: Callable) -> Dict[str, Any]:
         """Build agent/fc args for a callable based on its signature."""

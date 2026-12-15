@@ -292,6 +292,7 @@ class SubagentRegistry:
 
     MAX_QUEUED = 32
     _lock = threading.RLock()
+    _next_cleanup = 0.0
     
     _instance: Optional["SubagentRegistry"] = None
     
@@ -308,8 +309,11 @@ class SubagentRegistry:
     def register(self, run: SubagentRun) -> None:
         """Register a new subagent run. Auto-cleans old completed runs when exceeding threshold."""
         with self._lock:
-            if len(self._runs) > 100:
+            # Keep the 24h lookup window, including runs without a transcript.
+            # Don't rescan the entire registry for each arrival in a burst.
+            if len(self._runs) >= 100 and time.monotonic() >= self._next_cleanup:
                 self.cleanup_completed(self.ARTIFACT_RETENTION_SECONDS)
+                self._next_cleanup = time.monotonic() + 300
             self._runs[run.run_id] = run
 
     def get(self, run_id: str) -> Optional[SubagentRun]:

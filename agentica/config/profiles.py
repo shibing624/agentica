@@ -681,7 +681,7 @@ settings:
 #                            # AGENTS.md and search_session/session_recall stay enabled
 #                            # (takes effect on new agents / gateway restart).
 #  num_history_turns:        # cap on replayed turns; unset = whole context window
-#  max_concurrent_subagents: 8  # per parent session, foreground + background + resumed runs
+#  max_concurrent_subagents: 8  # integer 1–16 per parent session; takes effect on new agents
 #  enable_evict: true        # Layer 1: prune old tool results at the compaction line
 #  enable_auto_compact: true # Layer 2: open an empty window when full
 #                            # (/compact still works when this is false)

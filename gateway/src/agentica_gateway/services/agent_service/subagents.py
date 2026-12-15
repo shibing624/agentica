@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from agentica.agent.base import Agent, SteerItem
+from agentica.agent.config import MAX_CONCURRENT_SUBAGENTS
 from agentica.security.redact import redact_sensitive_text
 from agentica.utils.log import logger
 
@@ -119,7 +120,7 @@ class SubagentFeed:
             finished = sorted(
                 (r for r in self.runs.values() if "response" in r), key=lambda r: r["updated_us"],
             )
-            for old in finished[:-12]:
+            for old in finished[:-MAX_CONCURRENT_SUBAGENTS]:
                 del self.runs[old["run_id"]]
         step = _record_step(row, event)
         turn = live_turn.active(self.session_id, self.owner)
