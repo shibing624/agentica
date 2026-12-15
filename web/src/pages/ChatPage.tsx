@@ -1524,7 +1524,7 @@ function CompactCard({ c, onOpenFile, fileContext }: { c: NonNullable<ChatMsg["c
         icon={<IconCompact />}
         label={summaryDetail}
         expanded={open}
-        actionLabel={summaryDetail}
+        actionLabel={open ? S.chat.compactHideNotes : S.chat.compactShowNotes}
         onAction={() => setOpen(!open)}
       />
       {open && (

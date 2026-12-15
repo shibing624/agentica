@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useStrings } from "../i18n";
-import { IconArrowRight, IconFork } from "../icons";
+import { IconArrowRight, IconChevronDown, IconFork } from "../icons";
 import { formatModelSwitchEndpoint } from "../lib/projectBadge";
 import type { ModelSwitchEndpoint } from "../store";
 
@@ -40,6 +40,11 @@ export function TimelineSystemDivider({
       )}
     </>
   );
+  const toggleChevron = onAction && expanded !== undefined ? (
+    <span className="tl-divider-chev" aria-hidden="true">
+      <IconChevronDown />
+    </span>
+  ) : null;
 
   return (
     <div className={"tl-divider" + (tone === "danger" ? " danger" : "")}>
@@ -54,6 +59,7 @@ export function TimelineSystemDivider({
           onClick={onAction}
         >
           {pillContent}
+          {toggleChevron}
         </button>
       ) : (
         <span className="tl-divider-pill">{pillContent}</span>

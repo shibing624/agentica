@@ -1920,7 +1920,6 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
    the new context window starts from. */
 .compact-card{width:100%;border:1px solid var(--border);border-radius:8px;background:var(--bg);overflow:clip}
 .compact-head{display:flex;align-items:center;gap:8px;width:100%;border:none;background:var(--bg2);padding:8px 10px;color:var(--fg2);font:inherit;font-size:13px;text-align:left}
-.compact-head:hover{background:var(--bg3)}
 .compact-toggle{display:inline-flex;align-items:center;gap:8px;flex-shrink:0;border:none;background:transparent;padding:0;color:inherit;font:inherit;cursor:pointer;text-align:left;white-space:nowrap}
 .compact-head .chev{display:flex;width:14px;height:14px;color:var(--fg3);transition:transform .15s}
 .compact-head .chev svg{width:14px;height:14px}
@@ -1928,7 +1927,7 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .compact-head .work-icon svg{width:14px;height:14px}
 .compact-kind{font-family:var(--mono);color:var(--fg)}
 .compact-sep{color:var(--fg3)}
-.compact-path-wrap{display:flex;align-items:center;justify-content:flex-end;gap:4px;flex:1;min-width:0;margin-left:12px}
+.compact-path-wrap{display:flex;align-items:center;justify-content:flex-end;gap:4px;flex:1;min-width:0}
 .compact-path{display:inline-flex;align-items:baseline;min-width:0;max-width:100%;border:none;background:transparent;padding:2px 4px;border-radius:4px;font-family:var(--mono);font-size:11px;color:var(--fg3);overflow:hidden;white-space:nowrap;cursor:pointer}
 .compact-path-dir{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;color:var(--fg3)}
 .compact-path-name{flex-shrink:0;color:var(--fg2);font-weight:500}
@@ -2718,12 +2717,16 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 .tl-divider.danger{color:#dc2626}
 .tl-divider-line{flex:1;height:var(--hair);background:var(--border)}
 .tl-divider-pill{display:inline-flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px;min-width:0;max-width:100%;padding:4px 10px;border-radius:999px;font:inherit;color:inherit;background:transparent}
-.tl-divider-pill.action{border:var(--hair) solid var(--border);background:var(--bg);cursor:pointer;transition:background var(--t),color var(--t),border-color var(--t)}
+.tl-divider-pill.action{flex-wrap:nowrap;border:var(--hair) solid var(--border);background:var(--bg);cursor:pointer;transition:background var(--t),color var(--t),border-color var(--t)}
 .tl-divider-pill.action:hover,.tl-divider-pill.action.open{background:var(--hover);color:var(--fg);border-color:color-mix(in srgb,var(--fg3) 40%,var(--border))}
 .tl-divider-label{display:inline-flex;align-items:center;gap:6px;font-weight:500;color:var(--fg2);white-space:nowrap}
 .tl-divider-pill.action:hover .tl-divider-label,.tl-divider-pill.action.open .tl-divider-label{color:var(--fg)}
 .tl-divider-icon{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
 .tl-divider-icon svg{width:13px;height:13px}
+.tl-divider-chev{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--fg3);transition:transform .16s ease,color var(--t)}
+.tl-divider-chev svg{width:13px;height:13px;display:block}
+.tl-divider-pill.action:hover .tl-divider-chev,.tl-divider-pill.action.open .tl-divider-chev{color:var(--fg2)}
+.tl-divider-pill.action.open .tl-divider-chev{transform:rotate(180deg)}
 .tl-divider-detail{min-width:0;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8}
 .tl-model-pair{display:inline-flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:6px;min-width:0}
 .tl-model-ep{display:inline-flex;align-items:center;gap:5px;min-width:0}
