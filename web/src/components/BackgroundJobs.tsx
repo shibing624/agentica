@@ -1,6 +1,7 @@
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
@@ -72,6 +73,142 @@ function publishSessionJobs(sessionId: string, list: BackgroundJob[]) {
   st.bgJobsBySession = { ...st.bgJobsBySession, [sessionId]: list };
   if (sess) sess.backgroundJobs = liveCount;
   bump();
+}
+
+export function BackgroundJobItem({
+  job,
+  now,
+  isOpen,
+  cwd,
+  armed,
+  stopping,
+  output,
+  outputRef,
+  onToggle,
+  onPressStop,
+  onOpenLog,
+  onOutputScroll,
+}: {
+  job: BackgroundJob;
+  now: number;
+  isOpen: boolean;
+  cwd: string;
+  armed: boolean;
+  stopping: boolean;
+  output: string;
+  outputRef?: RefObject<HTMLPreElement | null>;
+  onToggle: () => void;
+  onPressStop: () => void;
+  onOpenLog?: (path: string) => void;
+  onOutputScroll?: (el: HTMLPreElement) => void;
+}) {
+  const S = useStrings();
+  const liveRow = isLiveJob(job);
+  const dur = jobDuration(job, now);
+  const kindText = job.kind === "watch" ? S.chat.bgWatch : S.chat.bgCommand;
+  const stopText = job.kind === "watch" ? S.chat.bgStopWatch : S.chat.bgStop;
+  const statusDetail = job.exit_code != null && job.exit_code !== 0
+    ? `${S.chat.bgStatus[job.status]} · ${S.chat.bgExitCode(job.exit_code)}`
+    : S.chat.bgStatus[job.status];
+  const command = job.command || "";
+  // The job API uses the command as the label when there's no description.
+  const label = isOpen && command === job.label ? job.id : job.label;
+  const openableLog = job.log_path && onOpenLog
+    ? normalizeMentionedPath(job.log_path, cwd || null)
+    : null;
+
+  return (
+    <li className={"bg-item" + (liveRow ? " live" : " settled") + (isOpen ? " open" : "")}>
+      <div className={"bg-line" + (liveRow ? " live" : "")}>
+        <button
+          type="button"
+          className={"bg-row" + (liveRow ? " live" : " settled")}
+          aria-expanded={isOpen}
+          title={isOpen ? S.chat.bgCollapseRow : S.chat.bgExpandRow}
+          onClick={onToggle}
+        >
+          <span className={"bg-dot " + job.status}>
+            {liveRow && <IconSpinner />}
+          </span>
+          {liveRow ? (
+            <span className="bg-main">
+              <span className="bg-primary">
+                <span className="bg-label" title={job.label}>{label}</span>
+              </span>
+              <span className="bg-secondary">
+                <span className="bg-kind">{kindText}</span>
+                {job.id && label !== job.id && <code className="bg-id">{job.id}</code>}
+                {job.status !== "running" && (
+                  <span className="bg-status unwatched">{S.chat.bgStatus[job.status]}</span>
+                )}
+                {job.progress ? (
+                  <span className="bg-progress" title={job.progress}>{job.progress}</span>
+                ) : null}
+                <span className="bg-dur">{dur}</span>
+              </span>
+            </span>
+          ) : (
+            <>
+              <span className="bg-kind">{kindText}</span>
+              {job.id && label !== job.id && <code className="bg-id">{job.id}</code>}
+              <span className="bg-label" title={job.label}>{label}</span>
+              <span className={"bg-status " + job.status}>{statusDetail}</span>
+              <span className="bg-dur">{dur}</span>
+            </>
+          )}
+          <span className={"bg-chev-box" + (isOpen ? " open" : "")}>
+            <IconChevronDown />
+          </span>
+        </button>
+        {liveRow && (
+          <button
+            type="button"
+            className={"bg-stop" + (armed ? " armed" : "")}
+            disabled={stopping}
+            title={stopText}
+            aria-label={stopText}
+            onClick={onPressStop}
+          >
+            <IconStop />
+            {armed && <span className="bg-stop-label">{S.chat.bgStopConfirm}</span>}
+          </button>
+        )}
+      </div>
+      {isOpen && (
+        <div className="bg-panel">
+          <div className="bg-panel-head">
+            <span>{job.id}{job.pid ? ` · PID ${job.pid}` : ""}</span>
+            <span className="bg-panel-acts">
+              {openableLog && onOpenLog && (
+                <button
+                  type="button"
+                  className="bg-panel-btn"
+                  title={S.chat.bgOpenLogTip}
+                  onClick={() => onOpenLog(openableLog)}
+                >
+                  <IconExternal />
+                  <span>{S.chat.bgOpenLog}</span>
+                </button>
+              )}
+              {!output && command && <CopyResultButton text={command} />}
+            </span>
+          </div>
+          {command && <pre className="bg-panel-cmd" aria-label={S.chat.bgCommand}>{command}</pre>}
+          <div className="bg-output-section">
+            {output && <CopyResultButton text={output} />}
+            <pre
+              className="bg-output"
+              aria-label={S.chat.autoOutput}
+              ref={outputRef}
+              onScroll={(e) => onOutputScroll?.(e.currentTarget)}
+            >
+              {output || S.chat.bgNoOutput}
+            </pre>
+          </div>
+        </div>
+      )}
+    </li>
+  );
 }
 
 /**
@@ -398,121 +535,33 @@ export function BackgroundJobs({
   const cwd = sess?.dir || appState.serverDir || "";
 
   const renderItem = (job: BackgroundJob) => {
-    const liveRow = isLiveJob(job);
     const isOpen = expanded === job.id;
-    const dur = jobDuration(job, now);
-    const kindText = job.kind === "watch" ? S.chat.bgWatch : S.chat.bgCommand;
-    const stopText = job.kind === "watch" ? S.chat.bgStopWatch : S.chat.bgStop;
-    const statusDetail = job.exit_code != null && job.exit_code !== 0
-      ? `${S.chat.bgStatus[job.status]} · ${S.chat.bgExitCode(job.exit_code)}`
-      : S.chat.bgStatus[job.status];
-    const command = job.command || "";
-    // The job API uses the command as the label when there's no description.
-    const label = isOpen && command === job.label ? job.id : job.label;
-    const openableLog = job.log_path && onOpenFile
-      ? normalizeMentionedPath(job.log_path, cwd || null)
-      : null;
-
     return (
-      <li key={job.id} className={"bg-item" + (liveRow ? " live" : " settled") + (isOpen ? " open" : "")}>
-        <div className={"bg-line" + (liveRow ? " live" : "")}>
-          <button
-            type="button"
-            className={"bg-row" + (liveRow ? " live" : " settled")}
-            aria-expanded={isOpen}
-            title={isOpen ? S.chat.bgCollapseRow : S.chat.bgExpandRow}
-            onClick={() => {
-              setMenuMode("pinned");
-              if (!isOpen) setOutput("");
-              followRef.current = true;
-              setExpanded(isOpen ? null : job.id);
-            }}
-          >
-            <span className={"bg-dot " + job.status}>
-              {liveRow && <IconSpinner />}
-            </span>
-            {liveRow ? (
-              <span className="bg-main">
-                <span className="bg-primary">
-                  <span className="bg-label" title={job.label}>{label}</span>
-                </span>
-                <span className="bg-secondary">
-                  <span className="bg-kind">{kindText}</span>
-                  {job.status !== "running" && (
-                    <span className="bg-status unwatched">{S.chat.bgStatus[job.status]}</span>
-                  )}
-                  {job.progress ? (
-                    <span className="bg-progress" title={job.progress}>{job.progress}</span>
-                  ) : null}
-                  <span className="bg-dur">{dur}</span>
-                </span>
-              </span>
-            ) : (
-              <>
-                <span className="bg-kind">{kindText}</span>
-                <span className="bg-label" title={job.label}>{label}</span>
-                <span className={"bg-status " + job.status}>{statusDetail}</span>
-                <span className="bg-dur">{dur}</span>
-              </>
-            )}
-            <span className={"bg-chev-box" + (isOpen ? " open" : "")}>
-              <IconChevronDown />
-            </span>
-          </button>
-          {liveRow && (
-            <button
-              type="button"
-              className={"bg-stop" + (armed === job.id ? " armed" : "")}
-              disabled={stopping === job.id}
-              title={stopText}
-              aria-label={stopText}
-              onClick={() => void pressStop(job)}
-            >
-              <IconStop />
-              {armed === job.id && <span className="bg-stop-label">{S.chat.bgStopConfirm}</span>}
-            </button>
-          )}
-        </div>
-        {isOpen && (
-          <div className="bg-panel">
-            <div className="bg-panel-head">
-              <span>{job.id}{job.pid ? ` · PID ${job.pid}` : ""}</span>
-              <span className="bg-panel-acts">
-                {openableLog && onOpenFile && (
-                  <button
-                    type="button"
-                    className="bg-panel-btn"
-                    title={S.chat.bgOpenLogTip}
-                    onClick={() => {
-                      onOpenFile(openableLog);
-                      if (mode === "hover") setMenuMode("closed");
-                    }}
-                  >
-                    <IconExternal />
-                    <span>{S.chat.bgOpenLog}</span>
-                  </button>
-                )}
-                {!output && command && <CopyResultButton text={command} />}
-              </span>
-            </div>
-            {command && <pre className="bg-panel-cmd" aria-label={S.chat.bgCommand}>{command}</pre>}
-            <div className="bg-output-section">
-              {output && <CopyResultButton text={output} />}
-              <pre
-                className="bg-output"
-                aria-label={S.chat.autoOutput}
-                ref={outputRef}
-                onScroll={(e) => {
-                  const el = e.currentTarget;
-                  followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12;
-                }}
-              >
-                {output || S.chat.bgNoOutput}
-              </pre>
-            </div>
-          </div>
-        )}
-      </li>
+      <BackgroundJobItem
+        key={job.id}
+        job={job}
+        now={now}
+        isOpen={isOpen}
+        cwd={cwd}
+        armed={armed === job.id}
+        stopping={stopping === job.id}
+        output={isOpen ? output : ""}
+        outputRef={isOpen ? outputRef : undefined}
+        onToggle={() => {
+          setMenuMode("pinned");
+          if (!isOpen) setOutput("");
+          followRef.current = true;
+          setExpanded(isOpen ? null : job.id);
+        }}
+        onPressStop={() => void pressStop(job)}
+        onOpenLog={onOpenFile ? (target) => {
+          onOpenFile(target);
+          if (mode === "hover") setMenuMode("closed");
+        } : undefined}
+        onOutputScroll={(el) => {
+          followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12;
+        }}
+      />
     );
   };
 

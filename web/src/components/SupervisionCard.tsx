@@ -19,7 +19,6 @@ export function SupervisionCard({ task, jobs = emptyJobs, now, onLog }: {
   const [allEvents, setAllEvents] = useState(false);
   const events = useMemo(() => supervisionEvents(task), [task]);
   const rows = monitorRows(task, jobs);
-  const monitorIds = task.monitors.map(m => m.id).filter(Boolean);
   const done = rows.filter(r => r.status === "completed").length;
   const problem = rows.find(r => r.status && ["failed", "killed", "lost", "stalled", "unknown", "stop_unknown", "unwatched"].includes(r.status));
   const latest = events[0];
@@ -39,14 +38,7 @@ export function SupervisionCard({ task, jobs = emptyJobs, now, onLog }: {
           </span>
           <span className="sv-meta">
             <span>{t.svProgress(done, rows.length)}</span>
-            {monitorIds.length > 0 && (
-              <code className="sv-ids" title={monitorIds.join(", ")}>{monitorIds.join(" · ")}</code>
-            )}
-            {problem?.status && (
-              <span className="sv-alert">
-                {monitorIds.length > 1 ? `${problem.monitor.id} · ${t.bgStatus[problem.status]}` : t.bgStatus[problem.status]}
-              </span>
-            )}
+            {problem?.status && <span className="sv-alert">{problem.monitor.id} · {t.bgStatus[problem.status]}</span>}
             {!problem && due ? <span className="sv-alert">{t.svDue}</span> : null}
             {!problem && !due && latest && <span>{t.svEvent[latest.kind] || latest.kind}</span>}
           </span>

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
@@ -237,4 +238,13 @@ test("AutomatedJobDetail shows only command, log, and output without 说明, usi
   assert.match(html, /tool-copy-btn/);
   assert.doesNotMatch(html, /说明/);
   assert.doesNotMatch(html, /legacy note/);
+});
+
+test("AutomatedNotice keeps an outer bordered card container for standalone turn reports", () => {
+  const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
+  const cardRule = /\.auto-report-card\{([^}]*)\}/.exec(css);
+  assert.ok(cardRule, ".auto-report-card rule exists");
+  assert.match(cardRule[1], /border:1px solid var\(--border\)/);
+  assert.match(cardRule[1], /border-radius:10px/);
+  assert.match(cardRule[1], /background:var\(--bg2\)/);
 });
