@@ -6,7 +6,8 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import type { BackgroundJob, SubagentRun, SupervisionTask } from "../api";
 import { useStrings } from "../i18n";
-import { IconChevronDown, IconClock, IconClose, IconCopy, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconUsers } from "../icons";
+import { IconChevronDown, IconClock, IconClose, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconUsers } from "../icons";
+import { CopyResultButton } from "./ToolResultCardView";
 import { SupervisionCard } from "./SupervisionCard";
 import { TaskCard } from "./TaskCard";
 import { fmtDurationMs, fmtN } from "../lib/format";
@@ -106,7 +107,6 @@ export function BackgroundJobs({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [expandedSub, setExpandedSub] = useState<string | null>(null);
   const [output, setOutput] = useState("");
-  const [copied, setCopied] = useState(false);
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
   const [armed, setArmed] = useState<string | null>(null);
   const [stopping, setStopping] = useState<string | null>(null);
@@ -492,45 +492,15 @@ export function BackgroundJobs({
                     <span>{S.chat.bgOpenLog}</span>
                   </button>
                 )}
-                {!output && command && (
-                  <button
-                    type="button"
-                    className="bg-panel-btn"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(command).then(() => {
-                        setCopied(true);
-                        window.setTimeout(() => setCopied(false), 1500);
-                      });
-                    }}
-                  >
-                    <IconCopy />
-                    <span>{copied ? S.common.copied : S.common.copy}</span>
-                  </button>
-                )}
+                {!output && command && <CopyResultButton text={command} />}
               </span>
             </div>
             {command && <pre className="bg-panel-cmd" aria-label={S.chat.bgCommand}>{command}</pre>}
             <div className="bg-output-section">
-              {output && (
-                <div className="bg-output-head">
-                  <span>{S.chat.autoOutput}</span>
-                  <button
-                    type="button"
-                    className="bg-panel-btn"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(output).then(() => {
-                        setCopied(true);
-                        window.setTimeout(() => setCopied(false), 1500);
-                      });
-                    }}
-                  >
-                    <IconCopy />
-                    <span>{copied ? S.common.copied : S.common.copy}</span>
-                  </button>
-                </div>
-              )}
+              {output && <CopyResultButton text={output} />}
               <pre
                 className="bg-output"
+                aria-label={S.chat.autoOutput}
                 ref={outputRef}
                 onScroll={(e) => {
                   const el = e.currentTarget;

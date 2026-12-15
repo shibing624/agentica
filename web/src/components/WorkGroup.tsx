@@ -14,16 +14,14 @@ import {
   todoProgress, toolCategory, toolResultPreview, toolResultTone, type Category,
 } from "../lib/workActivity";
 import { cardCounts, parseToolResultCard, type ToolResultCard } from "../lib/toolResultCards";
-import { ToolResultCardView } from "./ToolResultCardView";
+import { CopyResultButton, ToolDiff, ToolResultBox, ToolResultCardView } from "./ToolResultCardView";
 import {
   IconBook, IconBrain, IconChevronDown, IconClock, IconCopy, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
   IconExternal, IconSpinner, IconTerminal, IconUser, IconUsers,
 } from "../icons";
 import { getState, showToast, type ApprovalDecision, type ApprovalRequest } from "../store";
 import { useStrings } from "../i18n";
-import { CodeFrame } from "./CodeFrame";
 import { PreviewableImage } from "./ImageLightbox";
-import { HIGHLIGHT_LIMIT } from "../lib/highlight";
 import { parseSkillTurn } from "../lib/skillInvocation";
 import type { ChatFileContext } from "./ChatFileLink";
 import type { InlineFileMentionResolver } from "../lib/messageFiles";
@@ -461,31 +459,6 @@ function ToolRow({
   );
 }
 
-function CopyResultButton({ text }: { text: string }) {
-  const S = useStrings();
-  const [copied, setCopied] = useState(false);
-  if (!text) return null;
-  return (
-    <button
-      type="button"
-      className="tool-copy-btn"
-      aria-label={S.common.copy}
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!navigator.clipboard?.writeText) return;
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        });
-      }}
-    >
-      <IconCopy />
-      <span>{copied ? S.common.copied : S.common.copy}</span>
-    </button>
-  );
-}
-
 function ToolDetail({
   part, args, running, resultText, isError, duration, bgLogPath, onOpenFile, receipt, child,
 }: {
@@ -505,25 +478,24 @@ function ToolDetail({
   if (card) {
     return (
       <div className="wr-body">
-        <ToolResultCardView
-          card={card}
-          rawText={resultText}
-          labels={{
-            showAll: S.chat.cardShowAll,
-            showHidden: S.chat.cardShowHidden,
-            collapse: S.chat.cardCollapse,
-            noMatches: S.chat.cardNoMatches,
-            truncated: S.chat.cardTruncated,
-            questionsTitle: S.chat.cardQuestionsTitle,
-            savedTo: S.chat.cardSavedTo,
-            copy: S.common.copy,
-            copied: S.common.copied,
-          }}
-          onOpenFile={onOpenFile ? (path) => {
-            const normalized = normalizeMentionedPath(path, sessionCwd() || null);
-            if (normalized) onOpenFile(normalized);
-          } : undefined}
-        />
+        <ToolResultBox text={resultText}>
+          <ToolResultCardView
+            card={card}
+            labels={{
+              showAll: S.chat.cardShowAll,
+              showHidden: S.chat.cardShowHidden,
+              collapse: S.chat.cardCollapse,
+              noMatches: S.chat.cardNoMatches,
+              truncated: S.chat.cardTruncated,
+              questionsTitle: S.chat.cardQuestionsTitle,
+              savedTo: S.chat.cardSavedTo,
+            }}
+            onOpenFile={onOpenFile ? (path) => {
+              const normalized = normalizeMentionedPath(path, sessionCwd() || null);
+              if (normalized) onOpenFile(normalized);
+            } : undefined}
+          />
+        </ToolResultBox>
       </div>
     );
   }
@@ -585,31 +557,20 @@ function ToolDetail({
   }
   const display = formatToolDisplay(part.name, args, sessionCwd());
   const layout = layoutToolDisplay(part.name, display);
-  const diff = part.diff || "";
-  const showDiff = Boolean(diff) && !isError;
+  const diff = !isError && part.diff;
   // The call itself: full command / every argument, since the row only had room for one line.
   const call = layout.body.trim() ? layout.body : (layout.header.length > 60 || part.name === "execute" ? display : "");
-  const showResult = Boolean(resultText) && !showDiff;
   const imageSrc = toolImageUrl(toolImageSource(part.name, args));
   return (
     <div className="wr-body">
       {imageSrc ? <PreviewableImage className="tool-thumb" src={imageSrc} alt={String(args.image_path_or_url)} loading="lazy" /> : null}
-      {call ? <pre className={layout.bodyKind === "call" || part.name === "execute" ? "step-tool-call" : "step-pre"}>{call}</pre> : null}
-      {showDiff ? (
-        <div className="work-tool-diff">
-          <CodeFrame code={diff} language="diff" highlight={diff.length <= HIGHLIGHT_LIMIT} />
-        </div>
-      ) : null}
-      {showResult ? (
-        <div className="tool-res-box">
-          <div className="tool-res-head">
-            <span className="tool-res-label">{S.chat.toolResultLabel}</span>
-            <CopyResultButton text={resultText} />
-          </div>
-          <pre className={"step-pre out" + (isError ? " err" : "")}>{resultText}</pre>
-        </div>
-      ) : null}
-      {!call && !showDiff && !showResult && !running && (
+      {call && !diff && <pre className={layout.bodyKind === "call" ? "step-tool-call" : "step-pre"}>{call}</pre>}
+      {(diff || resultText) && (
+        <ToolResultBox text={diff || resultText}>
+          {diff ? <ToolDiff diff={diff} /> : <pre className={"step-pre out" + (isError ? " err" : "")}>{resultText}</pre>}
+        </ToolResultBox>
+      )}
+      {!call && !diff && !resultText && !running && (
         <pre className="step-pre">{display && OPEN_FILE_TOOLS.has(part.name) ? display : (part.argsStr || "{}")}</pre>
       )}
     </div>
@@ -646,7 +607,6 @@ function TerminalCard({
   onOpenFile?: (path: string) => void;
 }) {
   const S = useStrings();
-  const [copied, setCopied] = useState(false);
   const { output, exitCode } = parseShellOutput(resultText, isError, recordedExitCode);
   const tone = toolResultTone(isError, exitCode);
   const stateLabel = S.chat.taskStatus(running ? "running" : isError ? "error" : "completed");
@@ -655,17 +615,9 @@ function TerminalCard({
   const cmdLines = (cmdBody || "").split("\n");
   const empty = !output.trim();
   const showBody = !running || !empty;
-  const copyPayload = !empty ? output : command;
   const openableBgLog = bgLogPath && onOpenFile
     ? normalizeMentionedPath(bgLogPath, workDir || sessionCwd() || null)
     : null;
-  const onCopy = () => {
-    if (!copyPayload) return;
-    void navigator.clipboard.writeText(copyPayload).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    });
-  };
   return (
     <div className={"term-card" + (running ? " running" : "") + (tone !== "neutral" ? ` ${tone}` : "") + (showBody ? " has-body" : "")}>
       <div className="term-card-head">
@@ -689,26 +641,15 @@ function TerminalCard({
             {S.chat.bgOpenLog}
           </button>
         )}
-        {empty && copyPayload && (
-          <button type="button" className="term-copy" onClick={onCopy}>
-            {copied ? S.common.copied : S.common.copy}
-          </button>
-        )}
+        {empty && command && <CopyResultButton text={command} />}
       </div>
       {showBody && (
         empty ? (
           <div className="term-empty">(no output)</div>
         ) : (
-          <div className="term-output-wrap">
-            <div className="tool-res-head term-res-head">
-              <span className="tool-res-label">{S.chat.toolResultLabel}</span>
-              <button type="button" className="tool-copy-btn" onClick={onCopy}>
-                <IconCopy />
-                <span>{copied ? S.common.copied : S.common.copy}</span>
-              </button>
-            </div>
+          <ToolResultBox text={output}>
             <pre className={"term-output" + (isError ? " err" : "")}>{output}</pre>
-          </div>
+          </ToolResultBox>
         )
       )}
     </div>

@@ -108,7 +108,8 @@ test("a background receipt follows its own run with interleaved updates and tool
   assert.match(html, /model-b/);
   assert.match(html, /4\.2K tok/);
   assert.match(html, /glob.*First finding.*追加输入.*Check B.*grep.*needle.*Audit finished/s);
-  assert.match(html, /task-copy-btn/);
+  assert.match(html, /tool-copy-btn/);
+  assert.doesNotMatch(html, />复制</);
 });
 
 test("TaskCard shows subagent input (including get_task_result task) and copy button on result", () => {
@@ -134,6 +135,6 @@ test("TaskCard shows subagent input (including get_task_result task) and copy bu
   );
   assert.match(html, /任务输入/);
   assert.match(html, /Check why copy button was misplaced/);
-  assert.match(html, /task-copy-btn/);
+  assert.match(html, /tool-copy-btn/);
   assert.match(html, /Found issue in BackgroundJobs\.tsx/);
 });

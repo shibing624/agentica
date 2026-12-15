@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { IconAlert, IconChevronDown, IconCopy, IconListCheck, IconSpinner, IconTick } from "../icons";
+import { IconAlert, IconChevronDown, IconListCheck, IconSpinner, IconTick } from "../icons";
+import { CopyResultButton } from "./ToolResultCardView";
 import { fetchSubagentHistory, type SubagentDetail, type SubagentStep } from "../api";
 import { useStrings } from "../i18n";
 import { fmtDurationMs, fmtN } from "../lib/format";
@@ -110,17 +111,8 @@ export function TaskCard({
       setBriefOpen(true);
     }
   }, [inputPrompt, report]);
-  const [copiedReport, setCopiedReport] = useState(false);
-  const [copiedError, setCopiedError] = useState(false);
   const copy = (value: string) => {
     if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(value);
-  };
-  const copyWithFeedback = (value: string, setter: (v: boolean) => void) => {
-    if (!value || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(value).then(() => {
-      setter(true);
-      window.setTimeout(() => setter(false), 1500);
-    });
   };
   return (
     <div className="task-card">
@@ -181,15 +173,7 @@ export function TaskCard({
         <div className="task-error-box">
           <div className="task-sec-bar">
             <span className="task-error-label">{S.chat.toolFailed}</span>
-            <button
-              type="button"
-              className="task-copy-btn"
-              aria-label={S.common.copy}
-              onClick={() => copyWithFeedback(result.error, setCopiedError)}
-            >
-              <IconCopy />
-              <span>{copiedError ? S.common.copied : S.common.copy}</span>
-            </button>
+            <CopyResultButton text={result.error} />
           </div>
           <div className="task-error">{result.error}</div>
         </div>
@@ -201,19 +185,7 @@ export function TaskCard({
               {S.chat.taskReport}
               {!showReport && reportPreview && <span className="task-report-preview">{reportPreview}{reportTruncated ? "…" : ""}</span>}
             </span>
-            <button
-              type="button"
-              className="task-copy-btn"
-              aria-label={S.common.copy}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                copyWithFeedback(report, setCopiedReport);
-              }}
-            >
-              <IconCopy />
-              <span>{copiedReport ? S.common.copied : S.common.copy}</span>
-            </button>
+            <CopyResultButton text={report} />
           </summary>
           <div className="task-report-body">
             <Suspense fallback={<pre className="markdown-fallback">{report}</pre>}>

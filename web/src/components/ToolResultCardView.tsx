@@ -1,6 +1,68 @@
-import { useState } from "react";
-import { IconCopy } from "../icons";
+import { memo, useState, type ReactNode } from "react";
+import { IconCopy, IconTick } from "../icons";
+import { useStrings } from "../i18n";
+import { hunkRows, MAX_RENDERED_LINES, parseFileDiffs, renderedEdits } from "../lib/fileDiff";
 import { CARD_MAX_ROWS, type ToolResultCard } from "../lib/toolResultCards";
+
+export function CopyResultButton({ text }: { text: string }) {
+  const S = useStrings();
+  const [copied, setCopied] = useState(false);
+  const label = copied ? S.common.copied : S.common.copy;
+  return (
+    <button type="button" className="tool-copy-btn" title={label} aria-label={label}
+            onClick={(e) => {
+              e.preventDefault(); // Copying inside a summary must not toggle its disclosure.
+              e.stopPropagation();
+              if (!navigator.clipboard?.writeText) return;
+              void navigator.clipboard.writeText(text).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              });
+            }}>
+      {copied ? <IconTick /> : <IconCopy />}
+    </button>
+  );
+}
+
+export function ToolResultBox({ text, children }: { text: string; children: ReactNode }) {
+  return (
+    <div className="tool-res-box">
+      <CopyResultButton text={text} />
+      {children}
+    </div>
+  );
+}
+
+export const ToolDiff = memo(function ToolDiff({ diff }: { diff: string }) {
+  const S = useStrings();
+  const files = parseFileDiffs(diff);
+  if (!files.length) return <pre className="step-pre out">{diff}</pre>;
+  const { edits, truncated } = renderedEdits(files.map(f => f.hunks));
+  const clip = /\n(\.\.\. \(\d+ more chars\))$/.exec(diff);
+  return (
+    <div className="work-tool-diff fd-root fd-body wrap">
+      {edits.map((hunks, i) => (
+        <div className="fd-edit" key={i}>
+          {files.length > 1 && <div className="trc-file">{files[i].path}</div>}
+          {hunks.map((hunk, j) => (
+            <div className="fd-hunk" key={j}>
+              {hunkRows(hunk).map((row, k) => (
+                <div className={`fd-line fd-${row.kind}`} key={k}>
+                  <span className="fd-no">{row.old}</span>
+                  <span className="fd-no">{row.new}</span>
+                  <span className="fd-sign">{row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "}</span>
+                  <span className="fd-text">{row.text}</span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ))}
+      {truncated && <div className="trc-note">{S.files.diffTruncated(MAX_RENDERED_LINES)}</div>}
+      {clip && <div className="trc-note">{clip[1]}</div>}
+    </div>
+  );
+});
 
 export type ToolResultCardLabels = {
   showAll: (n: number) => string;
@@ -10,8 +72,6 @@ export type ToolResultCardLabels = {
   truncated: (n: number) => string;
   questionsTitle: string;
   savedTo: (path: string) => string;
-  copy?: string;
-  copied?: string;
 };
 
 type Row =
@@ -84,31 +144,12 @@ function renderRows(rows: Row[], keyPrefix: string, onOpenFile?: (path: string) 
 }
 
 /** What a read / grep / glob / fetch / search call actually returned, in place of the raw dump. */
-export function ToolResultCardView({ card, labels, rawText, onOpenFile }: {
+export function ToolResultCardView({ card, labels, onOpenFile }: {
   card: ToolResultCard;
   labels: ToolResultCardLabels;
-  rawText?: string;
   onOpenFile?: (path: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyBtn = rawText && labels.copy ? (
-    <button
-      type="button"
-      className="tool-copy-btn"
-      aria-label={labels.copy}
-      onClick={() => {
-        if (!navigator.clipboard?.writeText) return;
-        void navigator.clipboard.writeText(rawText).then(() => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        });
-      }}
-    >
-      <IconCopy />
-      <span>{copied ? (labels.copied || labels.copy) : labels.copy}</span>
-    </button>
-  ) : null;
   const all = cardRows(card, labels);
   // File reads follow dsh's ReadBlock: show the first few lines and last few
   // lines with the middle collapsed so both top imports and tail are visible.
@@ -118,8 +159,6 @@ export function ToolResultCardView({ card, labels, rawText, onOpenFile }: {
   const middleHidden = splitMiddle ? all.length - CARD_MAX_ROWS : 0;
   if (splitMiddle) {
     return (
-      <div className="trc-wrap">
-        {copyBtn && <div className="tool-res-head">{copyBtn}</div>}
       <div className="trc">
         {expanded
           ? renderRows(all, "a", onOpenFile)
@@ -133,14 +172,11 @@ export function ToolResultCardView({ card, labels, rawText, onOpenFile }: {
         {!expanded && renderRows(all.slice(all.length - tailCount), "t", onOpenFile)}
         {card.note && <div className="trc-note">{card.note}</div>}
       </div>
-      </div>
     );
   }
   const shown = expanded ? all : all.slice(0, CARD_MAX_ROWS);
   const hidden = all.length - shown.length;
   return (
-    <div className="trc-wrap">
-      {copyBtn && <div className="tool-res-head">{copyBtn}</div>}
     <div className="trc">
       {card.kind === "grep" && card.total === 0 && <div className="trc-note">{labels.noMatches}</div>}
       {renderRows(shown, "r", onOpenFile)}
@@ -150,7 +186,6 @@ export function ToolResultCardView({ card, labels, rawText, onOpenFile }: {
       {card.kind === "read" && card.note && <div className="trc-note">{card.note}</div>}
       {card.kind === "grep" && card.truncated > 0 && <div className="trc-note">{labels.truncated(card.truncated)}</div>}
       {card.kind === "fetch" && card.savePath && <div className="trc-note">{labels.savedTo(card.savePath)}</div>}
-    </div>
     </div>
   );
 }

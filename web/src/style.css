@@ -1393,7 +1393,6 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .step-tool-call{font-family:var(--mono);font-size:max(10px,calc(var(--code-font-size,12px) - 1px));line-height:1.5;color:var(--fg3);white-space:pre-wrap;overflow-wrap:anywhere;margin:2px 8px 5px 32px}
 .step-pre{font-family:var(--mono);font-size:max(10px,calc(var(--code-font-size,12px) - 1px));color:var(--fg3);white-space:pre-wrap;word-break:break-word;background:var(--bg);border:var(--hair) solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 8px 8px 32px;max-height:min(40vh, 360px);overflow:auto}
 .step-pre.out{color:var(--fg2);max-height:min(60vh, 480px)}
-.work-tool-diff{margin:4px 8px 8px 32px}
 .trc{display:flex;flex-direction:column;gap:1px;max-height:min(60vh,420px);overflow:auto;font-family:var(--mono);font-size:max(10px,calc(var(--code-font-size,12px) - 1px));line-height:1.55;color:var(--fg2)}
 .trc-file{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding:2px 6px;color:var(--fg3);font-weight:600}
 .trc-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1408,7 +1407,6 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .trc-more:hover{color:var(--fg)}
 .trc-fold{margin:2px 0;padding:3px 6px;border-radius:4px;background:var(--bg2);color:var(--fg3)}
 .trc-tag{flex-shrink:0;padding:0 5px;border-radius:4px;background:var(--bg3);color:var(--fg3);font-size:10.5px;line-height:1.5;align-self:flex-start}
-.work-tool-diff .code-frame{margin:0;max-height:min(60vh, 520px)}
 
 /* context ring share of the window, drawn from --pct */
 .input-ctx{width:auto;gap:5px;padding:0 8px;font-family:var(--mono);font-size:11px}
@@ -2023,7 +2021,7 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .wr-trace:hover{color:var(--fg);border-color:var(--fg3)}
 @media (hover:none){.wr-trace{opacity:1}}
 .wr-body{margin:2px 0 8px 22px;min-width:0}
-.wr-body .step-tool-call,.wr-body .step-pre,.wr-body .work-tool-diff{margin:0 0 6px}
+.wr-body .step-tool-call,.wr-body .step-pre{margin:0 0 6px}
 /* Reasoning reads as secondary Markdown, not as a code quote (dsh
    `MarkdownText variant="compact"`): the body sans face, one step under the
    answer at 13/20, tertiary colour — no monospace, no italic. The group body
@@ -2112,17 +2110,33 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .task-error-box{display:flex;flex-direction:column;gap:2px}
 .task-error-label{font-size:11.5px;font-weight:600;color:#b91c1c}
 [data-theme="dark"] .task-error-label{color:#f87171}
-.task-copy-btn,.tool-copy-btn{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;padding:1px 6px;border:var(--hair) solid var(--border);border-radius:5px;background:var(--bg);color:var(--fg2);font-family:var(--sans);font-size:11px;line-height:16px;cursor:pointer}
-.task-copy-btn svg,.tool-copy-btn svg{width:11px;height:11px}
-.task-copy-btn:hover,.tool-copy-btn:hover{color:var(--fg);border-color:var(--fg3)}
-.tool-res-box,.trc-wrap{display:flex;flex-direction:column;border:var(--hair) solid var(--border);border-radius:6px;background:var(--bg);margin:0 0 6px;overflow:hidden}
-.tool-res-box .step-pre.out{border:none;border-radius:0;margin:0}
-.trc-wrap .trc{padding:4px 0}
-.tool-res-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-bottom:var(--hair) solid var(--border2);background:var(--bg2);font-size:11px;color:var(--fg3)}
-.trc-wrap .tool-res-head{justify-content:flex-end}
-.tool-res-label{font-weight:500}
-.term-output-wrap{display:flex;flex-direction:column}
-.term-res-head{margin-left:calc(-1 * var(--term-gutter));padding:4px 12px 4px var(--term-gutter);background:transparent}
+.tool-copy-btn{display:inline-grid;place-items:center;flex:none;width:24px;height:24px;padding:0;border:none;border-radius:5px;background:transparent;color:var(--fg3);cursor:pointer;transition:color var(--t),background var(--t)}
+.tool-copy-btn svg{width:14px;height:14px}
+.tool-copy-btn:is(:hover,:focus-visible){background:var(--hover);color:var(--fg)}
+.tool-res-box{position:relative;container-type:inline-size;min-width:0;margin:0 0 6px;border:var(--hair) solid var(--border);border-radius:8px;background:var(--bg);overflow:hidden}
+:is(.tool-res-box,.bg-output-section)>.tool-copy-btn{position:absolute;top:3px;right:5px;z-index:1}
+.tool-res-box .step-pre.out{border:none;border-radius:0;margin:0;line-height:1.55;padding:7px 34px 7px 10px}
+.tool-res-box .trc{padding:7px 28px 7px 4px}
+.trc-file:first-child,.trc-note:first-child{margin-top:0}
+.trc>:is(.trc-row,.trc-file,.trc-more,.trc-note){flex:none}
+.term-card .tool-res-box{border:none;border-radius:0;margin:0;background:transparent}
+.term-card .term-output{padding-right:34px}
+.work-tool-diff{max-height:min(60vh,420px);padding:6px 0;font-size:max(10px,calc(var(--code-font-size,12px) - 1px))}
+.work-tool-diff .trc-file{padding:3px 34px 5px 10px;overflow-wrap:anywhere}
+.work-tool-diff .fd-edit{display:grid;grid-template-columns:repeat(2,minmax(4ch,max-content)) 2ch minmax(0,1fr)}
+.work-tool-diff .trc-file,.work-tool-diff .fd-hunk{grid-column:1/-1}
+.work-tool-diff .fd-hunk{display:grid;grid-template-columns:subgrid}
+.work-tool-diff .fd-hunk+.fd-hunk{border-top:var(--hair) dashed var(--border);margin-top:5px;padding-top:5px}
+.work-tool-diff .fd-line{grid-column:1/-1;grid-template-columns:subgrid;min-height:1lh;line-height:1.65}
+.work-tool-diff .fd-no{padding:0 5px;font-variant-numeric:tabular-nums}
+.work-tool-diff .fd-text{padding-right:34px;tab-size:4}
+@container (max-width:340px){
+  .work-tool-diff .fd-edit{grid-template-columns:minmax(4ch,max-content) 2ch minmax(0,1fr)}
+  .work-tool-diff .fd-no{padding:0 3px}
+  .work-tool-diff .fd-del .fd-no:nth-child(2),.work-tool-diff :is(.fd-context,.fd-add) .fd-no:first-child{display:none}
+  .work-tool-diff .fd-add .fd-no:nth-child(2){box-shadow:inset 3px 0 0 var(--fd-add-mark)}
+  .work-tool-diff .fd-text{padding-right:30px}
+}
 .task-link{padding:1px 6px;border:var(--hair) solid var(--border);border-radius:5px;background:transparent;color:var(--fg3);font:inherit;font-size:11px;cursor:pointer}
 .task-link:hover{color:var(--fg);border-color:var(--fg3)}
 .task-raw .step-pre.out{max-height:240px;overflow:auto}
@@ -2609,9 +2623,8 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 .bg-child-detail .task-brief{max-height:120px}
 .bg-child-detail .task-steps{max-height:200px}
 .bg-child-detail .task-report-body{max-height:260px;overflow-wrap:anywhere}
-.bg-output-section{display:flex;flex-direction:column}
-.bg-output-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;border-bottom:var(--hair) solid var(--border2);font-size:10.5px;font-weight:600;color:var(--fg3)}
-.bg-output{margin:0;padding:8px 10px;max-height:280px;overflow:auto;background:transparent;font:11.5px/1.55 var(--mono);color:var(--fg2);white-space:pre-wrap;overflow-wrap:anywhere}
+.bg-output-section{position:relative}
+.bg-output{margin:0;padding:8px 34px 8px 10px;max-height:280px;overflow:auto;background:transparent;font:11.5px/1.55 var(--mono);color:var(--fg2);white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* Browser tab (right panel). */
 .bv{display:flex;flex-direction:column;height:100%;min-height:0}

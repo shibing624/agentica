@@ -5,15 +5,24 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.document = { documentElement: { lang: "", dataset: {} } };
+globalThis.window = { setTimeout, clearTimeout, localStorage: globalThis.localStorage };
+
 const vite = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   configFile: false,
   appType: "custom",
   logLevel: "silent",
+  ssr: { noExternal: ["react-router"] },
   server: { middlewareMode: true },
 });
 const { CARD_MAX_ROWS, cardCounts, parseToolResultCard } = await vite.ssrLoadModule("/src/lib/toolResultCards.ts");
 const { ToolResultCardView } = await vite.ssrLoadModule("/src/components/ToolResultCardView.tsx");
+const { WorkGroup } = await vite.ssrLoadModule("/src/components/WorkGroup.tsx");
+const { MemoryRouter } = await vite.ssrLoadModule("react-router");
+const { setState } = await vite.ssrLoadModule("/src/store.ts");
+setState({ lang: "zh" });
 after(() => vite.close());
 
 // Real tool output, as `BuiltinFileTool` returns it.
@@ -188,14 +197,37 @@ test("web_search has no card: every backend returns its own JSON", () => {
   assert.equal(parseToolResultCard("web_search", '[{"title": "a", "url": "b"}]'), null);
 });
 
-test("ToolResultCardView renders a copy button on the result header when rawText is given", () => {
-  const card = parseToolResultCard("glob", GLOB);
-  const html = renderToStaticMarkup(React.createElement(ToolResultCardView, {
-    card,
-    rawText: GLOB,
-    labels: { ...labels, copy: "复制", copied: "已复制" },
-  }));
-  assert.match(html, /trc-wrap/);
+function expandedTool(name, result, args = {}, diff) {
+  const items = [{ kind: "tool", name, result, argsStr: JSON.stringify(args), diff, toolCallId: "call" }];
+  return renderToStaticMarkup(React.createElement(MemoryRouter, {},
+    React.createElement(WorkGroup, { items, pendingToolCallId: "call" })));
+}
+
+test("read, search, plain and terminal results have one icon-only copy action and no header", () => {
+  for (const [name, result] of [["read_file", READ], ["read_file", Array(6).fill(READ).join("\n")],
+    ["glob", GLOB], ["grep", GREP], ["custom", "OK"], ["execute", "printed"]]) {
+    const html = expandedTool(name, result, { command: "echo printed" });
+    assert.equal(html.match(/class="tool-copy-btn"/g)?.length, 1, name);
+    assert.match(html, /aria-label="复制"[^>]*><svg/);
+    assert.doesNotMatch(html, /tool-res-head|工具结果|>复制</);
+  }
+});
+
+test("editing shows old and new file coordinates, resets across hunks and files, and keeps the clip notice", () => {
+  const diff = ["diff -- a.ts", "@@ -41,2 +52,2 @@", " ctx", "-before", "+after", "@@ -84 +95 @@", "-x", "+y",
+    "diff -- b.ts", "@@ -0,0 +1 @@", "+<example>", "... (120 more chars)"].join("\n");
+  const html = expandedTool("apply_patch", "done", { patch: "*** Update File: a.ts\n*** Add File: b.ts" }, diff);
+  const pairs = [...html.matchAll(/class="fd-line fd-(\w+)"><span class="fd-no">(\d*)<\/span><span class="fd-no">(\d*)<\/span>/g)];
+  assert.deepEqual(pairs.map(m => m.slice(1)), [["context", "41", "52"], ["del", "42", ""], ["add", "", "53"],
+    ["del", "84", ""], ["add", "", "95"], ["add", "", "1"]]);
+  assert.match(html, /a\.ts.*before.*after.*b\.ts.*&lt;example&gt;.*120 more chars/s);
+  assert.equal(html.match(/class="tool-copy-btn"/g)?.length, 1);
+  assert.doesNotMatch(html, /code-frame-bar|tool-res-head|工具结果/);
+});
+
+test("unrecognized edit output remains readable and copyable without invented line numbers", () => {
+  const html = expandedTool("edit_file", "done", {}, "old format patch");
+  assert.match(html, /old format patch/);
   assert.match(html, /tool-copy-btn/);
-  assert.match(html, /复制/);
+  assert.doesNotMatch(html, /fd-no|code-frame-bar/);
 });
