@@ -42,7 +42,7 @@ export const BROWSER_PARTITION = "persist:agentica-browser";
 
 /** The Electron shell marks its user agent; only there a `<webview>` exists. */
 export function inDesktopShell(): boolean {
-  return /AgenticaDesktop/.test(navigator.userAgent);
+  return typeof navigator !== "undefined" && /AgenticaDesktop/.test(navigator.userAgent || "");
 }
 
 /** Tab label: the page's host, since its title arrives later (or never). */

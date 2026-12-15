@@ -1,12 +1,12 @@
 import * as ContextMenu from "@radix-ui/react-context-menu";
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   FileTypeIcon, IconClose, IconCompass, IconDiff, IconExitFullscreen, IconFileTree, IconFullscreen, IconGlobe, IconPlus, IconSidebarRight, IconTerminal,
 } from "../icons";
 import { useStrings } from "../i18n";
 import { isAbsOrHomePath, toWorkspaceRelative } from "../lib/filePath";
 import { FileContextMenu, panelFileResource } from "../components/FileContextMenu";
-import { browserTabLabel } from "../lib/browserUrl";
+import { browserTabLabel, inDesktopShell } from "../lib/browserUrl";
 import { baseName, closeTabShortcut, isCloseTabKey, tabsToClose, type PanelTab } from "../lib/panelTabs";
 import { BrowserView } from "./BrowserView";
 import { DiffView } from "./DiffView";
@@ -126,6 +126,7 @@ export function FilesPanel({
 }) {
   const S = useStrings();
   const shown = panel.open;
+  const panelRef = useRef<HTMLElement>(null);
   const strip = useTabStrip(panel.active, panel.tabs);
   const treeId = useId();
   const treeToggle = useRef<HTMLButtonElement>(null);
@@ -158,6 +159,36 @@ export function FilesPanel({
   const currentFile = activeTab?.kind === "file" && panel.scope
     ? toWorkspaceRelative(activeTab.path, panel.scope.root.replaceAll("\\", "/")) : null;
   const treeLabel = showTree ? S.files.hideTree : S.files.showTree;
+  const closeTabLabel = closeTabShortcut(inDesktopShell());
+
+  const closeFocusedTab = useCallback((): boolean => {
+    const aside = panelRef.current;
+    const activeEl = document.activeElement;
+    if (!shown || !aside || !activeEl || !aside.contains(activeEl)) return false;
+    if (panel.active !== "files") {
+      panel.close(panel.active);
+      requestAnimationFrame(() => {
+        if (aside.isConnected && !aside.contains(document.activeElement)) {
+          aside.focus({ preventScroll: true });
+        }
+      });
+      return true;
+    }
+    panel.setOpen(false);
+    if (activeEl instanceof HTMLElement) activeEl.blur();
+    return true;
+  }, [shown, panel]);
+
+  useEffect(() => {
+    const win = window as Window & { __agenticaCloseFocusedPanel?: () => boolean };
+    win.__agenticaCloseFocusedPanel = closeFocusedTab;
+    return () => {
+      if (win.__agenticaCloseFocusedPanel === closeFocusedTab) {
+        delete win.__agenticaCloseFocusedPanel;
+      }
+    };
+  }, [closeFocusedTab]);
+
   return (
     <>
       {shown && !panel.fullscreen && !panel.floating && (
@@ -165,14 +196,24 @@ export function FilesPanel({
              title={S.files.resizeHandle} />
       )}
       <aside
+        ref={panelRef}
+        tabIndex={-1}
         className={"files-panel" + (shown ? " open" : "") + (panel.fullscreen ? " fullscreen" : panel.floating ? " floating" : "")}
         style={{ width: panel.fullscreen ? undefined : shown ? panel.width : 0 }}
         inert={!shown}
         onKeyDownCapture={(e) => {
-          if (!isCloseTabKey(e) || panel.active === "files") return;
+          const inTerminal = e.target instanceof Element && Boolean(e.target.closest(".xterm"));
+          if (!isCloseTabKey({
+            code: e.code,
+            altKey: e.altKey,
+            shiftKey: e.shiftKey,
+            metaKey: e.metaKey,
+            ctrlKey: e.ctrlKey,
+            inTerminal,
+          })) return;
           e.preventDefault();
           e.stopPropagation();
-          panel.close(panel.active);
+          closeFocusedTab();
         }}
       >
         <div className="files-panel-inner">
@@ -200,7 +241,7 @@ export function FilesPanel({
                 );
                 const tabActions = <>
                   <ContextMenu.Item className="pt-menu-item" disabled={tab.kind === "files"} onSelect={() => panel.close(tab.key)}>
-                    <span>{S.files.closeTab}</span><kbd>{closeTabShortcut()}</kbd>
+                    <span>{S.files.closeTab}</span><kbd>{closeTabLabel}</kbd>
                   </ContextMenu.Item>
                   <ContextMenu.Item className="pt-menu-item" disabled={tabsToClose(panel, tab.key, "others").length === 0}
                                     onSelect={() => panel.closeMany(tab.key, "others")}>

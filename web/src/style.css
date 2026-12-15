@@ -1517,6 +1517,7 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .files-resize::before{content:"";position:absolute;top:0;bottom:0;left:-3px;width:6px;cursor:col-resize;background:transparent;transition:background var(--t)}
 .files-resize:hover::before{background:var(--accent-soft)}
 .files-panel{height:100vh;flex-shrink:0;overflow:hidden;border-left:var(--hair) solid var(--border);background:var(--bg);display:flex;flex-direction:column}
+.files-panel:focus{outline:none}
 .files-panel:not(.open){border-left:none}
 .files-panel.open.floating{position:fixed;inset:0 0 0 auto;z-index:150;box-shadow:var(--elev-pop)}
 /* Fullscreen covers the whole window (sidebar included), like dsh's right

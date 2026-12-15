@@ -194,18 +194,28 @@ test("closing several tabs hands focus to the tab the menu was opened on", () =>
   assert.equal(T.closeTabs(st, ["files"], "file:a").tabs.length, 4);
 });
 
-test("the close-tab chord is Cmd+Alt+W on a Mac and Ctrl+Alt+W elsewhere", () => {
+test("the right panel accepts plain close and retains the browser-safe Alt chord", () => {
   const key = { code: "KeyW", altKey: true, shiftKey: false, metaKey: false, ctrlKey: false };
   const setPlatform = (platform) => Object.defineProperty(globalThis, "navigator", { value: { platform }, configurable: true });
   setPlatform("MacIntel");
+  assert.equal(T.isCloseTabKey({ ...key, metaKey: true, altKey: false }), true);
+  assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, altKey: false }), true);
   assert.equal(T.isCloseTabKey({ ...key, metaKey: true }), true);
   assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true }), false);
   assert.equal(T.closeTabShortcut(), "⌥⌘W");
+  assert.equal(T.closeTabShortcut(true), "⌘W");
   setPlatform("Win32");
   assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true }), true);
   assert.equal(T.isCloseTabKey({ ...key, metaKey: true }), false);
-  assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, altKey: false }), false);
+  assert.equal(T.closeTabShortcut(true), "Ctrl+W");
+  assert.equal(T.closeTabShortcut(), "Ctrl+Alt+W");
+  assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, altKey: false }), true);
+  assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, altKey: false, shiftKey: true }), false);
+  assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, metaKey: true }), false);
+  assert.equal(T.isCloseTabKey({ ...key, altKey: false }), false);
   assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, code: "KeyQ" }), false);
+  assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, altKey: false, inTerminal: true }), false);
+  assert.equal(T.isCloseTabKey({ ...key, ctrlKey: true, altKey: true, inTerminal: true }), true);
 });
 
 test("openTab on an existing file tab updates line reveal metadata when line is specified", () => {

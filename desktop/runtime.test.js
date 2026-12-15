@@ -513,6 +513,35 @@ test("cron notifications format status + summary and emit only after baseline", 
   assert.equal(state.lastRunById.has("j2"), false);
 });
 
+test("the native close accelerator asks the focused panel before closing the window", async () => {
+  const { buildAppMenuTemplate, closeFocusedWindow } = require("./menu");
+  const origin = "http://localhost:8881";
+  let closed = 0, handled = true;
+  const target = {
+    isDestroyed: () => false,
+    close: () => { closed++; },
+    webContents: {
+      getURL: () => origin + "/chat",
+      executeJavaScript: async () => !handled,
+    },
+  };
+  for (const platform of ["darwin", "win32", "linux"]) {
+    const tpl = buildAppMenuTemplate({ platform, lang: "en", handlers: {
+      onCloseWindow: () => closeFocusedWindow(target, origin),
+    } });
+    const item = tpl.find(m => m.label === "File").submenu.find(i => i.label === "Close Window");
+    assert.equal(item.accelerator, "CmdOrCtrl+W");
+    assert.equal(item.role, undefined);
+    handled = true;
+    closed = 0;
+    await item.click();
+    assert.equal(closed, 0);
+    handled = false;
+    await item.click();
+    assert.equal(closed, 1);
+  }
+});
+
 test("app menu and help menu match expected Agentica layout in Chinese and English", () => {
   const { buildAppMenuTemplate, compareSemver, formatDiagnosticsReport, formatResourceUsageReport } = require("./menu");
   const zhTpl = buildAppMenuTemplate({ platform: "darwin", lang: "zh-CN" });

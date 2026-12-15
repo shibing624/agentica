@@ -332,14 +332,30 @@ export function baseName(path: string): string {
 
 const isApple = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
-/** Close the active tab: Cmd+Alt+W on macOS, Ctrl+Alt+W elsewhere (dsh Web's
- *  binding; the browser keeps the plain Cmd/Ctrl+W for itself). `code`, not
- *  `key`: Alt+W types a different character on a Mac. */
-export function isCloseTabKey(e: { code: string; altKey: boolean; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }): boolean {
-  if (e.code !== "KeyW" || !e.altKey || e.shiftKey) return false;
-  return isApple() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+export type CloseTabKeyInput = {
+  code: string;
+  altKey: boolean;
+  shiftKey: boolean;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  inTerminal?: boolean;
+};
+
+/** Close the active right-panel tab (or collapse on the fixed Files tab):
+ *  plain `Ctrl+W` / `Cmd+W` when focus is inside the right panel (except
+ *  `Ctrl+W` inside `.xterm`, which is shell word-erase), plus the browser-safe
+ *  `Alt` chord. `code`, not `key`: Alt+W types a different character on Mac. */
+export function isCloseTabKey(e: CloseTabKeyInput): boolean {
+  if (e.code !== "KeyW" || e.shiftKey) return false;
+  if (e.metaKey && e.ctrlKey) return false;
+  if (e.inTerminal && e.ctrlKey && !e.metaKey && !e.altKey) return false;
+  if (e.altKey) {
+    return isApple() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  }
+  return isApple() ? e.metaKey || e.ctrlKey : e.ctrlKey;
 }
 
-export function closeTabShortcut(): string {
+export function closeTabShortcut(desktop = false): string {
+  if (desktop) return isApple() ? "⌘W" : "Ctrl+W";
   return isApple() ? "⌥⌘W" : "Ctrl+Alt+W";
 }

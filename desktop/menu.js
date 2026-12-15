@@ -11,6 +11,7 @@ const URLS = {
   releases: "https://github.com/shibing624/agentica/releases",
   latestReleaseApi: "https://api.github.com/repos/shibing624/agentica/releases/latest",
 };
+const { isAppUrl } = require("./util");
 
 const LABELS = {
   zh: {
@@ -128,7 +129,7 @@ function buildAppMenuTemplate({
       { label: L.cliCommand, click: call("onManageCli") },
       { type: "separator" },
     ]),
-    { label: L.closeWindow, role: "close" },
+    { label: L.closeWindow, accelerator: "CmdOrCtrl+W", click: call("onCloseWindow") },
   ];
 
   const helpSubmenu = [
@@ -250,10 +251,28 @@ function formatResourceUsageReport(appMetrics = [], extraProcesses = [], lang = 
   return rows.length ? `${header}\n\n${rows.join("\n")}` : header;
 }
 
+/** Let a focused right-panel tab/pane handle Cmd/Ctrl+W before closing the window. */
+async function closeFocusedWindow(target, origin) {
+  if (!target || target.isDestroyed?.()) return;
+  let shouldClose = true;
+  const url = target.webContents?.getURL?.() || "";
+  if (isAppUrl(url, origin) && typeof target.webContents?.executeJavaScript === "function") {
+    try {
+      shouldClose = await target.webContents.executeJavaScript(
+        "!(typeof window.__agenticaCloseFocusedPanel === 'function' && window.__agenticaCloseFocusedPanel())",
+      );
+    } catch {
+      shouldClose = true;
+    }
+  }
+  if (shouldClose && !target.isDestroyed?.()) target.close();
+}
+
 module.exports = {
   URLS,
   menuLabels,
   buildAppMenuTemplate,
+  closeFocusedWindow,
   compareSemver,
   formatDiagnosticsReport,
   formatResourceUsageReport,

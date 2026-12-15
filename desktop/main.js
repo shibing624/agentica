@@ -45,6 +45,7 @@ const {
 const {
   URLS,
   buildAppMenuTemplate,
+  closeFocusedWindow,
   formatDiagnosticsReport,
   formatResourceUsageReport,
 } = require("./menu");
@@ -497,6 +498,7 @@ function installMenu() {
       onCheckUpdates: () => void checkForUpdatesInteractive({ app, dialog, shell, lang: currentLang() }),
       onManageCli: () => void manageTerminalCommand(),
       onNewChat: () => openFromDock({ action: "new-chat" }),
+      onCloseWindow: () => { void closeFocusedWindow(BrowserWindow.getFocusedWindow() || win, origin); },
       onReload: () => { if (win && !win.isDestroyed()) win.webContents.reload(); },
       onForceReload: () => { if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache(); },
       onResetFontSize: () => adjustContentFontSize(0),
@@ -1010,6 +1012,13 @@ if (!app.requestSingleInstanceLock()) {
     });
     contents.on("will-navigate", (event, url) => {
       if (!isBrowsableUrl(url)) event.preventDefault();
+    });
+    contents.on("before-input-event", (_e, input) => {
+      if (process.platform !== "darwin" || input.type !== "keyDown") return;
+      if (!input.control || input.meta || input.alt || input.shift) return;
+      if ((input.code || "").toLowerCase() !== "keyw" && String(input.key || "").toLowerCase() !== "w") return;
+      if (!win || win.isDestroyed() || !isAppUrl(win.webContents.getURL(), origin)) return;
+      void win.webContents.executeJavaScript("window.__agenticaCloseFocusedPanel?.()").catch(() => {});
     });
   });
 
