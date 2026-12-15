@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
@@ -7,15 +7,16 @@ import {
 import {
   addDrawerTerminal,
   closeDrawerTerminal,
-  createEmptyDrawerState,
   resolveDrawerLayout,
   selectDrawerTerminal,
+  type SplitDirection,
   type TerminalDrawerState,
 } from "../lib/terminalDrawer";
-import { showToast } from "../store";
+import { getState, showToast, updateTerminalDrawer } from "../store";
 import { TerminalView } from "../workspace/TerminalView";
 
-type SplitDirection = "horizontal" | "vertical";
+// A quick A → B → A can remount the drawer before the first POST completes.
+const creating = new Set<string>();
 
 const HEIGHT_KEY = "ag_term_drawer_h";
 const MIN_H = 160;
@@ -36,26 +37,18 @@ function readDrawerHeight(): number {
  *   right-hand terminal list sidebar.
  */
 export function TerminalDrawer({
-  open,
+  drawer,
   workspace,
   sessionId,
-  onClose,
 }: {
-  open: boolean;
+  drawer: TerminalDrawerState;
   workspace: string;
-  sessionId: string | null;
-  onClose: () => void;
+  sessionId: string;
 }) {
   const S = useStrings();
-  const [drawer, setDrawer] = useState<TerminalDrawerState>(createEmptyDrawerState);
-  const [height, setHeight] = useState<number>(readDrawerHeight);
-  const creatingRef = useRef(false);
-  const closingRef = useRef(false);
-  const termsRef = useRef(drawer.terms);
-  termsRef.current = drawer.terms;
-  const dragRef = useRef<{ y: number; h: number } | null>(null);
-
-  const { terms, groups, activeId } = drawer;
+  const { accountId } = getState();
+  const [height, setHeight] = useState(() => drawer.height ?? readDrawerHeight());
+  const { open, terms, groups, activeId } = drawer;
   const { visibleIds, splitDir, hasSidebar, splitDisabled } = resolveDrawerLayout(drawer);
 
   const spawnTerminal = useCallback(async (mode: "new" | SplitDirection = "new") => {
@@ -63,61 +56,45 @@ export function TerminalDrawer({
       showToast(S.files.noRoot, 2500);
       return;
     }
-    if (creatingRef.current) return;
-    creatingRef.current = true;
+    const key = JSON.stringify([accountId, sessionId]);
+    if (creating.has(key)) return;
+    creating.add(key);
     try {
-      const { ok, data } = await api.createTerminal({
-        cwd: workspace,
-        session_id: sessionId || "",
-      });
+      const { ok, data } = await api.createTerminal({ cwd: workspace, session_id: sessionId });
+      if (getState().accountId !== accountId) return;
       if (!ok || !data?.id) {
-        showToast((data as any)?.detail || S.terminal.startFailed, 3000);
+        updateTerminalDrawer(sessionId, d => d.terms.length ? d : { ...d, open: false });
+        if (getState().curSess === sessionId) showToast((data as any)?.detail || S.terminal.startFailed, 3000);
         return;
       }
-      const newId = data.id;
-      setDrawer((prev) => addDrawerTerminal(prev, newId, mode));
+      updateTerminalDrawer(sessionId, d => addDrawerTerminal(d, data.id, mode));
     } finally {
-      creatingRef.current = false;
+      creating.delete(key);
     }
-  }, [workspace, sessionId, S.files.noRoot, S.terminal.startFailed]);
+  }, [workspace, accountId, sessionId, S.files.noRoot, S.terminal.startFailed]);
 
   useEffect(() => {
-    if (!open) {
-      closingRef.current = false;
-      return;
-    }
-    if (!closingRef.current && terms.length === 0 && workspace) {
-      void spawnTerminal("new");
-    }
+    if (open && !terms.length && workspace) void spawnTerminal();
   }, [open, terms.length, workspace, spawnTerminal]);
 
   const closeTerm = useCallback((id: string, killServer = true) => {
-    if (!id) return;
+    if (!id || getState().accountId !== accountId) return;
     if (killServer) void api.closeTerminal(id);
-    const willEmpty = termsRef.current.length <= 1 && termsRef.current.some((t) => t.id === id);
-    if (willEmpty) {
-      closingRef.current = true;
-      onClose();
-    }
-    setDrawer((prev) => closeDrawerTerminal(prev, id));
-  }, [onClose]);
+    updateTerminalDrawer(sessionId, d => closeDrawerTerminal(d, id));
+  }, [accountId, sessionId]);
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
-    dragRef.current = { y: e.clientY, h: height };
+    const startY = e.clientY;
+    let next = height;
     const onMove = (ev: MouseEvent) => {
-      if (!dragRef.current) return;
-      const next = Math.min(MAX_H, Math.max(MIN_H, dragRef.current.h + (dragRef.current.y - ev.clientY)));
+      next = Math.min(MAX_H, Math.max(MIN_H, height + startY - ev.clientY));
       setHeight(next);
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
-      setHeight((h) => {
-        try { localStorage.setItem(HEIGHT_KEY, String(h)); } catch { /* ignore */ }
-        return h;
-      });
-      dragRef.current = null;
+      if (getState().accountId === accountId) updateTerminalDrawer(sessionId, d => ({ ...d, height: next }));
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -207,12 +184,13 @@ export function TerminalDrawer({
                 style={shown ? { order: visibleOrder } : undefined}
                 hidden={!shown}
                 onMouseDown={() => {
-                  setDrawer((prev) => selectDrawerTerminal(prev, tab.id));
+                  updateTerminalDrawer(sessionId, d => selectDrawerTerminal(d, tab.id));
                 }}
               >
                 <TerminalView
                   id={tab.id}
                   visible={open && shown}
+                  focused={focused}
                   onGone={() => closeTerm(tab.id, false)}
                 />
               </div>
@@ -239,7 +217,7 @@ export function TerminalDrawer({
                         role="tab"
                         aria-selected={active}
                         className={"term-sidebar-item" + (active ? " active" : "")}
-                        onClick={() => setDrawer((prev) => selectDrawerTerminal(prev, tid))}
+                        onClick={() => updateTerminalDrawer(sessionId, d => selectDrawerTerminal(d, tid))}
                       >
                         <IconTerminal />
                         <span className="term-sidebar-label">{S.terminal.title(tab.ordinal)}</span>

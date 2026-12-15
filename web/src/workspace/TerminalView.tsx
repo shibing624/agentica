@@ -31,10 +31,12 @@ function pageTheme(node: HTMLElement) {
 }
 
 export function TerminalView({
-  id, visible, onGone,
+  id, visible, focused = true, onGone,
 }: {
   id: string;
   visible: boolean;
+  /** Split panes are all visible, but only the selected one should take keyboard input. */
+  focused?: boolean;
   /** The gateway no longer has this shell. An exit is not this: the tab stays
    *  to show the exit code until the user closes it. */
   onGone: () => void;
@@ -147,17 +149,17 @@ export function TerminalView({
     if (!visible) return;
     const node = host.current;
     if (node?.clientWidth && node.clientHeight) fit.current?.fit();
-    term.current?.focus();
+    if (focused) term.current?.focus();
     const raf = requestAnimationFrame(() => {
       if (!visibleRef.current || !node?.clientWidth || !node?.clientHeight) return;
       fit.current?.fit();
       if (term.current && term.current.rows > 0) {
         term.current.refresh(0, term.current.rows - 1);
       }
-      term.current?.focus();
+      if (focused) term.current?.focus();
     });
     return () => cancelAnimationFrame(raf);
-  }, [visible]);
+  }, [visible, focused]);
 
   useEffect(() => {
     const xterm = term.current;

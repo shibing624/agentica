@@ -2821,6 +2821,7 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 
 /* ===== BOTTOM TERMINAL DRAWER (t3code ThreadTerminalDrawer style) ===== */
 .term-drawer{position:relative;display:flex;flex-direction:column;flex-shrink:0;max-height:calc(100vh - 220px);border-top:var(--hair) solid var(--border);background:var(--bg);min-height:0;overflow:hidden}
+.term-drawer[hidden]{display:none}
 .term-drawer-resize{position:absolute;top:0;left:0;right:0;height:5px;cursor:ns-resize;z-index:25}
 .term-drawer-resize:hover{background:color-mix(in srgb,var(--accent) 30%,transparent)}
 .term-drawer-body{flex:1;min-width:0;min-height:0;position:relative;display:flex;flex-direction:row;align-items:stretch;background:var(--bg)}

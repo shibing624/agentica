@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
-import { getState, setState, useAppState, showToast } from "../store";
+import { getState, sessionViews, setState, useAppState, showToast } from "../store";
 import { uid } from "../lib/format";
 import { isDirectoryLinkPath, resolveHostPath, splitFilePathPosition, toWorkspaceRelative } from "../lib/filePath";
 import { useStrings } from "../i18n";
@@ -204,8 +204,9 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
     let cancelled = false;
     void api.fetchTerminals().then(({ ok, data }) => {
       if (cancelled || !ok || !data) return;
+      const drawer = sessionViews.get(sessionKey)?.terminalDrawer;
       const mine = (data.terminals || [])
-        .filter((t) => t.session_id === sessionKey && !t.exited)
+        .filter((t) => t.session_id === sessionKey && !t.exited && !drawer?.terms.some(term => term.id === t.id))
         .sort((a, b) => a.created_at - b.created_at)
         .map((t) => t.id);
       if (mine.length) {

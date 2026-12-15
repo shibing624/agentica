@@ -1,3 +1,5 @@
+import type { TerminalDrawerState } from "./terminalDrawer";
+
 /** Where the user left each session: which page (chat or trace) and where on
  *  it. Reopening a session — from the sidebar, the Dock, or a fresh start —
  *  returns there instead of always landing at the bottom of the chat. */
@@ -9,6 +11,7 @@ export type SessionView = {
    *  the newest page again. */
   chat?: { fromBottom: number; stick: boolean };
   trace?: { call?: number; scrollTop?: number };
+  terminalDrawer?: TerminalDrawerState;
   clearedSupervision?: string[];
   clearedSubagents?: string[];
 };

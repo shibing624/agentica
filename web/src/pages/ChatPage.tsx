@@ -42,7 +42,7 @@ import {
 import {
   bump, dequeueApproval, dequeueQuestion, enqueueApproval, enqueueQuestion, getState,
   isStreamResuming, markStreamResuming, normDir, projectNameForDir, saveSessions,
-  sessionViews, setState,
+  sessionViews, setState, updateTerminalDrawer,
   showToast, useAppState, type ApprovalDecision, type ApprovalRequest, type ChatMsg, type QueuedMessage,
 } from "../store";
 import { applySessionUsage, ContextUsageTip, prefetchSessionUsage, sessionRingPercent, syncSessionUsage } from "../components/ContextUsageTip";
@@ -156,7 +156,7 @@ export function ChatPage() {
   const handledDetailsSigRef = useRef<string | null>(null);
   const detailsScopeRef = useRef<string>("");
   const prevBusyForDetailsRef = useRef<boolean>(false);
-  const [terminalDrawerOpen, setTerminalDrawerOpen] = useState(false);
+  const terminalDrawer = s.curSess ? sessionViews.get(s.curSess)?.terminalDrawer : undefined;
   const [goalBudgetOpen, setGoalBudgetOpen] = useState(false);
   const modelWrapRef = useRef<HTMLDivElement>(null);
   const approvalWrapRef = useRef<HTMLDivElement>(null);
@@ -795,12 +795,15 @@ export function ChatPage() {
                 </div>
                 <button
                   type="button"
-                  className={"ib has-hint hint-end hint-below" + (terminalDrawerOpen ? " on" : "")}
-                  aria-pressed={terminalDrawerOpen}
+                  className={"ib has-hint hint-end hint-below" + (terminalDrawer?.open ? " on" : "")}
+                  aria-pressed={terminalDrawer?.open ?? false}
                   data-hint={S.chat.toggleTerminalDrawer}
                   aria-label={S.chat.toggleTerminalDrawer}
                   disabled={!workspace}
-                  onClick={() => setTerminalDrawerOpen((v) => !v)}
+                  onClick={() => {
+                    const id = s.curSess || createSession(workspace);
+                    updateTerminalDrawer(id, d => ({ ...d, open: !d.open }));
+                  }}
                 >
                   <IconPanelBottom />
                 </button>
@@ -1299,13 +1302,10 @@ export function ChatPage() {
           </div>
         </div>
         </div>
-        <TerminalDrawer
-          key={workspace || "default"}
-          open={terminalDrawerOpen}
-          workspace={workspace}
-          sessionId={s.curSess}
-          onClose={() => setTerminalDrawerOpen(false)}
-        />
+        {s.curSess && terminalDrawer && (
+          <TerminalDrawer key={JSON.stringify([s.accountId, s.curSess])}
+                          drawer={terminalDrawer} workspace={workspace} sessionId={s.curSess} />
+        )}
       </div>
       <FilesPanel
         root={workspace}

@@ -44,6 +44,30 @@ test("views are per account", () => {
   assert.equal(store.get("s1"), undefined);
 });
 
+test("a late terminal creation stays with its original chat, including after reload", async () => {
+  globalThis.localStorage = memoryStorage();
+  const { sessionViews, setState, updateTerminalDrawer } = await vite.ssrLoadModule("/src/store.ts");
+  const { addDrawerTerminal, closeDrawerTerminal } = await vite.ssrLoadModule("/src/lib/terminalDrawer.ts");
+  setState({ accountId: "owner", curSess: "a" });
+  const open = drawer => ({ ...drawer, open: true });
+  updateTerminalDrawer("a", open);
+  setState({ curSess: "b" });
+  assert.equal(sessionViews.get("b")?.terminalDrawer, undefined);
+  updateTerminalDrawer("b", d => addDrawerTerminal(open(d), "b1"));
+  updateTerminalDrawer("a", d => addDrawerTerminal(d, "a1"));
+  updateTerminalDrawer("a", d => addDrawerTerminal(d, "a2", "horizontal"));
+  updateTerminalDrawer("b", d => closeDrawerTerminal(d, "b1"));
+  sessionViews.flush();
+  const restored = createViewStore(localStorage, () => "ag_view:owner");
+  const a = restored.get("a").terminalDrawer;
+  assert.equal(a.open, true);
+  assert.equal(a.activeId, "a2");
+  assert.deepEqual(a.groups[0].terminalIds, ["a1", "a2"]);
+  assert.equal(restored.get("b").terminalDrawer.open, false);
+  setState({ accountId: "another" });
+  assert.equal(sessionViews.get("a"), undefined);
+});
+
 test("the least recently touched session is dropped first", () => {
   const storage = memoryStorage();
   const store = createViewStore(storage, () => "k");

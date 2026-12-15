@@ -8,6 +8,18 @@ import {
   selectDrawerTerminal,
 } from "./terminalDrawer.ts";
 
+test("splitting and closing keep session preferences and only the last close collapses the drawer", () => {
+  const empty = createEmptyDrawerState();
+  assert.equal(empty.open, false);
+  const first = addDrawerTerminal({ ...empty, open: true, height: 315 }, "a");
+  const split = addDrawerTerminal(first, "b", "vertical");
+  assert.equal(split.open, true);
+  assert.equal(split.height, 315);
+  assert.deepEqual(closeDrawerTerminal(split, "b"), { ...first, groups: [{ ...first.groups[0], direction: "vertical" }] });
+  assert.deepEqual(closeDrawerTerminal(first, "a"), { ...empty, height: 315 });
+  assert.equal(addDrawerTerminal({ ...first, open: false }, "late").open, false);
+});
+
 test("new terminal creates separate group and switching selects its group cleanly", () => {
   let s = createEmptyDrawerState();
   s = addDrawerTerminal(s, "t1", "new");

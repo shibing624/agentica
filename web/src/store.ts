@@ -3,6 +3,7 @@ import * as api from "./api";
 import type { Automation, WorktreeState } from "./api";
 import { sessionStatsCache, type SessionStats } from "./lib/sessionCache";
 import { createViewStore } from "./lib/sessionView";
+import { createEmptyDrawerState, type TerminalDrawerState } from "./lib/terminalDrawer";
 import { readBusyEnter, type BusyEnterBehavior } from "./lib/composerSubmission";
 import {
   FONT_SIZE_SPECS, applyFontSizesToRoot, normalizeFontSize, readStoredFontSizes, stepFontSizes, type FontRole,
@@ -685,6 +686,15 @@ export function readLastSessionId(): string | null {
 
 /** Last page and position per session, so reopening one returns there. */
 export const sessionViews = createViewStore(localStorage, () => "ag_view:" + accountCachePrefix());
+
+/** Async terminal events belong to the originating chat, even after navigation. */
+export function updateTerminalDrawer(id: string, update: (drawer: TerminalDrawerState) => TerminalDrawerState) {
+  const prev = sessionViews.get(id)?.terminalDrawer ?? createEmptyDrawerState();
+  const next = update(prev);
+  if (prev === next) return;
+  sessionViews.update(id, { terminalDrawer: next });
+  if (state.curSess === id) bump();
+}
 
 export function writeLastSessionId(id: string | null, persist = true) {
   const key = "ag_a:" + accountCachePrefix();

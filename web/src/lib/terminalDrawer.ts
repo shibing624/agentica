@@ -12,6 +12,8 @@ export type TerminalGroup = {
 };
 
 export type TerminalDrawerState = {
+  open: boolean;
+  height?: number;
   terms: DrawerTerm[];
   groups: TerminalGroup[];
   activeId: string;
@@ -20,7 +22,7 @@ export type TerminalDrawerState = {
 export const MAX_TERMINAL_SPLITS = 4;
 
 export function createEmptyDrawerState(): TerminalDrawerState {
-  return { terms: [], groups: [], activeId: "" };
+  return { open: false, terms: [], groups: [], activeId: "" };
 }
 
 /** Add a newly created terminal either as a standalone tab group (`new`) or split into the active group. */
@@ -53,7 +55,7 @@ export function addDrawerTerminal(
     }
   }
 
-  return { terms, groups, activeId: newId };
+  return { ...state, terms, groups, activeId: newId };
 }
 
 /** Focus an existing terminal (switching the visible split group if it lives in another group). */
@@ -94,7 +96,7 @@ export function closeDrawerTerminal(state: TerminalDrawerState, id: string): Ter
     fallbackId = terms[terms.length - 1]?.id ?? "";
   }
 
-  return { terms, groups, activeId: fallbackId };
+  return { ...state, open: state.open && terms.length > 0, terms, groups, activeId: fallbackId };
 }
 
 export type DrawerVisibleLayout = {
