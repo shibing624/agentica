@@ -77,6 +77,9 @@ def format_approval_prompt(pending: PendingApproval) -> str:
         "deny_prefix": deny_similar,
     }
     lines = [question, "Environment: local", body, ""]
+    if pending.subagent:
+        source = pending.subagent
+        lines.insert(0, " · ".join(filter(None, (source["role"], source.get("label"), source["agent_id"], source["run_id"]))))
     for i, decision in enumerate(visible_approval_decisions(pending.options), 1):
         lines.append(f"{i}. {labels[decision]}")
     return "\n".join(lines)

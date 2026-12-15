@@ -458,6 +458,7 @@ def approval_event(pending: PendingApproval) -> Dict[str, Any]:
             "preview": pending.preview,
             "similar_label": pending.similar_label,
             "options": list(pending.options),
+            **({"subagent": pending.subagent} if pending.subagent else {}),
         },
     }
 

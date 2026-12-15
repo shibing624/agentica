@@ -1908,6 +1908,7 @@ function parseApprovalRequest(data: any): ApprovalRequest | null {
       : {});
   return {
     toolCallId,
+    subagent: data.subagent,
     name: String(data.name || ""),
     args,
     question: String(data.question || ""),

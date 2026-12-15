@@ -36,6 +36,26 @@ def host():
     return state, pending, parent
 
 
+async def test_worker_approval_label_and_idle_cli_policy(host):
+    from agentica.agent.approvals import PendingApproval
+    from agentica.cli.approvals import format_approval_prompt
+    from agentica.tools.base import Function, FunctionCall
+
+    state, _, parent = host
+    source = {"role": "worker", "agent_id": "sa_a", "run_id": "r_a", "label": "Edit report"}
+    card = PendingApproval("call_a", "write_file", {}, "Edit?", "preview", subagent=source)
+    rendered = format_approval_prompt(card)
+    assert all(value in rendered for value in source.values())
+    parent.set_permission_mode("read-only")
+    read = FunctionCall(function=Function(name="read_file"), subagent=source)
+    write = FunctionCall(function=Function(name="write_file"), subagent=source)
+    assert await parent._subagent_idle_approve(read) == "allow"
+    assert await parent._subagent_idle_approve(write) == "deny"
+    assert state.approval_registry.size == 0
+    state.current_agent = None
+    assert await parent._subagent_idle_approve(read) == "deny"
+
+
 def test_concurrent_idle_reports_spend_one_wake_and_keep_session_and_provenance(host):
     state, pending, parent = host
     with ThreadPoolExecutor(max_workers=3) as pool:

@@ -159,6 +159,7 @@ class SubagentSession:
                 run.tool_calls_summary = row.get("tool_calls_summary")
                 run.token_usage = row.get("token_usage")
                 run.latest_report = row.get("latest_report", "")
+                run.unavailable_tools = row.get("unavailable_tools", [])
                 run.child_run_id = row.get("child_run_id", "")
         return run
 
@@ -176,6 +177,8 @@ class Execution:
     background: bool
     prompt: str
     max_api_retry: int
+    parent_loop: asyncio.AbstractEventLoop = field(default_factory=asyncio.get_running_loop)
+    enabled_skills: list[str] | None = None
     lease: ExitStack = field(default_factory=ExitStack)
     slot: Future = field(default_factory=Future)
     changed: Future = field(default_factory=Future)

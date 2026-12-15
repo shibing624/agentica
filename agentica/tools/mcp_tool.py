@@ -1411,6 +1411,7 @@ class McpTool(Tool):
             return None
         cloned = self.clone()
         cloned._ask_callback_provider = None
+        cloned._elicitation_callback = None
         return cloned
 
     @classmethod

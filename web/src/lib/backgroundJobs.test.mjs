@@ -39,6 +39,15 @@ test("visibleJobBadgeCount shows live count when work is running, else settled c
   assert.equal(B.visibleJobBadgeCount(0, 0), 0);
 });
 
+test("worker approval state follows the exact run and clears on completion", () => {
+  const run = { status: "running", agent_id: "sa_a", run_id: "r_2" };
+  const approvals = [{ subagent: { agent_id: "sa_a", run_id: "r_1" } }, {}];
+  assert.equal(B.awaitingSubagentApproval(run, approvals), false);
+  approvals.push({ subagent: { agent_id: "sa_a", run_id: "r_2" } });
+  assert.equal(B.awaitingSubagentApproval(run, approvals), true);
+  assert.equal(B.awaitingSubagentApproval({ ...run, status: "completed" }, approvals), false);
+});
+
 test("subagents group live runs and clearable settled background runs", () => {
   const runs = [
     { run_id: "r_live", status: "running", background: true },

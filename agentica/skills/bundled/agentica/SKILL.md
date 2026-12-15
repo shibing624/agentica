@@ -72,7 +72,8 @@ print an API key you read from them, and never write a key into a command line.
   variable already set in the environment is never overwritten.
 - **Main and auxiliary model.** The main model answers the user. The auxiliary
   model is the cheap one used for background work nobody is waiting on: memory
-  extraction, context compression, and the `task` subagent. A profile that
+  extraction, context compression, and read-only `task` specialists. The
+  `worker` role defaults to the current main model. A profile that
   omits the auxiliary block reuses the main model for both.
 - **Permission tiers.** Tool access runs in one of three modes. The user can
   change it mid-session, so never assume the tier you started with is still in
@@ -137,5 +138,6 @@ is right and your memory is stale.
 
 To isolate *this* session in a git worktree of the current repo, use the
 `worktree` skill. Scheduling unattended jobs is the `cron` skill (the
-`cronjob` tool). Use `task` for read-only subagents and
-`execute(background=True)` for work that must keep running in the background.
+`cronjob` tool). Use `task` for read-only investigation (default `explore`)
+or `task(subagent_type="worker")` for execution and MCP data analysis.
+Use `execute(background=True)` for background commands.

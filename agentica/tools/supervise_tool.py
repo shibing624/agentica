@@ -11,7 +11,7 @@ _SUPERVISE_DESCRIPTION = """Manage durable long-running task supervision.
 
 This is for multi-hour/day work that has background commands or external watches.
 It is deliberately separate from:
-- `task`: read-only subagent delegation.
+- `task`: independent worker or read-only specialist delegation.
 - `write_todos`: this conversation's short checklist.
 
 Use `supervise` to create a named long-running task, attach `execute(background=True)`

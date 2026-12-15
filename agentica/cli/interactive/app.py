@@ -322,6 +322,14 @@ def _bind_subagent_callbacks(
     def _selected() -> bool:
         return not state.should_exit and state.current_agent is parent and parent.session_id == session_id
 
+    async def _idle_approve(fc):
+        from agentica.agent.approvals import classify
+
+        if not _selected() or parent._cancelled:
+            return "deny"
+        route = classify(parent.tool_config.permission_mode, fc, state.approval_grants, work_dir=parent.work_dir)
+        return "allow" if route == "allow" else "deny"
+
     def _event(event: dict) -> None:
         if event.get("background") and _selected():
             try:
@@ -355,6 +363,7 @@ def _bind_subagent_callbacks(
             )
 
     parent._subagent_event_callback = _event
+    parent._subagent_idle_approve = _idle_approve
     parent._subagent_report_callback = _report if state.background_processes.delivers_results else None
 
 

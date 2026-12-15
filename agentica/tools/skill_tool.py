@@ -93,6 +93,7 @@ class SkillTool(Tool):
         self._custom_skill_dirs = custom_skill_dirs or []
         self._auto_load = auto_load
         self._initialized = False
+        self._delegated = False
         self._init_lock = threading.Lock()
         self._agent = None  # Set by Agent for runtime skill filtering
         self._init_name = name
@@ -115,12 +116,24 @@ class SkillTool(Tool):
             auto_load=self._auto_load,
             name=self._init_name,
         )
+        if self._delegated:
+            # Agent construction clones again. Keep this private snapshot.
+            new._registry = self._registry
+            new._initialized = new._delegated = True
         if set(new.functions) != set(self.functions):
             new.functions = OrderedDict(
                 (name, new.functions[name])
                 for name in self.functions
                 if name in new.functions
             )
+        return new
+
+    def clone_for_background(self) -> "SkillTool":
+        new = self.clone()
+        new._registry = SkillRegistry()
+        for skill in self._get_enabled_skills():
+            new._registry.register(skill)
+        new._initialized = new._delegated = True
         return new
 
     def initialize(self) -> None:

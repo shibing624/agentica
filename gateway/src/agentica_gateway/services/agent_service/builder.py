@@ -634,6 +634,11 @@ class AgentBuilderMixin:
                     wait_s, turn.expire_approval, pending.tool_call_id, wait_s,
                 )
 
+        def cancel_pending(tool_call_id: str) -> None:
+            turn = _pkg().live_turn.active(session_id, owner_id)
+            if turn is not None:
+                turn.resolve_approval(tool_call_id, "deny", by="cancelled")
+
         def apply_path_grant(path: str, prefix: bool) -> None:
             agent = self._cache.get(self._sk(session_id, owner))
             if agent is not None:
@@ -650,6 +655,7 @@ class AgentBuilderMixin:
             get_registry=get_registry,
             get_work_dir=lambda: self.get_session_work_dir(session_id, owner),
             publish=publish,
+            cancel_pending=cancel_pending,
             apply_path_grant=apply_path_grant,
             get_user_id=lambda: owner_id,
             review=review,

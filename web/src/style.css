@@ -2588,6 +2588,7 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 .side-nav-item.active{background:var(--hover)}
 .bg-panel{margin:0 8px 8px 30px;border:var(--hair) solid var(--border);border-radius:8px;background:var(--bg);overflow:hidden}
 .bg-panel-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 8px;padding:5px 10px;border-bottom:var(--hair) solid var(--border2);font-family:var(--mono);font-size:11px;color:var(--fg3)}
+.approval-card>.approval-card-n{overflow-wrap:anywhere}
 .bg-panel-cmd{margin:0;padding:8px 10px;background:var(--bg2);border-bottom:var(--hair) solid var(--border2);color:var(--fg);font:11.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .bg-panel-cmd::before{content:"$ ";color:var(--fg3)}
 .bg-panel-acts{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
@@ -2598,6 +2599,7 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 .bg-child .bg-secondary{flex-wrap:wrap}
 .bg-child :is(.bg-kind,.bg-dur){max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-sizing:border-box}
 .bg-child .bg-dur{font-family:var(--sans)}
+.bg-child .bg-kind.bg-model{max-width:45%}
 .bg-child .bg-progress{flex:none;line-height:16px}
 .bg-child-detail{margin:0 8px 8px;white-space:normal;user-select:text}
 .bg-child-detail .task-card{border:none;border-radius:0;background:var(--bg);padding:6px 10px;gap:3px}

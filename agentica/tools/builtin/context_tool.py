@@ -106,6 +106,8 @@ class BuiltinContextTool(Tool):
     def clone(self) -> "BuiltinContextTool":
         return BuiltinContextTool()
 
+    clone_for_background = clone
+
     def _session_log(self):
         agent = self._agent
         if agent is None:

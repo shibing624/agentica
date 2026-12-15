@@ -11,7 +11,7 @@ import { SupervisionCard } from "./SupervisionCard";
 import { TaskCard } from "./TaskCard";
 import { fmtDurationMs, fmtN } from "../lib/format";
 import {
-  type BackgroundPane, currentRequestStartMs, groupSubagents, groupSupervision, isLiveJob, isLiveSubagent, jobDuration, orderJobs, pickDefaultBackgroundPane, settledInRequest, visibleJobBadgeCount,
+  type BackgroundPane, awaitingSubagentApproval, currentRequestStartMs, groupSubagents, groupSupervision, isLiveJob, isLiveSubagent, jobDuration, orderJobs, pickDefaultBackgroundPane, settledInRequest, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { updateSubagentRuns } from "../lib/workActivity";
@@ -574,11 +574,13 @@ export function BackgroundJobs({
 
   const renderSubagent = (r: SubagentRun) => {
     const liveRow = isLiveSubagent(r);
+    const waiting = awaitingSubagentApproval(r, appState.streams[sessionId]?.pendingApprovals);
     const isOpen = expandedSub === r.run_id;
     const name = r.label || r.task?.split("\n", 1)[0] || r.agent_name || r.agent_id;
+    const role = r.subagent_type || r.agent_name;
     const last = r.activity?.at(-1);
     const summaryText = (r.response || (last ? [last.name, last.info].filter(Boolean).join(" · ") : r.message || r.info)
-      || r.model_id || "").replace(/\s+/g, " ").trim();
+      || "").replace(/\s+/g, " ").trim();
     const metrics = [r.tool_count ? S.chat.taskMeta(r.tool_count) : "", r.total_tokens ? `${fmtN(r.total_tokens)} tok` : "",
       r.started_ms ? fmtDurationMs((r.ended_ms ?? now) - r.started_ms) : ""].filter(Boolean).join(" · ");
 
@@ -601,10 +603,11 @@ export function BackgroundJobs({
             <span className="bg-main bg-child">
               <span className="bg-primary">
                 <span className="bg-label" title={name}>{name}</span>
-                <span className={"bg-status " + subStatusClass(r)}>{S.chat.taskStatus(r.status)}</span>
+                <span className={"bg-status " + subStatusClass(r)}>{waiting ? S.chat.approvalWaiting : S.chat.taskStatus(r.status)}</span>
               </span>
               <span className="bg-secondary">
-                {r.agent_name && name !== r.agent_name && <span className="bg-kind">{r.agent_name}</span>}
+                {role && name !== role && <span className="bg-kind">{role}</span>}
+                {r.model_id && <span className="bg-kind bg-model" title={r.model_id}>{r.model_id}</span>}
                 {metrics && <span className="bg-dur">{metrics}</span>}
               </span>
               {!isOpen && summaryText && <span className="bg-progress" title={summaryText}>{summaryText}</span>}

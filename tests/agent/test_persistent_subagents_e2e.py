@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from agentica.agent import Agent
 from agentica.model.message import Message
 from agentica.model.openai.chat import OpenAIChat
@@ -90,10 +92,10 @@ _BRIEF = "Check manifest.txt for a build. Do not include the build ID in your su
 _FOLLOWUP = "What was the build ID? Answer from your previous read without opening the file again."
 
 
-def _first_turn(work):
+def _first_turn(work, role="explore"):
     async def parent(messages):
         if messages[-1].role == "user":
-            return _task(_BRIEF)
+            return _call("task", description="Inspect release evidence", prompt=_BRIEF, subagent_type=role)
         result = _result(messages, "task")
         assert result["success"], result
         assert [item["name"] for item in result["tool_calls_summary"]] == ["read_file"]
@@ -110,7 +112,8 @@ def _first_turn(work):
         assert _ask(agent, "Ask a release investigator to confirm a build exists, but omit its ID.") == _SUMMARY
 
 
-def test_cold_resume_from_tool_history(tmp_path):
+@pytest.mark.parametrize("role", ["explore", "worker"])
+def test_cold_resume_from_tool_history(tmp_path, role):
     token = secrets.token_hex(12)
     manifest = tmp_path / "manifest.txt"
     manifest.write_text(f"build={token}\n", encoding="utf-8")
@@ -118,7 +121,7 @@ def test_cold_resume_from_tool_history(tmp_path):
     # The first interpreter exits. Neither IDs nor the tool output are passed
     # to the second parent; both must come from their respective histories.
     subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), str(tmp_path)],
+        [sys.executable, str(Path(__file__).resolve()), str(tmp_path), role],
         cwd=root, env=dict(os.environ, PYTHONPATH=str(root), OPENAI_API_KEY="mock-key"),
         check=True, timeout=40,
     )
@@ -128,6 +131,7 @@ def test_cold_resume_from_tool_history(tmp_path):
 
     async def parent(messages):
         original = _result(messages, "task")
+        assert original["subagent_type"] == role
         if messages[-1].role == "user":
             assert all(token not in str(m.content) for m in messages)
             return _call("send_input", agent_id=original["agent_id"], message=_FOLLOWUP)
@@ -252,6 +256,69 @@ def test_report_and_steer_in_same_run(tmp_path):
         )
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_worker_write_approval_reaches_the_real_runner(tmp_path, background):
+    seen = []
+
+    async def approve(fc):
+        if fc.subagent:
+            seen.append((fc.subagent, fc.function.name))
+            return "deny"
+        return "allow"
+
+    async def child(messages):
+        if messages[-1].role == "user":
+            return _call("write_file", file_path="blocked.txt", content="should not exist")
+        assert messages[-1].tool_call_error
+        return "blocked"
+
+    async def parent(messages):
+        last = messages[-1]
+        if last.role == "user":
+            return _call("task", description="Write report", prompt="Write blocked.txt", subagent_type="worker",
+                         background=background)
+        if background and last.tool_name == "task":
+            return _call("get_task_result", **_ids(_result(messages, "task")), wait=True)
+        result = _result(messages, last.tool_name)
+        assert seen == [({**_ids(result), "role": "worker", "label": "Write report"}, "write_file")]
+        return result["result"]
+
+    with _conversation(tmp_path, parent, child) as agent:
+        agent.approve = approve
+        assert _ask(agent, "Write a report with one worker") == "blocked"
+    assert not (tmp_path / "blocked.txt").exists()
+
+
+def test_three_workers_plan_execute_and_integrate_independent_edits(tmp_path):
+    arrivals = set()
+    ready = asyncio.Event()
+
+    async def child(messages):
+        last = messages[-1]
+        if last.role == "user":
+            filename = str(last.content).split("### Task\n")[1].splitlines()[0]
+            arrivals.add(filename)
+            if len(arrivals) == 3:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), 5)
+            return _call("write_file", file_path=filename, content="verified")
+        assert not last.tool_call_error, last.content
+        return "done"
+
+    async def parent(messages):
+        if messages[-1].role == "user":
+            return [_call("task", description=f"Write part {i}", prompt=f"part{i}.txt", subagent_type="worker")
+                    for i in range(3)]
+        results = [json.loads(m.content) for m in messages if m.tool_name == "task"]
+        assert len({r["agent_id"] for r in results}) == 3
+        assert all(r["model_tier"] == "main" and r["result"] == "done" for r in results), results
+        return "Integrated three parts."
+
+    with _conversation(tmp_path, parent, child) as agent:
+        assert _ask(agent, "并行 3 个 subagent 分别写入三个文件") == "Integrated three parts."
+    assert [(tmp_path / f"part{i}.txt").read_text() for i in range(3)] == ["verified"] * 3
+
+
 def test_twelve_background_tasks_queue_at_default_limit(tmp_path):
     full, release = threading.Event(), threading.Event()
     current = peak = 0
@@ -323,4 +390,4 @@ def test_followup_after_compaction_and_interrupted_write(tmp_path):
 
 
 if __name__ == "__main__":
-    _first_turn(Path(sys.argv[1]))
+    _first_turn(Path(sys.argv[1]), sys.argv[2])

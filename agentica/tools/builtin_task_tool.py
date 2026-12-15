@@ -47,30 +47,32 @@ class BuiltinTaskTool(Tool):
     TASK_SYSTEM_PROMPT_TEMPLATE = dedent("""\
     ## task Tool (Subagent Spawner)
 
-    Launch a READ-ONLY subagent to investigate an open-ended question in its own
-    context window. You do all edits yourself.
-
-    Use it only when you do not yet know where to look. If you already know the
-    target file, definition, or a handful of files, look there yourself; task
-    size is not the criterion. Not for edits or state-changing commands
-    (subagents are refused these), work that needs this conversation's
-    context, or merely to keep your own context small. Subagent results are
-    evidence you still reason over; do not delegate code review, correctness
-    verdicts, root-cause judgement, or release decisions.
+    Coordinate independent assignments in separate contexts. For implementation,
+    testing, data analysis or MCP work, explicitly select `worker`: it defaults
+    to your current model and inherits delegable tools, subject to approvals.
+    `explore` (default), `code` and `research` are read-only specialists.
+    Omit model_tier unless an override is needed. For a simple lookup in a
+    known file, look there yourself.
 
     {subagent_table}
 
-    Briefing: the subagent cannot see this conversation. State what you want to
-    know and why, where to start, and ask for findings as path:line.
+    When asked for multiple agents, plan the requested split, then launch
+    independent tasks in the same turn. Give each a self-contained goal, inputs,
+    ownership (files or scope), shared constraints and expected evidence.
+    Workers share the checkout: avoid overlapping writes; serialize conflicts or
+    arrange isolated worktrees first. Keep integration, verification, correctness
+    judgements, commits and delivery with the parent.
 
     - Independent tasks run in parallel, up to {limit} at a time across foreground,
       background and resumed work in this session. Extra work queues.
-    - Once delegated, do not duplicate that work yourself.
+    - Check unavailable_tools for missing dependencies. A missing source is not
+      evidence of no results. Once delegated, do not duplicate that work yourself.
     - Each type has a default wall-clock `timeout` (column above). A broad
       investigation (many modules, a long review) can need more: pass a larger
       `timeout` (seconds) up front rather than resuming. Shortly before the
       limit the subagent is told to stop and report what it has.
-    - Use background=True to keep working independently. Submission is not completion.
+    - Use parallel foreground calls when you need all results together. Use
+      background=True to continue other work or steer. Submission is not completion.
       Follow up or redirect with send_input(agent_id, message). An idle agent resumes
       its own history. Each execution gets a distinct run_id.
     - Inspect progress with get_task_result(agent_id), or wait=True when blocked.
@@ -88,13 +90,8 @@ class BuiltinTaskTool(Tool):
         super().__init__(name="builtin_task_tool")
         self._auxiliary_model = auxiliary_model
         self._parent_agent: Optional["Agent"] = None
-        # A subagent is read-only (writes and state-changing commands are
-        # refused, see SubagentRegistry) and owns entirely isolated state — its
-        # own cloned model, HTTP client and Agent. It must be concurrency_safe
-        # or the executor runs a batch of them one after another, which makes
-        # "launch independent tasks in one message to run them in parallel"
-        # (stated in this tool's own system prompt) a lie.
-        self.register(self.task, concurrency_safe=True, is_read_only=True)
+        # Independent dispatch can overlap. The child's calls have their own approval checks.
+        self.register(self.task, concurrency_safe=True)
         # Keep waits in model order with sends and stops, outside the parallel batch.
         self.register(self.get_task_result, is_read_only=True)
         self.functions["get_task_result"].manages_own_timeout = True
@@ -320,16 +317,16 @@ class BuiltinTaskTool(Tool):
         model_tier: Optional[str] = None,
         fc=None,  # FunctionCall injection; not an LLM argument.
     ) -> str:
-        """Delegate a read-only investigation. See the "task Tool" section for types and when this applies.
+        """Delegate an independent assignment. See the "task Tool" section for roles and coordination.
 
         Args:
             description: Short (3-5 word) label for this task, shown to the user.
-            prompt: Complete, self-contained task for the subagent. It does not share this conversation's context, so include the goal, background, starting paths, and ask for findings as path:line.
+            prompt: Self-contained assignment with goal, constraints, files or scope owned, and verification expected. The child does not share the full conversation.
             subagent_type: Subagent type id from the "task Tool" table (default "explore").
             timeout: Wall-clock limit in seconds for this call; defaults to the type's configured timeout. Pass only to raise it; a lower value is ignored.
             max_turns: ReAct turn budget; defaults to the type's own (100-200). Pass only to raise it, e.g. when resuming.
             background: Return agent_id and run_id immediately so you can keep working.
-            model_tier: Model tier override: "auxiliary" (fast/cheap default for fact-gathering) or "main" (parent's main model for complex analysis).
+            model_tier: Optional override. Worker inherits the current main model; retrieval specialists default to auxiliary. A pinned profile takes precedence.
         """
         if self._parent_agent is None:
             return json.dumps({
@@ -384,8 +381,10 @@ class BuiltinTaskTool(Tool):
         # ``tool_calls_summary`` and ``partial=true`` so the parent can still
         # use whatever work was done. Only genuine ``error`` / ``cancelled``
         # states drop into the bare error payload.
+        availability = {"unavailable_tools": result["unavailable_tools"]} if result.get("unavailable_tools") else {}
         if status == "completed":
             payload: Dict[str, Any] = {
+                **availability,
                 "success": True,
                 "agent_id": result.get("agent_id"),
                 "status": status,
@@ -410,6 +409,7 @@ class BuiltinTaskTool(Tool):
 
         if status in ("timeout", "max_turns", "tool_call_limit", "truncated"):
             partial_payload: Dict[str, Any] = {
+                **availability,
                 "success": False,
                 "agent_id": result.get("agent_id"),
                 "status": status,
@@ -438,6 +438,7 @@ class BuiltinTaskTool(Tool):
         # Genuine failure: still surface partial content if any was recovered
         # (e.g. exception mid-stream), otherwise fall back to bare error.
         payload: Dict[str, Any] = {
+            **availability,
             "success": False,
             "agent_id": result.get("agent_id"),
             "status": status,

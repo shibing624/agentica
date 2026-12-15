@@ -371,12 +371,15 @@ class TestBuiltinTaskTool:
             finally:
                 await task_parent.close()
 
-    def test_task_is_registered_as_a_parallelizable_read_only_tool(self):
+    def test_task_is_parallelizable_but_not_always_read_only(self):
         # The executor only gathers ``concurrency_safe`` calls; without the flag
         # a batch of subagents runs one after another.
         tool = BuiltinTaskTool()
         assert tool.functions["task"].concurrency_safe is True
-        assert tool.functions["task"].is_read_only is True
+        assert tool.functions["task"].is_read_only is False
+        prompt = tool.get_system_prompt()
+        assert "worker" in prompt and "ownership" in prompt and "MCP" in prompt
+        assert "You do all edits yourself" not in prompt
 
     def test_task_passes_auxiliary_model_to_spawn(self, task_parent):
         """When ``auxiliary_model`` is set, the adapter forwards it to spawn as

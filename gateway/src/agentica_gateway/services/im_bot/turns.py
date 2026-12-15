@@ -579,10 +579,15 @@ class ImTurnsMixin:
                         d: ApprovalDecision = decision_str  # type: ignore[assignment]
                         return turn.resolve_approval(tid, d, by="IM")
 
+                    title = pending_obj.question or f"允许执行 {pending_obj.name}？"
+                    if source := data.get("subagent"):
+                        title = " · ".join(filter(None, (
+                            source["role"], source.get("label"), source["agent_id"], source["run_id"], title,
+                        )))
                     await self._publish_interaction(
                         state,
                         interaction_kind="approval",
-                        title=pending_obj.question or f"允许执行 {pending_obj.name}？",
+                        title=title,
                         text=f"$ {pending_obj.preview}" if pending_obj.preview else "",
                         options=labels,
                         values=vis_opts,

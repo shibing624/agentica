@@ -48,7 +48,9 @@ running in CLI / Web / Desktop / IM / headless / cron.
 - A change should not land on the shared working tree.
 - Web / Desktop / IM development needs a branch-isolated session.
 
-Not this: a read-only `task` subagent (it does not write).
+Read-only specialists need no worktree. A `worker` shares its parent's checkout:
+assign disjoint files or serialize overlapping writes. A worktree does not
+switch a running worker's directory; bind a separate session for isolated edits.
 
 ## How
 

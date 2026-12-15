@@ -309,7 +309,7 @@ tools = get_builtin_tools(work_dir="./")
 | `fetch_url` | `BuiltinFetchUrlTool` | 抓取指定网页正文 |
 | `analyze_image` | `BuiltinVisionTool` | 查看并分析本地或指定路径的图片 |
 | `write_todos` | `BuiltinTodoTool` | 创建并更新多步骤任务清单 |
-| `task` | `BuiltinTaskTool` | 在同进程内启动只读 Subagent 处理子任务（默认使用便宜的 `auxiliary_model`），支持前台等待与 `background=True` 后台异步执行；返回稳定 `agent_id`、`run_id` / `child_session_id` / `transcript_path` 与 `output_path` 定位符 |
+| `task` | `BuiltinTaskTool` | 默认 `explore` 只读调查；指定 `subagent_type="worker"` 沿用当前主模型，可执行任务和使用可委派 MCP。支持并行前台与 `background=True` 后台；返回 `agent_id`、`run_id`，结果带轨迹和工具输出定位符 |
 | `send_input` | `BuiltinTaskTool` | 向已有子代理（`agent_id`）持续发送消息：运行中会中途纠偏（`steered`）、启动/收尾阶段会排队（`queued`），空闲时基于保留历史续跑新轮（`resumed`） |
 | `get_task_result` | `BuiltinTaskTool` | 按 `agent_id`（与可选 `run_id`）查询或等待（`wait=True`，单次上限 3600s）子任务进度、重要汇报和结果，不取消后台任务 |
 | `stop_task` | `BuiltinTaskTool` | 取消指定子代理的排队或运行中执行，保留其会话上下文以便后续 `send_input` 唤醒 |

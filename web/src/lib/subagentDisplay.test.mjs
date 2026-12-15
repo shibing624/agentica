@@ -33,6 +33,18 @@ test("a lone task is a single disclosure with the live tool, not another folded 
   assert.match(html, /Inspect.*glob.*执行中/);
 });
 
+test("chat and expanded worker details show the same pending decision as the header", () => {
+  const run = { agent_id: "sa", run_id: "r", status: "running", tool_count: 0, subagent_type: "worker", model_id: "m" };
+  const pendingApprovals = [{ toolCallId: "scoped", subagent: { agent_id: "sa", run_id: "r", role: "worker" } }];
+  setState({ lang: "zh", curSess: "demo", sessions: { demo: { msgs: [], subagents: [run] } }, streams: { demo: { pendingApprovals } } });
+  const items = [{ kind: "tool", name: "task", argsStr: "{}", result: JSON.stringify({ ...run, background: true }) }];
+  const row = renderToStaticMarkup(React.createElement(MemoryRouter, {}, React.createElement(WorkGroup, { items })));
+  const card = renderToStaticMarkup(React.createElement(TaskCard, { run, sessionId: "demo", brief: "", result: null }));
+  assert.match(row, /等待批准/);
+  assert.match(card, /等待批准.*worker/);
+  setState({ streams: {} });
+});
+
 test("a background receipt follows its own run with interleaved updates and tool state", () => {
   setState({ lang: "zh" });
   const run = {

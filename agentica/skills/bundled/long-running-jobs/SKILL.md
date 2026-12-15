@@ -25,9 +25,9 @@ step that needs the result, do not `wait`: end the turn, the report arrives on
 its own.
 
 Do not hand-write a `while ...; sleep` loop for this. `agentica watch` is that
-loop, with the failure handling already right. Do not use the read-only `task`
-subagent or `write_todos` for durable monitoring: `task` launches read-only
-investigations, `write_todos` tracks this conversation, and `supervise` is the
+loop, with the failure handling already right. Do not use `task` or
+`write_todos` for durable monitoring: workers and read-only specialists live
+in this process, `write_todos` tracks this conversation, and `supervise` is the
 long-running task state.
 
 ## agentica watch

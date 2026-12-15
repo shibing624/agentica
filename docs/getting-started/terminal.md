@@ -134,7 +134,7 @@ settings:
 
 | 方式 | 适用场景 | 怎么触发 |
 |---|---|---|
-| **`task`（进程内子任务）** | 可并行或后台执行只读调查，默认使用 `auxiliary_model`。主代理用 `send_input(agent_id, message)` 纠偏或追问，`get_task_result(agent_id, run_id)` 取回指定结果 | 对 Agent 说「用后台子代理查一下…」；`/ps` 查看，`/stop sa_…` 停止 |
+| **`task`（进程内子任务）** | 默认 `explore` 只读调查；`worker` 继承主模型，在父会话权限内执行任务。主代理用 `send_input(agent_id, message)` 纠偏或追问，`get_task_result(agent_id, run_id)` 取回指定结果 | 对 Agent 说「并行 3 个子代理，分别实现、测试和核对接口」；`/ps` 查看，`/stop sa_…` 停止 |
 | **后台独立进程** | 需要独立上下文窗口、换到另一个仓库目录、或要动手改文件的**大型独立任务** | 对 Agent 说「在后台起一个 `agentica --query` 进程做 service-a 的升级」，Agent 会用 `execute(background=True)` 启动；用 `/ps` 查看进度、`/stop <id>` 停止 |
 | **查看其它终端（`/list-agents`）** | 你自己开了多个终端窗口，想知道各自在哪个分支、改哪些文件 | 你敲 `/list-agents`（或 `/peers`） |
 

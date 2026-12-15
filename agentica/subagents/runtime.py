@@ -230,13 +230,14 @@ class SubagentRun:
     latest_report: str = ""
     parent_call_id: Optional[str] = None
     display_label: str = ""
+    unavailable_tools: list[str] = dataclasses.field(default_factory=list)
 
     def finish_log(self, log) -> None:
         log.append_event(
             "subagent.end", agent_id=self.agent_id, run_id=self.run_id, child_run_id=self.child_run_id,
             status=self.status, ended_at=self.ended_at.isoformat(), result=self.result,
             error=self.error, tool_calls_summary=self.tool_calls_summary, token_usage=self.token_usage,
-            latest_report=self.latest_report,
+            latest_report=self.latest_report, unavailable_tools=self.unavailable_tools,
         )
         log._write_meta({"last_finished_run_id": self.run_id})
 
@@ -540,10 +541,13 @@ class SubagentRegistry:
     @staticmethod
     def _background_tool(tool):
         """Return an isolated copy safe for the background subagent loop, or None."""
-        return tool.clone_for_background() if isinstance(tool, Tool) else None
+        if not isinstance(tool, Tool):
+            return None
+        isolated = tool.clone_for_background()
+        return None if isolated is tool else isolated
 
     def _select_child_tools(self, parent_tools: List[Any], config: SubagentConfig, *, background=False,
-                            parent: Optional["Agent"] = None) -> List[Any]:
+                            parent: Optional["Agent"] = None, unavailable: list[str] | None = None) -> List[Any]:
         """Filter parent tools according to subagent policy.
 
         Keeps explicit contracts readable:
@@ -553,6 +557,9 @@ class SubagentRegistry:
         """
         child_tools: List[Any] = []
         available_names: set[str] = set()
+        # General workers can write. Even foreground siblings must not share
+        # mutable tools, detached command registries or interactive callbacks.
+        isolated = background or (config.source == "package" and config.type == "worker")
         blocked_tools = self.BLOCKED_TOOLS
         if config.can_spawn_subagents:
             blocked_tools = blocked_tools - self.CONTROL_TOOLS
@@ -567,18 +574,22 @@ class SubagentRegistry:
                 and (parent is None or parent._is_tool_enabled(name))
                 and (config.allowed_tools is None or name in config.allowed_tools)
                 and (config.denied_tools is None or name not in config.denied_tools)
+                and (not isinstance(tool, Tool) or tool.functions[name].is_available())
+                and (not isinstance(tool, Function) or tool.is_available())
             ]
 
             if not allowed_names:
                 continue
-            if background:
+            if isolated:
                 tool = self._background_tool(tool)
                 if tool is None:
                     if config.allowed_tools is not None:
                         raise ValueError(f"Cannot use {allowed_names} on the background loop; use background=False.")
+                    if unavailable is not None:
+                        unavailable.extend(allowed_names)
                     logger.warning(
-                        f"Skipping tool(s) {allowed_names} on background subagent {config.type!r}: "
-                        "not safe for background execution (use background=False if needed)."
+                        f"Skipping tool(s) {allowed_names} on subagent {config.type!r}: "
+                        "not safe for background execution or isolated delegation."
                     )
                     continue
 
@@ -594,8 +605,8 @@ class SubagentRegistry:
                 # cloned tool. For stateless tools that return ``self``, we
                 # copy the Tool wrapper so filtering does not alter the
                 # parent's ``functions`` dict.
-                cloned = tool if background else tool.clone()
-                if not background and cloned is tool:
+                cloned = tool if isolated else tool.clone()
+                if not isolated and cloned is tool:
                     cloned = Tool(name=tool.name, description=tool.description)
                     cloned.functions = OrderedDict(tool.functions)
                 cloned.functions = OrderedDict(
@@ -603,7 +614,8 @@ class SubagentRegistry:
                     for name in allowed_names
                     if name in cloned.functions
                 )
-                child_tools.append(cloned)
+                if cloned.functions:
+                    child_tools.append(cloned)
                 continue
 
             if isinstance(tool, Function):
@@ -619,6 +631,8 @@ class SubagentRegistry:
                 if name not in available_names and name not in blocked_tools
             ]
             if missing:
+                if unavailable is not None:
+                    unavailable.extend(missing)
                 logger.warning(
                     f"Subagent {config.type!r} configured allowed_tools {missing} not present in parent tools."
                 )
@@ -746,7 +760,13 @@ class SubagentRegistry:
         _mirror_to_sink()
 
         # Direct SDK spawns have no parent turn from which the Runner can infer the source.
-        config = RunConfig(source=RunSource.subagent, stream_intermediate_steps=True, automated_input=True)
+        # Agent.__init__ clones tools again. Custom clone() implementations may
+        # re-register functions the parent deliberately omitted.
+        enabled = [name for tool in execution.tools for name in self._tool_names(tool)]
+        if execution.background:
+            enabled.append("report_to_parent")
+        config = RunConfig(source=RunSource.subagent, stream_intermediate_steps=True, automated_input=True,
+                           enabled_tools=enabled, enabled_skills=execution.enabled_skills)
         async for chunk in child.run_stream(task, config=config):
             if chunk is None:
                 continue
@@ -1012,7 +1032,7 @@ class SubagentRegistry:
 
         def emit(event):
             if event.get("type", "").startswith("subagent."):
-                cb(dict(event, agent_id=run.agent_id, run_id=run.run_id,
+                cb(dict(event, agent_id=run.agent_id, run_id=run.run_id, subagent_type=run.subagent_type,
                         parent_call_id=run.parent_call_id, label=run.display_label or run.task_label,
                         parent_run_id=run.parent_run_id, background=execution.background))
         return emit
@@ -1041,14 +1061,18 @@ class SubagentRegistry:
         with self._lock:
             if session.active:
                 return self._enqueue(session, item)
+        unavailable = []
         try:
-            tools = self._select_child_tools(parent.tools or [], config, background=background, parent=parent)
+            tools = self._select_child_tools(parent.tools or [], config, background=background, parent=parent,
+                                             unavailable=unavailable)
         except ValueError as exc:
             if not (background and item is not None):
                 return {"status": "error", "error": str(exc), "agent_type": config.type, "content": ""}
             background = False
+            unavailable.clear()
             try:
-                tools = self._select_child_tools(parent.tools or [], config, background=False, parent=parent)
+                tools = self._select_child_tools(parent.tools or [], config, background=False, parent=parent,
+                                                 unavailable=unavailable)
             except ValueError as fg_exc:
                 return {"status": "error", "error": str(fg_exc), "agent_type": config.type, "content": ""}
         run = SubagentRun(
@@ -1057,10 +1081,11 @@ class SubagentRegistry:
             parent_call_id=parent_call_id, display_label=label[:80],
             parent_run_id=parent.run_context.run_id if parent.run_context else parent.run_id or "",
             child_session_id=session.child_session_id, transcript_path=session.transcript_path,
-            owner_user_id=parent.user_id,
+            owner_user_id=parent.user_id, unavailable_tools=unavailable,
         )
         execution = Execution(run, parent, config, self._clone_parent_model(model), tools,
-                              depth, background, prompt, parent._run_max_api_retry)
+                              depth, background, prompt, parent._run_max_api_retry,
+                              enabled_skills=copy.copy(parent._enabled_skills))
         with session.admission:
             receipt = self._admit(session, execution, item)
         if receipt is not None:
@@ -1069,7 +1094,9 @@ class SubagentRegistry:
             return await self._drive(session, execution)
         receipt = dict(agent_id=session.agent_id, run_id=run.run_id, status="queued",
                        background=True, auto_notify=parent._subagent_report_callback is not None,
-                       subagent_type=config.type)
+                       subagent_type=config.type, model=session.model_id, model_tier=session.model_tier)
+        if unavailable:
+            receipt["unavailable_tools"] = unavailable
         if item:
             receipt.update(delivery="resumed", message_id=item.message_id)
         self._submit(session, execution)
@@ -1106,7 +1133,8 @@ class SubagentRegistry:
         try:
             emit = self._events(execution)
             if emit:
-                emit(dict(type="subagent.queued", task=execution.run.task_label, agent_name=execution.config.name))
+                emit(dict(type="subagent.queued", task=execution.run.task_label, agent_name=execution.config.name,
+                          model_id=execution.model.id))
             execution.worker = background_loop.submit(coro)
         except BaseException as exc:
             coro.close()
@@ -1118,6 +1146,52 @@ class SubagentRegistry:
                 execution.changed.set_result(None)
                 execution.done.set_result(None)
             raise
+
+    async def _approve_child_call(self, session, execution, fc):
+        """Keep the provider call id local and the approval registry on its owning loop."""
+        from agentica.agent.approvals import SessionGrants, classify, sync_grants_from_project
+
+        parent, run = execution.parent, execution.run
+        if fc.function.name == "report_to_parent":
+            return "allow"
+        if owner_of(parent) != session.owner or not parent._is_tool_enabled(fc.function.name):
+            return "deny"
+        if parent.approve is None:
+            grants = SessionGrants()
+            sync_grants_from_project(grants, work_dir=parent.work_dir, user_id=parent.user_id)
+            route = classify(parent.tool_config.permission_mode, fc, grants, work_dir=parent.work_dir)
+            return "allow" if route == "allow" else "deny"
+
+        label = " ".join((run.display_label or run.task_label).split())
+        delegated = fc.model_copy(update={
+            "call_id": f"{run.run_id}_{uuid.uuid4().hex}",
+            "subagent": {"agent_id": run.agent_id, "run_id": run.run_id, "role": run.subagent_type,
+                         "label": redact_sensitive_text(label)},
+        })
+        loop = parent._run_loop or execution.parent_loop
+        if loop is asyncio.get_running_loop():
+            decision = await parent.approve(delegated)
+        elif loop.is_running():
+            coro = parent.approve(delegated)
+            try:
+                future = asyncio.run_coroutine_threadsafe(coro, loop)
+            except RuntimeError:
+                coro.close()
+                return "deny"
+            decision = await asyncio.wrap_future(future)
+        elif parent._subagent_idle_approve is not None:
+            # Synchronous CLI turns have short-lived loops. Never send a
+            # manual approval to a closed loop or a different session.
+            decision = await parent._subagent_idle_approve(delegated)
+        else:
+            return "deny"
+        fc.approval_waited = delegated.approval_waited
+        fc.approval_trace = delegated.approval_trace
+        fc.denied_result = delegated.denied_result
+        fc.file_write_approval = delegated.file_write_approval
+        if owner_of(parent) != session.owner or not parent._is_tool_enabled(fc.function.name):
+            return "deny"
+        return decision
 
     def _build_child(self, session, execution):
         from agentica.agent import Agent
@@ -1142,6 +1216,9 @@ class SubagentRegistry:
             session_base_dir=str(Path(session.transcript_path).parent) if session.transcript_path else None,
             work_dir=session.owner.project, user_id=execution.run.owner_user_id,
             workspace=parent.workspace if config.inherit_workspace else None,
+            sandbox_config=parent.sandbox_config,
+            tool_input_guardrails=parent.tool_input_guardrails,
+            tool_output_guardrails=parent.tool_output_guardrails,
             working_memory=session.memory, max_api_retry=execution.max_api_retry,
             prompt_config=PromptConfig(markdown=True),
             tool_config=ToolConfig(tool_call_limit=config.tool_call_limit,
@@ -1150,6 +1227,9 @@ class SubagentRegistry:
                                    compact_token_limit=parent.tool_config.compact_token_limit),
             context={"_subagent_depth": execution.depth, "_can_spawn_subagents": config.can_spawn_subagents},
         )
+        child._skill_runtime_configs.update(parent._skill_runtime_configs)
+        if parent.approve is not None or parent.tool_config.permission_mode != "allow-all":
+            child.approve = functools.partial(self._approve_child_call, session, execution)
         session.restore_memory(child)
         child._max_turns = config.max_turns
         child._parent_run_id = execution.run.parent_run_id or None
@@ -1169,7 +1249,7 @@ class SubagentRegistry:
             return "cancelled", "Parent session changed."
         if run.continued_from:
             execution.tools = self._select_child_tools(
-                execution.parent.tools or [], config, background=True, parent=execution.parent,
+                execution.tools, config, background=True, parent=execution.parent,
             )
         child = execution.child = self._build_child(session, execution)
         with self._lock:
@@ -1309,6 +1389,8 @@ class SubagentRegistry:
             tool_calls_summary=run.tool_calls_summary, tool_count=len(run.tool_calls_summary),
             execution_time=(run.ended_at - run.started_at).total_seconds(), token_usage=run.token_usage,
         )
+        if run.unavailable_tools:
+            result["unavailable_tools"] = run.unavailable_tools
         if run.error:
             result.update(error=run.error, partial=bool(run.result or run.tool_calls_summary),
                           next_action=f"Use the evidence first. If needed, follow up with send_input(agent_id='{run.agent_id}', message=...).")
@@ -1330,11 +1412,13 @@ class SubagentRegistry:
                     status="queued", agent_id=run.agent_id, parent_run_id=run.parent_run_id,
                     owner_user_id=run.owner_user_id, child_session_id=run.child_session_id,
                     transcript_path=run.transcript_path, continued_from=run.run_id,
+                    unavailable_tools=run.unavailable_tools,
                 )
                 run.continued_by_run_id = next_id
                 successor = Execution(
                     next_run, parent, execution.config, self._clone_parent_model(execution.model),
-                    [], execution.depth, True, "", execution.max_api_retry,
+                    execution.tools, execution.depth, True, "", execution.max_api_retry,
+                    parent_loop=execution.parent_loop, enabled_skills=execution.enabled_skills,
                     lease=execution.lease.pop_all(),
                 )
                 self._reserve(session, successor)
@@ -1507,11 +1591,14 @@ class SubagentRegistry:
         live = active if active and active.run is run else None
         result = dict(
             found=True, agent_id=run.agent_id, run_id=run.run_id, status=run.status,
-            subagent_type=run.subagent_type, task=run.task_description[:500], latest_report=run.latest_report,
+            subagent_type=run.subagent_type, model=session.model_id, model_tier=session.model_tier,
+            task=run.task_description[:500], latest_report=run.latest_report,
             elapsed_seconds=round(((run.ended_at or datetime.now()) - run.started_at).total_seconds(), 3),
             active_run_id=active.run.run_id if active else None, pending_input_count=len(session.pending),
             continued_by_run_id=run.continued_by_run_id or None,
         )
+        if run.unavailable_tools:
+            result["unavailable_tools"] = run.unavailable_tools
         if live:
             result.update(current_tool=live.progress.get("current_tool", ""),
                           tool_count=live.progress.get("completed", 0),

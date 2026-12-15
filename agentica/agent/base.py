@@ -671,6 +671,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         self._on_steer_ready: Optional[Callable[[], None]] = None
         self._subagent_report_callback: Optional[Callable[[str], None]] = None
         self._subagent_event_callback: Optional[Callable[[Dict[str, Any]], None]] = None
+        self._subagent_idle_approve: Callable | None = None
         self.stream = None
         self.stream_intermediate_steps = False
         self._cancelled = False
@@ -797,7 +798,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
 
         from agentica.tools.builtin.context_tool import BuiltinContextTool
         has_context_tool = any(isinstance(t, BuiltinContextTool) for t in (self.tools or []))
-        if not has_context_tool:
+        if not has_context_tool and not (isinstance(self.context, dict) and self.context.get("_subagent_depth")):
             context_tool = BuiltinContextTool()
             if self.tools is None:
                 self.tools = [context_tool]

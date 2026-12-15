@@ -164,6 +164,7 @@ export type SubagentStep = {
   elapsed_ms?: number;
 };
 export type SubagentDetail = {
+  subagent_type?: string;
   agent_id: string;
   run_id: string;
   parent_run_id: string;

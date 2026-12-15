@@ -8,7 +8,7 @@
 | 外部 Watch | `agentica watch` | 否 | 通过退出码探针观察已经独立运行的任务。 |
 | 长程状态 | `supervise` | 仅模型调用工具时 | 把多个后台命令 / Watch 归入一个目标，记录结构化事件、终态和下次复查时间。 |
 
-不要把 `task` 或 `write_todos` 当长程监控用：`task` 是只读子 Agent 委派，`write_todos` 只是当前会话 checklist。多小时 / 多天的任务用 `supervise`。
+不要把 `task` 或 `write_todos` 当长程监控用：`task` 是进程内子 Agent 委派，`write_todos` 只是当前会话 checklist。多小时 / 多天的任务用 `supervise`。
 
 ---
 

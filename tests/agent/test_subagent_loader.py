@@ -467,12 +467,12 @@ class TestPackageFailures(unittest.TestCase):
         loader.load_all_agents()
         configs = loader.list_defined_agents()
         package_ids = {descriptor["id"] for descriptor in configs if descriptor["source"] == "package"}
-        self.assertEqual(package_ids, {"explore", "research", "code"})
+        self.assertEqual(package_ids, {"explore", "research", "code", "worker"})
 
     def test_bundled_dir_lives_inside_the_package(self):
         self.assertTrue(loader.BUNDLED_SUBAGENT_DIR.is_dir())
         names = {p.stem for p in loader.BUNDLED_SUBAGENT_DIR.glob("*.md")}
-        self.assertEqual(names, {"explore", "research", "code"})
+        self.assertEqual(names, {"explore", "research", "code", "worker"})
 
 
 if __name__ == "__main__":

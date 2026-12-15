@@ -1,8 +1,8 @@
 # Subagent
 
-Subagent 用于把边界清楚的调查任务放进独立上下文，例如定位文件、追踪调用链、收集外部资料。主 Agent 负责理解结果、修改代码、正确性审查和最终决策。
+Subagent 在独立上下文里完成边界清楚的任务。主 Agent 负责拆分、协调、核验和集成；只读专家负责调查，`worker` 可以在父会话授权范围内执行任务。
 
-CLI 里模型通过 **`task` 工具**调用 Subagent（同进程、默认 auxiliary 模型、内置类型只读），支持前台等待与 `background=True` 后台异步执行，并可通过 `send_input`、`get_task_result`、`stop_task` 与同一子代理持续对话、中途纠偏及控制生命周期。若需要**另一个完整 agentica 进程**（独立 context / cwd、可写或跨进程存活），用后台命令 `execute(background=True)` 运行 `agentica --query ...`，经 `/ps`/`wait` 托管——见 [终端文档](../getting-started/terminal.md)。
+模型通过 **`task` 工具**启动同进程子代理，支持前台等待和 `background=True` 后台执行。用 `send_input`、`get_task_result`、`stop_task` 追问、获取结果和停止。若需要独立进程或不同的工作目录，可用 `execute(background=True)` 运行 `agentica --query ...`，经 `/ps` / `wait` 托管，见[终端文档](../getting-started/terminal.md)。
 
 ## 选择协作方式
 
@@ -20,15 +20,27 @@ CLI 里模型通过 **`task` 工具**调用 Subagent（同进程、默认 auxili
 
 ## 内置 Subagent
 
-Agentica 内置三个只读定义：
+省略 `subagent_type` 仍默认只读 `explore`。三个只读专家默认使用辅助模型；显式选 `worker` 才会启用内置通用执行角色。
 
 | ID | 用途 | 是否继承主上下文 |
 |----|------|------------------|
 | `explore` | 定位文件、搜索源码、梳理仓库结构 | 否 |
 | `research` | 网页搜索、资料收集和证据整理 | 否 |
 | `code` | 解释代码、追踪调用链和数据流 | 是 |
+| `worker` | 实现功能、测试、数据分析、调用可委派的 MCP | 是，限交接摘要 |
 
 默认不提供 `review`。代码审查依赖完整对话、diff 和实现意图，应由主 Agent 完成。
+
+### 并行 Worker
+
+例如直接说「并行 3 个 subagent，分别统计最近两天的平均耗时、搜索调用占比和模型总 token，最后汇总」。主 Agent 根据需求规划范围，在同一轮发出三个独立的 `task(subagent_type="worker", ...)`。需要一起收结果时用前台并行；主 Agent 还要继续工作或中途纠偏时用后台。实际并发受会话配额限制，人数不是靠关键词匹配强制执行的。
+
+- **模型**：新 Worker 默认用当前父模型的配置和独立运行状态，不另设模型选项。可用 `model_tier="auxiliary"` 降低成本。自定义定义固定的 `profile` 优先；续跑按原模型身份校验，不静默切换。多个 Worker 分别计费。
+- **工具**：前后台 Worker 都只拿父会话已启用、可隔离克隆的工具，包括文件、Shell、网页、技能读取、普通及组合 MCP。不会重新扫描 MCP 配置或复用父连接。外部注入会话、不能安全克隆的工具不委派；`unavailable_tools` 会列出跳过的候选工具或缺失的白名单项。未注册的服务无法凭任务描述自动获得。Worker 不接管用户问答、任务调度、配置、工作树管理和内置记忆写入，也不能派生子代理。
+- **审批**：子任务仍经父会话审批。卡片显示角色、`agent_id` 和 `run_id`；停止任务会撤销未决请求。没有人工审批通道时，需要人工批准的操作不会执行。Worker 不复用父代理的 MCP 交互回调，需要交互的调用交回主代理。`execute_policy` 只约束 Shell，不能把有副作用的 MCP 变成只读工具。
+- **范围**：Worker 共用父工作目录，独立上下文不等于独立文件系统。提前约定文件归属和验证标准；冲突修改要串行，或由主代理另开绑定独立 worktree 的会话。主代理统一审查、集成和提交。
+
+SDK 可复用 `await SubagentRegistry().spawn_batch(parent, [{"type": "worker", "task": brief} for brief in briefs])`，返回顺序与 `briefs` 相同。
 
 ## Markdown 配置格式
 
@@ -235,7 +247,7 @@ finally:
 
 恢复范围是原用户、项目、父会话。启用会话日志时，父会话重新打开后可以接续已停止的子会话，沿用普通 `/resume` 可见的历史窗口，不还原被压缩掉的原文。禁用日志时只在原父实例保留最近 16 个空闲子会话的上下文；被淘汰后追问返回 `context_unavailable`。工具结果文件仍按工具自身策略保存。
 
-内置 `explore` / `code` / `research` 默认执行超时 1 小时（3600 秒），`task(timeout=...)` 只能调高。遇到 `timeout`、`max_turns`、`tool_call_limit` 或截断时，前台结果标记 `success: false`、`partial: true`。优先使用已有证据；确需继续时，用 `send_input` 发送增量要求。停止、超时或错误不会自动重跑。
+内置角色默认执行超时 1 小时（3600 秒），`task(timeout=...)` 只能调高。遇到 `timeout`、`max_turns`、`tool_call_limit` 或截断时，前台结果标记 `success: false`、`partial: true`。优先使用已有证据；确需继续时，用 `send_input` 发送增量要求。停止、超时或错误不会自动重跑。
 
 配置错误的项目级或用户级文件会记录 warning 并跳过；安装包内置定义错误会直接抛出异常，因为这表示安装内容损坏。
 

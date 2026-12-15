@@ -34,6 +34,7 @@ export type ApprovalDecision = "allow" | "allow_prefix" | "deny" | "deny_prefix"
 
 /** SSE `approval_request` payload, keyed by the matching tool row. */
 export type ApprovalRequest = {
+  subagent?: { role: string; agent_id: string; run_id: string; label?: string };
   toolCallId: string;
   name: string;
   args: Record<string, unknown>;

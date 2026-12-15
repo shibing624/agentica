@@ -37,6 +37,171 @@ async def _result(registry, parent, ticket):
     return await registry.get_task_result(parent, ticket["agent_id"], ticket["run_id"], wait=True, timeout=5)
 
 
+@pytest.mark.parametrize("background", [False, True])
+async def test_worker_delegation_scope(tmp_path, monkeypatch, background):
+    from agentica.tools.base import Tool
+    from agentica.tools.builtin import BuiltinExecuteTool, BuiltinTodoTool
+    from agentica.tools.mcp_tool import McpTool
+    from agentica.tools.skill_tool import SkillTool
+    from agentica.tools.use_capability_tool import UseCapabilityTool
+
+    mcp = McpTool(command="unused", defer_schema=True, elicitation_callback=lambda *_: None)
+    mcp._register_tool_specs([{"name": n} for n in ("lookup", "disabled", "cronjob", "worktree", "memory_add")])
+    parent = Agent(model=OpenAIChat(api_key="fake"), work_dir=str(tmp_path), enable_session_log=False,
+                   tools=[BuiltinFileTool(str(tmp_path)), BuiltinExecuteTool(), BuiltinTodoTool(), BuiltinTaskTool(),
+                          mcp, SkillTool(), UseCapabilityTool()])
+    parent.disable_skill("hidden")
+    from agentica.skills import Skill, SkillRegistry
+
+    skills = next(t for t in parent.tools if isinstance(t, SkillTool))
+    skills._registry = SkillRegistry()
+    for name in ("visible", "hidden"):
+        skill = Skill(name=name, description="test", path=tmp_path)
+        skill.content = "worker instructions"
+        skills.registry.register(skill)
+    parent.disable_tool("disabled")
+    parent.disable_tool("search_session")
+    parent.tools[0].functions["glob"].available_when = lambda: False
+    before = [list(t.functions) for t in parent.tools]
+
+    async def stream(child, prompt, config):
+        names = {n for t in child.tools if isinstance(t, Tool) for n in t.functions}
+        assert names == {"read_file", "grep", "apply_patch", "write_file", "execute", "lookup",
+                         "use_capability", "list_skills", "get_skill_info"}, names
+        assert not child._is_skill_enabled("hidden")
+        delegated = next(t for t in child.tools if isinstance(t, SkillTool))
+        assert delegated.registry is not skills.registry
+        assert [s.name for s in delegated.registry.list_all()] == ["visible"]
+        assert "worker instructions" in delegated.get_skill_info("visible")
+        child_mcp = next(t for t in child.tools if isinstance(t, McpTool))
+        assert child_mcp.functions["lookup"].deferred
+        assert child_mcp._resolve_elicitation_handler() is None
+        assert child.tools[0] is not parent.tools[0]
+        assert child.sandbox_config is parent.sandbox_config
+        yield RunResponse(content="done")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    registry = SubagentRegistry()
+    try:
+        result = await registry.spawn(parent, "inspect", agent_type="worker", background=background)
+        if background and "agent_id" in result:
+            result = await _result(registry, parent, result)
+        assert result["status"] == "completed", result.get("error")
+        assert [list(t.functions) for t in parent.tools] == before
+    finally:
+        await parent.close()
+
+
+async def test_worker_reports_unavailable_tools_and_never_reintroduces_filtered_functions(tmp_path, monkeypatch):
+    from agentica.tools.base import Tool
+    from agentica.tools.mcp_tool import McpTool
+
+    class RebuiltTool(Tool):
+        def __init__(self):
+            super().__init__()
+            self.register(self.first)
+            self.register(self.second)
+
+        def first(self):
+            return 1
+
+        def second(self):
+            return 2
+
+        def clone(self):
+            return RebuiltTool()
+
+        clone_for_background = clone
+
+    external = McpTool(session=object())
+    external._register_tool_specs([{"name": "unavailable_query"}])
+    parent = Agent(model=OpenAIChat(api_key="fake"), tools=[RebuiltTool(), external], enable_session_log=False)
+    parent.disable_tool("second")
+
+    async def respond(model, messages, **kwargs):
+        assert "first" in model.functions and "second" not in model.functions
+        messages.append(Message(role="assistant", content="done"))
+        yield ModelResponse(content="done", finish_reason="stop")
+
+    monkeypatch.setattr(OpenAIChat, "response_stream", respond)
+    registry = SubagentRegistry()
+    try:
+        ticket = await registry.spawn(parent, "test", agent_type="worker", background=True)
+        result = await _result(registry, parent, ticket)
+        assert result["status"] == "completed", result.get("error")
+        assert ticket["unavailable_tools"] == result["unavailable_tools"] == ["unavailable_query"]
+    finally:
+        await parent.close()
+
+
+async def test_worker_approval_denies_without_channel_and_respects_whitelist(tmp_path, monkeypatch):
+    from agentica.tools.base import FunctionCall
+
+    parent = Agent(model=OpenAIChat(api_key="fake"), tools=[BuiltinFileTool(str(tmp_path))],
+                   tool_config=ToolConfig(permission_mode="read-only"), enable_session_log=False)
+    parent._enabled_tools = ["write_file"]
+
+    async def stream(child, prompt, config):
+        files, = child.tools
+        assert list(files.functions) == ["write_file"]
+        fc = FunctionCall(function=files.functions["write_file"], call_id="write", arguments={"file_path": "a"})
+        assert await child.approve(fc) == "deny"
+        yield RunResponse(content="done")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    result = await SubagentRegistry().spawn(parent, "work", agent_type="worker")
+    assert result["status"] == "completed", result.get("error")
+    await parent.close()
+
+
+async def test_parallel_worker_approvals_use_owner_loop_and_unique_ids(tmp_path, monkeypatch):
+    from agentica.agent.approvals import ApprovalRegistry, SessionGrants, make_approve
+    from agentica.tools.base import FunctionCall
+
+    loop, pending, published = asyncio.get_running_loop(), ApprovalRegistry(), asyncio.Queue()
+    parent = Agent(model=OpenAIChat(api_key="fake"), tools=[BuiltinFileTool(str(tmp_path))],
+                   work_dir=str(tmp_path), enable_session_log=False, tool_config=ToolConfig(permission_mode="read-only"))
+
+    def publish(card):
+        assert asyncio.get_running_loop() is loop
+        published.put_nowait(card)
+
+    parent.approve = make_approve(get_mode=lambda: "read-only", get_grants=SessionGrants, get_registry=lambda: pending,
+                                  get_work_dir=lambda: str(tmp_path), publish=publish, apply_path_grant=lambda *_: None)
+
+    async def stream(child, prompt, config):
+        fc = FunctionCall(function=child.tools[0].functions["write_file"], call_id="same",
+                          arguments={"file_path": "a", "content": "test"})
+        decision = await child.approve(fc)
+        assert fc.call_id == "same" and fc.approval_waited
+        yield RunResponse(content=decision)
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    registry = SubagentRegistry()
+    try:
+        tickets = [await registry.spawn(parent, str(i), agent_type="worker", background=True) for i in range(3)]
+        assert all("agent_id" in t for t in tickets), tickets
+        cards = [await asyncio.wait_for(published.get(), 5) for _ in tickets]
+        assert len({c.tool_call_id for c in cards}) == 3
+        by_run = {c.subagent["run_id"]: c for c in cards}
+        for ticket, decision in zip(tickets, ("deny", "allow", "cancel"), strict=True):
+            card = by_run[ticket["run_id"]]
+            assert card.subagent["agent_id"] == ticket["agent_id"]
+            if decision == "cancel":
+                registry.stop_task(parent, ticket["agent_id"])
+            else:
+                assert pending.decide(card.tool_call_id, decision)
+            result = await _result(registry, parent, ticket)
+            if decision == "cancel":
+                assert result["status"] == "cancelled"
+            else:
+                assert result["result"] == decision, result
+        assert not pending.list()
+    finally:
+        pending.deny_all()
+        await parent.close()
+
+
 def test_product_and_sdk_limits(monkeypatch):
     assert ToolConfig().max_concurrent_subagents == 8
     for bad in (True, 0, -1, 1.5, "8"):

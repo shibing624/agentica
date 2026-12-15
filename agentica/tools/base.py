@@ -485,6 +485,8 @@ class FunctionCall(BaseModel):
     # Auto-allow and unattended deny stay False so session logs / traces are
     # not flooded with a decision for every read_file.
     approval_waited: bool = False
+    # Host-assigned only. Provider call IDs are local to a model conversation.
+    subagent: dict[str, str] | None = Field(default=None, exclude=True)
     # Filled by ``make_approve`` after a human decision: request card, wait
     # duration, and any similar-grant that was recorded. Logged onto the
     # ``approval_decision`` session event.

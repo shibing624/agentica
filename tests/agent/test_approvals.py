@@ -28,6 +28,23 @@ from agentica.model.openai import OpenAIChat
 from agentica.tools.base import Function, FunctionCall
 
 
+async def test_delegated_one_time_file_approval_is_bound_to_that_call(tmp_path):
+    registry, grants = ApprovalRegistry(), SessionGrants()
+    applied = []
+    approve = make_approve(
+        get_mode=lambda: "read-only", get_registry=lambda: registry, get_grants=lambda: grants,
+        get_work_dir=lambda: str(tmp_path), apply_path_grant=lambda *args: applied.append(args),
+        publish=lambda card: registry.decide(card.tool_call_id, "allow"),
+    )
+    fc = _fc("write_file", {"file_path": "a.txt"})
+    fc.subagent = dict(role="worker", agent_id="sa_a", run_id="r_a")
+    assert await approve(fc) == "allow"
+    assert fc.file_write_approval(str(tmp_path / "a.txt"))
+    assert not fc.file_write_approval(str(tmp_path / "b.txt"))
+    assert not applied and not grants.path_exact
+    assert classify("read-only", fc, grants, work_dir=str(tmp_path)) == "ask"
+
+
 def _fc(
     name: str,
     arguments=None,

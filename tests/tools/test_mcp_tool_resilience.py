@@ -447,7 +447,8 @@ async def test_clone_isolation_agent_close_and_gateway_disposal(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_background_subagent_runs_mcp_in_isolated_connection_and_preserves_parent(tmp_path, monkeypatch):
+@pytest.mark.parametrize("role", ["mcp-analyst", "worker"])
+async def test_background_subagent_runs_mcp_in_isolated_connection_and_preserves_parent(tmp_path, monkeypatch, role):
     from agentica import Agent
     from agentica.model.openai import OpenAIChat
     from agentica.run.response import RunResponse
@@ -470,6 +471,8 @@ async def test_background_subagent_runs_mcp_in_isolated_connection_and_preserves
         enable_session_log=False,
     )
     parent_mcp = next(t for t in parent.tools if isinstance(t, McpTool))
+    if role == "worker":
+        parent.disable_tool("other")
     SubagentRegistry._instance = None
     register_custom_subagent(
         "mcp-analyst",
@@ -494,7 +497,7 @@ async def test_background_subagent_runs_mcp_in_isolated_connection_and_preserves
         assert _pid_alive(parent_pid)
 
         registry = SubagentRegistry()
-        ticket = await registry.spawn(parent, "run bump", agent_type="mcp-analyst", background=True)
+        ticket = await registry.spawn(parent, "run bump", agent_type=role, background=True)
         result = await registry.get_task_result(parent, ticket["agent_id"], ticket["run_id"], wait=True, timeout=15)
         assert result["status"] == "completed", result.get("error")
         assert len(seen_child_pids) == 1

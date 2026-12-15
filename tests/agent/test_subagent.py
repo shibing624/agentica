@@ -1124,22 +1124,21 @@ def test_partial_payload_carries_send_input_hint_and_both_ids():
 
 
 # ---------------------------------------------------------------------------
-# Read-only subagent guarantee: built-in subagents must NOT be able to edit
-# files. Subagents run on the cheap auxiliary model, so letting them edit was
-# the root cause of "the LLM delegated my query to a task subagent and the aux
-# model wrote garbage code". The main agent does edits. They MAY run
-# state-inspecting shell commands (git diff, tests) — see execute_policy.
+# Only explicit Worker delegation opts into execution. Retrieval stays read-only.
 # ---------------------------------------------------------------------------
 
 
-def test_builtin_subagent_configs_are_read_only():
-    """Built-in subagents deny write/edit tools and restrict execute to reads."""
+def test_builtin_retrieval_configs_are_read_only():
     forbidden = {"write_file", "apply_patch"}
     # Only the shipped definitions: a user/project agent may legitimately be
     # writable, and this test is about what the package guarantees.
     configs = {
         name: cfg for name, cfg in get_subagent_configs().items() if cfg.source == "package"
     }
+    worker = configs.pop("worker")
+    assert worker.model_tier == "main" and worker.execute_policy == "inherit"
+    assert worker.allowed_tools is None and not worker.can_spawn_subagents
+    assert worker.inherit_context and not worker.inherit_workspace
     assert set(configs) == {"explore", "research", "code"}
     for cfg in configs.values():
         denied = set(cfg.denied_tools or [])
@@ -1270,6 +1269,17 @@ def test_retrieval_subagents_run_on_auxiliary_model():
         )
 
 
+def test_worker_tracks_active_model_and_allows_explicit_auxiliary():
+    parent = _make_parent_agent(auxiliary_model=_fake_model("aux"))
+    for model_id in ("first", "switched"):
+        parent.model = _fake_model(model_id)
+        parent.model.max_tokens = 2048
+        child = _spawn_and_get_child_model(parent, "worker")
+        assert child is not parent.model and child.id == model_id and child.max_tokens == 2048
+        assert child.usage is not parent.model.usage
+    assert _spawn_and_get_child_model(parent, "worker", model_tier_override="auxiliary").id == "aux"
+
+
 def test_child_inherits_parent_resolved_api_retry_budget():
     """The child must run with the parent's resolved retry budget.
 
@@ -1386,9 +1396,10 @@ def test_profile_model_is_none_for_an_unknown_profile():
     assert profile_model("no-such-profile-xyz") is None
 
 
-def test_package_configs_are_auxiliary_tier():
+def test_package_model_tiers():
     for cfg in get_subagent_configs().values():
-        assert cfg.model_tier == "auxiliary", f"{cfg.type} must stay on the auxiliary model"
+        if cfg.source == "package":
+            assert cfg.model_tier == ("main" if cfg.type == "worker" else "auxiliary")
 
 
 def test_custom_subagent_can_opt_into_main_tier():

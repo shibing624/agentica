@@ -30,6 +30,9 @@ class UseCapabilityTool(Tool):
         super().__init__(name="builtin_use_capability", description="Discover and call optional capabilities")
         self.register(self.use_capability)
 
+    def clone_for_background(self) -> "UseCapabilityTool":
+        return UseCapabilityTool()
+
     async def use_capability(
         self,
         agent,

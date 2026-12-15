@@ -93,6 +93,32 @@ async def test_late_report_opens_one_automated_web_turn_without_command_dispatch
 
 
 @pytest.mark.asyncio
+async def test_worker_approval_origin_replay_and_cancel(svc):
+    from agentica.tools.base import Function, FunctionCall
+
+    svc.set_session_approval_mode("s", "read-only", owner="alice")
+    turn = live_turn.start("s", "alice")
+    subagent = {"agent_id": "sa_a", "run_id": "r_1", "role": "worker"}
+    fc = FunctionCall(function=Function(name="write_file"), arguments={"file_path": "a"},
+                      call_id="r_1_card", subagent=subagent)
+    approve = svc._make_session_approve("s", "alice")
+    pending = asyncio.create_task(approve(fc))
+    try:
+        await asyncio.sleep(0)
+        turn.republish_pending_approvals()
+        assert [e["data"]["subagent"] for e in turn.events if e["event"] == "approval_request"] == [subagent] * 2
+    finally:
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert not turn.approvals.list()
+    assert turn.events[-1]["event"] == "approval_resolved"
+    assert turn.events[-1]["data"]["tool_call_id"] == "r_1_card"
+    turn.finish("completed")
+    assert await approve(fc) == "deny"
+
+
+@pytest.mark.asyncio
 async def test_subagent_feed_has_owner_and_outlives_the_live_turn(svc):
     agent = await svc._get_agent("s", "alice")
     turn = live_turn.start("s", "alice")
@@ -103,7 +129,7 @@ async def test_subagent_feed_has_owner_and_outlives_the_live_turn(svc):
 
     await emit("queued")
     await asyncio.to_thread(agent._subagent_event_callback, dict(event, type="compact.auto"))
-    await emit("start", agent_name="Explore", model_id="test")
+    await emit("start", agent_name="Explore", model_id="test", subagent_type="explore")
     await emit("tool_started", tool_name="read_file", info="demo", args={"private": "hidden"})
     await emit("tool_completed", tool_name="read_file", info="demo")
     await emit("message", message="ranking")
@@ -118,6 +144,7 @@ async def test_subagent_feed_has_owner_and_outlives_the_live_turn(svc):
     assert len(turn.events) == 6
     assert svc.list_subagent_runs("s", "bob") == []
     [snapshot] = svc.list_subagent_runs("s", "alice")
+    assert snapshot["subagent_type"] == "explore"
     assert snapshot.items() >= dict(
         event, status="completed", tool_name="read_file", info="demo", tool_count=1,
         response="answered", message="ranking", delivery="steered",

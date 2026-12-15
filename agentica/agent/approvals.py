@@ -156,6 +156,7 @@ class PendingApproval:
     similar_label: str = ""
     options: Tuple[ApprovalDecision, ...] = ("allow", "allow_prefix", "deny", "deny_prefix")
     local_only: bool = False
+    subagent: dict[str, str] | None = None
 
 
 @dataclass
@@ -194,7 +195,7 @@ class ApprovalRegistry:
     def list(self) -> List[PendingApproval]:
         return [entry.pending for entry in self._pending.values()]
 
-    def wait(self, pending: PendingApproval) -> Awaitable[ApprovalDecision]:
+    def wait(self, pending: PendingApproval) -> asyncio.Future[ApprovalDecision]:
         """Register and wait. Re-registering the same id resolves the old wait as deny."""
         existing = self._pending.get(pending.tool_call_id)
         if existing is not None and not existing.future.done():
@@ -808,6 +809,7 @@ def make_approve(
     get_user_id: Optional[Callable[[], Optional[str]]] = None,
     review: Optional[Callable[[FunctionCall], Awaitable[Any]]] = None,
     local_file_scopes: Callable[[], bool] | None = None,
+    cancel_pending: Callable[[str], None] | None = None,
 ) -> Callable[[FunctionCall], Awaitable[ApprovalDecision]]:
     """Build the ``Agent.approve`` callback.
 
@@ -833,9 +835,19 @@ def make_approve(
         for path in list(grants.path_prefixes):
             apply_path_grant(path, True)
         route = classify(mode, fc, grants, work_dir=work_dir)
+        delegated_write = fc.subagent is not None and fc.function.name in WRITE_FILE_TOOLS
+        # The file tool belongs to a different Agent. Pin targets before the
+        # wait; an approval for one call must not become a parent path grant.
+        delegated_paths = frozenset(call_paths(fc, work_dir=work_dir)) if delegated_write else frozenset()
+
+        def approve_delegated_write() -> None:
+            fc.file_write_approval = lambda path: path in delegated_paths and not grants._path_denied(path)
+
         if route == "allow":
             if mode == "allow-all":
                 _note_allow_all_passthrough(fc, grants, work_dir=work_dir)
+            elif delegated_write and grants.covers(fc, work_dir=work_dir):
+                approve_delegated_write()
             return "allow"
         if route == "deny":
             fc.approval_trace = {
@@ -979,6 +991,8 @@ def make_approve(
                             if not file_scope_active():
                                 return "deny"
                             approve_file_write()
+                        elif delegated_write:
+                            approve_delegated_write()
                         elif fc.function.name in FILE_TOOLS:
                             for path in call_paths(fc, work_dir=work_dir):
                                 apply_path_grant(path, False)
@@ -1041,12 +1055,20 @@ def make_approve(
             similar_label=similar_label,
             options=options,
             local_only=file_edits,
+            subagent=fc.subagent,
         )
         fc.approval_waited = True
         started = time.monotonic()
         waiter = registry.wait(pending)
-        publish(pending)
-        decision = await waiter
+        try:
+            publish(pending)
+            decision = await asyncio.shield(waiter)
+        finally:
+            # A worker may be stopped while its parent turn stays open.
+            if registry.is_parked(pending.tool_call_id) and not waiter.done():
+                if cancel_pending is not None:
+                    cancel_pending(pending.tool_call_id)
+                registry.decide(pending.tool_call_id, "deny")
         wait_s = round(time.monotonic() - started, 2)
         expired_after = registry.pop_expired(pending.tool_call_id)
         mode_resolved = registry.pop_mode_resolved(pending.tool_call_id)
@@ -1082,6 +1104,9 @@ def make_approve(
                     "kind": "file_edit" if turn else "path", "paths": sorted(file_paths),
                 }
                 decision = "allow"
+        elif delegated_write and decision == "allow" and not mode_resolved:
+            approve_delegated_write()
+            grant = {"scope": "once", "persisted": False, "kind": "path", "paths": sorted(delegated_paths)}
         elif not mode_resolved:
             if decision == "deny_prefix":
                 grant = _record_deny_grant(fc, grants, work_dir=work_dir)
@@ -1091,6 +1116,8 @@ def make_approve(
                 grant = _record_grant(fc, grants, work_dir=work_dir, prefix=prefix)
                 if prefix:
                     persist_grants_to_project(grants, work_dir=work_dir, user_id=user_id)
+                if delegated_write:
+                    approve_delegated_write()
                 if fc.function.name in FILE_TOOLS:
                     for path in call_paths(fc, work_dir=work_dir):
                         sensitive = _is_sensitive_path(path)

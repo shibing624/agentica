@@ -61,7 +61,7 @@ Python inside a product session to call `agentica.git.worktree.ensure` by hand.
 ## Long-running supervision
 
 `supervise` is a product tool, not a separate user checklist and not the
-read-only subagent `task`. It appears on every product surface together with the
+in-process subagent `task`. It appears on every product surface together with the
 background `execute` tool. CLI and Gateway both ingest structured `agentica
 watch --structured` telemetry from durable background records into
 `agentica.supervision`; Web/Desktop additionally expose the read-only

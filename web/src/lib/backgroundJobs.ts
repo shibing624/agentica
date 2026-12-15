@@ -1,10 +1,15 @@
-import type { BackgroundJob, SubagentRun, SupervisionTask } from "../api";
+import type { BackgroundJob, SubagentDetail, SubagentRun, SupervisionTask } from "../api";
+import type { ApprovalRequest } from "../store";
 
 export const isLiveJob = (job: BackgroundJob) =>
   job.status === "running" || job.status === "unwatched" || job.status === "stop_unknown";
 
 export const isLiveSubagent = (run: Pick<SubagentRun, "status" | "response">) =>
   run.response == null && ["queued", "running", "stopping"].includes(run.status);
+
+export const awaitingSubagentApproval = (run: SubagentDetail, approvals: readonly ApprovalRequest[] = []) =>
+  run.status === "running" && approvals.some(({ subagent }) =>
+    subagent?.agent_id === run.agent_id && subagent.run_id === run.run_id);
 
 export function groupSubagents(runs: ReadonlyArray<SubagentRun>, dismissed?: ReadonlySet<string>, inspecting?: string | null) {
   const live: SubagentRun[] = [];

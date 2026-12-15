@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { useNavigate } from "react-router";
 import { fmtDurationMs } from "../lib/format";
-import { isLiveJob, isLiveSubagent, jobDuration, parseBackgroundStart, supervisionSnapshots } from "../lib/backgroundJobs";
+import { awaitingSubagentApproval, isLiveJob, isLiveSubagent, jobDuration, parseBackgroundStart, supervisionSnapshots } from "../lib/backgroundJobs";
 import { SupervisionCard } from "./SupervisionCard";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { workSummary, type MsgPart } from "../lib/msgParts";
@@ -323,6 +323,7 @@ function ToolRow({
     ? taskRunFor(getState().sessions[sessionId]?.subagents, running ? part.toolCallId : undefined, receipt)
     : undefined;
   const childLive = child && isLiveSubagent(child);
+  const childWaiting = child && sessionId && awaitingSubagentApproval(child, getState().streams[sessionId]?.pendingApprovals);
   const cwd = sessionCwd();
   const isShell = part.name === "execute" || part.name === "bash" || part.name === "shell";
   const bgStart = isShell && !isError ? parseBackgroundStart(resultText) : null;
@@ -426,7 +427,7 @@ function ToolRow({
             <span className={"wr-bg-pill " + bgJob.status}>{bgBadge}</span>
           )}
           {child && !open && <span className={"wr-bg-pill wr-child-pill " + (childLive ? "running" : child.status === "completed" ? "completed" : child.status === "error" ? "failed" : "stalled")}>
-            {S.chat.taskStatus(child.status)}{!!child.tool_count && <span> · {S.chat.taskMeta(child.tool_count)}</span>}
+            {childWaiting ? S.chat.approvalWaiting : S.chat.taskStatus(child.status)}{!!child.tool_count && <span> · {S.chat.taskMeta(child.tool_count)}</span>}
           </span>}
           {failBadge && <span className="wr-exit" data-tone={tone}><span className="wr-exit-dot" aria-hidden />{failBadge}</span>}
           {awaitingApproval && <span className="work-awaiting">{S.chat.approvalWaiting}</span>}
@@ -747,6 +748,11 @@ export function ApprovalCard({
 
   return (
     <div className="approval-card" ref={wrapRef} role="dialog" aria-label={req.question || req.name}>
+      {req.subagent && (
+        <div className="approval-card-n">
+          {[req.subagent.role, req.subagent.label, req.subagent.agent_id, req.subagent.run_id].filter(Boolean).join(" · ")}
+        </div>
+      )}
       <div className="approval-card-head">
         <div className="approval-card-q">{req.question || S.chat.approvalWaiting}</div>
         {queueTotal > 1 && (

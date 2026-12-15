@@ -3,7 +3,8 @@ import { IconAlert, IconChevronDown, IconCopy, IconListCheck, IconSpinner, IconT
 import { fetchSubagentHistory, type SubagentDetail, type SubagentStep } from "../api";
 import { useStrings } from "../i18n";
 import { fmtDurationMs, fmtN } from "../lib/format";
-import { isLiveSubagent } from "../lib/backgroundJobs";
+import { awaitingSubagentApproval, isLiveSubagent } from "../lib/backgroundJobs";
+import { getState } from "../store";
 import { useStickyBody } from "../lib/stickyBody";
 import type { TaskResult, Todo } from "../lib/workActivity";
 
@@ -74,13 +75,14 @@ export function TaskCard({
   const saved = archive?.run_id === runId ? archive : null;
   const detail = run ?? saved;
   const active = detail ? isLiveSubagent(detail) : running;
+  const waiting = detail && sessionId && awaitingSubagentApproval(detail, getState().streams[sessionId]?.pendingApprovals);
   const submitted = result?.background && ["queued", "running"].includes(result.status);
   const status = detail?.status ?? (running ? "running" : result?.delivery || (submitted ? "submitted" : result?.status));
   const tone = active || status === "submitted" ? "run" : status === "error" ? "err"
     : status === "completed" || (!detail && result?.success) ? "ok" : "warn";
   const ms = detail?.started_ms ? (detail.ended_ms ?? Date.now()) - detail.started_ms : result?.executionMs ?? elapsedMs;
   const model = detail?.model_id || result?.model || callModel || "";
-  const agent = detail?.agent_name || result?.subagentName || subagentType;
+  const agent = detail?.subagent_type || detail?.agent_name || result?.subagentName || subagentType;
   const count = detail?.tool_count ?? result?.toolCount;
   const tokens = detail?.total_tokens ?? result?.totalTokens;
   const tier = result?.modelTier || callTier || "";
@@ -118,7 +120,7 @@ export function TaskCard({
   return (
     <div className="task-card">
       <div className="task-meta">
-        {status && <span className={"task-status " + tone}>{S.chat.taskStatus(status)}</span>}
+        {status && <span className={"task-status " + tone}>{waiting ? S.chat.approvalWaiting : S.chat.taskStatus(status)}</span>}
         {agent && <span className="task-agent">{agent}</span>}
         {(model || tier) && (
           <span className={"task-model" + (tier === "main" ? " tier-main" : "")} title={model || tier}>

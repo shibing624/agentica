@@ -85,11 +85,13 @@ class SubagentFeed:
             "status": "queued", "tool_count": 0,
         })
         row["type"] = kind
+        if event.get("subagent_type"):
+            row["subagent_type"] = event["subagent_type"]
         stamp = max(time.time_ns() // 1000, self._last_stamp + 1)
         self._last_stamp = stamp
         row["updated_us"] = stamp
         if kind == "subagent.queued":
-            row["agent_name"] = event.get("agent_name")
+            row.update(agent_name=event.get("agent_name"), model_id=event.get("model_id"))
             if event.get("task"):
                 row["task"] = str(event["task"])[:4000]
         elif kind == "subagent.start":
