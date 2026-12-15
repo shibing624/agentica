@@ -94,6 +94,32 @@ test("background receipts and replay keep distinct executions of the same agent"
   assert.equal(A.toolCategory("send_input"), "subagents");
 });
 
+test("live child steps survive replay, polling and parallel completions", () => {
+  const r = { agent_id: "sa", run_id: "a", status: "running", tool_count: 0 };
+  const a = { seq: 1, name: "grep", info: "needle", status: "running" };
+  const b = { seq: 2, kind: "message", info: "Found" };
+  const done = { ...a, status: "completed" };
+  let runs = A.updateSubagentRuns([], [{ ...r, updated_us: 1, step: a }]);
+  runs = A.updateSubagentRuns(runs, [{ ...r, updated_us: 2, step: b }]);
+  runs = A.updateSubagentRuns(runs, [{ ...r, updated_us: 3, step: done }]);
+  runs = A.updateSubagentRuns(runs, [{ ...r, updated_us: 1, step: a }]);
+  assert.deepEqual(runs[0].activity, [done, b]);
+  const full = { ...r, updated_us: 3, activity: [done, b] };
+  const partial = A.updateSubagentRuns([], [{ ...r, updated_us: 3, step: done }]);
+  assert.deepEqual(A.updateSubagentRuns(partial, [full], true)[0].activity, [done, b]);
+  assert.deepEqual(A.updateSubagentRuns(runs, [{ ...r, updated_us: 4, response: "ok" }])[0].activity, [done, b]);
+});
+
+test("live tasks use the parent call id before a receipt and exact run id thereafter", () => {
+  const one = { agent_id: "sa", run_id: "one", parent_call_id: "call1" };
+  const two = { agent_id: "sa", run_id: "two", parent_call_id: "call2" };
+  const runs = [two, one];
+  assert.equal(A.taskRunFor(runs, "call1", null), one);
+  assert.equal(A.taskRunFor(runs, "call2", { runId: "one", agentId: "sa" }), one);
+  assert.equal(A.taskRunFor(runs, "call2", { runId: "missing", agentId: "sa" }), undefined);
+  assert.equal(A.taskRunFor(runs, undefined, null), undefined);
+});
+
 test("latest todos come from the newest successful write_todos", () => {
   const todos = (list) => ({ kind: "tool", name: "write_todos", argsStr: JSON.stringify({ todos: list }), result: "ok" });
   const msgs = [

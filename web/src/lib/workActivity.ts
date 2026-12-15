@@ -199,7 +199,19 @@ export function updateSubagentRuns(current: SubagentRun[] = [], incoming: Subage
   }
   for (const row of incoming) {
     const prev = runs.get(row.run_id);
-    if (!prev || prev.updated_us < row.updated_us) runs.set(row.run_id, row);
+    if (prev && (prev.updated_us > row.updated_us || (!snapshot && prev.updated_us === row.updated_us))) continue;
+    if (snapshot || row.activity || (!row.step && !prev?.activity)) {
+      runs.set(row.run_id, row);
+      continue;
+    }
+    const { step, ...next } = row;
+    const activity = [...(prev?.activity ?? [])];
+    if (step) {
+      const index = activity.findIndex(s => s.seq === step.seq);
+      if (index === -1) activity.push(step);
+      else activity[index] = step;
+    }
+    runs.set(row.run_id, { ...next, activity: activity.slice(-64) });
   }
   const newest = [...runs.values()].sort((a, b) => b.updated_us - a.updated_us);
   return [...newest.filter(r => r.response == null), ...newest.filter(r => r.response != null).slice(0, 12)];
@@ -214,6 +226,7 @@ export type TaskResult = {
   modelTier?: string;
   executionMs?: number;
   toolCount: number;
+  totalTokens?: number;
   steps: Array<{ name: string; info: string }>;
   stepsTruncated?: number;
   result: string;
@@ -227,6 +240,12 @@ export type TaskResult = {
   childSessionId?: string;
   transcriptPath?: string;
 };
+
+/** Parallel spawns can have identical descriptions; only the receipt or spawning call identifies a run. */
+export function taskRunFor(runs: SubagentRun[] | undefined, callId: string | undefined, receipt: TaskResult | null) {
+  if (receipt?.runId) return runs?.find(r => r.run_id === receipt.runId && r.agent_id === receipt.agentId);
+  return callId ? runs?.find(r => r.parent_call_id === callId) : undefined;
+}
 
 /** The `task` tool's JSON result; null when it is not one (e.g. truncated). */
 export function parseTaskResult(text: string | undefined): TaskResult | null {
@@ -254,6 +273,7 @@ export function parseTaskResult(text: string | undefined): TaskResult | null {
     modelTier: data.model_tier ? String(data.model_tier) : undefined,
     executionMs: elapsedSeconds === undefined ? undefined : Math.round(elapsedSeconds * 1000),
     toolCount: Number(data.tool_count || steps.length) || 0,
+    totalTokens: data.token_usage ? data.token_usage.input_tokens + data.token_usage.output_tokens : undefined,
     steps,
     result: String(data.result || ""),
     error: String(data.error || ""),

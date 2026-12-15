@@ -228,6 +228,8 @@ class SubagentRun:
     continued_from: str = ""
     continued_by_run_id: str = ""
     latest_report: str = ""
+    parent_call_id: Optional[str] = None
+    display_label: str = ""
 
     def finish_log(self, log) -> None:
         log.append_event(
@@ -705,7 +707,7 @@ class SubagentRegistry:
                 "type": "subagent.start",
                 "run_id": run_id,
                 "agent_name": child.name,
-                "task": task,
+                "task": run.task_description,
                 "max_turns": max_turns,
                 "tool_call_limit": tool_call_limit,
                 "model_id": child.model.id,
@@ -772,6 +774,7 @@ class SubagentRegistry:
                         if cb is not None:
                             cb({
                                 "type": "subagent.tool_started",
+                                "tool_call_id": call_id,
                                 "run_id": run_id,
                                 "agent_name": child.name,
                                 "tool_name": tool_name,
@@ -809,6 +812,7 @@ class SubagentRegistry:
                             elapsed_t = (tool_info.get("metrics") or {}).get("time")
                             cb({
                                 "type": "subagent.tool_completed",
+                                "tool_call_id": call_id,
                                 "run_id": run_id,
                                 "agent_name": child.name,
                                 "tool_name": tool_name,
@@ -849,6 +853,8 @@ class SubagentRegistry:
         max_turns_override: Optional[int] = None,
         background: bool = False,
         model_tier_override: Optional[Literal["auxiliary", "main"]] = None,
+        parent_call_id: Optional[str] = None,
+        label: str = "",
     ) -> Dict[str, Any]:
         """Start a new session, awaiting its first execution unless backgrounded."""
         raw_parent_context = parent_agent.context
@@ -958,7 +964,8 @@ class SubagentRegistry:
             model_override=self._clone_parent_model(override) if override else None,
             requires_override=override is not None,
         )
-        return await self._start(session, parent_agent, config, source_model, depth, task, background, prompt=prompt)
+        return await self._start(session, parent_agent, config, source_model, depth, task, background,
+                                 prompt=prompt, parent_call_id=parent_call_id, label=label)
 
     @staticmethod
     def _new_id(prefix, existing):
@@ -1006,6 +1013,7 @@ class SubagentRegistry:
         def emit(event):
             if event.get("type", "").startswith("subagent."):
                 cb(dict(event, agent_id=run.agent_id, run_id=run.run_id,
+                        parent_call_id=run.parent_call_id, label=run.display_label or run.task_label,
                         parent_run_id=run.parent_run_id, background=execution.background))
         return emit
 
@@ -1028,7 +1036,8 @@ class SubagentRegistry:
         session.active = None
         session.state = "idle"
 
-    async def _start(self, session, parent, config, model, depth, task, background, item=None, prompt=""):
+    async def _start(self, session, parent, config, model, depth, task, background, item=None, prompt="",
+                     parent_call_id=None, label=""):
         with self._lock:
             if session.active:
                 return self._enqueue(session, item)
@@ -1045,6 +1054,7 @@ class SubagentRegistry:
         run = SubagentRun(
             self._new_id("r_", self._runs), config.type, parent.agent_id, task[:80],
             task, datetime.now(), status="queued", agent_id=session.agent_id,
+            parent_call_id=parent_call_id, display_label=label[:80],
             parent_run_id=parent.run_context.run_id if parent.run_context else parent.run_id or "",
             child_session_id=session.child_session_id, transcript_path=session.transcript_path,
             owner_user_id=parent.user_id,
@@ -1341,7 +1351,10 @@ class SubagentRegistry:
         execution.done.set_result(None)
         emit = self._events(execution)
         if emit:
-            emit(dict(type="subagent.end", status=run.status, response=(run.result or run.error or "")[:2000],
+            usage = run.token_usage
+            response = run.result or run.error or ""
+            emit(dict(type="subagent.end", status=run.status, response=response[:2000], preview=len(response) > 2000,
+                      total_tokens=usage["input_tokens"] + usage["output_tokens"] if usage else None,
                       tool_count=len(run.tool_calls_summary), agent_name=execution.config.name))
         if successor:
             self._submit(session, successor)

@@ -288,6 +288,85 @@ async def test_subagent_feed_assigns_strictly_increasing_timestamps(svc):
 
 
 @pytest.mark.asyncio
+async def test_subagent_history_only_returns_the_requested_parents_public_summary(svc, tmp_path, monkeypatch):
+    from datetime import datetime
+
+    from agentica.subagents.runtime import SubagentRegistry, SubagentRun
+    from agentica.subagents.session import Owner, SubagentSession
+
+    monkeypatch.setattr(svc, "_locate_session", lambda sid, owner: (str(tmp_path), str(tmp_path)))
+    owner = Owner("alice", str(tmp_path), "chat", str(tmp_path))
+    aid = "sa_" + "a" * 16
+    child = SubagentRegistry._child_session_id("chat", aid)
+    session = SubagentSession(aid, owner, "explore", "model", None, "auxiliary", 60, 10,
+                              child, str(tmp_path / "subagents" / f"{child}.jsonl"))
+    log = session.open_log()
+    for n in (1, 2):
+        run = SubagentRun(f"r_{n}", "explore", "parent", "audit", "input", datetime.now(), agent_id=aid)
+        session.begin(log, run, [])
+        run.tool_calls_summary = [{"name": "glob", "info": "*.py", "output_path": "private"}]
+        run.status, run.ended_at, run.result = "completed", datetime.now(), f"answer {n}"
+        run.finish_log(log)
+
+    read = svc.subagent_history
+    assert read("chat", "bob", aid, "r_1") is None
+    assert read("other", "alice", aid, "r_1") is None
+    assert read("chat", "alice", aid, "r_3") is None
+    snap = read("chat", "alice", aid, "r_1")
+    assert snap["response"] == "answer 1" and snap["activity"][0]["info"] == "*.py"
+    assert "private" not in json.dumps(snap)
+
+
+@pytest.mark.asyncio
+async def test_long_subagent_activity_is_bounded_and_counts_omitted_steps(svc):
+    agent = await svc._get_agent("long", "alice")
+    feed = svc._subagent_feeds[svc._sk("long", "alice")]
+    for i in range(70):
+        for phase in ("started", "completed"):
+            feed._publish(dict(type="subagent.tool_" + phase, agent_id="sa_a", run_id="r", parent_run_id="p",
+                               background=True, tool_call_id=str(i), tool_name="grep", info=str(i)))
+    [snap] = svc.list_subagent_runs("long", "alice")
+    assert snap["tool_count"] == 70 and snap["omitted"] == 6
+    assert [s["info"] for s in snap["activity"]] == [str(i) for i in range(6, 70)]
+    await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_activity_is_ordered_without_replaying_the_whole_history_in_sse(svc):
+    agent = await svc._get_agent("activity", "alice")
+    feed = svc._subagent_feeds[svc._sk("activity", "alice")]
+    turn = live_turn.start("activity", "alice")
+
+    def emit(kind, **fields):
+        feed._publish(dict(type="subagent." + kind, agent_id="sa_a", run_id="r_a", parent_run_id="p",
+                           background=True, parent_call_id="spawn", label="Audit", **fields))
+
+    emit("start", task="Inspect two files")
+    emit("tool_started", tool_call_id="a", tool_name="read_file", info="a.py", args={"private": "hidden"})
+    emit("message", message="Progress one")
+    emit("tool_started", tool_call_id="b", tool_name="read_file", info="b.py")
+    emit("tool_completed", tool_call_id="b", tool_name="read_file", info="failed", is_error=True)
+    emit("input", message="Check tests too")
+    emit("tool_completed", tool_call_id="a", tool_name="read_file", info="Read a.py", elapsed=0.3)
+    emit("message", message="Progress two")
+    emit("end", status="completed", response="Done", total_tokens=321)
+    [snap] = svc.list_subagent_runs("activity", "alice")
+    assert [a["info"] for a in snap.get("activity", [])] == [
+        "Read a.py", "Progress one", "failed", "Check tests too", "Progress two",
+    ]
+    assert snap["parent_call_id"] == "spawn" and snap["label"] == "Audit"
+    assert snap["total_tokens"] == 321 and snap["started_ms"] <= snap["ended_ms"]
+    assert snap["activity"][0]["elapsed_ms"] == 300
+    assert snap["activity"][2]["status"] == "error"
+    assert snap["tool_count"] == 2
+    assert all("activity" not in e["data"] for e in turn.events)
+    assert turn.events[1]["data"]["step"]["status"] == "running"
+    assert "hidden" not in json.dumps([turn.events, snap])
+    turn.finish("completed")
+    await agent.close()
+
+
+@pytest.mark.asyncio
 async def test_subagent_feed_preserves_task_and_followup_input(svc):
     agent = await svc._get_agent("s-task", "alice")
     feed = svc._subagent_feeds[svc._sk("s-task", "alice")]

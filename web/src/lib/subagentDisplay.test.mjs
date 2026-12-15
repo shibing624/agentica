@@ -14,11 +14,47 @@ const vite = await createServer({
   configFile: false,
   appType: "custom",
   logLevel: "silent",
+  ssr: { noExternal: ["react-router"] },
   server: { middlewareMode: true },
 });
 const { TaskCard } = await vite.ssrLoadModule("/src/components/TaskCard.tsx");
+const { WorkGroup } = await vite.ssrLoadModule("/src/components/WorkGroup.tsx");
+const { MemoryRouter } = await vite.ssrLoadModule("react-router");
 const { setState } = await vite.ssrLoadModule("/src/store.ts");
 after(() => vite.close());
+
+test("a lone task is a single disclosure with the live tool, not another folded group", () => {
+  const run = { agent_id: "sa", run_id: "r", status: "running", tool_count: 1, tool_name: "glob", info: "*.py" };
+  setState({ lang: "zh", curSess: "demo", sessions: { demo: { msgs: [], subagents: [run] } } });
+  const items = [{ kind: "tool", name: "task", argsStr: JSON.stringify({ description: "Inspect" }),
+    result: JSON.stringify({ agent_id: "sa", run_id: "r", background: true, status: "queued" }) }];
+  const html = renderToStaticMarkup(React.createElement(MemoryRouter, {}, React.createElement(WorkGroup, { items })));
+  assert.doesNotMatch(html, /wg-head/);
+  assert.match(html, /Inspect.*glob.*执行中/);
+});
+
+test("a background receipt follows its own run with interleaved updates and tool state", () => {
+  setState({ lang: "zh" });
+  const run = {
+    agent_id: "sa_a", run_id: "r_1", status: "completed", background: true,
+    model_id: "model-b", tool_count: 2, total_tokens: 4200, started_ms: 1000, ended_ms: 4200,
+    activity: [
+      { seq: 1, kind: "tool", name: "glob", info: "*.py", status: "completed" },
+      { seq: 2, kind: "message", info: "First finding" },
+      { seq: 3, kind: "input", info: "Check B" },
+      { seq: 4, kind: "tool", name: "grep", info: "needle", status: "error" },
+    ], response: "Audit finished",
+  };
+  const html = renderToStaticMarkup(React.createElement(TaskCard, {
+    brief: "Check A", run, result: { agentId: "sa_a", runId: "r_1", background: true, status: "queued", steps: [] },
+  }));
+  assert.match(html, /已完成/);
+  assert.doesNotMatch(html, /已提交/);
+  assert.match(html, /model-b/);
+  assert.match(html, /4\.2K tok/);
+  assert.match(html, /glob.*First finding.*追加输入.*Check B.*grep.*needle.*Audit finished/s);
+  assert.match(html, /task-copy-btn/);
+});
 
 test("TaskCard shows subagent input (including get_task_result task) and copy button on result", () => {
   setState({ lang: "zh" });

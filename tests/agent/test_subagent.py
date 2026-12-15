@@ -350,6 +350,8 @@ def test_spawn_dedupes_subagent_tool_events_by_call_id():
     assert len(completed) == 2
     assert [e["tool_name"] for e in started] == ["read_file", "glob"]
     assert [e["tool_name"] for e in completed] == ["read_file", "glob"]
+    for events in (started, completed):
+        assert [e.get("tool_call_id") for e in events] == ["call_1", "call_2"]
     start_event = next(event for event in received if event["type"] == "subagent.start")
     end_events = [e for e in received if e["type"] == "subagent.end"]
     assert len(end_events) == 1
@@ -1442,6 +1444,9 @@ async def test_tasks_in_one_batch_actually_overlap():
     tool = BuiltinTaskTool()
     parent = _make_parent_agent()
     tool.set_parent_agent(parent)
+    events = []
+    parent._event_callback = events.append
+    assert "fc" not in tool.functions["task"].parameters["properties"]
     started = set()
     all_started = asyncio.Event()
 
@@ -1471,6 +1476,9 @@ async def test_tasks_in_one_batch_actually_overlap():
         results = await asyncio.wait_for(_drive(), timeout=5)
     assert len(started) == len(results) == 3
     assert all(json.loads(result.content)["success"] for result in results)
+    assert {(e.get("parent_call_id"), e.get("label")) for e in events if e["type"] == "subagent.start"} == {
+        (f"c{i}", f"d{i}") for i in range(3)
+    }
 
 
 @pytest.mark.asyncio

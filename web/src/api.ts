@@ -155,12 +155,25 @@ export type SupervisionTask = {
   updated_at_ms: number;
   next_review_at_ms: number;
 };
-export type SubagentRun = {
+export type SubagentStep = {
+  seq: number;
+  kind: "tool" | "input" | "message";
+  name?: string;
+  info: string;
+  status?: "running" | "completed" | "error";
+  elapsed_ms?: number;
+};
+export type SubagentDetail = {
   agent_id: string;
   run_id: string;
   parent_run_id: string;
-  background: boolean;
-  updated_us: number;
+  label?: string;
+  started_ms?: number;
+  ended_ms?: number;
+  total_tokens?: number | null;
+  activity?: SubagentStep[];
+  omitted?: number;
+  preview?: boolean;
   status: string;
   agent_name?: string;
   model_id?: string;
@@ -173,6 +186,14 @@ export type SubagentRun = {
   response?: string;
   delivery?: string;
 };
+export type SubagentRun = SubagentDetail & {
+  background: boolean;
+  updated_us: number;
+  parent_call_id?: string | null;
+  step?: SubagentStep;
+};
+export const fetchSubagentHistory = (id: string, agent: string, run: string, signal: AbortSignal) =>
+  request<SubagentDetail>(`/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/runs/${encodeURIComponent(run)}`, { signal });
 export const fetchBackgroundJobs = (id: string, signal?: AbortSignal) =>
   request<{ jobs: BackgroundJob[]; subagents: SubagentRun[] }>(`/api/sessions/${id}/background`, { signal });
 export const fetchSupervisionTasks = (id: string, signal?: AbortSignal) =>

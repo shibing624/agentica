@@ -8,6 +8,8 @@ import type { BackgroundJob, SubagentRun, SupervisionTask } from "../api";
 import { useStrings } from "../i18n";
 import { IconChevronDown, IconClock, IconClose, IconCopy, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconUsers } from "../icons";
 import { SupervisionCard } from "./SupervisionCard";
+import { TaskCard } from "./TaskCard";
+import { fmtDurationMs, fmtN } from "../lib/format";
 import {
   type BackgroundPane, currentRequestStartMs, groupSubagents, groupSupervision, isLiveJob, isLiveSubagent, jobDuration, orderJobs, pickDefaultBackgroundPane, settledInRequest, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
@@ -103,7 +105,6 @@ export function BackgroundJobs({
   const [mode, setMode] = useState<MenuMode>("closed");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [expandedSub, setExpandedSub] = useState<string | null>(null);
-  const [copiedSub, setCopiedSub] = useState(false);
   const [output, setOutput] = useState("");
   const [copied, setCopied] = useState(false);
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
@@ -183,8 +184,8 @@ export function BackgroundJobs({
   const svCount = active.length || history.length;
   const subRuns = sess?.subagents ?? [];
   const { live: liveSubs, settled: settledSubs } = useMemo(
-    () => groupSubagents(subRuns, dismissedSubs),
-    [subRuns, dismissedSubs],
+    () => groupSubagents(subRuns, dismissedSubs, open ? expandedSub : null),
+    [subRuns, dismissedSubs, open, expandedSub],
   );
   const subCount = liveSubs.length + settledSubs.length;
   const byId = useMemo(() => new Map(rows.map(job => [job.id, job])), [rows]);
@@ -574,11 +575,12 @@ export function BackgroundJobs({
   const renderSubagent = (r: SubagentRun) => {
     const liveRow = isLiveSubagent(r);
     const isOpen = expandedSub === r.run_id;
-    const name = r.agent_name || r.agent_id;
-    const summaryText = (r.response || r.message || (r.tool_name ? `${r.tool_name} ${r.info || ""}`.trim() : "") || r.task || r.run_id)
-      .replace(/\s+/g, " ")
-      .trim();
-    const detailBody = r.response || r.message || "";
+    const name = r.label || r.task?.split("\n", 1)[0] || r.agent_name || r.agent_id;
+    const last = r.activity?.at(-1);
+    const summaryText = (r.response || (last ? [last.name, last.info].filter(Boolean).join(" · ") : r.message || r.info)
+      || r.model_id || "").replace(/\s+/g, " ").trim();
+    const metrics = [r.tool_count ? S.chat.taskMeta(r.tool_count) : "", r.total_tokens ? `${fmtN(r.total_tokens)} tok` : "",
+      r.started_ms ? fmtDurationMs((r.ended_ms ?? now) - r.started_ms) : ""].filter(Boolean).join(" · ");
 
     return (
       <li key={r.run_id} className={"bg-item" + (liveRow ? " live" : " settled") + (isOpen ? " open" : "")}>
@@ -596,30 +598,17 @@ export function BackgroundJobs({
             <span className={"bg-dot " + subDotClass(r)}>
               {liveRow && <IconSpinner />}
             </span>
-            {liveRow ? (
-              <span className="bg-main">
-                <span className="bg-primary">
-                  <span className="bg-label" title={name}>{name}</span>
-                  <span className="bg-status">{S.chat.taskStatus(r.status)}</span>
-                </span>
-                <span className="bg-secondary">
-                  <span className="bg-kind">{r.agent_id}</span>
-                  {summaryText !== r.run_id && (
-                    <span className="bg-progress" title={summaryText}>{summaryText}</span>
-                  )}
-                  {r.tool_count > 0 && <span className="bg-dur">{S.chat.taskMeta(r.tool_count)}</span>}
-                </span>
-              </span>
-            ) : (
-              <>
-                <span className="bg-kind">{r.agent_id}</span>
+            <span className="bg-main bg-child">
+              <span className="bg-primary">
                 <span className="bg-label" title={name}>{name}</span>
-                {!isOpen && summaryText && summaryText !== r.run_id && (
-                  <span className="bg-progress" title={summaryText}>{summaryText}</span>
-                )}
                 <span className={"bg-status " + subStatusClass(r)}>{S.chat.taskStatus(r.status)}</span>
-              </>
-            )}
+              </span>
+              <span className="bg-secondary">
+                {r.agent_name && name !== r.agent_name && <span className="bg-kind">{r.agent_name}</span>}
+                {metrics && <span className="bg-dur">{metrics}</span>}
+              </span>
+              {!isOpen && summaryText && <span className="bg-progress" title={summaryText}>{summaryText}</span>}
+            </span>
             <span className={"bg-chev-box" + (isOpen ? " open" : "")}>
               <IconChevronDown />
             </span>
@@ -637,52 +626,8 @@ export function BackgroundJobs({
           )}
         </div>
         {isOpen && (
-          <div className="bg-panel">
-            <div className="bg-panel-head">
-              <span>{r.agent_id} · {r.run_id}{r.model_id ? ` · ${r.model_id}` : ""}</span>
-            </div>
-            {r.task && (
-              <div className="bg-panel-section">
-                <div className="bg-panel-sechead"><span>{S.chat.subagentInput}</span></div>
-                <pre className="bg-panel-text">{r.task}</pre>
-              </div>
-            )}
-            {r.input_message && (
-              <div className="bg-panel-section">
-                <div className="bg-panel-sechead"><span>{S.chat.subagentFollowupInput}</span></div>
-                <pre className="bg-panel-text">{r.input_message}</pre>
-              </div>
-            )}
-            {r.tool_name && (
-              <pre className="bg-panel-tool">{S.chat.taskMeta(r.tool_count)} · {r.tool_name}{r.info ? ` ${r.info}` : ""}</pre>
-            )}
-            {r.message && r.response && (
-              <div className="bg-panel-section">
-                <div className="bg-panel-sechead"><span>{S.chat.taskMessage}</span></div>
-                <pre className="bg-panel-text">{r.message}</pre>
-              </div>
-            )}
-            <div className="bg-output-section">
-              <div className="bg-output-head">
-                <span>{S.chat.toolResultLabel}</span>
-                {detailBody && (
-                  <button
-                    type="button"
-                    className="bg-panel-btn"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(detailBody).then(() => {
-                        setCopiedSub(true);
-                        window.setTimeout(() => setCopiedSub(false), 1500);
-                      });
-                    }}
-                  >
-                    <IconCopy />
-                    <span>{copiedSub ? S.common.copied : S.common.copy}</span>
-                  </button>
-                )}
-              </div>
-              <pre className="bg-output">{r.response || r.message || S.chat.bgNoOutput}</pre>
-            </div>
+          <div className="bg-panel bg-child-detail">
+            <TaskCard brief={r.task || ""} result={null} run={r} sessionId={sessionId} />
           </div>
         )}
       </li>

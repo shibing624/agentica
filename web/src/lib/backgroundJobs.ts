@@ -6,13 +6,13 @@ export const isLiveJob = (job: BackgroundJob) =>
 export const isLiveSubagent = (run: Pick<SubagentRun, "status" | "response">) =>
   run.response == null && ["queued", "running", "stopping"].includes(run.status);
 
-export function groupSubagents(runs: ReadonlyArray<SubagentRun>, dismissed?: ReadonlySet<string>) {
+export function groupSubagents(runs: ReadonlyArray<SubagentRun>, dismissed?: ReadonlySet<string>, inspecting?: string | null) {
   const live: SubagentRun[] = [];
   const settled: SubagentRun[] = [];
   for (const r of runs) {
     if (isLiveSubagent(r)) {
       live.push(r);
-    } else if (r.background && !dismissed?.has(r.run_id)) {
+    } else if ((r.background || r.run_id === inspecting) && !dismissed?.has(r.run_id)) {
       settled.push(r);
     }
   }

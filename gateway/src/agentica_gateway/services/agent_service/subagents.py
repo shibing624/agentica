@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from agentica.agent.base import Agent, SteerItem
+from agentica.security.redact import redact_sensitive_text
 from agentica.utils.log import logger
 
 from .. import live_turn
@@ -16,6 +17,35 @@ if TYPE_CHECKING:
     from .core import AgentService
 
 _REPORT_RETRY_DELAY_S = 2.0
+_ACTIVITY_LIMIT = 64
+
+
+def _record_step(row: dict, event: dict) -> dict | None:
+    """Pair parallel tool calls in start order. Never mutate a previously published SSE step."""
+    kind = event["type"]
+    history = row.get("activity", [])
+    step: dict[str, Any] = {"seq": row["updated_us"]}
+    if kind in ("subagent.tool_started", "subagent.tool_completed"):
+        call_id = event.get("tool_call_id")
+        step.update(kind="tool", call_id=call_id, name=row["tool_name"], info=row["info"], status="running")
+        if kind == "subagent.tool_completed":
+            step["status"] = "error" if row["is_error"] else "completed"
+            if row["elapsed"] is not None:
+                step["elapsed_ms"] = round(row["elapsed"] * 1000)
+            for i, prev in enumerate(history):
+                if prev.get("status") == "running" and prev["call_id"] == call_id and prev["name"] == step["name"]:
+                    step["seq"] = prev["seq"]
+                    step["info"] = step["info"] or prev["info"]
+                    row["activity"] = [*history[:i], step, *history[i + 1:]]
+                    return step
+    elif kind in ("subagent.input", "subagent.message") and event.get("message"):
+        step.update(kind=kind.split(".")[1], info=row["input_message" if kind == "subagent.input" else "message"])
+    else:
+        return None
+    if len(history) == _ACTIVITY_LIMIT:
+        row["omitted"] = row.get("omitted", 0) + 1
+    row["activity"] = [*history, step][-_ACTIVITY_LIMIT:]
+    return step
 
 
 class SubagentFeed:
@@ -50,6 +80,7 @@ class SubagentFeed:
         # Never put raw tool arguments or a child's private transcript in SSE.
         row = self.runs.setdefault(run_id, {
             "agent_id": event["agent_id"], "run_id": run_id,
+            "parent_call_id": event.get("parent_call_id"), "label": event.get("label"),
             "parent_run_id": event["parent_run_id"], "background": event["background"],
             "status": "queued", "tool_count": 0,
         })
@@ -62,21 +93,25 @@ class SubagentFeed:
             if event.get("task"):
                 row["task"] = str(event["task"])[:4000]
         elif kind == "subagent.start":
+            row["started_ms"] = stamp // 1000
             row.update(status="running", agent_name=event.get("agent_name"), model_id=event.get("model_id"))
             if event.get("task"):
                 row["task"] = str(event["task"])[:4000]
         elif kind in ("subagent.tool_started", "subagent.tool_completed"):
-            row.update(tool_name=event["tool_name"], info=(event.get("info") or "")[:300])
+            row.update(tool_name=event["tool_name"], info=redact_sensitive_text((event.get("info") or "")[:300]))
             row.update(elapsed=event.get("elapsed"), is_error=event.get("is_error", False))
             if kind == "subagent.tool_completed":
                 row["tool_count"] += 1
         elif kind == "subagent.message":
-            row.update(message=event["message"][:2000], report_seq=event.get("report_seq"))
+            row.update(message=redact_sensitive_text(event["message"][:2000]), report_seq=event.get("report_seq"))
         elif kind == "subagent.input":
             row.update(delivery=event.get("delivery"), message_id=event.get("message_id"))
             if event.get("message"):
-                row["input_message"] = str(event["message"])[:2000]
+                row["input_message"] = redact_sensitive_text(event["message"][:2000])
         elif kind == "subagent.end":
+            if event.get("preview"):
+                row["preview"] = True
+            row.update(ended_ms=stamp // 1000, total_tokens=event.get("total_tokens"))
             row.update(status=event["status"], response=(event.get("response") or "")[:4000])
             row["tool_count"] = event.get("tool_count", row["tool_count"])
             # Keep live rows and a small reconnect window, not a second results store.
@@ -85,9 +120,15 @@ class SubagentFeed:
             )
             for old in finished[:-12]:
                 del self.runs[old["run_id"]]
+        step = _record_step(row, event)
         turn = live_turn.active(self.session_id, self.owner)
         if turn is not None:
-            turn.publish({"event": "subagent", "data": row.copy()})
+            # Reconnect polls carry the bounded history; the live turn only needs this change.
+            data = row.copy()
+            data.pop("activity", None)
+            if step:
+                data["step"] = step
+            turn.publish({"event": "subagent", "data": data})
         else:
             live_turn.bump_pulse(self.owner)
         if kind == "subagent.end" and (self.service._disposed_agents or self.service._released_agent_keys):

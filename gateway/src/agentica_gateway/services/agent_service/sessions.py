@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import os
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -16,6 +17,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agentica.compression.tool_result_storage import safe_user_segment
+from agentica.security.redact import redact_sensitive_text
 from agentica.session.catalog import (
     DEFAULT_RECENT_DAYS,
     Catalog,
@@ -28,6 +31,7 @@ from agentica.session.log import SessionLog, iso_timestamp
 from agentica.session.rows import strip_image_markers
 from agentica.run.context import RunSource
 from agentica.subagents import SubagentRegistry
+from agentica.subagents.session import Owner, SubagentSession
 from agentica.tools.background_processes import (
     BackgroundProcess,
     BackgroundProcessCompleted,
@@ -431,6 +435,35 @@ class AgentSessionsMixin:
     def list_subagent_runs(self, session_id: str, owner: str) -> List[Dict[str, Any]]:
         feed = self._subagent_feeds.get(self._sk(session_id, owner))
         return [row.copy() for row in feed.runs.values()] if feed else []
+
+    def subagent_history(self, session_id: str, owner: str, agent_id: str, run_id: str) -> dict | None:
+        """Read one settled run on demand, without opening an Agent or consuming any reports."""
+        if not re.fullmatch(r"sa_[0-9a-f]{16}", agent_id):
+            return None
+        base, project = self._locate_session(session_id, owner)
+        identity = Owner(safe_user_segment(owner), str(Path(project).resolve()), session_id, str(Path(base).resolve()))
+        child_id = SubagentRegistry._child_session_id(session_id, agent_id)
+        session = SubagentSession.load(identity, agent_id, Path(base) / "subagents" / f"{child_id}.jsonl")
+        if not session:
+            return None
+        run = session.read_run(run_id)
+        if not run or not run.ended_at:
+            return None
+        tools = run.tool_calls_summary or []
+        usage = run.token_usage
+        end_ms = int(run.ended_at.timestamp() * 1000)
+        return {
+            "agent_id": agent_id, "run_id": run_id, "parent_run_id": run.parent_run_id,
+            "agent_name": session.subagent_type, "model_id": session.model_id, "status": run.status,
+            "started_ms": int(run.started_at.timestamp() * 1000), "ended_ms": end_ms,
+            "tool_count": len(tools), "total_tokens": usage["input_tokens"] + usage["output_tokens"] if usage else None,
+            "activity": [
+                {"kind": "tool", "seq": i, "name": t["name"], "info": redact_sensitive_text(t.get("info", ""))}
+                for i, t in enumerate(tools)
+            ],
+            "message": redact_sensitive_text(run.latest_report),
+            "response": redact_sensitive_text(run.result or run.error or ""),
+        }
 
     def _background_registry_is_current(
         self, session_id: str, owner: Optional[str], registry: BackgroundProcessRegistry,

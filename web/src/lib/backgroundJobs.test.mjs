@@ -51,6 +51,8 @@ test("subagents group live runs and clearable settled background runs", () => {
   const { live, settled } = B.groupSubagents(runs, new Set(["r_bg2"]));
   assert.deepEqual(live.map(r => r.run_id), ["r_live"]);
   assert.deepEqual(settled.map(r => r.run_id), ["r_bg1"]);
+  const inspecting = B.groupSubagents(runs, new Set(["r_bg2"]), "r_fg");
+  assert.deepEqual(inspecting.settled.map(r => r.run_id), ["r_fg", "r_bg1"]);
 });
 
 test("pickDefaultBackgroundPane surfaces live subagents when they are the active work", () => {

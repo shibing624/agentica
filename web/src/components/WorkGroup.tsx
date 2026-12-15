@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useRef, useState, type JSX } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { useNavigate } from "react-router";
 import { fmtDurationMs } from "../lib/format";
-import { isLiveJob, jobDuration, parseBackgroundStart, supervisionSnapshots } from "../lib/backgroundJobs";
+import { isLiveJob, isLiveSubagent, jobDuration, parseBackgroundStart, supervisionSnapshots } from "../lib/backgroundJobs";
 import { SupervisionCard } from "./SupervisionCard";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { workSummary, type MsgPart } from "../lib/msgParts";
@@ -10,7 +10,7 @@ import { splitExternalTarget } from "../lib/filePath";
 import { formatToolDisplay, layoutToolDisplay, parseToolArgs, toolImageSource } from "../lib/toolDisplay";
 import {
   analyzingDetail, diffStats, doneTitle, firstLine, groupCategories, latestCompletedParagraphFirstLine, parseShellOutput,
-  parseTaskResult, parseTodos, runningTool,
+  parseTaskResult, parseTodos, runningTool, taskRunFor, type TaskResult,
   todoProgress, toolCategory, toolResultPreview, toolResultTone, type Category,
 } from "../lib/workActivity";
 import { cardCounts, parseToolResultCard, type ToolResultCard } from "../lib/toolResultCards";
@@ -78,7 +78,7 @@ function toolSummary(part: Extract<MsgPart, { kind: "tool" }>, S: ReturnType<typ
       : action === "update" ? S.chat.svStatus[args.status as api.SupervisionTask["status"]] : "";
     return [S.chat.svAction[action] || action, args.name || args.task_id, args.monitor_id, detail, args.summary].filter(Boolean).join(" · ");
   }
-  if (part.name === "task") return firstLine(String(args.description ?? ""));
+  if (part.name === "task") return firstLine(String(args.description || args.prompt || ""));
   if (part.name === "write_todos") {
     const p = todoProgress(parseTodos(args));
     if (!p.total) return "";
@@ -171,6 +171,9 @@ export function WorkGroup({
     }
     return null;
   });
+
+  // A single delegation already has its own disclosure and live summary.
+  if (items.length === 1 && items[0].kind === "tool" && items[0].name === "task") return rows[0];
 
   // dsh standard mode: a live group is one folded line — the current step's
   // category plus its detail (tool argument or latest thought) — and opens
@@ -315,6 +318,11 @@ function ToolRow({
     ? part.ms
     : (running && part.t0 != null ? Date.now() - part.t0 : 0);
   const sessionId = getState().curSess;
+  const receipt = useMemo(() => cat === "subagents" ? parseTaskResult(resultText) : null, [cat, resultText]);
+  const child = sessionId && (part.name === "task" || receipt?.delivery === "resumed")
+    ? taskRunFor(getState().sessions[sessionId]?.subagents, running ? part.toolCallId : undefined, receipt)
+    : undefined;
+  const childLive = child && isLiveSubagent(child);
   const cwd = sessionCwd();
   const isShell = part.name === "execute" || part.name === "bash" || part.name === "shell";
   const bgStart = isShell && !isError ? parseBackgroundStart(resultText) : null;
@@ -342,7 +350,8 @@ function ToolRow({
   const cmdPreview = hasExplicitDesc ? formatToolDisplay("execute", args, cwd).replace(/\s+/g, " ").trim() : "";
   const summaryTip = hasExplicitDesc && cmdPreview ? `${summary}\n$ ${cmdPreview}` : summary;
   const showSummary = Boolean(summary) && (!open || !isShell || hasExplicitDesc);
-  const resultPreview = !open && !running && !rowFailed && part.name !== "supervise"
+  const resultPreview = !open && childLive && child.tool_name ? `${child.tool_name} ${child.info || ""}`
+    : !open && !running && !rowFailed && part.name !== "supervise"
     ? (card
       ? cardPreview(card, S)
       : bgStart
@@ -376,7 +385,7 @@ function ToolRow({
         <button type="button" className="wr-head" aria-expanded={open}
                 onClick={() => { userToggled.current = true; setOpen((v) => !v); }}>
           <span className="wr-icon">
-            {(running || bgRunning) ? <IconSpinner /> : part.name === "supervise" ? <IconClock /> : <CategoryIcon cat={cat} />}
+            {(running || bgRunning || childLive) ? <IconSpinner /> : part.name === "supervise" ? <IconClock /> : <CategoryIcon cat={cat} />}
             <span className="wr-chev"><IconChevronDown /></span>
           </span>
           <span className={"wr-title" + (running ? " shimmer" : "")} title={part.name}>{title}</span>
@@ -416,6 +425,9 @@ function ToolRow({
           {bgBadge && bgJob && (
             <span className={"wr-bg-pill " + bgJob.status}>{bgBadge}</span>
           )}
+          {child && !open && <span className={"wr-bg-pill wr-child-pill " + (childLive ? "running" : child.status === "completed" ? "completed" : child.status === "error" ? "failed" : "stalled")}>
+            {S.chat.taskStatus(child.status)}{!!child.tool_count && <span> · {S.chat.taskMeta(child.tool_count)}</span>}
+          </span>}
           {failBadge && <span className="wr-exit" data-tone={tone}><span className="wr-exit-dot" aria-hidden />{failBadge}</span>}
           {awaitingApproval && <span className="work-awaiting">{S.chat.approvalWaiting}</span>}
           {stats && (
@@ -433,6 +445,8 @@ function ToolRow({
         <ToolDetail
           part={part}
           args={args}
+          receipt={receipt}
+          child={child}
           running={running || bgRunning}
           resultText={resultText}
           isError={isError}
@@ -471,9 +485,11 @@ function CopyResultButton({ text }: { text: string }) {
 }
 
 function ToolDetail({
-  part, args, running, resultText, isError, duration, bgLogPath, onOpenFile,
+  part, args, running, resultText, isError, duration, bgLogPath, onOpenFile, receipt, child,
 }: {
   part: Extract<MsgPart, { kind: "tool" }>;
+  receipt: TaskResult | null;
+  child?: api.SubagentRun;
   args: Record<string, unknown>;
   running: boolean;
   resultText: string;
@@ -526,10 +542,11 @@ function ToolDetail({
     );
   }
   if (toolCategory(part.name) === "subagents") {
-    const result = parseTaskResult(resultText);
+    const result = receipt;
     return (
       <div className="wr-body">
         <TaskCard brief={String(args.prompt ?? args.message ?? args.description ?? "")} subagentType={String(args.subagent_type ?? "")}
+                  run={child} sessionId={getState().curSess}
                   model={args.model ? String(args.model) : undefined}
                   modelTier={args.model_tier ? String(args.model_tier) : undefined}
                   result={result} running={running} elapsedMs={duration} />

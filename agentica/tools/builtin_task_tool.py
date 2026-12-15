@@ -318,6 +318,7 @@ class BuiltinTaskTool(Tool):
         max_turns: Optional[int] = None,
         background: bool = False,
         model_tier: Optional[str] = None,
+        fc=None,  # FunctionCall injection; not an LLM argument.
     ) -> str:
         """Delegate a read-only investigation. See the "task Tool" section for types and when this applies.
 
@@ -361,6 +362,8 @@ class BuiltinTaskTool(Tool):
             max_turns_override=max_turns,
             background=background,
             model_tier_override=tier_override,  # type: ignore[arg-type]
+            parent_call_id=fc.call_id if fc else None,
+            label=description,
         )
 
         status = result.get("status", "error")
