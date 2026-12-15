@@ -90,13 +90,12 @@ class SubagentFeed:
         stamp = max(time.time_ns() // 1000, self._last_stamp + 1)
         self._last_stamp = stamp
         row["updated_us"] = stamp
-        if kind == "subagent.queued":
-            row.update(agent_name=event.get("agent_name"), model_id=event.get("model_id"))
-            if event.get("task"):
-                row["task"] = str(event["task"])[:4000]
-        elif kind == "subagent.start":
-            row["started_ms"] = stamp // 1000
-            row.update(status="running", agent_name=event.get("agent_name"), model_id=event.get("model_id"))
+        if kind in ("subagent.queued", "subagent.start"):
+            for key in ("agent_name", "model_id", "model_tier", "profile", "timeout", "max_turns", "unavailable_tools"):
+                if key in event:
+                    row[key] = event[key]
+            if kind == "subagent.start":
+                row.update(status="running", started_ms=stamp // 1000)
             if event.get("task"):
                 row["task"] = str(event["task"])[:4000]
         elif kind in ("subagent.tool_started", "subagent.tool_completed"):

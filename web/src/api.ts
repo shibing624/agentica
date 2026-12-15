@@ -165,6 +165,11 @@ export type SubagentStep = {
 };
 export type SubagentDetail = {
   subagent_type?: string;
+  model_tier?: string;
+  profile?: string;
+  timeout?: number;
+  max_turns?: number;
+  unavailable_tools?: string[];
   agent_id: string;
   run_id: string;
   parent_run_id: string;

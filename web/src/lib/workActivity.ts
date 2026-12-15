@@ -224,6 +224,10 @@ export type TaskResult = {
   subagentType: string;
   model?: string;
   modelTier?: string;
+  profile?: string;
+  timeout?: number;
+  maxTurns?: number;
+  unavailableTools?: string[];
   executionMs?: number;
   toolCount: number;
   totalTokens?: number;
@@ -240,6 +244,11 @@ export type TaskResult = {
   childSessionId?: string;
   transcriptPath?: string;
 };
+
+export function taskModelLabel(model?: string, tier?: string, profile?: string) {
+  const source = profile ? `profile: ${profile}` : tier === "auxiliary" ? "aux" : tier;
+  return [source, model].filter(Boolean).join(" · ");
+}
 
 /** Parallel spawns can have identical descriptions; only the receipt or spawning call identifies a run. */
 export function taskRunFor(runs: SubagentRun[] | undefined, callId: string | undefined, receipt: TaskResult | null) {
@@ -271,6 +280,10 @@ export function parseTaskResult(text: string | undefined): TaskResult | null {
     subagentType: String(data.subagent_type || ""),
     model: data.model ? String(data.model) : undefined,
     modelTier: data.model_tier ? String(data.model_tier) : undefined,
+    profile: data.profile,
+    timeout: data.timeout,
+    maxTurns: data.max_turns,
+    unavailableTools: data.unavailable_tools,
     executionMs: elapsedSeconds === undefined ? undefined : Math.round(elapsedSeconds * 1000),
     toolCount: Number(data.tool_count || steps.length) || 0,
     totalTokens: data.token_usage ? data.token_usage.input_tokens + data.token_usage.output_tokens : undefined,

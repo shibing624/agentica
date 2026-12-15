@@ -72,6 +72,15 @@ class SubagentSession:
     accessed: float = 0.0
     admission: threading.Lock = field(default_factory=threading.Lock)
 
+    def run_metadata(self, run: SubagentRun) -> dict[str, Any]:
+        """Resolved settings shared by live events, receipts and history."""
+        fields = dict(model_tier=self.model_tier, timeout=self.timeout, max_turns=self.max_turns)
+        if self.profile and not self.requires_override:
+            fields["profile"] = self.profile
+        if run.unavailable_tools:
+            fields["unavailable_tools"] = run.unavailable_tools
+        return fields
+
     def save_memory(self, child: Agent) -> None:
         self.memory = child.working_memory
         self.prelude = dict(

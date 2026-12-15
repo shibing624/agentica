@@ -11,10 +11,10 @@ import { SupervisionCard } from "./SupervisionCard";
 import { TaskCard } from "./TaskCard";
 import { fmtDurationMs, fmtN } from "../lib/format";
 import {
-  type BackgroundPane, awaitingSubagentApproval, currentRequestStartMs, groupSubagents, groupSupervision, isLiveJob, isLiveSubagent, jobDuration, orderJobs, pickDefaultBackgroundPane, settledInRequest, visibleJobBadgeCount,
+  type BackgroundPane, currentRequestStartMs, groupSubagents, groupSupervision, isLiveJob, isLiveSubagent, jobDuration, orderJobs, pickDefaultBackgroundPane, settledInRequest, subagentApproval, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
-import { updateSubagentRuns } from "../lib/workActivity";
+import { taskModelLabel, updateSubagentRuns } from "../lib/workActivity";
 import { bump, getState, sessionViews, showToast, useAppState } from "../store";
 
 const POLL_MS = 2000;
@@ -574,7 +574,8 @@ export function BackgroundJobs({
 
   const renderSubagent = (r: SubagentRun) => {
     const liveRow = isLiveSubagent(r);
-    const waiting = awaitingSubagentApproval(r, appState.streams[sessionId]?.pendingApprovals);
+    const waiting = subagentApproval(r, appState.streams[sessionId]?.pendingApprovals);
+    const model = taskModelLabel(r.model_id, r.model_tier, r.profile);
     const isOpen = expandedSub === r.run_id;
     const name = r.label || r.task?.split("\n", 1)[0] || r.agent_name || r.agent_id;
     const role = r.subagent_type || r.agent_name;
@@ -597,20 +598,21 @@ export function BackgroundJobs({
               setExpandedSub(isOpen ? null : r.run_id);
             }}
           >
-            <span className={"bg-dot " + subDotClass(r)}>
-              {liveRow && <IconSpinner />}
+            <span className={"bg-dot " + (waiting ? "stalled" : subDotClass(r))}>
+              {liveRow && !waiting && <IconSpinner />}
             </span>
             <span className="bg-main bg-child">
               <span className="bg-primary">
                 <span className="bg-label" title={name}>{name}</span>
-                <span className={"bg-status " + subStatusClass(r)}>{waiting ? S.chat.approvalWaiting : S.chat.taskStatus(r.status)}</span>
+                <span className={"bg-status " + (waiting ? "stalled" : subStatusClass(r))}>{waiting ? S.chat.approvalWaiting : S.chat.taskStatus(r.status)}</span>
               </span>
               <span className="bg-secondary">
                 {role && name !== role && <span className="bg-kind">{role}</span>}
-                {r.model_id && <span className="bg-kind bg-model" title={r.model_id}>{r.model_id}</span>}
+                {!isOpen && model && <span className="bg-kind bg-model" title={model}>{model}</span>}
+                {waiting?.name && <span className="bg-kind">{waiting.name}</span>}
                 {metrics && <span className="bg-dur">{metrics}</span>}
               </span>
-              {!isOpen && summaryText && <span className="bg-progress" title={summaryText}>{summaryText}</span>}
+              {!isOpen && !waiting && summaryText && <span className="bg-progress" title={summaryText}>{summaryText}</span>}
             </span>
             <span className={"bg-chev-box" + (isOpen ? " open" : "")}>
               <IconChevronDown />

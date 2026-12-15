@@ -159,7 +159,7 @@ async def test_subagent_feed_has_owner_and_outlives_the_live_turn(svc):
     async def emit(kind, **data):
         await asyncio.to_thread(agent._subagent_event_callback, dict(event, type="subagent." + kind, **data))
 
-    await emit("queued")
+    await emit("queued", model_tier="auxiliary", timeout=60, max_turns=10)
     await asyncio.to_thread(agent._subagent_event_callback, dict(event, type="compact.auto"))
     await emit("start", agent_name="Explore", model_id="test", subagent_type="explore")
     await emit("tool_started", tool_name="read_file", info="demo", args={"private": "hidden"})
@@ -168,6 +168,8 @@ async def test_subagent_feed_has_owner_and_outlives_the_live_turn(svc):
     await emit("input", message_id="i", delivery="steered")
     assert all(e["event"] == "subagent" for e in turn.events)
     assert [e["data"]["status"] for e in turn.events[:2]] == ["queued", "running"]
+    assert turn.events[0]["data"]["model_tier"] == "auxiliary"
+    assert turn.events[1]["data"]["timeout"] == 60
     assert "hidden" not in json.dumps(turn.events)
     turn.finish("completed")
     before = live_turn.pulse("alice")
@@ -363,6 +365,7 @@ async def test_subagent_history_only_returns_the_requested_parents_public_summar
     for n in (1, 2):
         run = SubagentRun(f"r_{n}", "explore", "parent", "audit", "input", datetime.now(), agent_id=aid)
         session.begin(log, run, [])
+        run.unavailable_tools = [f"unavailable_{n}"]
         run.tool_calls_summary = [{"name": "glob", "info": "*.py", "output_path": "private"}]
         run.status, run.ended_at, run.result = "completed", datetime.now(), f"answer {n}"
         run.finish_log(log)
@@ -373,6 +376,9 @@ async def test_subagent_history_only_returns_the_requested_parents_public_summar
     assert read("chat", "alice", aid, "r_3") is None
     snap = read("chat", "alice", aid, "r_1")
     assert snap["response"] == "answer 1" and snap["activity"][0]["info"] == "*.py"
+    assert snap["subagent_type"] == "explore" and snap["model_tier"] == "auxiliary"
+    assert snap["timeout"] == 60 and snap["max_turns"] == 10
+    assert snap["unavailable_tools"] == ["unavailable_1"]
     assert "private" not in json.dumps(snap)
 
 
@@ -400,7 +406,8 @@ async def test_activity_is_ordered_without_replaying_the_whole_history_in_sse(sv
         feed._publish(dict(type="subagent." + kind, agent_id="sa_a", run_id="r_a", parent_run_id="p",
                            background=True, parent_call_id="spawn", label="Audit", **fields))
 
-    emit("start", task="Inspect two files")
+    emit("start", task="Inspect two files", model_tier="main", timeout=0, max_turns=200,
+         subagent_type="worker", unavailable_tools=["unavailable_query"])
     emit("tool_started", tool_call_id="a", tool_name="read_file", info="a.py", args={"private": "hidden"})
     emit("message", message="Progress one")
     emit("tool_started", tool_call_id="b", tool_name="read_file", info="b.py")
@@ -414,6 +421,8 @@ async def test_activity_is_ordered_without_replaying_the_whole_history_in_sse(sv
         "Read a.py", "Progress one", "failed", "Check tests too", "Progress two",
     ]
     assert snap["parent_call_id"] == "spawn" and snap["label"] == "Audit"
+    assert snap["model_tier"] == "main" and snap["timeout"] == 0 and snap["max_turns"] == 200
+    assert snap["unavailable_tools"] == ["unavailable_query"]
     assert snap["total_tokens"] == 321 and snap["started_ms"] <= snap["ended_ms"]
     assert snap["activity"][0]["elapsed_ms"] == 300
     assert snap["activity"][2]["status"] == "error"

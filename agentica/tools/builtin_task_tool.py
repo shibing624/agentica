@@ -161,7 +161,7 @@ class BuiltinTaskTool(Tool):
         """
         return can_agent_recover_spill(self._parent_agent)
 
-    async def send_input(self, agent_id: str, message: str) -> str:
+    async def send_input(self, agent_id: str, message: str, fc=None) -> str:
         """Redirect a running subagent or wake it with a follow-up. Returns a receipt, not an answer.
 
         Args:
@@ -170,7 +170,10 @@ class BuiltinTaskTool(Tool):
         """
         from agentica.subagents import SubagentRegistry
 
-        return json.dumps(await SubagentRegistry().send_input(self._parent_agent, agent_id, message), ensure_ascii=False)
+        receipt = await SubagentRegistry().send_input(
+            self._parent_agent, agent_id, message, parent_call_id=fc.call_id if fc else None,
+        )
+        return json.dumps(receipt, ensure_ascii=False)
 
     async def stop_task(self, agent_id: str, run_id: Optional[str] = None) -> str:
         """Stop the current execution or a specified run without deleting its context.
@@ -393,10 +396,10 @@ class BuiltinTaskTool(Tool):
         # ``tool_calls_summary`` and ``partial=true`` so the parent can still
         # use whatever work was done. Only genuine ``error`` / ``cancelled``
         # states drop into the bare error payload.
-        availability = {"unavailable_tools": result["unavailable_tools"]} if result.get("unavailable_tools") else {}
+        metadata = {k: result[k] for k in ("profile", "timeout", "max_turns", "unavailable_tools") if k in result}
         if status == "completed":
             payload: Dict[str, Any] = {
-                **availability,
+                **metadata,
                 "success": True,
                 "agent_id": result.get("agent_id"),
                 "status": status,
@@ -421,7 +424,7 @@ class BuiltinTaskTool(Tool):
 
         if status in ("timeout", "max_turns", "tool_call_limit", "truncated"):
             partial_payload: Dict[str, Any] = {
-                **availability,
+                **metadata,
                 "success": False,
                 "agent_id": result.get("agent_id"),
                 "status": status,
@@ -450,7 +453,7 @@ class BuiltinTaskTool(Tool):
         # Genuine failure: still surface partial content if any was recovered
         # (e.g. exception mid-stream), otherwise fall back to bare error.
         payload: Dict[str, Any] = {
-            **availability,
+            **metadata,
             "success": False,
             "agent_id": result.get("agent_id"),
             "status": status,

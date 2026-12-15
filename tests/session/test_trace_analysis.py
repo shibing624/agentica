@@ -474,7 +474,9 @@ class TestRoundView:
 
     def test_background_task_and_result_query_retain_distinct_ids(self):
         ids = {"agent_id": "sa_abc", "run_id": "r_123"}
-        receipt = {**ids, "background": True, "status": "queued", "success": True, "auto_notify": False}
+        receipt = {**ids, "background": True, "status": "queued", "success": True, "auto_notify": False,
+                   "subagent_type": "worker", "timeout": 0, "max_turns": 200, "model_tier": "auxiliary",
+                   "profile": "review", "model": "selected", "unavailable_tools": ["unavailable_query"]}
         result = {
             **ids, "status": "completed", "result": "done", "child_run_id": "runner-uuid",
             "continued_by_run_id": "r_456", "active_run_id": "r_456", "pending_input_count": 0,
@@ -497,6 +499,9 @@ class TestRoundView:
         start, steer, query = [c for c in rd["calls"] if c["kind"] == "tool"]
         assert start["body"]["taskCall"]["background"] is True
         submitted, done = start["body"]["taskResult"], query["body"]["taskResult"]
+        assert start["toolModelTier"] == "profile" and submitted["profile"] == "review"
+        assert submitted["timeout"] == 0 and submitted["maxTurns"] == 200
+        assert submitted["unavailableTools"] == ["unavailable_query"] and done["totalTokens"] == 200
         assert submitted["agentId"] == steer["agentId"] == done["agentId"] == "sa_abc"
         assert submitted["runId"] == steer["runId"] == done["runId"] == "r_123"
         assert steer["messageId"] == "m1" and steer["body"]["taskResult"]["delivery"] == "steered"

@@ -18,6 +18,8 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const { TaskCard } = await vite.ssrLoadModule("/src/components/TaskCard.tsx");
+const { parseTaskResult } = await vite.ssrLoadModule("/src/lib/workActivity.ts");
+const { approvalRowId } = await vite.ssrLoadModule("/src/lib/backgroundJobs.ts");
 const { WorkGroup } = await vite.ssrLoadModule("/src/components/WorkGroup.tsx");
 const { MemoryRouter } = await vite.ssrLoadModule("react-router");
 const { setState } = await vite.ssrLoadModule("/src/store.ts");
@@ -35,14 +37,55 @@ test("a lone task is a single disclosure with the live tool, not another folded 
 
 test("chat and expanded worker details show the same pending decision as the header", () => {
   const run = { agent_id: "sa", run_id: "r", status: "running", tool_count: 0, subagent_type: "worker", model_id: "m" };
-  const pendingApprovals = [{ toolCallId: "scoped", subagent: { agent_id: "sa", run_id: "r", role: "worker" } }];
+  const pendingApprovals = [{ toolCallId: "scoped", name: "apply_patch", subagent: { agent_id: "sa", run_id: "r", role: "worker" } }];
   setState({ lang: "zh", curSess: "demo", sessions: { demo: { msgs: [], subagents: [run] } }, streams: { demo: { pendingApprovals } } });
   const items = [{ kind: "tool", name: "task", argsStr: "{}", result: JSON.stringify({ ...run, background: true }) }];
   const row = renderToStaticMarkup(React.createElement(MemoryRouter, {}, React.createElement(WorkGroup, { items })));
   const card = renderToStaticMarkup(React.createElement(TaskCard, { run, sessionId: "demo", brief: "", result: null }));
   assert.match(row, /等待批准/);
-  assert.match(card, /等待批准.*worker/);
+  assert.match(card, /task-status warn.*等待批准.*apply_patch.*worker/);
   setState({ streams: {} });
+});
+
+test("the delegated decision opens only its spawning row and keeps its own approval id", () => {
+  const run = { agent_id: "sa", run_id: "r", status: "running", parent_call_id: "spawn", subagent_type: "worker" };
+  const req = { toolCallId: "scoped", name: "execute", subagent: { agent_id: "sa", run_id: "r", role: "worker" } };
+  const runs = [{ ...run, run_id: "old", parent_call_id: "other" }, run];
+  const pendingToolCallId = approvalRowId(req, runs);
+  assert.equal(pendingToolCallId, "spawn");
+  assert.equal(req.toolCallId, "scoped");
+  assert.equal(approvalRowId(req, [runs[0]]), undefined);
+  assert.equal(approvalRowId({ toolCallId: "direct" }, runs), "direct");
+  setState({ lang: "zh", curSess: "demo", sessions: { demo: { msgs: [], subagents: runs } }, streams: { demo: { pendingApprovals: [req] } } });
+  const items = ["other", "spawn"].map(toolCallId => ({ kind: "tool", name: "task", argsStr: "{}", toolCallId }));
+  const row = renderToStaticMarkup(React.createElement(MemoryRouter, {}, React.createElement(WorkGroup, { items, live: true, pendingToolCallId })));
+  assert.match(row, /data-tool-call-id="other".*aria-expanded="false".*data-tool-call-id="spawn".*aria-expanded="true"/);
+  assert.equal(row.split("等待批准").length - 1, 1);
+  setState({ streams: {} });
+});
+
+test("a live worker uses the effective tier and limits, not the requested tier", () => {
+  setState({ lang: "zh" });
+  const run = { subagent_type: "worker", status: "running", model_tier: "auxiliary", model_id: "fast", timeout: 0,
+    max_turns: 200, unavailable_tools: ["lookup"] };
+  const html = renderToStaticMarkup(React.createElement(TaskCard, { run, modelTier: "main", brief: "", result: null }));
+  assert.match(html, /aux · fast/);
+  assert.match(html, /无时间限制.*200 轮/);
+  assert.match(html, /不可用工具.*lookup/);
+});
+
+test("a saved pinned result never displays the fallback tier and legacy limits stay unknown", () => {
+  setState({ lang: "zh" });
+  const result = parseTaskResult(JSON.stringify({ success: true, subagent_type: "review", profile: "fixed", model: "custom",
+    model_tier: "auxiliary", timeout: 120, unavailable_tools: ["lookup"] }));
+  const html = renderToStaticMarkup(React.createElement(TaskCard, { brief: "", result }));
+  assert.match(html, /profile: fixed · custom/);
+  assert.doesNotMatch(html, /aux ·/);
+  assert.match(html, /时限 2m.*不可用工具.*lookup/);
+  const legacy = parseTaskResult(JSON.stringify({ success: true, subagent_type: "explore" }));
+  const old = renderToStaticMarkup(React.createElement(TaskCard, { brief: "", result: legacy }));
+  assert.match(old, /explore/);
+  assert.doesNotMatch(old, /worker|无时间限制|不可用工具/);
 });
 
 test("a background receipt follows its own run with interleaved updates and tool state", () => {

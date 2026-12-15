@@ -12,7 +12,7 @@ import { SessionActionMenu } from "../components/SessionActionMenu";
 import { RenameInput } from "../components/SessionTree";
 import { TaskCard } from "../components/TaskCard";
 import { isDraftSession } from "../lib/sessionDrafts";
-import type { TaskResult } from "../lib/workActivity";
+import { taskModelLabel, type TaskResult } from "../lib/workActivity";
 
 const ChatMarkdown = lazy(() => import("../components/ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
 
@@ -48,14 +48,12 @@ type Call = {
   resultSummary?: string;
 };
 
-type TaskFields = Partial<TaskResult> & {
+type TaskCall = {
   description?: string;
   prompt?: string;
   subagentType?: string;
   model?: string;
   modelTier?: string;
-  childSessionId?: string;
-  transcriptPath?: string;
 };
 
 type ModelToolCall = {
@@ -78,8 +76,8 @@ type Body = {
   thinking?: string;
   text?: string;
   toolCalls?: ModelToolCall[];
-  taskCall?: TaskFields;
-  taskResult?: TaskFields;
+  taskCall?: TaskCall;
+  taskResult?: TaskResult;
 };
 
 type Round = {
@@ -896,9 +894,7 @@ function ToolCallSummary({ c, className = "tr-row-sum" }: { c: Call; className?:
 function formatToolModelBadge(model?: string, tier?: string) {
   if (!model && !tier) return "";
   const short = model && model.includes("/") ? model.slice(model.indexOf("/") + 1) : (model || "");
-  const tierLabel = tier === "main" ? "main" : tier === "auxiliary" ? "aux" : "";
-  if (tierLabel && short) return `${tierLabel} · ${short}`;
-  return short || tierLabel;
+  return taskModelLabel(short, tier);
 }
 
 function CallRow({ c, toolsCollapsed, onToggleTools }: { c: Call; toolsCollapsed?: boolean; onToggleTools?: () => void }) {
@@ -1027,7 +1023,7 @@ function CallDetail({ sessionId, c, round, roundName, onOpenCall }: {
       <div className="tr-dbody">
         {failed ? <p className="trace-note">{S.traces.bodyFailed}</p>
           : !body ? <p className="trace-note">{S.traces.loadingBody}</p>
-          : <BodyView c={c} body={body} tab={tab} modelTools={modelTools} onOpenCall={onOpenCall} />}
+          : <BodyView sessionId={sessionId} c={c} body={body} tab={tab} modelTools={modelTools} onOpenCall={onOpenCall} />}
       </div>
     </div>
   );
@@ -1107,7 +1103,8 @@ function AssistantOverview({ body, modelTools, onOpenCall }: {
   );
 }
 
-function BodyView({ c, body, tab, modelTools, onOpenCall }: {
+function BodyView({ sessionId, c, body, tab, modelTools, onOpenCall }: {
+  sessionId: string;
   c: Call; body: Body; tab: string; modelTools: ModelToolCall[]; onOpenCall: (index: number) => void;
 }) {
   const S = useStrings();
@@ -1117,9 +1114,8 @@ function BodyView({ c, body, tab, modelTools, onOpenCall }: {
   if (c.kind === "tool" && c.toolName === "task") {
     if (tab === "result" && body.taskResult) {
       return <TaskCard brief={body.taskCall?.prompt || body.taskCall?.description || ""} subagentType={body.taskCall?.subagentType}
-                       model={body.taskResult.model || body.taskCall?.model || c.toolModel}
-                       modelTier={body.taskResult.modelTier || body.taskCall?.modelTier || c.toolModelTier}
-                       result={taskResultOf(body.taskResult)} />;
+                       model={body.taskCall?.model || c.toolModel} modelTier={body.taskCall?.modelTier || c.toolModelTier}
+                       sessionId={sessionId} result={body.taskResult} />;
     }
   }
   const text = tab === "args" ? body.args
@@ -1177,27 +1173,4 @@ function Facts({ c }: { c: Call }) {
 
 function Fact({ k, v }: { k: string; v: string }) {
   return <div className="tr-fact"><dt>{k}</dt><dd>{v}</dd></div>;
-}
-
-function taskResultOf(t: TaskFields): TaskResult {
-  return {
-    success: !!t.success,
-    status: t.status || (t.success ? "completed" : "error"),
-    subagentName: t.subagentName || "",
-    subagentType: t.subagentType || "",
-    model: t.model,
-    modelTier: t.modelTier,
-    executionMs: t.executionMs,
-    toolCount: t.toolCount || 0,
-    steps: t.steps || [],
-    stepsTruncated: t.stepsTruncated,
-    result: t.result || "",
-    error: t.error || "",
-    background: t.background,
-    delivery: t.delivery,
-    agentId: t.agentId,
-    runId: t.runId,
-    childSessionId: t.childSessionId,
-    transcriptPath: t.transcriptPath,
-  };
 }

@@ -455,6 +455,7 @@ class AgentSessionsMixin:
         return {
             "agent_id": agent_id, "run_id": run_id, "parent_run_id": run.parent_run_id,
             "agent_name": session.subagent_type, "model_id": session.model_id, "status": run.status,
+            "subagent_type": session.subagent_type, **session.run_metadata(run),
             "started_ms": int(run.started_at.timestamp() * 1000), "ended_ms": end_ms,
             "tool_count": len(tools), "total_tokens": usage["input_tokens"] + usage["output_tokens"] if usage else None,
             "activity": [

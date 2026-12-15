@@ -21,6 +21,7 @@ import type { ChatFileContext } from "../components/ChatFileLink";
 import { TodoDock } from "../components/TaskCard";
 import { AutomatedNotice, ScheduledRunCard } from "../components/AutomatedNotice";
 import { dockTodos, updateSubagentRuns } from "../lib/workActivity";
+import { approvalRowId } from "../lib/backgroundJobs";
 import { leadingSkillToken, parseSkillTurn } from "../lib/skillInvocation";
 import { getStrings, useStrings } from "../i18n";
 import {
@@ -227,7 +228,7 @@ export function ChatPage() {
   const plusGroups = plusMenuGroups(S.chat);
   const plusItems = flatItems(plusGroups);
   const slashOpen = q != null && !composerLocked;
-  const pendingToolCallId = pendingReq?.toolCallId;
+  const pendingToolCallId = approvalRowId(pendingReq, cur?.subagents);
   const decidingApproval = !!(s.curSess && s.streams[s.curSess]?.decidingApproval);
   const goalBudgetText = s.goalCompose?.budgetText ?? "";
   const goalBudgetParsed = parseTokenBudget(goalBudgetText);
@@ -910,7 +911,7 @@ export function ChatPage() {
                           onOpenFile={files.browsePath} onOpenReview={files.openReview} onOpenSkill={files.openSkill}
                           fileContext={fileContext}
                           live={isLiveMsg}
-                          pendingToolCallId={pendingToolCallId} />
+                          pendingToolCallId={isLiveMsg ? pendingToolCallId : undefined} />
                         {cur.forkedFrom && idx === forkAfterIdx && (
                           <div className="m m-divider">
                             <ForkTimelineDivider

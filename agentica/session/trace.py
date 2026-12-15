@@ -960,6 +960,10 @@ def _task_result_fields(content: Any) -> Optional[Dict[str, Any]]:
         ("transcript_path", "transcriptPath"),
         ("model", "model"),
         ("model_tier", "modelTier"),
+        ("profile", "profile"),
+        ("timeout", "timeout"),
+        ("max_turns", "maxTurns"),
+        ("unavailable_tools", "unavailableTools"),
         ("background", "background"),
         ("auto_notify", "autoNotify"),
         ("delivery", "delivery"),
@@ -994,6 +998,7 @@ def _task_result_fields(content: Any) -> Optional[Dict[str, Any]]:
             })
         if parsed_models:
             out["tokenUsage"] = parsed_models
+            out["totalTokens"] = sum(m["inputTokens"] + m["outputTokens"] for m in parsed_models)
     return out
 
 
@@ -1198,7 +1203,9 @@ def _entry_row(
                         task["modelTier"] = fallback_tier
                 if task.get("model"):
                     row["toolModel"] = task["model"]
-                if task.get("modelTier"):
+                if task.get("profile"):
+                    row["toolModelTier"] = "profile"
+                elif task.get("modelTier"):
                     row["toolModelTier"] = task["modelTier"]
                 row["task"] = task
                 head = task["subagentName"] or task.get("agentId") or "task"

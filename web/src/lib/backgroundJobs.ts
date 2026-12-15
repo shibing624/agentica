@@ -7,9 +7,18 @@ export const isLiveJob = (job: BackgroundJob) =>
 export const isLiveSubagent = (run: Pick<SubagentRun, "status" | "response">) =>
   run.response == null && ["queued", "running", "stopping"].includes(run.status);
 
-export const awaitingSubagentApproval = (run: SubagentDetail, approvals: readonly ApprovalRequest[] = []) =>
-  run.status === "running" && approvals.some(({ subagent }) =>
-    subagent?.agent_id === run.agent_id && subagent.run_id === run.run_id);
+function matchesApproval(run: SubagentDetail, { subagent }: ApprovalRequest) {
+  return run.status === "running" && subagent?.agent_id === run.agent_id && subagent.run_id === run.run_id;
+}
+
+export const subagentApproval = (run: SubagentDetail, approvals: readonly ApprovalRequest[] = []) =>
+  approvals.find(req => matchesApproval(run, req));
+
+/** A delegated approval has its own decision id. Only expand the corresponding parent row. */
+export function approvalRowId(req?: ApprovalRequest, runs?: readonly SubagentRun[]) {
+  if (!req?.subagent) return req?.toolCallId;
+  return runs?.find(run => matchesApproval(run, req))?.parent_call_id ?? undefined;
+}
 
 export function groupSubagents(runs: ReadonlyArray<SubagentRun>, dismissed?: ReadonlySet<string>, inspecting?: string | null) {
   const live: SubagentRun[] = [];

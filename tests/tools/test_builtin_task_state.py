@@ -338,6 +338,8 @@ class TestBuiltinTaskTool:
         """A parallel wait would see the first result before the serial controls."""
         tool = BuiltinTaskTool()
         tool.set_parent_agent(task_parent)
+        events = []
+        task_parent._subagent_event_callback = events.append
 
         async def run_stream(child, task, config=None):
             if "follow-up" in task:
@@ -364,6 +366,9 @@ class TestBuiltinTaskTool:
                     pass
                 sent, stopped, final = [json.loads(result.content) for result in results]
                 assert sent["delivery"] == "resumed"
+                queued = next(e for e in events if e["type"] == "subagent.queued")
+                assert queued["parent_call_id"] == "send_input"
+                assert "fc" not in tool.functions["send_input"].parameters["properties"]
                 assert sent["run_id"] != initial["run_id"]
                 assert sent["run_id"] == stopped["run_id"] == final["run_id"]
                 assert stopped["status"] == "stopping"

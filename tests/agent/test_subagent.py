@@ -1752,6 +1752,8 @@ def test_task_max_turns_can_raise_the_budget_but_not_cut_it():
 @pytest.mark.asyncio
 async def test_workers_mix_model_tiers_without_implicit_deadlines():
     parent = _make_parent_agent(auxiliary_model=_fake_model("aux"))
+    events = []
+    parent._event_callback = events.append
     tool = BuiltinTaskTool()
     tool.set_parent_agent(parent)
     registry = SubagentRegistry()
@@ -1761,12 +1763,20 @@ async def test_workers_mix_model_tiers_without_implicit_deadlines():
                 tool.task("debug", "explain a race"), tool.task("count", "count rows", model_tier="auxiliary"),
             ))
             assert [main["model_tier"], aux["model_tier"]] == ["main", "auxiliary"]
+            assert main["timeout"] == aux["timeout"] == 0
+            assert main["max_turns"] == 200
             assert main["model"] != aux["model"]
             wrap_up.assert_not_called()
             bounded = json.loads(await tool.task("bounded", "check", timeout=120))
             assert bounded["success"]
             wrap_up.assert_called_once()
             assert registry._sessions[bounded["agent_id"]].timeout == 120
+            starts = {e["run_id"]: e for e in events if e["type"] == "subagent.start"}
+            for receipt in (main, aux, bounded):
+                start = starts[receipt["run_id"]]
+                assert start["model_tier"] == receipt["model_tier"]
+                assert start["timeout"] == receipt["timeout"]
+            assert bounded["timeout"] == 120
         assert get_subagent_config("worker").timeout == 0
         assert get_subagent_config("worker").max_turns == 200
         for role in ("explore", "code", "research"):

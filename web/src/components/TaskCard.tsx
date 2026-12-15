@@ -3,10 +3,10 @@ import { IconAlert, IconChevronDown, IconCopy, IconListCheck, IconSpinner, IconT
 import { fetchSubagentHistory, type SubagentDetail, type SubagentStep } from "../api";
 import { useStrings } from "../i18n";
 import { fmtDurationMs, fmtN } from "../lib/format";
-import { awaitingSubagentApproval, isLiveSubagent } from "../lib/backgroundJobs";
+import { isLiveSubagent, subagentApproval } from "../lib/backgroundJobs";
 import { getState } from "../store";
 import { useStickyBody } from "../lib/stickyBody";
-import type { TaskResult, Todo } from "../lib/workActivity";
+import { taskModelLabel, type TaskResult, type Todo } from "../lib/workActivity";
 
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
 
@@ -75,17 +75,22 @@ export function TaskCard({
   const saved = archive?.run_id === runId ? archive : null;
   const detail = run ?? saved;
   const active = detail ? isLiveSubagent(detail) : running;
-  const waiting = detail && sessionId && awaitingSubagentApproval(detail, getState().streams[sessionId]?.pendingApprovals);
+  const waiting = detail && sessionId && subagentApproval(detail, getState().streams[sessionId]?.pendingApprovals);
   const submitted = result?.background && ["queued", "running"].includes(result.status);
   const status = detail?.status ?? (running ? "running" : result?.delivery || (submitted ? "submitted" : result?.status));
-  const tone = active || status === "submitted" ? "run" : status === "error" ? "err"
+  const tone = waiting ? "warn" : active || status === "submitted" ? "run" : status === "error" ? "err"
     : status === "completed" || (!detail && result?.success) ? "ok" : "warn";
   const ms = detail?.started_ms ? (detail.ended_ms ?? Date.now()) - detail.started_ms : result?.executionMs ?? elapsedMs;
   const model = detail?.model_id || result?.model || callModel || "";
   const agent = detail?.subagent_type || detail?.agent_name || result?.subagentName || subagentType;
   const count = detail?.tool_count ?? result?.toolCount;
   const tokens = detail?.total_tokens ?? result?.totalTokens;
-  const tier = result?.modelTier || callTier || "";
+  const tier = detail?.model_tier || result?.modelTier || callTier;
+  const profile = detail?.profile || result?.profile;
+  const modelLabel = taskModelLabel(model, tier, profile);
+  const timeout = detail?.timeout ?? result?.timeout;
+  const maxTurns = detail?.max_turns ?? result?.maxTurns;
+  const unavailable = detail?.unavailable_tools ?? result?.unavailableTools;
   const report = saved?.response || result?.result || (result?.error ? "" : detail?.response) || "";
   const [reportOpen, setReportOpen] = useState<boolean | null>(null);
   const showReport = reportOpen ?? report.length <= 2000;
@@ -120,16 +125,18 @@ export function TaskCard({
   return (
     <div className="task-card">
       <div className="task-meta">
-        {status && <span className={"task-status " + tone}>{waiting ? S.chat.approvalWaiting : S.chat.taskStatus(status)}</span>}
+        {status && <span className={"task-status " + tone}>{waiting ? [S.chat.approvalWaiting, waiting.name].filter(Boolean).join(" · ") : S.chat.taskStatus(status)}</span>}
         {agent && <span className="task-agent">{agent}</span>}
-        {(model || tier) && (
-          <span className={"task-model" + (tier === "main" ? " tier-main" : "")} title={model || tier}>
-            {tier && model ? `${tier === "main" ? "main" : "aux"} · ${model}` : (model || tier)}
+        {modelLabel && (
+          <span className={"task-model" + (!profile && tier === "main" ? " tier-main" : "")} title={modelLabel}>
+            {modelLabel}
           </span>
         )}
         {ms != null && ms > 0 && <span className="task-num">{fmtDurationMs(ms)}</span>}
         {!!count && <span className="task-num">{S.chat.taskMeta(count)}</span>}
         {!!tokens && <span className="task-num">{fmtN(tokens)} tok</span>}
+        {timeout != null && <span>{S.chat.taskTimeout(timeout > 0 ? fmtDurationMs(timeout * 1000) : "")}</span>}
+        {maxTurns != null && <span>{S.chat.taskTurns(maxTurns)}</span>}
         {runId && <details className="task-ids"><summary>{S.chat.taskRunId}</summary>
           <span className="task-run">{agentId} · {runId}</span>
         </details>}
@@ -144,6 +151,12 @@ export function TaskCard({
           </button>
         )}
       </div>
+      {!!unavailable?.length && (
+        <details className="task-sec task-unavailable">
+          <summary>{S.chat.taskUnavailable}<span className="task-sec-n">{unavailable.length}</span></summary>
+          <div className="task-brief">{unavailable.join(" · ")}</div>
+        </details>
+      )}
       {inputPrompt && (
         <details className="task-sec" open={briefOpen} onToggle={(e) => {
           briefToggledRef.current = true;

@@ -692,7 +692,6 @@ class SubagentRegistry:
         run_id: Optional[str] = None,
         child_session_id: str = "subagent",
         output_sink: Optional[Dict[str, Any]] = None,
-        max_turns: Optional[int] = None,
         tool_call_limit: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Drive the subagent through ``run_stream`` and bubble events to parent CLI.
@@ -713,7 +712,8 @@ class SubagentRegistry:
         from agentica.tools.builtin_task_tool import BuiltinTaskTool
 
         run = self._runs[run_id]
-        execution = self._sessions[run.agent_id].active
+        session = self._sessions[run.agent_id]
+        execution = session.active
         cb = self._events(execution)
         if cb is not None:
             child._event_callback = cb
@@ -722,7 +722,7 @@ class SubagentRegistry:
                 "run_id": run_id,
                 "agent_name": child.name,
                 "task": run.task_description,
-                "max_turns": max_turns,
+                **session.run_metadata(run),
                 "tool_call_limit": tool_call_limit,
                 "model_id": child.model.id,
             })
@@ -1094,9 +1094,7 @@ class SubagentRegistry:
             return await self._drive(session, execution)
         receipt = dict(agent_id=session.agent_id, run_id=run.run_id, status="queued",
                        background=True, auto_notify=parent._subagent_report_callback is not None,
-                       subagent_type=config.type, model=session.model_id, model_tier=session.model_tier)
-        if unavailable:
-            receipt["unavailable_tools"] = unavailable
+                       subagent_type=config.type, model=session.model_id, **session.run_metadata(run))
         if item:
             receipt.update(delivery="resumed", message_id=item.message_id)
         self._submit(session, execution)
@@ -1134,7 +1132,7 @@ class SubagentRegistry:
             emit = self._events(execution)
             if emit:
                 emit(dict(type="subagent.queued", task=execution.run.task_label, agent_name=execution.config.name,
-                          model_id=execution.model.id))
+                          model_id=execution.model.id, **session.run_metadata(execution.run)))
             execution.worker = background_loop.submit(coro)
         except BaseException as exc:
             coro.close()
@@ -1276,7 +1274,7 @@ class SubagentRegistry:
             execution.stream = asyncio.create_task(self._run_child_streaming(
                 execution.parent, child, prompt, run_id=run.run_id,
                 child_session_id=session.child_session_id, output_sink=execution.progress,
-                max_turns=config.max_turns, tool_call_limit=config.tool_call_limit,
+                tool_call_limit=config.tool_call_limit,
             ))
         if config.timeout > 0:
             timer = asyncio.create_task(self._wrap_up_after(child, wrap_up_delay(config.timeout)))
@@ -1392,13 +1390,11 @@ class SubagentRegistry:
         result = dict(
             status=run.status, content=run.result, agent_type=session.subagent_type,
             subagent_name=execution.config.name, model=model_display_label(execution.model) or session.model_id,
-            model_tier=session.model_tier, agent_id=session.agent_id, run_id=run.run_id,
+            agent_id=session.agent_id, run_id=run.run_id, **session.run_metadata(run),
             child_session_id=session.child_session_id, transcript_path=session.transcript_path,
             tool_calls_summary=run.tool_calls_summary, tool_count=len(run.tool_calls_summary),
             execution_time=(run.ended_at - run.started_at).total_seconds(), token_usage=run.token_usage,
         )
-        if run.unavailable_tools:
-            result["unavailable_tools"] = run.unavailable_tools
         if run.error:
             result.update(error=run.error, partial=bool(run.result or run.tool_calls_summary),
                           next_action=f"Use the evidence first. If needed, follow up with send_input(agent_id='{run.agent_id}', message=...).")
@@ -1551,7 +1547,7 @@ class SubagentRegistry:
         return dict(agent_id=session.agent_id, run_id=execution.run.run_id, message_id=item.message_id,
                     delivery="steered" if accepted else "queued")
 
-    async def send_input(self, parent_agent, agent_id: str, message: str) -> dict:
+    async def send_input(self, parent_agent, agent_id: str, message: str, *, parent_call_id: str | None = None) -> dict:
         """Deliver to the current run or reserve a new one on the same transcript."""
         from agentica.agent.base import SteerItem
 
@@ -1592,21 +1588,20 @@ class SubagentRegistry:
         depth = int(context.get("_subagent_depth", 0)) + 1
         if depth > self.MAX_DEPTH or (depth > 1 and not context.get("_can_spawn_subagents")):
             return {"status": "error", "error": "Nested subagent not allowed."}
-        return await self._start(session, parent_agent, config, model, depth, message, True, item)
+        return await self._start(session, parent_agent, config, model, depth, message, True, item,
+                                 parent_call_id=parent_call_id)
 
     def _snapshot(self, session, run):
         active = session.active
         live = active if active and active.run is run else None
         result = dict(
             found=True, agent_id=run.agent_id, run_id=run.run_id, status=run.status,
-            subagent_type=run.subagent_type, model=session.model_id, model_tier=session.model_tier,
+            subagent_type=run.subagent_type, model=session.model_id, **session.run_metadata(run),
             task=run.task_description[:500], latest_report=run.latest_report,
             elapsed_seconds=round(((run.ended_at or datetime.now()) - run.started_at).total_seconds(), 3),
             active_run_id=active.run.run_id if active else None, pending_input_count=len(session.pending),
             continued_by_run_id=run.continued_by_run_id or None,
         )
-        if run.unavailable_tools:
-            result["unavailable_tools"] = run.unavailable_tools
         if live:
             result.update(current_tool=live.progress.get("current_tool", ""),
                           tool_count=live.progress.get("completed", 0),

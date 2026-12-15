@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { useNavigate } from "react-router";
 import { fmtDurationMs } from "../lib/format";
-import { awaitingSubagentApproval, isLiveJob, isLiveSubagent, jobDuration, parseBackgroundStart, supervisionSnapshots } from "../lib/backgroundJobs";
+import { isLiveJob, isLiveSubagent, jobDuration, parseBackgroundStart, subagentApproval, supervisionSnapshots } from "../lib/backgroundJobs";
 import { SupervisionCard } from "./SupervisionCard";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { workSummary, type MsgPart } from "../lib/msgParts";
@@ -319,11 +319,11 @@ function ToolRow({
     : (running && part.t0 != null ? Date.now() - part.t0 : 0);
   const sessionId = getState().curSess;
   const receipt = useMemo(() => cat === "subagents" ? parseTaskResult(resultText) : null, [cat, resultText]);
-  const child = sessionId && (part.name === "task" || receipt?.delivery === "resumed")
+  const child = sessionId && (part.name === "task" || (part.name === "send_input" && (running || receipt?.delivery === "resumed")))
     ? taskRunFor(getState().sessions[sessionId]?.subagents, running ? part.toolCallId : undefined, receipt)
     : undefined;
   const childLive = child && isLiveSubagent(child);
-  const childWaiting = child && sessionId && awaitingSubagentApproval(child, getState().streams[sessionId]?.pendingApprovals);
+  const childWaiting = child && sessionId && subagentApproval(child, getState().streams[sessionId]?.pendingApprovals);
   const cwd = sessionCwd();
   const isShell = part.name === "execute" || part.name === "bash" || part.name === "shell";
   const bgStart = isShell && !isError ? parseBackgroundStart(resultText) : null;
@@ -351,7 +351,8 @@ function ToolRow({
   const cmdPreview = hasExplicitDesc ? formatToolDisplay("execute", args, cwd).replace(/\s+/g, " ").trim() : "";
   const summaryTip = hasExplicitDesc && cmdPreview ? `${summary}\n$ ${cmdPreview}` : summary;
   const showSummary = Boolean(summary) && (!open || !isShell || hasExplicitDesc);
-  const resultPreview = !open && childLive && child.tool_name ? `${child.tool_name} ${child.info || ""}`
+  const resultPreview = !open && childWaiting ? childWaiting.name
+    : !open && childLive && child.tool_name ? `${child.tool_name} ${child.info || ""}`
     : !open && !running && !rowFailed && part.name !== "supervise"
     ? (card
       ? cardPreview(card, S)
@@ -386,7 +387,7 @@ function ToolRow({
         <button type="button" className="wr-head" aria-expanded={open}
                 onClick={() => { userToggled.current = true; setOpen((v) => !v); }}>
           <span className="wr-icon">
-            {(running || bgRunning || childLive) ? <IconSpinner /> : part.name === "supervise" ? <IconClock /> : <CategoryIcon cat={cat} />}
+            {childWaiting ? <IconClock /> : (running || bgRunning || childLive) ? <IconSpinner /> : part.name === "supervise" ? <IconClock /> : <CategoryIcon cat={cat} />}
             <span className="wr-chev"><IconChevronDown /></span>
           </span>
           <span className={"wr-title" + (running ? " shimmer" : "")} title={part.name}>{title}</span>
@@ -426,11 +427,11 @@ function ToolRow({
           {bgBadge && bgJob && (
             <span className={"wr-bg-pill " + bgJob.status}>{bgBadge}</span>
           )}
-          {child && !open && <span className={"wr-bg-pill wr-child-pill " + (childLive ? "running" : child.status === "completed" ? "completed" : child.status === "error" ? "failed" : "stalled")}>
+          {child && !open && <span className={"wr-bg-pill wr-child-pill " + (childWaiting ? "stalled" : childLive ? "running" : child.status === "completed" ? "completed" : child.status === "error" ? "failed" : "stalled")}>
             {childWaiting ? S.chat.approvalWaiting : S.chat.taskStatus(child.status)}{!!child.tool_count && <span> · {S.chat.taskMeta(child.tool_count)}</span>}
           </span>}
           {failBadge && <span className="wr-exit" data-tone={tone}><span className="wr-exit-dot" aria-hidden />{failBadge}</span>}
-          {awaitingApproval && <span className="work-awaiting">{S.chat.approvalWaiting}</span>}
+          {awaitingApproval && !childWaiting && <span className="work-awaiting">{S.chat.approvalWaiting}</span>}
           {stats && (
             <span className="wr-diff"><span className="add">+{stats.added}</span> <span className="del">-{stats.removed}</span></span>
           )}
@@ -749,9 +750,10 @@ export function ApprovalCard({
   return (
     <div className="approval-card" ref={wrapRef} role="dialog" aria-label={req.question || req.name}>
       {req.subagent && (
-        <div className="approval-card-n">
-          {[req.subagent.role, req.subagent.label, req.subagent.agent_id, req.subagent.run_id].filter(Boolean).join(" · ")}
-        </div>
+        <details className="approval-child">
+          <summary>{[req.subagent.role, req.subagent.label, req.name].filter(Boolean).join(" · ")}</summary>
+          <span className="task-run">{req.subagent.agent_id} · {req.subagent.run_id}</span>
+        </details>
       )}
       <div className="approval-card-head">
         <div className="approval-card-q">{req.question || S.chat.approvalWaiting}</div>

@@ -225,6 +225,8 @@ async def test_worker_reports_unavailable_tools_and_never_reintroduces_filtered_
     external._register_tool_specs([{"name": "unavailable_query"}])
     parent = Agent(model=OpenAIChat(api_key="fake"), tools=[RebuiltTool(), external], enable_session_log=False)
     parent.disable_tool("second")
+    events = []
+    parent._subagent_event_callback = events.append
 
     async def respond(model, messages, **kwargs):
         assert "first" in model.functions and "second" not in model.functions
@@ -238,6 +240,9 @@ async def test_worker_reports_unavailable_tools_and_never_reintroduces_filtered_
         result = await _result(registry, parent, ticket)
         assert result["status"] == "completed", result.get("error")
         assert ticket["unavailable_tools"] == result["unavailable_tools"] == ["unavailable_query"]
+        queued = next(e for e in events if e["type"] == "subagent.queued")
+        assert queued["unavailable_tools"] == ticket["unavailable_tools"]
+        assert queued["model_tier"] == "main" and queued["timeout"] == ticket["timeout"] == result["timeout"] == 0
     finally:
         await parent.close()
 
