@@ -50,14 +50,24 @@ class BuiltinTaskTool(Tool):
     TASK_SYSTEM_PROMPT_TEMPLATE = dedent("""\
     ## task Tool (Subagent Spawner)
 
-    Delegate independent assignments with task(description, prompt). `worker` (default)
-    uses your current model and delegable tools, including MCP, for implementation,
-    testing and analysis. It gets a brief handoff, not the full conversation.
+    `worker` (default) inherits delegable tools including MCP. Its model tier
+    does not change its permissions. It gets a brief handoff, not the full conversation.
     Choose subagent_type="explore" for lightweight read-only repository searches;
-    `code` and `research` are also read-only. Omit model_tier unless overriding it.
+    `code` and `research` are also read-only.
     For a simple lookup in a known file, look there yourself.
 
     {subagent_table}
+
+    Choose model_tier for each assignment, not the whole query. Follow explicit
+    user model choices first. Otherwise, even in a complex project:
+    - For well-defined, low-risk work with a verifiable result (routine MCP reads,
+      format conversion, running existing checks), explicitly pass model_tier="auxiliary".
+    - For complex reasoning, debugging, consequential edits or uncertain scope,
+      keep the default current main model. Verify weak results yourself or start
+      a new main-model worker for unresolved work. Resuming keeps the original model.
+    Example mixed batch:
+    - task(description="Collect metrics", prompt="Fetch daily totals via MCP and return raw counts.", model_tier="auxiliary")
+    - task(description="Diagnose data loss", prompt="Trace concurrent writes and propose a safe fix.", model_tier="main")
 
     When asked for multiple agents, plan the requested split, then launch
     independent tasks in the same turn. Give each a self-contained goal, inputs,
@@ -70,10 +80,9 @@ class BuiltinTaskTool(Tool):
       background and resumed work in this session. Extra work queues.
     - Check unavailable_tools for missing dependencies. A missing source is not
       evidence of no results. Once delegated, do not duplicate that work yourself.
-    - Each type has a default wall-clock `timeout` (column above). A broad
-      investigation (many modules, a long review) can need more: pass a larger
-      `timeout` (seconds) up front rather than resuming. Shortly before the
-      limit the subagent is told to stop and report what it has.
+    - Omit timeout unless a deadline is required. Workers have no default wall-clock
+      limit; a positive task timeout stops execution. For timed roles you may only
+      extend the limit. The timeout on get_task_result only limits the wait.
     - Use parallel foreground calls when you need all results together. Use
       background=True to continue other work or steer. Submission is not completion.
       Only the user or the session's dedicated reviewer can approve actions.
@@ -322,16 +331,16 @@ class BuiltinTaskTool(Tool):
         model_tier: Optional[str] = None,
         fc=None,  # FunctionCall injection; not an LLM argument.
     ) -> str:
-        """Delegate an independent assignment. See the "task Tool" section for roles and coordination.
+        """Delegate an independent assignment. Set model_tier per the "task Tool" section before calling.
 
         Args:
             description: Short (3-5 word) label for this task, shown to the user.
             prompt: Self-contained assignment with goal, constraints, files or scope owned, and verification expected. The child does not share the full conversation.
             subagent_type: Subagent type id (default "worker"). Choose "explore" for lightweight read-only searches.
-            timeout: Wall-clock limit in seconds for this call; defaults to the type's configured timeout. Pass only to raise it; a lower value is ignored.
+            timeout: Execution deadline in seconds. Omit for the role default (worker: no wall-clock limit). A positive value sets a deadline for an unbounded role or extends a finite one.
             max_turns: ReAct turn budget; defaults to the type's own (100-200). Pass only to raise it, e.g. when resuming.
             background: Return agent_id and run_id immediately so you can keep working.
-            model_tier: Optional override. Worker inherits the current main model; retrieval specialists default to auxiliary. A pinned profile takes precedence.
+            model_tier: Explicitly set "auxiliary" for routine, low-risk, verifiable work. Use "main" (worker default) for difficult or uncertain work. A pinned profile takes precedence.
         """
         if self._parent_agent is None:
             return json.dumps({
@@ -346,10 +355,8 @@ class BuiltinTaskTool(Tool):
             if isinstance(model_tier, str) and model_tier.strip().lower() in ("auxiliary", "main")
             else None
         )
-        # The budget can only be raised from here. A model that guesses a
-        # "small" number (12 turns, or 30 seconds) cuts a 200-turn / 1800s
-        # investigation down to a stub and returns a timeout or max_turns stop
-        # instead of a report. A raise is a real request and is honoured.
+        # Don't let guessed small budgets shorten a finite default. A zero
+        # timeout means no deadline unless the caller explicitly supplies one.
         config = get_subagent_config(subagent_type)
         if max_turns is not None and config is not None and max_turns < config.max_turns:
             max_turns = None

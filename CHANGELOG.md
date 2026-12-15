@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Worker 按子任务选择模型，默认不设执行时限**：主 Agent 可将明确、低风险且易核验的工作交给辅助模型，复杂或不确定的工作保留主模型。Worker 默认 200 轮，可通过 `task(timeout=...)` 指定执行时限；只读专家仍默认 1 小时。`get_task_result` 等待超时不会停止任务。
 - **`task` 默认启动通用子代理 `worker`**：继承当前主模型与可隔离的工具，可并行委派实现、测试和 MCP 数据分析。多个 Worker 共享工作目录，需明确文件分工。轻量只读调查请显式选 `subagent_type="explore"`；底层 SDK `spawn()` / `spawn_batch()` 仍默认 `explore`。
 - **子代理审批绑定原回合**：前后台都沿用父会话的权限、沙箱和用户或专用快审通道，卡片标注来源。原回合结束后需审批的操作会被拒绝，不会沿用过期的快审结果或转到下一轮。
 - **子代理可持续追问**：`task` / `SubagentRegistry.spawn()` 返回稳定 `agent_id` 和单次执行 `run_id`。删除 `resume_from_run_id`，改用 `send_input(agent_id, message)`，空闲时从同一子会话的有效历史继续，不再把上一轮摘要当成全部上下文。查询和控制按用户、项目、父会话隔离；禁用父日志时子代理也不写会话日志，仅在原实例保留最近 16 个空闲上下文。

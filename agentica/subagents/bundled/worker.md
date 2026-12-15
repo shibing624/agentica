@@ -7,7 +7,7 @@ model_tier: main
 execute_policy: inherit
 denied_tools: [ask_user_question, write_todos, self_manage, cronjob, supervise, worktree, wait, memory_add, memory_update, memory_delete]
 max_turns: 200
-timeout: 3600
+timeout: 0
 can_spawn_subagents: false
 inherit_context: true
 inherit_workspace: false

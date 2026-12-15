@@ -35,7 +35,7 @@ Subagent 在独立上下文里完成边界清楚的任务。主 Agent 负责拆�
 
 例如直接说「并行 3 个 subagent，分别统计最近两天的平均耗时、搜索调用占比和模型总 token，最后汇总」。主 Agent 根据需求规划范围，在同一轮发出三个独立的 `task(description, prompt)`。需要一起收结果时用前台并行；主 Agent 还要继续工作或中途纠偏时用后台。实际并发受会话配额限制，人数不是靠关键词匹配强制执行的。
 
-- **模型**：新 Worker 默认用当前父模型的配置和独立运行状态，不另设模型选项。可用 `model_tier="auxiliary"` 降低成本。自定义定义固定的 `profile` 优先；续跑按原模型身份校验，不静默切换。多个 Worker 分别计费。
+- **模型**：主 Agent 尊重用户指定的模型，否则按每个子任务的难度、风险和可验证性选档，同一批可以混用。复杂推理、高风险修改或范围不明时，Worker 默认沿用当前主模型；常规 MCP 查询、格式转换、执行已有检查等低风险且易验证的工作可选 `model_tier="auxiliary"`。结果不可靠时，主 Agent 核验后自行处理或另开主模型 Worker。续跑保留原模型，自定义定义固定的 `profile` 优先。多个 Worker 分别计费。
 - **工具**：前后台 Worker 都只拿父会话已启用、可隔离克隆的工具，包括文件、Shell、网页、技能读取、普通及组合 MCP。不会重新扫描 MCP 配置或复用父连接。外部注入会话、不能安全克隆的工具不委派；`unavailable_tools` 会列出跳过的候选工具或缺失的白名单项。未注册的服务无法凭任务描述自动获得。Worker 不接管用户问答、任务调度、配置、工作树管理和内置记忆写入，也不能派生子代理。
 - **审批**：沿用父会话的权限模式，主模型不负责审批。需要决策时，由用户或 `auto` 模式下已启用的专用快审处理。卡片显示角色、`agent_id` 和 `run_id`；停止任务会撤销未决请求。原回合结束、审批通道不可用或请求超时，需审批的操作不会执行，也不会转到下一轮。后台任务若可能需要审批，请保持原回合并用 `get_task_result(..., wait=True)` 等待。静态策略允许的操作可继续。
 - **MCP**：Worker 不复用父代理的 MCP 交互回调，需要交互的调用交回主代理。`execute_policy` 只约束 Shell，不能把有副作用的 MCP 变成只读工具。
@@ -148,7 +148,7 @@ Never modify files, dependencies, Git state, or external systems.
 | `profile` | 省略 | 固定使用 `config.yaml` 中某个 profile 的模型（写 profile 名）。设置后忽略 `model_tier` 和调用时的 `model_tier` 参数；profile 不存在时直接报错，不回退 |
 | `tool_call_limit` | 无限制 | 工具调用总上限，必须为正整数 |
 | `max_turns` | `100` | 最大模型循环轮数，必须为正整数 |
-| `timeout` | `1800` | 超时秒数；`0` 表示不设超时 |
+| `timeout` | `3600` | 定义未指定时的执行时限（秒）；`0` 表示不设时限，内置 `worker` 使用 `0` |
 | `can_spawn_subagents` | `false` | 是否允许继续委派；运行时仍限制最大深度 |
 | `inherit_context` | `false` | 是否注入父 Agent 的指令摘要、近期历史等交接上下文 |
 | `inherit_workspace` | `false` | 是否共享父 Agent 的 Workspace 记忆 |
@@ -248,7 +248,9 @@ finally:
 
 恢复范围是原用户、项目、父会话。启用会话日志时，父会话重新打开后可以接续已停止的子会话，沿用普通 `/resume` 可见的历史窗口，不还原被压缩掉的原文。禁用日志时只在原父实例保留最近 16 个空闲子会话的上下文；被淘汰后追问返回 `context_unavailable`。工具结果文件仍按工具自身策略保存。
 
-内置角色默认执行超时 1 小时（3600 秒），`task(timeout=...)` 只能调高。遇到 `timeout`、`max_turns`、`tool_call_limit` 或截断时，前台结果标记 `success: false`、`partial: true`。优先使用已有证据；确需继续时，用 `send_input` 发送增量要求。停止、超时或错误不会自动重跑。
+内置 `worker` 默认不设执行时限，不发定时收尾提醒，仍有默认 200 轮上限，可用 `stop_task` 主动停止。确有硬性截止时间时，`task(timeout=900)` 会给 Worker 设置 900 秒的执行时限，包括等待审批和工具调用的时间。`explore`、`code` 和 `research` 默认 3600 秒，调用时只能延长。`get_task_result` 的等待超时不影响这些执行时限。
+
+遇到 `timeout`、`max_turns`、`tool_call_limit` 或截断时，前台结果标记 `success: false`、`partial: true`。优先使用已有证据；确需继续时，用 `send_input` 发送增量要求。停止、超时或错误不会自动重跑。
 
 配置错误的项目级或用户级文件会记录 warning 并跳过；安装包内置定义错误会直接抛出异常，因为这表示安装内容损坏。
 

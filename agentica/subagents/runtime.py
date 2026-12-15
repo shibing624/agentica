@@ -1278,24 +1278,22 @@ class SubagentRegistry:
                 child_session_id=session.child_session_id, output_sink=execution.progress,
                 max_turns=config.max_turns, tool_call_limit=config.tool_call_limit,
             ))
-        timer = None
-        try:
-            if config.timeout > 0:
-                timer = asyncio.create_task(self._wrap_up_after(child, wrap_up_delay(config.timeout)))
+        if config.timeout > 0:
+            timer = asyncio.create_task(self._wrap_up_after(child, wrap_up_delay(config.timeout)))
+            try:
                 result = await asyncio.wait_for(execution.stream, timeout=config.timeout)
-            else:
-                result = await execution.stream
-        except (asyncio.TimeoutError, AgentCancelledError) as exc:
-            if isinstance(exc, asyncio.TimeoutError) or (
-                config.timeout > 0 and (datetime.now() - run.started_at).total_seconds() >= config.timeout
-                and session.state != "stopping"
-            ):
-                return "timeout", f"Subagent timed out after {config.timeout} seconds"
-            raise
-        finally:
-            if timer:
+            except (asyncio.TimeoutError, AgentCancelledError) as exc:
+                if isinstance(exc, asyncio.TimeoutError) or (
+                    (datetime.now() - run.started_at).total_seconds() >= config.timeout
+                    and session.state != "stopping"
+                ):
+                    return "timeout", f"Subagent timed out after {config.timeout} seconds"
+                raise
+            finally:
                 timer.cancel()
                 await asyncio.gather(timer, return_exceptions=True)
+        else:
+            result = await execution.stream
         execution.progress.update(result)
         reason = child.run_response.break_reason if child.run_response else None
         if reason:

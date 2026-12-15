@@ -1243,8 +1243,7 @@ def test_nested_spawn_requires_parent_permission_and_advances_depth():
 
 
 # ---------------------------------------------------------------------------
-# Model tier routing. Package defaults run on the auxiliary model; a custom
-# definition may explicitly opt into the main model.
+# Model tier routing. Workers default to main, read-only specialists to auxiliary.
 # ---------------------------------------------------------------------------
 
 
@@ -1546,7 +1545,21 @@ def test_task_system_prompt_exposes_model_tier_per_type():
     assert "| auxiliary |" in explore_row
     # The agent can only raise a timeout it knows about.
     assert "| 3600s |" in explore_row
+    worker_row = next(line for line in prompt.splitlines() if line.startswith("| `worker`"))
+    assert "| main | none |" in worker_row
     assert "| `review`" not in prompt
+
+
+def test_task_guides_per_assignment_tier_selection_and_waiting():
+    tool = BuiltinTaskTool()
+    prompt = tool.get_system_prompt()
+    params = tool.functions["task"].parameters["properties"]
+    assert 'model_tier="auxiliary"' in prompt and "each assignment" in prompt
+    assert "low-risk" in prompt and "uncertain" in prompt
+    assert "new main-model worker" in prompt
+    assert "low-risk" in params["model_tier"]["description"]
+    assert "no wall-clock limit" in params["timeout"]["description"]
+    assert "get_task_result" in prompt and "only limits the wait" in prompt
 
 
 def test_task_policy_lives_only_in_the_system_prompt():
@@ -1734,6 +1747,47 @@ def test_task_max_turns_can_raise_the_budget_but_not_cut_it():
         assert captured["max_turns_override"] is None
         asyncio.run(tool.task("a", "b", subagent_type="explore", max_turns=default * 2))
         assert captured["max_turns_override"] == default * 2
+
+
+@pytest.mark.asyncio
+async def test_workers_mix_model_tiers_without_implicit_deadlines():
+    parent = _make_parent_agent(auxiliary_model=_fake_model("aux"))
+    tool = BuiltinTaskTool()
+    tool.set_parent_agent(parent)
+    registry = SubagentRegistry()
+    try:
+        with patch("agentica.agent.Agent", RecordingAgent), patch.object(registry, "_wrap_up_after") as wrap_up:
+            main, aux = map(json.loads, await asyncio.gather(
+                tool.task("debug", "explain a race"), tool.task("count", "count rows", model_tier="auxiliary"),
+            ))
+            assert [main["model_tier"], aux["model_tier"]] == ["main", "auxiliary"]
+            assert main["model"] != aux["model"]
+            wrap_up.assert_not_called()
+            bounded = json.loads(await tool.task("bounded", "check", timeout=120))
+            assert bounded["success"]
+            wrap_up.assert_called_once()
+            assert registry._sessions[bounded["agent_id"]].timeout == 120
+        assert get_subagent_config("worker").timeout == 0
+        assert get_subagent_config("worker").max_turns == 200
+        for role in ("explore", "code", "research"):
+            assert get_subagent_config(role).timeout == 3600
+    finally:
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_unbounded_worker_does_not_mislabel_inner_timeout(monkeypatch):
+    async def stream(child, prompt, config):
+        raise asyncio.TimeoutError("upstream timed out")
+        yield
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    parent = _make_parent_agent()
+    try:
+        result = await SubagentRegistry().spawn(parent, "inspect", agent_type="worker", timeout_override=0)
+        assert result["status"] == "error" and result["error"] == "upstream timed out"
+    finally:
+        await parent.close()
 
 
 def test_task_timeout_can_raise_the_wall_clock_but_not_cut_it():
