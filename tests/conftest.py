@@ -185,6 +185,26 @@ def opened_externally(monkeypatch):
     yield opened
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_model_catalog():
+    """Prevent background model-catalog refreshes from fetching models.dev during tests."""
+    import agentica.model.cost as _cost_mod
+
+    def _noop_background_refresh() -> None:
+        with _cost_mod._CATALOG_REFRESH_LOCK:
+            _cost_mod._CATALOG_REFRESH_INFLIGHT = False
+
+    with _cost_mod._CATALOG_REFRESH_LOCK:
+        _cost_mod._CATALOG_REFRESH_INFLIGHT = False
+        _cost_mod._CATALOG_REFRESH_STARTED = False
+    mp = pytest.MonkeyPatch()
+    mp.setattr(_cost_mod, "_run_background_refresh", _noop_background_refresh)
+    try:
+        yield
+    finally:
+        mp.undo()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_skill_dir(monkeypatch):
     """Keep skill loading and skill CRUD off the user's real

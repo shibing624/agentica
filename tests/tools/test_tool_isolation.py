@@ -6,6 +6,7 @@ from corrupting each other's state when they share the same logical tool config
 All tests mock the OpenAI key — no real LLM calls.
 """
 import asyncio
+import importlib.util
 import unittest
 
 from agentica.agent import Agent
@@ -372,6 +373,8 @@ class TestSubagentBackgroundAndMcpToolIsolation(unittest.TestCase):
     external-session member checks, parent mutation safety, and warning semantics.
     """
 
+    _HAS_MCP = importlib.util.find_spec("mcp") is not None
+
     @staticmethod
     def _make_mcp(name_prefix: str, *, server_name: str, external: bool = False):
         from unittest.mock import MagicMock
@@ -387,6 +390,7 @@ class TestSubagentBackgroundAndMcpToolIsolation(unittest.TestCase):
         ])
         return mcp
 
+    @unittest.skipIf(not _HAS_MCP, "MCP tests require the mcp extra")
     def test_explore_default_does_not_inherit_mcp_in_foreground_or_background(self):
         from agentica.subagents import SubagentRegistry, get_subagent_config
 
@@ -402,6 +406,7 @@ class TestSubagentBackgroundAndMcpToolIsolation(unittest.TestCase):
             self.assertIn("read_file", child_names)
         self.assertEqual(set(mcp.functions), {"query_lens", "mutate_lens"})
 
+    @unittest.skipIf(not _HAS_MCP, "MCP tests require the mcp extra")
     def test_mcp_allowed_in_custom_subagent_works_fg_and_bg_without_mutating_parent(self):
         from agentica.subagents import SubagentConfig, SubagentRegistry
 
@@ -427,6 +432,7 @@ class TestSubagentBackgroundAndMcpToolIsolation(unittest.TestCase):
                 self.assertIsNone(child_mcp._conn)
             self.assertEqual(list(parent_mcp.functions.keys()), before_keys)
 
+    @unittest.skipIf(not _HAS_MCP, "MCP tests require the mcp extra")
     def test_allowed_tools_none_inherits_non_external_mcp_in_fg_and_bg(self):
         from agentica.subagents import SubagentConfig, SubagentRegistry
 
@@ -442,6 +448,7 @@ class TestSubagentBackgroundAndMcpToolIsolation(unittest.TestCase):
             self.assertIsNot(child_tools[0], mcp)
             self.assertEqual(set(child_tools[0].functions), {"query_lens", "mutate_lens"})
 
+    @unittest.skipIf(not _HAS_MCP, "MCP tests require the mcp extra")
     def test_composite_mcp_allowed_in_background_clones_members_and_preserves_parent(self):
         from agentica.subagents import SubagentConfig, SubagentRegistry
         from agentica.tools.mcp_tool import CompositeMultiMcpTool
@@ -465,6 +472,7 @@ class TestSubagentBackgroundAndMcpToolIsolation(unittest.TestCase):
         self.assertEqual(list(comp.functions.keys()), before_comp)
         self.assertEqual(list(m1.functions.keys()), before_m1)
 
+    @unittest.skipIf(not _HAS_MCP, "MCP tests require the mcp extra")
     def test_external_session_mcp_and_composite_member_refuse_background_and_warn_on_wildcard(self):
         from agentica.subagents import SubagentConfig, SubagentRegistry
         from agentica.tools.mcp_tool import CompositeMultiMcpTool
@@ -503,6 +511,7 @@ class TestSubagentBackgroundAndMcpToolIsolation(unittest.TestCase):
         self.assertTrue(any("not safe for background execution" in m for m in logs.output))
         self.assertEqual(set(ext.functions), {"query_ext", "mutate_ext"})
 
+    @unittest.skipIf(not _HAS_MCP, "MCP tests require the mcp extra")
     def test_missing_allowed_tools_logs_warning_and_parent_disable_is_respected(self):
         from agentica.subagents import SubagentConfig, SubagentRegistry
 

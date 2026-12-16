@@ -268,6 +268,7 @@ class TestPricingCache(unittest.TestCase):
         thread = unittest.mock.Mock()
         with (
             unittest.mock.patch("agentica.model.cost._CATALOG_REFRESH_STARTED", False),
+            unittest.mock.patch("agentica.model.cost._CATALOG_REFRESH_INFLIGHT", False),
             unittest.mock.patch("agentica.model.cost.threading.Thread", return_value=thread) as thread_class,
         ):
             self.assertTrue(refresh_model_catalog_in_background())

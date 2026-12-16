@@ -39,6 +39,7 @@ async def _result(registry, parent, ticket):
 
 @pytest.mark.parametrize("background", [False, True])
 async def test_worker_delegation_scope(tmp_path, monkeypatch, background):
+    pytest.importorskip("mcp", reason="MCP tests require the mcp extra")
     from agentica.tools.base import Tool
     from agentica.tools.builtin import BuiltinExecuteTool, BuiltinTodoTool
     from agentica.tools.mcp_tool import McpTool
@@ -201,6 +202,7 @@ async def test_background_approval_cannot_move_to_next_parent_run(tmp_path, monk
 
 
 async def test_worker_reports_unavailable_tools_and_never_reintroduces_filtered_functions(tmp_path, monkeypatch):
+    pytest.importorskip("mcp", reason="MCP tests require the mcp extra")
     from agentica.tools.base import Tool
     from agentica.tools.mcp_tool import McpTool
 

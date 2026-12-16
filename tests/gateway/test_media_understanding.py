@@ -62,6 +62,15 @@ def _patch_media_model(monkeypatch, spec):
     monkeypatch.setattr(mu, "get_setting", lambda key, default=None: spec if key == "media_model" else default)
 
 
+@pytest.fixture(autouse=True)
+def _offline_catalog(monkeypatch):
+    """Keep modality detection tests independent of live models.dev refreshes."""
+    import agentica.model.cost as cost_mod
+
+    monkeypatch.setattr(cost_mod, "_MODEL_CATALOG", None)
+    monkeypatch.setattr(cost_mod, "_load_cached", lambda ignore_ttl=False: None)
+
+
 # ------------------------------------------------------------ detection
 class TestBaseSupportsModality:
     def test_catalog_gemini_all_modalities(self):
