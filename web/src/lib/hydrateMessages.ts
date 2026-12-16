@@ -483,9 +483,7 @@ function isValidSteerText(text: unknown): text is string {
 }
 
 export function steerTextMatches(a: string, b: string): boolean {
-  if (a === b) return true;
-  const strip = (s: string) => s.replace(/(?:\n\n)?\[图片: [^\]]+\]/g, "").trim();
-  return strip(a) === strip(b);
+  return a === b || a.trim() === b.trim();
 }
 
 function readSteerStore(): Record<string, ClientSteerAnchor[]> {

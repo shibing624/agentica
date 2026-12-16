@@ -426,13 +426,9 @@ export function appendSteerPart(
   // id of its own. Two steers the user really did repeat both carry distinct
   // ids when the client sent them, so they are never merged by text.
   if (!pending && steerId) {
-    const stripImg = (s: string) => s.replace(/(?:\n\n)?\[图片: [^\]]+\]/g, "").trim();
-    const targetClean = stripImg(text);
     for (let i = parts.length - 1; i >= 0; i--) {
       const p = parts[i];
-      if (p.kind !== "steer" || p.steerId) continue;
-      if (p.text !== text && stripImg(p.text) !== targetClean) continue;
-      p.text = text;
+      if (p.kind !== "steer" || p.steerId || p.text !== text) continue;
       p.steerId = steerId;
       p.pending = false;
       p.ts = ts;
