@@ -327,8 +327,8 @@ tools = get_builtin_tools(work_dir="./")
 | 场景 | SDK / CLI 都可用 | 仅交互 CLI（需要 `BackgroundProcessRegistry`） |
 | 进程 | 同进程 | 新 OS 进程 |
 | 交互 | `send_input` 可运行中纠偏或空闲后多轮续聊 | 仅通过退出码/日志查看，无法对子模型中途插话 |
-| 成本 | 低（aux 模型） | 高（完整 agentica run） |
-| 选用 | 搜代码、查资料、多路并行/持续追问的只读调查 | 独立 context / 换目录 / 需写文件或跨进程存活的大活 |
+| 成本 | `worker` 用当前主模型；`explore` / `code` / `research` 用辅助模型 | 高（完整 agentica run） |
+| 选用 | 实现、测试、MCP 分析，或显式 `explore` 做只读调查；可后台并追问 | 必须换目录、写独立进程，或活过当前 Agent 进程的命令 |
 
 选型见 [Subagent](../multi-agent/subagent.md)；CLI 行为见 [终端文档](../getting-started/terminal.md)。
 
