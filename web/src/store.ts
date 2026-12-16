@@ -10,6 +10,7 @@ import {
 } from "./lib/fontSize";
 import { normalizeApprovalMode } from "./lib/approvalMode";
 import type { QuestionRequest } from "./lib/questionComposer";
+import type { SubagentNoticeReport } from "./lib/automatedReport";
 import { hasDraftContent, type TriageFilter } from "./lib/sessionTriage";
 
 /** Ordered stream of one assistant turn (text interleaves with tool groups). */
@@ -17,6 +18,8 @@ export type MsgPart =
   | { kind: "think"; text: string; t0?: number; ms?: number }
   | { kind: "tool"; name: string; argsStr: string; result?: string; diff?: string; t0?: number; ms?: number; toolCallId?: string; isError?: boolean; exitCode?: number | null }
   | { kind: "text"; text: string }
+  | { kind: "subagentReport"; report: SubagentNoticeReport; ts: number; updates: { body: string; ts: number }[];
+      input?: string; label?: string }
   /** The context window rolled over between two requests of this turn. */
   | { kind: "compact"; card: NonNullable<ChatMsg["compact"]> }
   | {
@@ -283,6 +286,7 @@ export type AppState = {
   messageQueue: QueuedMessage[];
   /** After reload, ChatPage reattaches to this in-flight session. */
   pendingResume: string | null;
+  inspectSubagent: { sessionId: string; run: api.SubagentDetail } | null;
   /** Composer is in /goal mode: type the objective; click the chip to set a token budget. */
   goalCompose: { budgetText: string } | null;
   serverModel: string;
@@ -470,6 +474,7 @@ const state: AppState = {
   pendingFiles: [],
   messageQueue: [],
   pendingResume: null,
+  inspectSubagent: null,
   goalCompose: null,
   serverModel: "-",
   serverDir: "",

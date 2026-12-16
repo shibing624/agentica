@@ -1,6 +1,7 @@
 import type { ActiveRunInfo } from "../api";
 import type { ChatMsg, ModelSwitchEndpoint, MsgPart } from "../store";
-import { appendSteerPart, appendThink, settleWork } from "./msgParts";
+import { appendSteerPart, appendSubagentReport, appendThink, settleWork } from "./msgParts";
+import { parseSubagentReport } from "./automatedReport";
 import { parseSkillTurn } from "./skillInvocation";
 
 /**
@@ -50,6 +51,13 @@ export function eventsToChatMsgs(events: unknown[]): ChatMsg[] {
     const explicitTs = rawTsOf(e);
     if (type === "user") {
       const row = rowOf(e);
+      const report = row.automated && row.steer && e.source === "subagent" ? parseSubagentReport(row.text) : null;
+      if (report && (assistant || msgs.at(-1)?.role === "user")) {
+        const ts = tsOf(e);
+        assistant = ensureAssistant(msgs, assistant, ts);
+        appendSubagentReport(assistant, report, ts);
+        continue;
+      }
       if (row.automated) {
         closeAssistant();
         const job = e.cron_job as { id?: unknown; name?: unknown } | undefined;

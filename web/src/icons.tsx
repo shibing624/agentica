@@ -377,8 +377,13 @@ export const IconFile = () => (
 export const IconGlobe = () => (
   <S strokeWidth="1.3"><circle cx="8" cy="8" r="5.5" /><path d="M2.5 8h11M8 2.5c1.7 1.6 2.5 3.4 2.5 5.5S9.7 11.9 8 13.5C6.3 11.9 5.5 10.1 5.5 8S6.3 4.1 8 2.5z" /></S>
 );
-export const IconUsers = () => (
-  <S strokeWidth="1.3" strokeLinecap="round"><circle cx="6" cy="5.5" r="2.2" /><path d="M2.2 13c.4-2.2 1.9-3.4 3.8-3.4s3.4 1.2 3.8 3.4" /><path d="M10.4 3.6a2 2 0 010 3.8M11.6 9.8c1.2.4 2 1.4 2.2 3.2" /></S>
+export const IconSubagent = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="6" y="1.5" width="4" height="4" rx="1" />
+    <path d="M8 5.5V8M3.5 10.5V8h9v2.5" />
+    <rect x="1.5" y="10.5" width="4" height="4" rx="1" />
+    <rect x="10.5" y="10.5" width="4" height="4" rx="1" />
+  </S>
 );
 export const IconListCheck = () => (
   <S strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 4.5l1.2 1.2L6 3.4M2.5 10l1.2 1.2L6 8.9M8 4.5h5.5M8 10h5.5" /></S>

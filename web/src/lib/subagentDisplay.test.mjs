@@ -64,6 +64,16 @@ test("the delegated decision opens only its spawning row and keeps its own appro
   setState({ streams: {} });
 });
 
+test("the background panel uses compact input/output headers and keeps diagnostics out of its details", () => {
+  setState({ lang: "zh" });
+  const run = { agent_id: "sa_a", run_id: "r_1", status: "completed", task: "长输入".repeat(200),
+    response: "done", unavailable_tools: ["lookup"] };
+  const html = renderToStaticMarkup(React.createElement(TaskCard, { run, brief: "", result: null, inBackgroundPanel: true }));
+  assert.match(html, /class="task-sec-label">输入</);
+  assert.match(html, /class="task-sec-label">输出</);
+  assert.doesNotMatch(html, /任务输入|不可用工具|lookup|运行 ID/);
+});
+
 test("a live worker uses the effective tier and limits, not the requested tier", () => {
   setState({ lang: "zh" });
   const run = { subagent_type: "worker", status: "running", model_tier: "auxiliary", model_id: "fast", timeout: 0,
@@ -133,7 +143,7 @@ test("TaskCard shows subagent input (including get_task_result task) and copy bu
       },
     }),
   );
-  assert.match(html, /任务输入/);
+  assert.match(html, />输入</);
   assert.match(html, /Check why copy button was misplaced/);
   assert.match(html, /tool-copy-btn/);
   assert.match(html, /Found issue in BackgroundJobs\.tsx/);

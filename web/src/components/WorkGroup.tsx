@@ -17,7 +17,7 @@ import { cardCounts, parseToolResultCard, type ToolResultCard } from "../lib/too
 import { CopyResultButton, ToolDiff, ToolResultBox, ToolResultCardView } from "./ToolResultCardView";
 import {
   IconBook, IconBrain, IconChevronDown, IconClock, IconCopy, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
-  IconExternal, IconSpinner, IconTerminal, IconUser, IconUsers,
+  IconExternal, IconSpinner, IconTerminal, IconUser, IconSubagent,
 } from "../icons";
 import { getState, showToast, type ApprovalDecision, type ApprovalRequest } from "../store";
 import { useStrings } from "../i18n";
@@ -48,7 +48,7 @@ function thinkLabel(
 
 const CATEGORY_ICON: Record<Category, () => JSX.Element> = {
   thinking: IconBrain, read: IconFile, search: IconSearch, edit: IconPencil, write: IconPencil,
-  commands: IconTerminal, webSearch: IconGlobe, webFetch: IconGlobe, subagents: IconUsers,
+  commands: IconTerminal, webSearch: IconGlobe, webFetch: IconGlobe, subagents: IconSubagent,
   plan: IconListCheck, questions: IconUser, tools: IconBook,
 };
 

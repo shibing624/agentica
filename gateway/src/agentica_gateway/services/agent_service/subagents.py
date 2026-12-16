@@ -98,7 +98,7 @@ class SubagentFeed:
             if kind == "subagent.start":
                 row.update(status="running", started_ms=stamp // 1000)
             if event.get("task"):
-                row["task"] = str(event["task"])[:4000]
+                row["task"] = redact_sensitive_text(str(event["task"])[:4000])
         elif kind in ("subagent.tool_started", "subagent.tool_completed"):
             row.update(tool_name=event["tool_name"], info=redact_sensitive_text((event.get("info") or "")[:300]))
             row.update(elapsed=event.get("elapsed"), is_error=event.get("is_error", False))

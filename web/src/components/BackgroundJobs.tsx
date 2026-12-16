@@ -5,9 +5,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
-import type { BackgroundJob, SubagentRun, SupervisionTask } from "../api";
+import type { BackgroundJob, SubagentDetail, SupervisionTask } from "../api";
 import { useStrings } from "../i18n";
-import { IconChevronDown, IconClock, IconClose, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconUsers } from "../icons";
+import { IconChevronDown, IconClock, IconClose, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconSubagent } from "../icons";
 import { CopyResultButton } from "./ToolResultCardView";
 import { SupervisionCard } from "./SupervisionCard";
 import { TaskCard } from "./TaskCard";
@@ -17,7 +17,7 @@ import {
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { taskModelLabel, updateSubagentRuns } from "../lib/workActivity";
-import { bump, getState, sessionViews, showToast, useAppState } from "../store";
+import { bump, getState, sessionViews, setState, showToast, useAppState } from "../store";
 
 const POLL_MS = 2000;
 const OUTPUT_POLL_MS = 1500;
@@ -242,7 +242,7 @@ export function BackgroundJobs({
   const [historyLimit, setHistoryLimit] = useState(3);
   const [mode, setMode] = useState<MenuMode>("closed");
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [expandedSub, setExpandedSub] = useState<string | null>(null);
+  const [expandedSub, setExpandedSub] = useState<SubagentDetail | null>(null);
   const [output, setOutput] = useState("");
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
   const [armed, setArmed] = useState<string | null>(null);
@@ -272,7 +272,7 @@ export function BackgroundJobs({
   const setMenuMode = useCallback((next: MenuMode) => {
     clearHoverTimers();
     if (next !== "closed") setNow(Date.now());
-    else { setPane(null); setArmed(null); }
+    else { setPane(null); setArmed(null); setExpandedSub(null); }
     setMode(next);
   }, [clearHoverTimers]);
 
@@ -320,6 +320,24 @@ export function BackgroundJobs({
   }, [active, dismissed, sessionId]);
   const svCount = active.length || history.length;
   const subRuns = sess?.subagents ?? [];
+  const inspect = appState.inspectSubagent;
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!inspect) return;
+    if (inspect.sessionId !== sessionId) {
+      setState({ inspectSubagent: null });
+      return;
+    }
+    if (mode !== "pinned" || pane !== "subagents" || expandedSub !== inspect.run) {
+      setPane("subagents");
+      setExpandedSub(inspect.run);
+      setMenuMode("pinned");
+      return;
+    }
+    selectedRow.current?.focus({ preventScroll: true });
+    selectedRow.current?.scrollIntoView({ block: "nearest" });
+    setState({ inspectSubagent: null });
+  }, [inspect, sessionId, mode, pane, expandedSub, setMenuMode]);
   const { live: liveSubs, settled: settledSubs } = useMemo(
     () => groupSubagents(subRuns, dismissedSubs, open ? expandedSub : null),
     [subRuns, dismissedSubs, open, expandedSub],
@@ -519,7 +537,7 @@ export function BackgroundJobs({
     sessionViews.update(sessionId, { clearedSubagents: [...ids] });
     sessionViews.flush();
     setDismissedSubs(ids);
-    if (expandedSub && ids.has(expandedSub)) setExpandedSub(null);
+    if (expandedSub && ids.has(expandedSub.run_id)) setExpandedSub(null);
     if (!liveSubs.length && settledSubs.every(r => ids.has(r.run_id)) && !svCount && !terminals) {
       setMenuMode("closed");
     }
@@ -574,7 +592,7 @@ export function BackgroundJobs({
     </li>
   );
 
-  const subDotClass = (r: SubagentRun) => {
+  const subDotClass = (r: SubagentDetail) => {
     if (isLiveSubagent(r)) return "running";
     if (r.status === "completed") return "completed";
     if (r.status === "cancelled" || r.status === "timeout" || r.status === "max_turns" || r.status === "tool_call_limit" || r.status === "truncated") {
@@ -583,7 +601,7 @@ export function BackgroundJobs({
     return "failed";
   };
 
-  const subStatusClass = (r: SubagentRun) => {
+  const subStatusClass = (r: SubagentDetail) => {
     if (r.status === "error") return "failed";
     if (r.status === "timeout" || r.status === "max_turns" || r.status === "tool_call_limit" || r.status === "truncated") {
       return "stalled";
@@ -591,11 +609,11 @@ export function BackgroundJobs({
     return "";
   };
 
-  const renderSubagent = (r: SubagentRun) => {
+  const renderSubagent = (r: SubagentDetail) => {
     const liveRow = isLiveSubagent(r);
     const waiting = subagentApproval(r, appState.streams[sessionId]?.pendingApprovals);
     const model = taskModelLabel(r.model_id, r.model_tier, r.profile);
-    const isOpen = expandedSub === r.run_id;
+    const isOpen = expandedSub?.run_id === r.run_id && expandedSub.agent_id === r.agent_id;
     const name = r.label || r.task?.split("\n", 1)[0] || r.agent_name || r.agent_id;
     const role = r.subagent_type || r.agent_name;
     const last = r.activity?.at(-1);
@@ -610,11 +628,12 @@ export function BackgroundJobs({
           <button
             type="button"
             className={"bg-row" + (liveRow ? " live" : " settled")}
+            ref={isOpen ? selectedRow : undefined}
             aria-expanded={isOpen}
             title={isOpen ? S.chat.bgCollapseRow : S.chat.bgExpandRow}
             onClick={() => {
               setMenuMode("pinned");
-              setExpandedSub(isOpen ? null : r.run_id);
+              setExpandedSub(isOpen ? null : r);
             }}
           >
             <span className={"bg-dot " + (waiting ? "stalled" : subDotClass(r))}>
@@ -631,6 +650,7 @@ export function BackgroundJobs({
                 {waiting?.name && <span className="bg-kind">{waiting.name}</span>}
                 {metrics && <span className="bg-dur">{metrics}</span>}
               </span>
+              <span className="subagent-ids">{r.agent_id} · {r.run_id}</span>
               {!isOpen && !waiting && summaryText && <span className="bg-progress" title={summaryText}>{summaryText}</span>}
             </span>
             <span className={"bg-chev-box" + (isOpen ? " open" : "")}>
@@ -651,7 +671,7 @@ export function BackgroundJobs({
         </div>
         {isOpen && (
           <div className="bg-panel bg-child-detail">
-            <TaskCard brief={r.task || ""} result={null} run={r} sessionId={sessionId} />
+            <TaskCard brief={r.task || ""} result={null} run={r} sessionId={sessionId} inBackgroundPanel />
           </div>
         )}
       </li>
@@ -678,7 +698,7 @@ export function BackgroundJobs({
           <IconClock />{activeTabCount === 1 && <span>{S.chat.bgSupervision}</span>}{svCount}
         </span>}
         {subCount > 0 && <span className={"bg-counter" + (liveSubs.length > 0 ? " live" : "")}>
-          <IconUsers />{activeTabCount === 1 && <span>{S.chat.bgSubagents}</span>}{subCount}
+          <IconSubagent />{activeTabCount === 1 && <span>{S.chat.bgSubagents}</span>}{subCount}
         </span>}
         {terminals > 0 && <span className={"bg-counter" + (hasLive ? " live" : "")}>
           <IconTerminal />{activeTabCount === 1 && <span>{S.chat.bgTerminals}</span>}{terminals}

@@ -19,7 +19,8 @@ import { TurnUsagePanel } from "../components/TurnUsagePanel";
 import { normalizeSubagentUsage } from "../lib/turnUsage";
 import type { ChatFileContext } from "../components/ChatFileLink";
 import { TodoDock } from "../components/TaskCard";
-import { AutomatedNotice, ScheduledRunCard } from "../components/AutomatedNotice";
+import { AutomatedNotice, ScheduledRunCard, SubagentReportCard } from "../components/AutomatedNotice";
+import { parseSubagentReport } from "../lib/automatedReport";
 import { dockTodos, updateSubagentRuns } from "../lib/workActivity";
 import { approvalRowId } from "../lib/backgroundJobs";
 import { leadingSkillToken, parseSkillTurn } from "../lib/skillInvocation";
@@ -51,7 +52,7 @@ import {
   rememberSteersFromMsgs, removeUndeliveredSteers, shouldAppendPendingSteer,
 } from "../lib/hydrateMessages";
 import {
-  appendSteerPart, appendText, appendThink, appendTool, applyCompactStep, assistantCopyText, ensureTrailingFinalAnswer,
+  appendSteerPart, appendSubagentReport, appendText, appendThink, appendTool, applyCompactStep, assistantCopyText, ensureTrailingFinalAnswer,
   finalAnswerOf, finishTool, groupParts, isFoldedReply, isProcessSegment, partsOf, removeSteerPart, settleWork,
   unfinishedToolCallId, workSummary,
 } from "../lib/msgParts";
@@ -1758,6 +1759,10 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
               />
             );
           }
+          if (seg.part.kind === "subagentReport") {
+            const { agentId, runId } = seg.part.report;
+            return <SubagentReportCard key={`${agentId}:${runId}`} {...seg.part} sessionId={sessionId} />;
+          }
           if (seg.part.kind === "steer") {
             return (
               <SteerChip key={i} text={seg.part.text} ts={seg.part.ts}
@@ -2460,6 +2465,12 @@ function markChatError(m: ChatMsg, text: string): void {
 }
 
 function applyLiveSseEvent(aiMsg: ChatMsg, evt: any, sessId?: string): boolean {
+  if (evt.event === "subagent_report") {
+    const report = parseSubagentReport(evt.data.text);
+    if (report) appendSubagentReport(aiMsg, report, Date.parse(evt.data.timestamp));
+    flushStream();
+    return true;
+  }
   if (evt.event === "subagent" && sessId) {
     const session = getState().sessions[sessId];
     if (session) {

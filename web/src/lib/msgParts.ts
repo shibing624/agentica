@@ -1,4 +1,7 @@
 import type { ChatMsg, FoldedReplies, MsgPart } from "../store";
+import type { SubagentNoticeReport } from "./automatedReport";
+import { parseToolArgs } from "./toolDisplay";
+import { parseTaskResult } from "./workActivity";
 
 export type { MsgPart };
 
@@ -330,6 +333,47 @@ export function unfinishedToolCallId(m: ChatMsg, toolCallId?: string): string | 
     if (p.kind === "tool" && p.result == null) return p.toolCallId;
   }
   return undefined;
+}
+
+/** Keep the latest delivery at its point in the reply, with preceding updates inside it. */
+export function appendSubagentReport(m: ChatMsg, report: SubagentNoticeReport, ts: number) {
+  const parts = ensureParts(m);
+  const i = parts.findIndex(p => p.kind === "subagentReport" && p.report.agentId === report.agentId
+    && p.report.runId === report.runId);
+  const previous = parts[i];
+  const updates: { body: string; ts: number }[] = [];
+  let input: string | undefined;
+  let label: string | undefined;
+  if (previous?.kind === "subagentReport") {
+    if (report.status === "report") {
+      if (previous.updates.some(u => u.ts === ts && u.body === report.body)) return;
+      // Deferred log writes can put an earlier update after the result.
+      if (previous.report.status !== "report" || ts < previous.ts) {
+        previous.updates.push({ body: report.body, ts });
+        previous.updates.sort((a, b) => a.ts - b.ts);
+        return;
+      }
+      if (previous.ts === ts && previous.report.body === report.body) return;
+    } else if (previous.report.status !== "report") return;
+    ({ input, label } = previous);
+    updates.push(...previous.updates, { body: previous.report.body, ts: previous.ts });
+    parts.splice(i, 1);
+  }
+  // Old archives only kept a short label; the parent's receipt identifies
+  // the original prompt even after the live feed has retired this run.
+  if (!input) {
+    for (const p of parts) {
+      if (p.kind !== "tool" || p.name !== "task") continue;
+      const receipt = parseTaskResult(p.result);
+      if (receipt?.runId !== report.runId || receipt.agentId !== report.agentId) continue;
+      const args = parseToolArgs(p.argsStr);
+      if (typeof args.prompt === "string") input = args.prompt;
+      if (typeof args.description === "string") label = args.description;
+      break;
+    }
+  }
+  finishThink(m, ts);
+  parts.push({ kind: "subagentReport", report, ts, updates, input, label });
 }
 
 export function appendText(m: ChatMsg, delta: string) {

@@ -48,9 +48,10 @@ function TaskSteps({ steps, active, omitted }: { steps: SubagentStep[]; active: 
 /** A subagent run (`task` tool): status line, brief, the steps it took, its report.
  *  Chat rows and Trace entries render the same card. */
 export function TaskCard({
-  brief, subagentType, model: callModel, modelTier: callTier, result, running = false, elapsedMs, run, sessionId,
+  brief, subagentType, model: callModel, modelTier: callTier, result, running = false, elapsedMs, run, sessionId, inBackgroundPanel,
 }: {
   brief: string;
+  inBackgroundPanel?: boolean;
   run?: SubagentDetail;
   sessionId?: string | null;
   subagentType?: string;
@@ -129,7 +130,7 @@ export function TaskCard({
         {!!tokens && <span className="task-num">{fmtN(tokens)} tok</span>}
         {timeout != null && <span>{S.chat.taskTimeout(timeout > 0 ? fmtDurationMs(timeout * 1000) : "")}</span>}
         {maxTurns != null && <span>{S.chat.taskTurns(maxTurns)}</span>}
-        {runId && <details className="task-ids"><summary>{S.chat.taskRunId}</summary>
+        {!inBackgroundPanel && runId && <details className="task-ids"><summary>{S.chat.taskRunId}</summary>
           <span className="task-run">{agentId} · {runId}</span>
         </details>}
         {result?.childSessionId && (
@@ -143,7 +144,7 @@ export function TaskCard({
           </button>
         )}
       </div>
-      {!!unavailable?.length && (
+      {!inBackgroundPanel && !!unavailable?.length && (
         <details className="task-sec task-unavailable">
           <summary>{S.chat.taskUnavailable}<span className="task-sec-n">{unavailable.length}</span></summary>
           <div className="task-brief">{unavailable.join(" · ")}</div>
@@ -155,7 +156,7 @@ export function TaskCard({
           setBriefOpen(e.currentTarget.open);
         }}>
           <summary>
-            {S.chat.subagentInput}
+            <span className="task-sec-label">{S.chat.subagentInput}</span>
             {!briefOpen && briefPreview && (
               <span className="task-report-preview">{briefPreview}{briefTruncated ? "…" : ""}</span>
             )}
@@ -182,7 +183,7 @@ export function TaskCard({
         <details className="task-sec task-report" open={showReport} onToggle={(e) => setReportOpen(e.currentTarget.open)}>
           <summary className="task-report-summary">
             <span className="task-summary-main">
-              {S.chat.taskReport}
+              <span className="task-sec-label">{S.chat.taskReport}</span>
               {!showReport && reportPreview && <span className="task-report-preview">{reportPreview}{reportTruncated ? "…" : ""}</span>}
             </span>
             <CopyResultButton text={report} />

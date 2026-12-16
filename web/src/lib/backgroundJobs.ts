@@ -20,16 +20,19 @@ export function approvalRowId(req?: ApprovalRequest, runs?: readonly SubagentRun
   return runs?.find(run => matchesApproval(run, req))?.parent_call_id ?? undefined;
 }
 
-export function groupSubagents(runs: ReadonlyArray<SubagentRun>, dismissed?: ReadonlySet<string>, inspecting?: string | null) {
+export function groupSubagents(runs: ReadonlyArray<SubagentRun>, dismissed?: ReadonlySet<string>, inspecting?: SubagentDetail | null) {
   const live: SubagentRun[] = [];
-  const settled: SubagentRun[] = [];
+  const settled: SubagentDetail[] = [];
+  const selected = (r: SubagentDetail) => r.run_id === inspecting?.run_id && r.agent_id === inspecting?.agent_id;
   for (const r of runs) {
     if (isLiveSubagent(r)) {
       live.push(r);
-    } else if ((r.background || r.run_id === inspecting) && !dismissed?.has(r.run_id)) {
+    } else if (selected(r) || (r.background && !dismissed?.has(r.run_id))) {
       settled.push(r);
     }
   }
+  // Inspect a retired run without adding it back to the live session feed.
+  if (inspecting && !isLiveSubagent(inspecting) && !runs.some(selected)) settled.push(inspecting);
   return { live, settled };
 }
 

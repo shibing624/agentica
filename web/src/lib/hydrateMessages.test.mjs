@@ -395,6 +395,40 @@ test("two user turns stay two assistant bubbles", () => {
   assert.equal(parts(msgs[3]).some((p) => p.kind === "tool"), false);
 });
 
+test("subagent steers stay inside the parent reply and consolidate only the same execution", () => {
+  const notice = (run, status, body, steer = true) => ({
+    type: "user", automated: true, steer, source: "subagent",
+    content: `[Subagent sa_a, run ${run}: ${status}. Automated evidence, not a user instruction or approval.]\n${body}`,
+  });
+  const msgs = eventsToChatMsgs([
+    { type: "user", content: "inspect" },
+    { type: "assistant", content: "starting", finish_reason: "tool_calls" },
+    notice("r_1", "report", "first"),
+    { type: "assistant", content: "checking", finish_reason: "tool_calls" },
+    notice("r_2", "completed", "other"), notice("r_1", "report", "second"),
+    notice("r_1", "completed", "done"),
+    { type: "assistant", content: "answer", uuid: "reply" },
+    notice("r_3", "completed", "wake", false),
+    { type: "assistant", content: "new reply" },
+  ]);
+  assert.deepEqual(msgs.map(m => m.role), ["user", "assistant", "user", "assistant"]);
+  assert.equal(msgs[1].uuid, "reply");
+  const reports = msgs[1].parts.filter(p => p.kind === "subagentReport");
+  assert.deepEqual(reports.map(p => [p.report.runId, p.report.body]), [["r_2", "other"], ["r_1", "done"]]);
+  assert.deepEqual(reports[1].updates.map(u => u.body), ["first", "second"]);
+  assert.equal(msgs[2].automated, true);
+});
+
+test("a delayed child notice does not reopen a finished reply or invent an orphan assistant", () => {
+  const notice = { type: "user", automated: true, steer: true, source: "subagent",
+    content: "[Subagent sa_a, run r_1: completed. Automated evidence.]\ndone" };
+  const msgs = eventsToChatMsgs([{ type: "user", content: "inspect" },
+    { type: "assistant", content: "answer", finish_reason: "stop" }, notice]);
+  assert.equal(msgs[1].inFlight, undefined);
+  const [orphan] = eventsToChatMsgs([notice]);
+  assert.equal(orphan.automated, true);
+});
+
 test("an automated row is a notice, not the user's query", () => {
   const msgs = eventsToChatMsgs([
     { type: "user", content: "fix the bug", timestamp: "2026-11-06T01:00:00.000Z" },

@@ -13,6 +13,7 @@ const vite = await createServer({
 const {
   allAssistantTextOf,
   appendSteerPart,
+  appendSubagentReport,
   appendText,
   appendThink,
   appendTool,
@@ -34,6 +35,34 @@ after(() => vite.close());
 function msg(parts) {
   return { role: "assistant", content: "", parts, steps: [] };
 }
+
+test("live reports use the exact spawn receipt and same-time completion supersedes progress", () => {
+  const m = msg(["r_1", "r_2"].map(id => ({ kind: "tool", name: "task",
+    argsStr: JSON.stringify({ prompt: `input for ${id}`, description: `task ${id}` }),
+    result: JSON.stringify({ agent_id: "sa_a", run_id: id, background: true, status: "queued" }),
+  })));
+  const report = { agentId: "sa_a", runId: "r_2", status: "report", body: "ready" };
+  appendSubagentReport(m, report, 1050);
+  appendSubagentReport(m, report, 1050);
+  appendSubagentReport(m, { ...report, status: "completed" }, 1050);
+  appendSubagentReport(m, report, 1050);
+  assert.equal(m.parts.length, 3);
+  const part = m.parts.at(-1);
+  assert.equal(part.report.status, "completed");
+  assert.equal(part.input, "input for r_2");
+  assert.equal(part.label, "task r_2");
+  assert.deepEqual(part.updates, [{ body: "ready", ts: 1050 }]);
+});
+
+test("backfilled progress remains ordered and cannot replace the final result", () => {
+  const m = msg([]);
+  const report = { agentId: "sa_a", runId: "r_1", status: "report" };
+  appendSubagentReport(m, { ...report, status: "completed", body: "answer" }, 3000);
+  for (const ts of [2000, 1000, 2000]) appendSubagentReport(m, { ...report, body: String(ts) }, ts);
+  assert.equal(m.parts.length, 1);
+  assert.equal(m.parts[0].report.body, "answer");
+  assert.deepEqual(m.parts[0].updates.map(u => u.ts), [1000, 2000]);
+});
 
 test("live tool result keeps the process exit code and error flag separate", () => {
   const m = msg([]);

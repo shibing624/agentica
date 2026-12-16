@@ -177,10 +177,22 @@ test("AutomatedNotice renders subagent reports as a structured async report card
   assert.match(html, /auto-report-card/);
   assert.match(html, /子智能体回报/);
   assert.match(html, /已完成/);
-  assert.match(html, /explore · sa_ae99b66c09604f26/);
+  assert.match(html, /sa_ae99b66c09604f26 · r_a45a1ec1351c4882/);
+  assert.match(html, /后台子智能体/);
   assert.match(html, /Found 3 matching files\./);
   assert.equal(html.includes("Automated evidence"), false);
   assert.equal(html.includes("自动消息"), false);
+});
+
+test("a resumed agent's newer run must not supply a historical report's task or link", () => {
+  setState({ lang: "zh", sessions: { demo: { subagents: [
+    { agent_id: "sa_a", run_id: "r_new", agent_name: "different", task: "wrong task" },
+  ] } } });
+  const html = renderToStaticMarkup(React.createElement(AutomatedNotice, {
+    sessionId: "demo", text: "[Subagent sa_a, run r_old: completed. Automated evidence.]\nOld answer",
+  }));
+  assert.match(html, /sa_a · r_old/);
+  assert.doesNotMatch(html, /different|wrong task|后台子智能体/);
 });
 
 test("a multi-line command in a single or batch report stays intact instead of spilling into note", () => {

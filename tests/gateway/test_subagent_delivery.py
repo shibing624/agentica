@@ -151,6 +151,27 @@ async def test_worker_approval_origin_replay_and_cancel(svc):
 
 
 @pytest.mark.asyncio
+async def test_only_consumed_child_steers_reach_the_live_reply_without_a_wake(svc):
+    from agentica.model.message import Message
+    from agentica.runner import Runner
+
+    agent = await svc._get_agent("s", "alice")
+    turn = live_turn.start("s", "alice")
+    agent._event_callback = svc._compaction_publisher(agent, "s", "alice")
+    agent._begin_steer_window()
+    agent.steer("human")
+    agent.steer("other", automated=True, source="terminal")
+    agent.steer("finding", automated=True, source="subagent", message_id="r_1:1")
+    assert not turn.events
+    messages = [Message(role="user", content="inspect")]
+    Runner._inject_steering(messages, agent)
+    Runner._inject_steering(messages, agent)
+    assert [(e["event"], e["data"]["text"]) for e in turn.events] == [("subagent_report", "finding")]
+    assert turn.events[0]["data"]["timestamp"]
+    svc.background_report_handler.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_subagent_feed_has_owner_and_outlives_the_live_turn(svc):
     agent = await svc._get_agent("s", "alice")
     turn = live_turn.start("s", "alice")
@@ -389,6 +410,7 @@ async def test_subagent_history_only_returns_the_requested_parents_public_summar
     assert read("other", "alice", aid, "r_1") is None
     assert read("chat", "alice", aid, "r_3") is None
     snap = read("chat", "alice", aid, "r_1")
+    assert snap["task"] == "input"
     assert snap["response"] == "answer 1" and snap["activity"][0]["info"] == "*.py"
     assert snap["subagent_type"] == "explore" and snap["model_tier"] == "auxiliary"
     assert snap["timeout"] == 60 and snap["max_turns"] == 10

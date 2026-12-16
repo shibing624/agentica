@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { IconChevronDown, IconClock, IconTerminal, IconUsers } from "../icons";
+import { fetchSubagentHistory, type SubagentDetail } from "../api";
+import { IconChevronDown, IconClock, IconExternal, IconTerminal, IconSubagent } from "../icons";
 import { useStrings } from "../i18n";
-import { useAppState } from "../store";
-import { parseAutomatedReport, parseSubagentReport, type AutomatedJob } from "../lib/automatedReport";
+import { setState, useAppState } from "../store";
+import { parseAutomatedReport, parseSubagentReport, type AutomatedJob, type SubagentNoticeReport } from "../lib/automatedReport";
 import { ToolResultBox } from "./ToolResultCardView";
 
 const STATUS_TONE: Record<string, string> = {
@@ -82,6 +83,79 @@ export function AutomatedJobDetail({
   );
 }
 
+export function SubagentReportCard({ report, ts, updates = [], input: prompt, label, sessionId }: {
+  report: SubagentNoticeReport;
+  ts?: number;
+  input?: string;
+  label?: string;
+  updates?: { body: string; ts: number }[];
+  sessionId?: string | null;
+}) {
+  const S = useStrings();
+  const s = useAppState();
+  const [open, setOpen] = useState(false);
+  const [archive, setArchive] = useState<SubagentDetail | null>(null);
+  const { agentId, runId, status, body } = report;
+  const run = sessionId ? s.sessions[sessionId]?.subagents?.find(r => r.agent_id === agentId && r.run_id === runId) : null;
+  const saved = archive?.agent_id === agentId && archive.run_id === runId ? archive : null;
+  const needsArchive = !saved && (!run || !!run.preview);
+  useEffect(() => {
+    if (!open || !sessionId || !needsArchive) return;
+    const controller = new AbortController();
+    void fetchSubagentHistory(sessionId, agentId, runId, controller.signal).then(({ ok, data }) => {
+      if (ok && !controller.signal.aborted) setArchive(data);
+    });
+    return () => controller.abort();
+  }, [open, needsArchive, sessionId, agentId, runId]);
+  const detail = run ?? saved;
+  const input = prompt || detail?.task;
+  const output = status === "report" ? body : saved?.response || (!run?.preview && run?.response) || body;
+  const preview = (run?.label || label || input || output).slice(0, 180).replace(/\s+/g, " ").trim();
+  const ids = `${agentId} · ${runId}`;
+  return (
+    <div className={"auto-report-card subagent-report" + (open ? " open" : "")}>
+      <button type="button" className="auto-report-head" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        <span className="auto-report-title"><span className="auto-report-icon"><IconSubagent /></span>{S.chat.subagentReportLabel}</span>
+        <span className={`auto-job-status ${STATUS_TONE[status] ?? "warn"}`}>{S.chat.taskStatus(status)}</span>
+        <span className="auto-job-detail preview" title={preview}>{preview}</span>
+        {ts != null && <span className="auto-report-ts">{S.chat.msgStamp(ts)}</span>}
+        <span className="auto-report-chev"><IconChevronDown /></span>
+      </button>
+      {detail && sessionId ? (
+        <button type="button" className="subagent-ids" title={`${S.chat.bgSubagents} · ${ids}`}
+                onClick={() => setState({ inspectSubagent: { sessionId, run: detail } })}>
+          {ids}<IconExternal />
+        </button>
+      ) : <div className="subagent-ids">{ids}</div>}
+      {open && (
+        <div className="auto-report-body">
+          <div className="auto-report-grid">
+            {detail && <>
+              <span className="auto-report-key">{S.chat.subagentAgent}</span>
+              <code className="auto-report-path">{[detail.subagent_type || detail.agent_name, detail.model_id].filter(Boolean).join(" · ")}</code>
+            </>}
+            {input && <>
+              <span className="auto-report-key">{S.chat.subagentInput}</span>
+              <pre className="step-tool-call auto-report-code">{input}</pre>
+            </>}
+            {updates.length > 0 && <>
+              <span className="auto-report-key">{S.chat.taskMessage}</span>
+              <details className="subagent-updates">
+                <summary>{updates.length} · {S.chat.msgStamp(updates[0].ts)}</summary>
+                {updates.map((u, i) => <pre className="step-pre out" key={i}>{u.body}</pre>)}
+              </details>
+            </>}
+            {output && <>
+              <span className="auto-report-key">{S.chat.autoOutput}</span>
+              <ToolResultBox text={output}><pre className="step-pre out">{output}</pre></ToolResultBox>
+            </>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** A turn no person wrote — a background command's report, another session's
  *  message — drawn as a quiet system notice on the assistant's side, never as
  *  the user's bubble. The user's queries are the one thing a reader scans for;
@@ -104,15 +178,9 @@ export function AutomatedNotice({
   onOpenFile?: (path: string) => void;
 }) {
   const S = useStrings();
-  const s = useAppState();
   const [open, setOpen] = useState(false);
   const report = useMemo(() => parseAutomatedReport(text), [text]);
   const subagent = useMemo(() => (report ? null : parseSubagentReport(text)), [report, text]);
-  const subMeta = useMemo(() => {
-    if (!subagent || !sessionId) return null;
-    const runs = s.sessions[sessionId]?.subagents || [];
-    return runs.find((r) => r.run_id === subagent.runId) ?? runs.find((r) => r.agent_id === subagent.agentId) ?? null;
-  }, [subagent, sessionId, s.rev]);
   if (report) {
     const single = report.jobs.length === 1 ? report.jobs[0] : null;
     const headStatus = single ? single.status : batchSummaryStatus(report.jobs);
@@ -154,58 +222,7 @@ export function AutomatedNotice({
     );
   }
   if (subagent) {
-    const tone = STATUS_TONE[subagent.status] ?? "warn";
-    const statusLabel = S.chat.taskStatus(subagent.status);
-    const agentLabel = subMeta?.agent_name ? `${subMeta.agent_name} · ${subagent.agentId}` : subagent.agentId;
-    const preview = subagent.body.replace(/\s+/g, " ").trim();
-    const hasDetails = Boolean(subagent.body || subMeta?.model_id);
-    const head = (
-      <>
-        <span className="auto-report-title">
-          <span className="auto-report-icon"><IconUsers /></span>
-          <span>{S.chat.subagentReportLabel}</span>
-        </span>
-        {ts != null && <span className="auto-report-ts">{S.chat.msgStamp(ts)}</span>}
-        <span className={`auto-job-status ${tone}`}>{statusLabel}</span>
-        <span className="auto-job-name" title={`${agentLabel} · ${subagent.runId}`}>{agentLabel}</span>
-        <span className="auto-job-detail preview" title={preview || subagent.runId}>
-          {!open && preview ? preview : subagent.runId}
-        </span>
-        {hasDetails && <span className="auto-report-chev"><IconChevronDown /></span>}
-      </>
-    );
-    return (
-      <div className={"auto-report-card" + (open ? " open" : "")}>
-        {hasDetails ? (
-          <button type="button" className="auto-report-head" aria-expanded={open}
-                  onClick={() => setOpen((v) => !v)}>
-            {head}
-          </button>
-        ) : (
-          <div className="auto-report-head static">{head}</div>
-        )}
-        {open && hasDetails && (
-          <div className="auto-report-body">
-            <div className="auto-report-grid">
-              <span className="auto-report-key">{S.chat.subagentAgent}</span>
-              <code className="auto-report-path">{agentLabel}</code>
-              <span className="auto-report-key">{S.chat.subagentRun}</span>
-              <code className="auto-report-path">
-                {subagent.runId}{subMeta?.model_id ? ` · ${subMeta.model_id}` : ""}
-              </code>
-              {subagent.body && (
-                <>
-                  <span className="auto-report-key">{S.chat.autoOutput}</span>
-                  <ToolResultBox text={subagent.body}>
-                    <pre className="step-pre out">{subagent.body}</pre>
-                  </ToolResultBox>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-    );
+    return <SubagentReportCard key={subagent.runId} report={subagent} ts={ts} sessionId={sessionId} />;
   }
   const nl = text.indexOf("\n");
   const head = (nl < 0 ? text : text.slice(0, nl)).replace(/^\[|\]$/g, "").trim();

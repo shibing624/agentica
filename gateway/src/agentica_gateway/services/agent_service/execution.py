@@ -467,6 +467,13 @@ class AgentExecutionMixin:
 
         def publish(event: Dict[str, Any]) -> None:
             kind = event.get("type")
+            if kind == "steer.subagent":
+                turn = _pkg().live_turn.active(session_id, owner_id)
+                if turn is not None:
+                    turn.publish({"event": "subagent_report", "data": {
+                        "text": event["text"], "timestamp": event["timestamp"],
+                    }})
+                return
             if kind and kind.startswith("subagent."):
                 # Foreground children use the turn callback; background ones
                 # already publish directly through the session's feed.

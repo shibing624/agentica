@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 from agentica.compression.tool_result_storage import safe_user_segment
+from agentica.security.redact import redact_sensitive_text
 
 if TYPE_CHECKING:
     from agentica.agent import Agent
@@ -110,7 +111,8 @@ class SubagentSession:
         log.append_event(
             "subagent.start", agent_id=self.agent_id, run_id=run.run_id,
             parent_run_id=run.parent_run_id, started_at=run.started_at.isoformat(),
-            task=run.task_label, message_ids=[item.message_id for item in inputs],
+            task=run.task_label, task_input=redact_sensitive_text(run.task_description[:4000]),
+            message_ids=[item.message_id for item in inputs],
             continued_from=run.continued_from,
         )
 
@@ -154,7 +156,7 @@ class SubagentSession:
                 continue
             if row["name"] == "subagent.start":
                 run = SubagentRun(
-                    run_id, self.subagent_type, "", row["task"], row["task"],
+                    run_id, self.subagent_type, "", row["task"], row.get("task_input", row["task"]),
                     datetime.fromisoformat(row["started_at"]), status="running",
                     agent_id=self.agent_id, parent_run_id=row["parent_run_id"],
                     owner_user_id=self.owner.user, child_session_id=self.child_session_id,

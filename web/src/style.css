@@ -2107,7 +2107,8 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .task-steps-more,.task-step .task-num{color:var(--fg3);font-size:11px}
 .task-error{color:#b91c1c;white-space:pre-wrap;word-break:break-word}
 .task-report{border-top:var(--hair) solid var(--border);padding-top:6px;font-size:13px}
-.task-report-preview{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg3);font-weight:400}
+.task-sec-label{flex:none;white-space:nowrap;font-weight:500}
+.task-report-preview{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg3);font-weight:400}
 .task-report-body{max-height:min(60vh,520px);overflow:auto}
 .task-report-summary{justify-content:space-between}
 .task-summary-main{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
@@ -2238,6 +2239,23 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .auto-report-link{border:none;background:none;padding:0;text-align:left;font-family:var(--mono);font-size:11.5px;line-height:1.55;color:var(--fg2);white-space:pre-wrap;word-break:break-all;cursor:pointer}
 .auto-report-link:hover{color:var(--accent);text-decoration:underline}
 .auto-report-grid .step-pre.out{max-height:360px;overflow:auto}
+.subagent-report{box-sizing:border-box;margin:4px 0;container-type:inline-size}
+.subagent-report .auto-report-head{padding-bottom:5px}
+.subagent-report .auto-job-detail{font-family:var(--sans);font-size:12px}
+.subagent-ids{font:11px/16px var(--mono);color:var(--fg3);overflow-wrap:anywhere;white-space:normal}
+.subagent-report>.subagent-ids{display:flex;align-items:center;max-width:calc(100% - 24px);margin:0 12px 8px;padding:0;text-align:left;border:0;background:none}
+button.subagent-ids{cursor:pointer;color:var(--fg2)}
+button.subagent-ids:hover{color:var(--accent);text-decoration:underline}
+button.subagent-ids svg{flex:none;margin-left:5px;width:11px;height:11px}
+.subagent-report .auto-report-code{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.subagent-updates summary{color:var(--fg3);cursor:pointer;line-height:1.6}
+.subagent-updates .step-pre{margin:4px 0 0}
+@container (max-width:420px){
+  .subagent-report .auto-job-detail.preview{order:1;flex:0 0 100%}
+  .subagent-report .auto-report-ts{margin-left:auto}
+  .subagent-report .auto-report-chev{margin-left:0}
+  .subagent-report>.subagent-ids{font-size:10.5px}
+}
 /* Review tab: commit / commit+push (Codex app style split button + dialog). */
 .git-dialog{display:flex;flex-direction:column;gap:10px;min-width:min(440px,80vw)}
 .git-branch{font-family:var(--mono);font-size:12px;color:var(--fg2)}

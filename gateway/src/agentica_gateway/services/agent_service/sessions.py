@@ -454,6 +454,7 @@ class AgentSessionsMixin:
         end_ms = int(run.ended_at.timestamp() * 1000)
         return {
             "agent_id": agent_id, "run_id": run_id, "parent_run_id": run.parent_run_id,
+            "task": redact_sensitive_text(run.task_description),
             "agent_name": session.subagent_type, "model_id": session.model_id, "status": run.status,
             "subagent_type": session.subagent_type, **session.run_metadata(run),
             "started_ms": int(run.started_at.timestamp() * 1000), "ended_ms": end_ms,
