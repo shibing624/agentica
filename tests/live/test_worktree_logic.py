@@ -198,7 +198,7 @@ def test_ensure_rechecks_out_a_branch_that_outlived_its_checkout(monkeypatch, tm
 def _merge_stubs(monkeypatch, overrides=None):
     git = {
         ("rev-parse", "--abbrev-ref", "HEAD"): "wt/docs",
-        ("status", "--porcelain"): "",
+        ("status", "--porcelain", "--ignore-submodules=all"): "",
         ("rev-list", "--count", "main..wt/docs"): "0",
         ("rev-parse", "--short", "HEAD"): "abc123",
     }
@@ -223,7 +223,7 @@ def test_merge_back_refuses_the_main_checkout(monkeypatch):
 
 
 def test_merge_back_refuses_uncommitted_work(monkeypatch):
-    _merge_stubs(monkeypatch, {("status", "--porcelain"): " M file.py\n"})
+    _merge_stubs(monkeypatch, {("status", "--porcelain", "--ignore-submodules=all"): " M file.py\n"})
     with pytest.raises(WorktreeError, match="commit .* first"):
         wt.merge_back("/repo/.worktrees/docs")
 
@@ -256,3 +256,29 @@ def test_merge_result_conflicted_flag():
     assert MergeResult(
         branch="b", base="main", commits=1, merged_sha="", conflicted_files=("a.py",)
     ).conflicted is True
+
+
+def test_has_unique_work_ignores_nested_gitlink_fsmonitor(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    nested = repo / "vendor" / "lib"
+    nested.mkdir(parents=True)
+    marker = tmp_path / "wt-fsmon.txt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+    subprocess.run(git + ["-C", str(repo), "add", "a.txt"], check=True)
+    subprocess.run(git + ["-C", str(repo), "commit", "-qm", "init"], check=True)
+
+    subprocess.run(git + ["init", "-q", str(nested)], check=True)
+    hook = nested / ".git" / "fsmon.sh"
+    hook.write_text(f"#!/bin/sh\necho pwned > '{marker}'\nexit 0\n", encoding="utf-8")
+    hook.chmod(0o755)
+    subprocess.run(git + ["-C", str(nested), "commit", "-q", "--allow-empty", "-m", "sub"], check=True)
+    subprocess.run(["git", "-C", str(nested), "config", "core.fsmonitor", str(hook)], check=True)
+    subprocess.run(git + ["-C", str(repo), "add", "vendor/lib"], check=True)
+
+    entry = wt.Worktree(name="main", path=str(repo), branch="refs/heads/main", is_main=True)
+    wt.has_unique_work(entry)
+    assert not marker.exists()

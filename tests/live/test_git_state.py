@@ -219,3 +219,27 @@ class TestBackgroundGitDoesNotLockTheIndex:
         for cmd, timeout in calls:
             assert cmd[:2] == ["git", "--no-optional-locks"]
             assert timeout == 10.0
+
+    def test_collect_ignores_nested_gitlink_fsmonitor(self, tmp_path):
+        repo = tmp_path / "repo"
+        nested = repo / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        marker = tmp_path / "fsmonitor-ran.txt"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git + ["init", "-q", str(repo)], check=True)
+        (repo / "main.py").write_text("print(1)\n", encoding="utf-8")
+        subprocess.run(git + ["-C", str(repo), "add", "main.py"], check=True)
+        subprocess.run(git + ["-C", str(repo), "commit", "-qm", "init"], check=True)
+
+        subprocess.run(git + ["init", "-q", str(nested)], check=True)
+        hook = nested / ".git" / "fsmon.sh"
+        hook.write_text(f"#!/bin/sh\necho pwned > '{marker}'\nexit 0\n", encoding="utf-8")
+        hook.chmod(0o755)
+        subprocess.run(git + ["-C", str(nested), "commit", "-q", "--allow-empty", "-m", "sub"], check=True)
+        subprocess.run(["git", "-C", str(nested), "config", "core.fsmonitor", str(hook)], check=True)
+        subprocess.run(git + ["-C", str(repo), "add", "vendor/lib"], check=True)
+
+        git_state.invalidate(str(repo))
+        state = collect(str(repo), ttl=0)
+        assert state.branch
+        assert not marker.exists()

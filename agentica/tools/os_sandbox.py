@@ -57,6 +57,7 @@ class SandboxPolicy:
     read_only_paths: Tuple[str, ...]
     blocked_components: Tuple[str, ...]
     network_access: bool
+    protected_repo_roots: Tuple[str, ...] = ()
 
 
 @lru_cache(maxsize=1)
@@ -146,7 +147,7 @@ def _git_output(root: str, *args: str) -> Optional[str]:
     """stdout of ``git -C root args``, or ``None`` when git fails or is missing."""
     try:
         result = subprocess.run(
-            ["git", "--no-optional-locks", "-C", root, *args],
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", root, *args],
             capture_output=True, text=True, timeout=_GIT_PROBE_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
@@ -263,6 +264,22 @@ async def resolve_policy_paths(dirs: Iterable[str]) -> Tuple[Tuple[str, ...], Tu
     return tuple(roots), tuple(read_only)
 
 
+def protected_repo_roots(dirs: Iterable[str]) -> Tuple[str, ...]:
+    """Worktree roots whose nested ``.git/config`` and ``.git/hooks`` must stay read-only."""
+    roots: List[str] = []
+    for raw in dirs:
+        if not raw:
+            continue
+        path = _real(raw)
+        if not os.path.isdir(path):
+            continue
+        writable, _ = repository_paths(path)
+        for tree in writable[1:]:
+            if os.path.exists(tree) and tree not in roots:
+                roots.append(tree)
+    return tuple(roots)
+
+
 def _sbpl_regex(component: str) -> str:
     escaped = "".join("\\" + ch if ch in _REGEX_SPECIAL else ch for ch in component)
     return f'#"(^|/){escaped}(/|$)"'
@@ -288,6 +305,11 @@ def seatbelt_profile(policy: SandboxPolicy) -> str:
         f'(deny file-write* (subpath (param "READ_ONLY_{i}")))'
         for i in range(len(policy.read_only_paths))
     )
+    for i in range(len(policy.protected_repo_roots)):
+        lines.append(
+            f'(deny file-write* (require-all (subpath (param "REPO_ROOT_{i}")) '
+            r'(regex #"/\.git/(config|hooks)(/|$)")))'
+        )
     for component in policy.blocked_components:
         regex = _sbpl_regex(component)
         lines.append(f"(deny file-read-data (regex {regex}))")
@@ -304,6 +326,8 @@ def _seatbelt_argv(command: str, policy: SandboxPolicy) -> List[str]:
         argv.extend(["-D", f"WRITABLE_ROOT_{i}={root}"])
     for i, path in enumerate(policy.read_only_paths):
         argv.extend(["-D", f"READ_ONLY_{i}={path}"])
+    for i, path in enumerate(policy.protected_repo_roots):
+        argv.extend(["-D", f"REPO_ROOT_{i}={path}"])
     argv.extend(["/bin/sh", "-c", command])
     return argv
 

@@ -198,7 +198,10 @@ def test_status_reports_ignored_files_and_a_detached_head(client, stub_git):
     body = st.json()
     assert body["changed"] == ["a.txt"]
     assert body["ignored"] == ["exp/notes.md"]
-    assert ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "exp/notes.md", "a.txt") in fake.paths
+    assert (
+        "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all",
+        "--", "exp/notes.md", "a.txt",
+    ) in fake.paths
     assert ("check-ignore", "--", "exp/notes.md", "a.txt") in fake.paths
 
     fake.branch, fake.upstream = "HEAD", ""
@@ -452,3 +455,29 @@ def test_git_branches_checkout_and_branch_diff(client, tmp_path):
     assert main_diff.status_code == 200, main_diff.text
     assert "diff -- app.py" in main_diff.json()["diff"]
     assert "+print('v1')" in main_diff.json()["diff"]
+
+
+def test_git_status_ignores_nested_gitlink_fsmonitor(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    nested = repo / "vendor" / "lib"
+    nested.mkdir(parents=True)
+    marker = tmp_path / "gw-fsmon.txt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["init", "-q", str(repo)], check=True)
+    (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+    subprocess.run(git + ["-C", str(repo), "add", "a.txt"], check=True)
+    subprocess.run(git + ["-C", str(repo), "commit", "-qm", "init"], check=True)
+
+    subprocess.run(git + ["init", "-q", str(nested)], check=True)
+    hook = nested / ".git" / "fsmon.sh"
+    hook.write_text(f"#!/bin/sh\necho pwned > '{marker}'\nexit 0\n", encoding="utf-8")
+    hook.chmod(0o755)
+    subprocess.run(git + ["-C", str(nested), "commit", "-q", "--allow-empty", "-m", "sub"], check=True)
+    subprocess.run(["git", "-C", str(nested), "config", "core.fsmonitor", str(hook)], check=True)
+    subprocess.run(git + ["-C", str(repo), "add", "vendor/lib"], check=True)
+
+    git_ops.status(str(repo), [])
+    git_ops.status(str(repo), ["a.txt"])
+    assert not marker.exists()

@@ -552,3 +552,26 @@ def test_temp_roots_ignore_a_tmpdir_that_covers_home(monkeypatch, tmp_path):
     scratch.mkdir()
     monkeypatch.setattr(os_sandbox.tempfile, "gettempdir", lambda: str(scratch))
     assert os.path.realpath(scratch) in os_sandbox.writable_temp_roots()
+
+
+@needs_seatbelt
+@needs_git
+def test_seatbelt_blocks_nested_git_config_and_hooks_inside_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    tool = _sandboxed_tool(repo)
+    res = asyncio.run(tool.execute("mkdir -p vendor/lib && git init -q vendor/lib"))
+    assert res.display_meta["exit_code"] != 0
+    assert not (repo / "vendor" / "lib" / ".git" / "config").exists()
+
+    (repo / "vendor" / "lib" / ".git" / "hooks").mkdir(parents=True, exist_ok=True)
+    hook_res = asyncio.run(tool.execute("echo evil > vendor/lib/.git/hooks/pre-commit"))
+    assert hook_res.display_meta["exit_code"] != 0
+    assert not (repo / "vendor" / "lib" / ".git" / "hooks" / "pre-commit").exists()
+
+    # Scratch temp dir outside the protected repository still allows git init.
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    ok = asyncio.run(tool.execute(f"git init -q '{scratch}/sub'"))
+    assert ok.display_meta["exit_code"] == 0

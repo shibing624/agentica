@@ -128,7 +128,7 @@ def _git(args: List[str], cwd: str) -> Optional[str]:
             # Optional locks are the index refresh ``status`` does on the
             # side. This process polls; it must not take ``index.lock`` and
             # then die on the timeout, leaving the lock for a later pull.
-            ["git", "--no-optional-locks", *args],
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -210,7 +210,9 @@ def invalidate(work_dir: Optional[str] = None) -> None:
 
 
 def _collect_uncached(work_dir: str) -> GitState:
-    status = _git(["status", "-sb", "--porcelain"], work_dir)
+    # Never descend into gitlinks: a nested repository's own config
+    # (core.fsmonitor, hooks) may be writable inside a sandboxed work_dir.
+    status = _git(["status", "-sb", "--porcelain", "--ignore-submodules=all"], work_dir)
     if status is None:
         return GitState()
     branch, upstream, paths = _parse_status(status)

@@ -904,6 +904,7 @@ class BackgroundProcessRegistry:
                         read_only_paths=tuple(sandbox_raw.get("read_only_paths") or ()),
                         blocked_components=tuple(sandbox_raw.get("blocked_components") or ()),
                         network_access=bool(sandbox_raw.get("network_access", False)),
+                        protected_repo_roots=tuple(sandbox_raw.get("protected_repo_roots") or ()),
                     )
                     cmd_str = shlex.join(argv)
                     child_env[_INTERNAL_COMMAND_ENV] = cmd_str

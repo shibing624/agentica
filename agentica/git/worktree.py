@@ -145,7 +145,7 @@ def _git(args: Sequence[str], cwd: str, *, check: bool = True) -> str:
             # Same reason as ``git_state._git``: a background or interrupted
             # ``status`` must not leave ``.git/index.lock`` behind. Required
             # locks (merge, worktree add) are unaffected.
-            ["git", "--no-optional-locks", *args],
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -536,7 +536,7 @@ def has_unique_work(entry: Worktree) -> bool:
     an explicit "remove this" is an instruction, while teardown is a guess
     about work nobody asked to throw away.
     """
-    if _git(["status", "--porcelain"], entry.path).strip():
+    if _git(["status", "--porcelain", "--ignore-submodules=all"], entry.path).strip():
         return True
     if not entry.branch_short:
         return False
@@ -867,7 +867,7 @@ def merge_back(cwd: str, *, base: Optional[str] = None) -> MergeResult:
         raise WorktreeError(
             "this is the main checkout, not a worktree — switch to a worktree first"
         )
-    if _git(["status", "--porcelain"], root).strip():
+    if _git(["status", "--porcelain", "--ignore-submodules=all"], root).strip():
         raise WorktreeError(
             "commit (or stash) this worktree's changes first — merging would "
             "otherwise land a half-finished state on " + base_ref
@@ -910,7 +910,7 @@ def merge_back(cwd: str, *, base: Optional[str] = None) -> MergeResult:
             f"the main checkout is on '{main_branch}', not '{base_ref}'; "
             f"leave it on {base_ref} so merges land where everyone reads them"
         )
-    if _git(["status", "--porcelain"], main).strip():
+    if _git(["status", "--porcelain", "--ignore-submodules=all"], main).strip():
         raise WorktreeError(
             f"the main checkout has uncommitted changes; {base_ref} must be clean "
             "before anything is merged into it"

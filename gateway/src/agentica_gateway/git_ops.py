@@ -30,7 +30,8 @@ _DIFF_CAP = 24_000
 def _git(cwd: Path, *args: str, timeout: int = _TIMEOUT_S, check: bool = True) -> subprocess.CompletedProcess:
     try:
         proc = subprocess.run(
-            ["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+            ["git", "-c", "core.fsmonitor=false", *args],
+            cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
         )
     except FileNotFoundError as e:
         raise GitError(500, "git is not installed") from e
@@ -81,7 +82,9 @@ def status(cwd: str, files: List[str]) -> Dict:
     ignored: List[str] = []
     changes: List[Dict[str, Any]] = []
     if rels:
-        porcelain = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *rels).stdout
+        porcelain = _git(
+            root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", *rels,
+        ).stdout
         for item in porcelain.split("\0"):
             if len(item) > 3:
                 changed.append(item[3:])
@@ -99,7 +102,9 @@ def status(cwd: str, files: List[str]) -> Dict:
                 added = int(parts[0]) if parts[0].isdigit() else 0
                 removed = int(parts[1]) if parts[1].isdigit() else 0
                 numstat[parts[2]] = (added, removed)
-        porcelain = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+        porcelain = _git(
+            root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all",
+        ).stdout
         raw_items = [item for item in porcelain.split("\0") if len(item) > 3]
         skip_next = False
         for item in raw_items:

@@ -65,6 +65,24 @@ class TestGitSnapshot(unittest.TestCase):
         self.assertTrue(seen[0].rstrip().endswith("commit it"))
         self.assertNotIn(GIT_SNAPSHOT_OPEN, seen[1])
 
+    def test_snapshot_ignores_nested_gitlink_fsmonitor(self):
+        nested = os.path.join(self.repo, "vendor", "lib")
+        os.makedirs(nested)
+        marker = os.path.join(self._tmp.name, "snapshot-fsmon.txt")
+        _git(nested, "init", "-q")
+        hook = os.path.join(nested, ".git", "fsmon.sh")
+        with open(hook, "w") as f:
+            f.write(f"#!/bin/sh\necho pwned > '{marker}'\nexit 0\n")
+        os.chmod(hook, 0o755)
+        _git(nested, "commit", "-q", "--allow-empty", "-m", "sub")
+        _git(nested, "config", "core.fsmonitor", hook)
+        _git(self.repo, "add", "vendor/lib")
+
+        snap = build_git_snapshot(self.repo)
+        self.assertIsNotNone(snap)
+        self.assertIn("Branch: main", snap)
+        self.assertFalse(os.path.exists(marker))
+
 
 if __name__ == "__main__":
     unittest.main()

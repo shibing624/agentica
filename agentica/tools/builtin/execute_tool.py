@@ -28,6 +28,7 @@ from agentica.tools.background_processes import (
 from agentica.tools.os_sandbox import (
     SandboxPolicy,
     describe_policy,
+    protected_repo_roots,
     resolve_policy_paths,
     unsupported_reason,
     wrap_command,
@@ -451,12 +452,15 @@ class BuiltinExecuteTool(Tool):
         """
         config = self._sandbox_config
         session_dir = str(self._work_dir) if self._work_dir else os.getcwd()
-        roots, read_only = await resolve_policy_paths([*config.writable_dirs, session_dir])
+        dirs = [*config.writable_dirs, session_dir]
+        roots, read_only = await resolve_policy_paths(dirs)
+        repo_roots = await asyncio.to_thread(protected_repo_roots, dirs)
         return SandboxPolicy(
             writable_roots=roots,
             read_only_paths=read_only,
             blocked_components=tuple(config.blocked_paths),
             network_access=config.network_access,
+            protected_repo_roots=repo_roots,
         )
 
     def _spill_target(
@@ -749,6 +753,7 @@ class BuiltinExecuteTool(Tool):
                 "read_only_paths": list(policy.read_only_paths),
                 "blocked_components": list(policy.blocked_components),
                 "network_access": bool(policy.network_access),
+                "protected_repo_roots": list(policy.protected_repo_roots),
             }
         elif os.name != "nt":
             argv = ["/bin/sh", "-c", _RUN_COMMAND_FROM_ENV]

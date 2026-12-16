@@ -24,7 +24,8 @@ GIT_TIMEOUT_S = 2.0
 def _git(args: List[str], cwd: str) -> Optional[str]:
     try:
         out = subprocess.run(
-            ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT_S,
+            ["git", "-c", "core.fsmonitor=false", *args],
+            cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         # External process boundary: no git, or a huge repo / network FS that
@@ -39,7 +40,7 @@ def build_git_snapshot(work_dir: str) -> Optional[str]:
     if _git(["rev-parse", "--is-inside-work-tree"], work_dir) != "true":
         return None
     branch = _git(["branch", "--show-current"], work_dir) or "(detached HEAD)"
-    status = _git(["status", "--short"], work_dir)
+    status = _git(["status", "--short", "--ignore-submodules=all"], work_dir)
     log = _git(["log", "--oneline", f"-{LOG_LINES}"], work_dir)
     if status is None:
         return None
