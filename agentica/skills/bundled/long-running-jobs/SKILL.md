@@ -16,7 +16,7 @@ metadata:
 | Situation | Do |
 |---|---|
 | Agentica runs the command, and it may end with the session | `execute(background=True)` |
-| The job runs on its own (tmux, nohup/setsid, ssh to another host, a queue) | launch it with a foreground `execute`, then `execute(background=True)` an `agentica watch` |
+| The job runs on its own (tmux, nohup/setsid, ssh to another host, a queue) | **Recommended:** launch it detached with foreground `execute`, then `execute(background=True)` an `agentica watch` (survives Gateway restarts) |
 | Several commands/watches together form a multi-hour/day goal | create one `supervise(action="create")` task and attach each `term_N` |
 | The very next step of this turn needs a background id's result | `wait(id)` |
 
@@ -24,8 +24,13 @@ metadata:
 step that needs the result, do not `wait`: end the turn, the report arrives on
 its own.
 
-Do not hand-write a `while ...; sleep` loop for this. `agentica watch` is that
-loop, with the failure handling already right. Do not use `task` or
+**Prefer `agentica watch` over a hand-written `while ...; sleep` loop** when
+restart survival or `supervise` tracking matters: `agentica watch` is automatically
+re-attached after an `agentica-gateway` restart and handles probe failures (`75`),
+stalls (`76`), and unknown results (`124`) without misclassifying SSH hiccups.
+If you need custom multi-command bash logic and still want Gateway-restart
+persistence, put that logic in small scripts and run `agentica watch --done ...`.
+Do not use `task` or
 `write_todos` for durable monitoring: workers and read-only specialists live
 in this process, `write_todos` tracks this conversation, and `supervise` is the
 long-running task state.
@@ -92,7 +97,7 @@ Typical sequence:
 
 1. `supervise(action="create", name="...", goal="...", notify="exception", review_interval_seconds=21600)`
 2. Start the jobs / watches with `execute(background=True)`.
-3. `supervise(action="attach", task_id="sv_...", monitor_id="term_83", kind="watch")` for each returned id.
+3. `supervise(action="attach", task_id="sv_...", monitor_id="term_83", kind="watch")` for `agentica watch` (or `kind="command"` for a plain background command/loop).
 4. Let structured watches update the task card, or add explicit events with
    `supervise(action="event", kind="milestone" | "blocked" | "resource_available", ...)`.
 5. For a task-level watcher, use `agentica supervise done sv_...` or
@@ -150,6 +155,41 @@ execute(
 A job you did not start: pick whatever marks it done
 (`--done 'tmux has-session -t x && exit 1 || exit 0'`, a queue status) and
 watch it the same way. With no exit-code marker, leave out `--result`.
+
+## Hand-written `while` background loop (fallback)
+
+A plain `execute(background=True)` `while true; do ...; sleep N; done` loop is
+acceptable when you need ad-hoc bash logic across multiple checks in one
+background terminal, **with one key trade-off**: `agentica-gateway` stops plain
+`command` children (`SIGTERM`, `stop_requested=true`) on shutdown and does **not**
+auto-reattach them after restart (if attached to `supervise`, that monitor
+becomes `stopped`).
+
+If you write a `while` monitor, follow this pattern:
+
+1. **Keep the real work detached** on the target host (`tmux` / `setsid` /
+   `nohup`), never inline inside the poll loop, so stopping or restarting the
+   watcher never kills the job.
+2. **Guard every probe**: use explicit `RUN` vs `DONE` markers, tolerate
+   transient SSH/command errors (`|| true`), strip `\r`, and bound output size
+   (`tail -n`). Never treat an empty or failed SSH check as completion.
+3. **Exit cleanly on completion**: `break` once the `DONE` condition is confirmed,
+   and sleep `60–300s` between polls.
+
+```bash
+while true; do
+  OUT=$(ssh gpu "if pgrep -f run_train.sh >/dev/null; then echo RUN; else echo DONE; fi; tail -n 5 /w/train.log 2>/dev/null" 2>&1 | tr -d '\r' || true)
+  echo "=== $(date '+%Y-%m-%d %H:%M:%S') ==="
+  echo "$OUT" | tail -n 8
+  if echo "$OUT" | grep -q "^DONE$"; then
+    break
+  fi
+  sleep 180
+done
+```
+
+For anything that must survive a Gateway restart (especially when attached to
+`supervise`), prefer `agentica watch`.
 
 ## What to tell the user
 
