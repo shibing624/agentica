@@ -143,6 +143,17 @@ from .stream_loop import (
 )
 from .tui import IDLE_COUNTDOWN_SECONDS, _setup_tui
 
+
+def _ingest_cli_supervision(state: SessionState) -> None:
+    """Ingest live watch telemetry/events for the current CLI session."""
+    from agentica.tools.background_processes import delivery_owner, ingest_supervision_records
+
+    ingest_supervision_records(
+        state.background_processes.records_dir,
+        owner=delivery_owner("cli"),
+    )
+
+
 # How many finished-job reports a quiet session holds for its next prompt.
 # Unbounded accumulation is a leak for a long-lived terminal that is never
 # spoken to again; 50 is far more than one sitting produces.
@@ -1586,7 +1597,7 @@ def run_interactive(
                 # otherwise to adopt jobs that finished while no terminal was
                 # watching.
                 if idle_ticks and idle_ticks % 25 == 0:
-                    ingest_supervision_records(registry.records_dir, owner=delivery_owner("cli"))
+                    _ingest_cli_supervision(state)
                 if idle_ticks == 0 or idle_ticks % 25 == 0:
                     delivered += _deliver_finished_jobs()
             if delivered and app.is_running:

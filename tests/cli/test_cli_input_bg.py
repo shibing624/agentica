@@ -588,3 +588,33 @@ def test_waiting_line_shows_how_long_the_prompt_has_waited():
     assert _waiting_for_input_text(req) == "⏸  waiting for your answer… (1m1s)"
     req.touch()  # a keypress resets the idle clock, not the waited time
     assert _waiting_for_input_text(req) == "⏸  waiting for your answer… (1m1s)"
+
+
+def test_cli_supervision_ingest_helper_and_notifier_loop_have_no_undefined_names(tmp_path, monkeypatch):
+    import json
+    from agentica.cli.interactive import app as interactive_app
+    from agentica.cli.interactive.session_state import SessionState
+    from agentica.supervision.store import attach_monitor, create_task, get_task
+    from agentica.tools.background_processes import BackgroundProcessRegistry
+
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+    records_dir = tmp_path / "records"
+    records_dir.mkdir()
+    task = create_task(name="watch", goal="finish", session_id="s1", user_id="u1")
+    attach_monitor(task.id, monitor_id="term_1", kind="watch", user_id="u1")
+    (records_dir / "term_1.json").write_text(json.dumps({
+        "id": "term_1",
+        "num": 1,
+        "kind": "watch",
+        "user_id": "u1",
+        "session_id": "s1",
+        "supervision_task_id": task.id,
+        "telemetry": {"events": [{"kind": "blocked", "id": "b1", "at": 1.0}]},
+    }), encoding="utf-8")
+
+    state = SessionState()
+    state.background_processes = BackgroundProcessRegistry(
+        user_id="u1", session_id="s1", records_dir=records_dir,
+    )
+    interactive_app._ingest_cli_supervision(state)
+    assert get_task(task.id, "u1").status == "blocked"
