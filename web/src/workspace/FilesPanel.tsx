@@ -12,7 +12,7 @@ import { BrowserView } from "./BrowserView";
 import { DiffView } from "./DiffView";
 import { SkillPane } from "./SkillPane";
 import { TerminalView } from "./TerminalView";
-import { clampWidth, resolveTreeLayout } from "./panelWidth";
+import { clampWidth, PANEL_MIN, resolveTreeLayout } from "./panelWidth";
 import type { FilesPanelState } from "./useFilesPanel";
 
 // The browser renders Markdown with raw HTML and KaTeX (~600 kB with their
@@ -134,6 +134,8 @@ export function FilesPanel({
   const [contentWidth, setContentWidth] = useState(0);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const drag = useRef<{ x: number; width: number; final: number } | null>(null);
+  const [dragPanelWidth, setDragPanelWidth] = useState<number | null>(null);
+  const panelDrag = useRef<{ x: number; width: number; final: number; pointerId: number } | null>(null);
   const [showTree, setShowTree] = useState(false);
   const [localFocusFolder, setLocalFocusFolder] = useState<{ path: string; nonce: number } | null>(null);
   const navigateFolder = (dirPath: string) => {
@@ -189,17 +191,74 @@ export function FilesPanel({
     };
   }, [closeFocusedTab]);
 
+  const endPanelDrag = useCallback((commit: boolean) => {
+    const active = panelDrag.current;
+    if (!active) return;
+    panelDrag.current = null;
+    delete document.documentElement.dataset.resizing;
+    setDragPanelWidth(null);
+    if (commit && active.final !== active.width) {
+      panel.commitWidth(active.final);
+    }
+  }, [panel]);
+
+  useEffect(() => {
+    const cancelAll = () => {
+      endPanelDrag(true);
+      if (drag.current) {
+        if (drag.current.final !== drag.current.width) panel.setTreeWidth(drag.current.final);
+        drag.current = null;
+        setDragWidth(null);
+        delete document.documentElement.dataset.resizing;
+      }
+    };
+    window.addEventListener("blur", cancelAll);
+    return () => {
+      window.removeEventListener("blur", cancelAll);
+      delete document.documentElement.dataset.resizing;
+    };
+  }, [endPanelDrag, panel]);
+
   return (
     <>
       {shown && !panel.fullscreen && !panel.floating && (
-        <div className="files-resize" onMouseDown={panel.startResize} onDoubleClick={panel.resetWidth}
-             title={S.files.resizeHandle} />
+        <div
+          className={"files-resize" + (dragPanelWidth !== null ? " dragging" : "")}
+          role="separator"
+          aria-orientation="vertical"
+          title={S.files.resizeHandle}
+          onDoubleClick={panel.resetWidth}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.preventDefault();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            document.documentElement.dataset.resizing = "x";
+            panelDrag.current = { x: event.clientX, width: panel.width, final: panel.width, pointerId: event.pointerId };
+            setDragPanelWidth(panel.width);
+          }}
+          onPointerMove={(event) => {
+            const active = panelDrag.current;
+            if (!event.isPrimary || !active || active.pointerId !== event.pointerId) return;
+            const nextW = clampWidth(active.width + (active.x - event.clientX), PANEL_MIN, panel.maxWidth);
+            active.final = nextW;
+            setDragPanelWidth(nextW);
+          }}
+          onPointerUp={(event) => {
+            if (!panelDrag.current || panelDrag.current.pointerId !== event.pointerId) return;
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            }
+            endPanelDrag(true);
+          }}
+          onPointerCancel={() => endPanelDrag(false)}
+          onLostPointerCapture={() => endPanelDrag(true)}
+        />
       )}
       <aside
         ref={panelRef}
         tabIndex={-1}
         className={"files-panel" + (shown ? " open" : "") + (panel.fullscreen ? " fullscreen" : panel.floating ? " floating" : "")}
-        style={{ width: panel.fullscreen ? undefined : shown ? panel.width : 0 }}
+        style={{ width: panel.fullscreen ? undefined : shown ? (dragPanelWidth ?? panel.width) : 0 }}
         inert={!shown}
         onKeyDownCapture={(e) => {
           const inTerminal = e.target instanceof Element && Boolean(e.target.closest(".xterm"));
@@ -381,6 +440,7 @@ export function FilesPanel({
                      if (!event.isPrimary || event.button !== 0) return;
                      event.preventDefault();
                      event.currentTarget.setPointerCapture(event.pointerId);
+                     document.documentElement.dataset.resizing = "x";
                      drag.current = { x: event.clientX, width: treeLayout.width, final: treeLayout.width };
                      setDragWidth(treeLayout.width);
                    }}
@@ -390,10 +450,16 @@ export function FilesPanel({
                      start.final = clampWidth(start.width + start.x - event.clientX, treeLayout.min, treeLayout.max);
                      setDragWidth(start.final);
                    }}
+                   onPointerCancel={() => {
+                     drag.current = null;
+                     setDragWidth(null);
+                     delete document.documentElement.dataset.resizing;
+                   }}
                    onLostPointerCapture={() => {
                      if (drag.current && drag.current.final !== drag.current.width) panel.setTreeWidth(drag.current.final);
                      drag.current = null;
                      setDragWidth(null);
+                     delete document.documentElement.dataset.resizing;
                    }} />
             )}
             {panel.scope ? (

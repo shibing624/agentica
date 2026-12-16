@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
@@ -48,6 +48,8 @@ export function TerminalDrawer({
   const S = useStrings();
   const { accountId } = getState();
   const [height, setHeight] = useState(() => drawer.height ?? readDrawerHeight());
+  const [dragHeight, setDragHeight] = useState<number | null>(null);
+  const resizeRef = useRef<{ y: number; h: number; final: number; pointerId: number } | null>(null);
   const { open, terms, groups, activeId } = drawer;
   const { visibleIds, splitDir, hasSidebar, splitDisabled } = resolveDrawerLayout(drawer);
 
@@ -83,21 +85,27 @@ export function TerminalDrawer({
     updateTerminalDrawer(sessionId, d => closeDrawerTerminal(d, id));
   }, [accountId, sessionId]);
 
-  const startResize = (e: React.MouseEvent) => {
+  const endResize = useCallback((commit: boolean) => {
+    const active = resizeRef.current;
+    if (!active) return;
+    resizeRef.current = null;
+    delete document.documentElement.dataset.resizing;
+    setDragHeight(null);
+    if (commit) {
+      setHeight(active.final);
+      if (getState().accountId === accountId) updateTerminalDrawer(sessionId, d => ({ ...d, height: active.final }));
+    }
+  }, [accountId, sessionId]);
+
+  useEffect(() => () => { delete document.documentElement.dataset.resizing; }, []);
+
+  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!e.isPrimary || e.button !== 0) return;
     e.preventDefault();
-    const startY = e.clientY;
-    let next = height;
-    const onMove = (ev: MouseEvent) => {
-      next = Math.min(MAX_H, Math.max(MIN_H, height + startY - ev.clientY));
-      setHeight(next);
-    };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      if (getState().accountId === accountId) updateTerminalDrawer(sessionId, d => ({ ...d, height: next }));
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    document.documentElement.dataset.resizing = "y";
+    resizeRef.current = { y: e.clientY, h: height, final: height, pointerId: e.pointerId };
+    setDragHeight(height);
   };
 
   if (!terms.length && !open) return null;
@@ -154,11 +162,29 @@ export function TerminalDrawer({
   return (
     <section
       className={"term-drawer" + (open ? " open" : "")}
-      style={{ height: open ? height : 0 }}
+      style={{ height: open ? (dragHeight ?? height) : 0 }}
       hidden={!open}
       aria-label={S.chat.terminalDrawerTitle}
     >
-      <div className="term-drawer-resize" onMouseDown={startResize} title={S.files.resizeHandle} />
+      <div
+        className={"term-drawer-resize" + (dragHeight !== null ? " dragging" : "")}
+        onPointerDown={startResize}
+        onPointerMove={(e) => {
+          const active = resizeRef.current;
+          if (!e.isPrimary || !active || active.pointerId !== e.pointerId) return;
+          const next = Math.min(MAX_H, Math.max(MIN_H, active.h + active.y - e.clientY));
+          active.final = next;
+          setDragHeight(next);
+        }}
+        onPointerUp={(e) => {
+          if (!resizeRef.current || resizeRef.current.pointerId !== e.pointerId) return;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+          endResize(true);
+        }}
+        onPointerCancel={() => endResize(false)}
+        onLostPointerCapture={() => endResize(true)}
+        title={S.files.resizeHandle}
+      />
 
       {!hasSidebar && (
         <div className="term-float-bar">

@@ -1514,8 +1514,13 @@ a.side-nav-item{text-decoration:none;color:inherit}
    own hairline. A real-width strip showed the window behind it (vibrancy on
    macOS), which read as a thick bar beside the line. */
 .files-resize{width:0;flex-shrink:0;align-self:stretch;position:relative;z-index:5}
-.files-resize::before{content:"";position:absolute;top:0;bottom:0;left:-3px;width:6px;cursor:col-resize;background:transparent;transition:background var(--t)}
-.files-resize:hover::before{background:var(--accent-soft)}
+.files-resize{touch-action:none}
+.files-resize::before{content:"";position:absolute;top:0;bottom:0;left:-4px;width:8px;cursor:col-resize;background:transparent;transition:background var(--t)}
+.files-resize:hover::before,.files-resize.dragging::before{background:var(--accent-soft)}
+html[data-resizing]{user-select:none !important}
+html[data-resizing="x"],html[data-resizing="x"] *{cursor:col-resize !important}
+html[data-resizing="y"],html[data-resizing="y"] *{cursor:ns-resize !important}
+html[data-resizing] iframe,html[data-resizing] webview{pointer-events:none !important}
 .files-panel{height:100vh;flex-shrink:0;overflow:hidden;border-left:var(--hair) solid var(--border);background:var(--bg);display:flex;flex-direction:column}
 .files-panel:focus{outline:none}
 .files-panel:not(.open){border-left:none}
@@ -2827,8 +2832,8 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 /* ===== BOTTOM TERMINAL DRAWER (t3code ThreadTerminalDrawer style) ===== */
 .term-drawer{position:relative;display:flex;flex-direction:column;flex-shrink:0;max-height:calc(100vh - 220px);border-top:var(--hair) solid var(--border);background:var(--bg);min-height:0;overflow:hidden}
 .term-drawer[hidden]{display:none}
-.term-drawer-resize{position:absolute;top:0;left:0;right:0;height:5px;cursor:ns-resize;z-index:25}
-.term-drawer-resize:hover{background:color-mix(in srgb,var(--accent) 30%,transparent)}
+.term-drawer-resize{position:absolute;top:0;left:0;right:0;height:5px;cursor:ns-resize;touch-action:none;z-index:25}
+.term-drawer-resize:hover,.term-drawer-resize.dragging{background:color-mix(in srgb,var(--accent) 30%,transparent)}
 .term-drawer-body{flex:1;min-width:0;min-height:0;position:relative;display:flex;flex-direction:row;align-items:stretch;background:var(--bg)}
 .term-float-bar{position:absolute;top:8px;right:10px;z-index:20;display:flex;align-items:center;pointer-events:none}
 .term-float-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:1px;padding:2px;border:var(--hair) solid var(--border);border-radius:8px;background:color-mix(in srgb,var(--bg) 90%,transparent);backdrop-filter:blur(8px);box-shadow:0 2px 8px rgba(0,0,0,.08)}

@@ -12,7 +12,7 @@ import {
   type PanelTab, type SessionPanelRecord, type TabsState,
 } from "../lib/panelTabs";
 import type { FileEdits } from "../lib/fileDiff";
-import { clampWidth, PANEL_MAX_RATIO, PANEL_MIN, preferredWidth, resolvePanelLayout, TREE_DEFAULT_WIDTH } from "./panelWidth";
+import { CENTER_MIN, clampWidth, PANEL_MAX_RATIO, PANEL_MIN, preferredWidth, resolvePanelLayout, TREE_DEFAULT_WIDTH } from "./panelWidth";
 
 export type FilesPanelState = {
   sessionKey: string;
@@ -25,10 +25,11 @@ export type FilesPanelState = {
   open: boolean;
   setOpen: (open: boolean) => void;
   width: number;
+  maxWidth: number;
   treeWidth: number;
   setTreeWidth: (width?: number) => void;
   floating: boolean;
-  startResize: (e: React.MouseEvent) => void;
+  commitWidth: (width: number) => void;
   /** Double-click on the handle: back to the first-open default. */
   resetWidth: () => void;
   /** Panel covers the whole chat column (and the sidebar). */
@@ -99,6 +100,10 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
   const [saved, setSaved] = useState(readSaved);
   const [focusFolder, setFocusFolder] = useState<{ path: string; nonce: number } | null>(null);
   const { width, floating } = resolvePanelLayout(preferredWidth(saved, viewport), viewport, sidebar);
+  const maxWidth = Math.max(
+    PANEL_MIN,
+    Math.min(viewport * PANEL_MAX_RATIO, floating ? viewport : viewport - sidebar - CENTER_MIN),
+  );
   const canTerminal = true;
 
   // Panel state (open + opened file history tabs + active tab + directory path)
@@ -240,21 +245,11 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
     setSaved(null);
   }, []);
 
-  const startResize = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = width;
-    const next = (ev: MouseEvent) =>
-      clampWidth(startW + (startX - ev.clientX), PANEL_MIN, Math.max(PANEL_MIN, window.innerWidth * PANEL_MAX_RATIO));
-    const onMove = (ev: MouseEvent) => setSaved(next(ev));
-    const onUp = (ev: MouseEvent) => {
-      localStorage.setItem(WIDTH_KEY, String(next(ev)));
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  }, [width]);
+  const commitWidth = useCallback((nextWidth: number) => {
+    const clamped = clampWidth(nextWidth, PANEL_MIN, Math.max(PANEL_MIN, window.innerWidth * PANEL_MAX_RATIO));
+    localStorage.setItem(WIDTH_KEY, String(clamped));
+    setSaved(clamped);
+  }, []);
 
   const focusTreeFolder = useCallback((dirPath: string) => {
     setFocusFolder((prev) => ({ path: dirPath, nonce: (prev?.nonce ?? 0) + 1 }));
@@ -396,7 +391,7 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
     accountId: s.accountId, revision,
     previewRevision, tabReloads,
     scope: resolvedScope?.scope ?? null, scopeError: resolvedScope !== null && !resolvedScope.scope,
-    open, setOpen, width, floating, startResize, resetWidth, fullscreen, setFullscreen,
+    open, setOpen, width, maxWidth, floating, commitWidth, resetWidth, fullscreen, setFullscreen,
     treeWidth: state.treeWidth ?? TREE_DEFAULT_WIDTH, setTreeWidth,
     tabs: state.tabs, active: state.active, activate, close, closeMany,
     projectDir,

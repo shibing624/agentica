@@ -14,6 +14,7 @@ import { cachedExisting, statWorkspaceFilesBatched } from "./lib/workspaceStat";
 import { searchMsgsConversation, type SessionContentHit } from "./lib/sessionRows";
 import { normalizeApprovalMode, resolveChatTier } from "./lib/approvalMode";
 import { normalizeSubagentUsage } from "./lib/turnUsage";
+import { syncSessionUsage } from "./components/ContextUsageTip";
 import {
   askConfirm, bump, getState, isStreamResuming, projectIdForDir, pushPrefs, readLastSessionId, readSessionCache,
   saveSessions, sessionViews, setState, showToast, writeLastSessionId,
@@ -314,6 +315,7 @@ export async function syncFromServer(force = false) {
   if (!id || !sess || sessionIsLive(id)) return true;
   if (sess.sizeBytes && sess.hydratedSize !== sess.sizeBytes) {
     await hydrateSession(id, true);
+    void syncSessionUsage(id);
   }
   const now = getState().sessions[id];
   if (getState().curSess === id && now?.running && !sessionIsLive(id)) {

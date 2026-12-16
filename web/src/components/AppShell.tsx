@@ -245,12 +245,15 @@ export function AppShell({
     const left = asideRef.current?.getBoundingClientRect().left ?? 0;
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
+    document.documentElement.dataset.resizing = "x";
     setDragging(true);
     let width = s.sidebarWidth;
     const cleanup = () => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
+      el.removeEventListener("lostpointercapture", up);
+      delete document.documentElement.dataset.resizing;
       setDragging(false);
     };
     const move = (ev: PointerEvent) => {
@@ -279,6 +282,7 @@ export function AppShell({
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
     el.addEventListener("pointercancel", up);
+    el.addEventListener("lostpointercapture", up);
   };
 
   return (
