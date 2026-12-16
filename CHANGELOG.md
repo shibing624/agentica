@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-16
+
+- **修复前台 `explore` / `code` / `research` 延迟追问失败**：收尾阶段的 `send_input` 续跑改为从父代理当前工具重新挑选，不再对已经包过的 `Tool` 再走一遍后台隔离，因此不会再抛 `Cannot use ['read_file', ...] on the background loop`，也不会把一次成功结果后面接一条错误唤醒。
+- **子代理写文件不再提供「允许同类」**：审批卡只保留单次允许、拒绝和拒绝同类。此前选 `allow_prefix` 会把目录写进父会话 grants 和 `project.json`，之后父代理与其他子代理写同一目录都不再询问。
+- **父回合结束后 `report_to_parent` 仍会送达**：`steer()` 失败时改走 `_subagent_report_callback` 唤醒空闲父会话。同一则汇报在 spill 之前先占住序号，避免 `get_task_result(wait=True)` 和父回合各收一份。
+- **换工作目录后删除父会话仍会清理子记录，活跃子任务返回 409**：`delete_subagents` 不再要求 sidecar 的 `project` 等于当前 `work_dir`；删除接口用 `_has_active_subagents` 判断，工作树绑定在仍有子代理时同样拒绝。
+- **`agentica supervise done` 不再把非 `default` 用户的活任务看成失联**：不传 `--user` 时按 `AGENTICA_USER_ID` 查找，再在 `~/.agentica/supervision/` 下按任务 id 定位。观察者被停掉时 `paused` 不再压过 `killed` / `stopped` / `completed`；watch 上报的 `blocked` 会留下任务状态，`recovered` 再恢复为 `running`。
+- **CLI 完成行区分 stall / 失联 / 结果未知和失败**：`agentica watch` 退出 75 / 76 / 124 时，终端标题使用 watch 结果，不再一律印成红色失败。
+- **后台任务回报可跳到右上角终端，子代理汇报按执行分组**：主页回报里的 `term_xx` 打开对应后台终端；同一轮里的子代理汇报按 `run` 归组，并可打开右上角「后台子智能体」详情。折叠的后台终端卡显示 `term_xx`，长程监控卡折叠时不把 `term_xx` 当作标题。
+- **轨迹按轮次和单次调用记录当时的模型**：模型切换后，每一轮和每一次工具调用保留自己的 assistant 模型，不再整段回放成最后一次切换的模型。
+- **修复实时回合回放把已落盘的插话再显示一遍，以及拖拽分栏时 iframe 吃掉指针**：压缩边界之后重放会去掉重复 steer；调整面板宽度时浏览器页不再截住鼠标。IM 更新用量后，页面上的上下文占用会同步。
+- **宿主 Git 状态忽略嵌套 gitlink 与 fsmonitor，并拦住沙箱里对嵌套 `.git` 的写入**：子模块或嵌套仓库不再把宿主状态刷成一大片未跟踪项。
+
 - **Worker 按子任务选择模型，默认不设执行时限**：主 Agent 可将明确、低风险且易核验的工作交给辅助模型，复杂或不确定的工作保留主模型。Worker 默认 200 轮，可通过 `task(timeout=...)` 指定执行时限；只读专家仍默认 1 小时。`get_task_result` 等待超时不会停止任务。
 - **`task` 默认启动通用子代理 `worker`**：继承当前主模型与可隔离的工具，可并行委派实现、测试和 MCP 数据分析。多个 Worker 共享工作目录，需明确文件分工。轻量只读调查请显式选 `subagent_type="explore"`；底层 SDK `spawn()` / `spawn_batch()` 仍默认 `explore`。
 - **子代理审批绑定原回合**：前后台都沿用父会话的权限、沙箱和用户或专用快审通道，卡片标注来源。原回合结束后需审批的操作会被拒绝，不会沿用过期的快审结果或转到下一轮。
