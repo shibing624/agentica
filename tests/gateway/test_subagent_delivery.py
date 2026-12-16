@@ -510,3 +510,67 @@ async def test_subagent_feed_preserves_task_and_followup_input(svc):
         assert snap["input_message"] == "Also check BackgroundJobs.tsx"
     finally:
         await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_delete_session_after_work_dir_rebind_cleans_subagents_and_blocks_active(tmp_path, monkeypatch):
+    """Issue 4: changing work_dir must neither orphan finished subagents nor allow deleting active ones."""
+    from pathlib import Path
+
+    from agentica.compression.tool_result_storage import get_tool_results_dir
+    from agentica.run.response import RunResponse
+    from agentica.subagents import SubagentRegistry
+    from agentica_gateway.services.agent_service import AgentService
+
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+    dir_a = tmp_path / "repo_a"
+    dir_b = tmp_path / "repo_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    svc = AgentService(workspace_path=str(dir_a))
+    await svc._ensure_initialized()
+    registry = SubagentRegistry()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stream(child, prompt, config=None):
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        yield RunResponse(content="done")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+
+    svc.set_session_work_dir("rebind-done", str(dir_a), "alice")
+    agent_done = await svc._get_agent("rebind-done", "alice")
+    ticket_done = await registry.spawn(agent_done, "run in A", background=True)
+    await asyncio.wait_for(started.wait(), 5)
+    release.set()
+    done_snap = await registry.get_task_result(agent_done, ticket_done["agent_id"], ticket_done["run_id"], wait=True, timeout=5)
+    spill = Path(get_tool_results_dir(str(dir_a), done_snap["child_session_id"], user_id="alice"))
+    spill.mkdir(parents=True, exist_ok=True)
+    (spill / "out.txt").write_text("data", encoding="utf-8")
+
+    svc.set_session_work_dir("rebind-done", str(dir_b), "alice")
+    svc.invalidate_session_agent("rebind-done", "alice")
+    await svc._get_agent("rebind-done", "alice")
+    svc.delete_session("rebind-done", "alice")
+    assert not Path(done_snap["transcript_path"]).exists()
+    assert not spill.exists()
+
+    started.clear()
+    release.clear()
+    svc.set_session_work_dir("rebind-live", str(dir_a), "alice")
+    agent_live = await svc._get_agent("rebind-live", "alice")
+    ticket_live = await registry.spawn(agent_live, "live in A", background=True)
+    await asyncio.wait_for(started.wait(), 5)
+    svc.set_session_work_dir("rebind-live", str(dir_b), "alice")
+    svc.invalidate_session_agent("rebind-live", "alice")
+    await svc._get_agent("rebind-live", "alice")
+    with pytest.raises(BlockingIOError):
+        svc.delete_session("rebind-live", "alice")
+    release.set()
+    await registry.get_task_result(agent_live, ticket_live["agent_id"], ticket_live["run_id"], wait=True, timeout=5)
+    svc.delete_session("rebind-live", "alice")

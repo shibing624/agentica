@@ -228,6 +228,61 @@ class TestBackgroundCompletionNotice(unittest.TestCase):
         self.assertNotIn("failed", rendered)
         self.assertNotIn("✗", rendered)
 
+    def test_print_background_watch_alert_statuses_are_not_failed(self):
+        """Issue 8: watch exit 75/76/124 alerts render as lost contact / stalled / result unknown, not failed."""
+        from agentica.cli.interactive import btw as it
+        from agentica.tools.background_processes import BackgroundProcessCompleted
+
+        cases = [
+            (75, "lost", "lost contact"),
+            (76, "stalled", "stalled"),
+            (124, "unknown", "result unknown"),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "watch.log"
+            log_path.write_text("$ agentica watch\n\nwaiting\n", encoding="utf-8")
+            for idx, (rc, outcome, expected_label) in enumerate(cases, start=10):
+                event = BackgroundProcessCompleted(
+                    id=f"term_{idx}",
+                    num=idx,
+                    pid=100 + idx,
+                    command="agentica watch --done done",
+                    cwd=td,
+                    log_path=str(log_path),
+                    started_at=1.0,
+                    completed_at=5.0,
+                    returncode=rc,
+                    kind="watch",
+                    watch_outcome=outcome,
+                )
+                fake_console = MagicMock()
+                with patch.object(it, "get_console", return_value=fake_console):
+                    it._print_background_completion(event)
+                rendered = "\n".join(str(call.args[0]) for call in fake_console.print.call_args_list if call.args)
+                self.assertIn(f"Background terminal #{idx} {expected_label}", rendered)
+                self.assertNotIn("failed", rendered)
+                self.assertNotIn("✗", rendered)
+
+            # Real remote exit code 75 when watch_outcome == "finished" still prints failed.
+            finished_75 = BackgroundProcessCompleted(
+                id="term_20",
+                num=20,
+                pid=200,
+                command="agentica watch --done done",
+                cwd=td,
+                log_path=str(log_path),
+                started_at=1.0,
+                completed_at=5.0,
+                returncode=75,
+                kind="watch",
+                watch_outcome="finished",
+            )
+            fake_console = MagicMock()
+            with patch.object(it, "get_console", return_value=fake_console):
+                it._print_background_completion(finished_75)
+            rendered = "\n".join(str(call.args[0]) for call in fake_console.print.call_args_list if call.args)
+            self.assertIn("Background terminal #20 failed", rendered)
+
     def test_print_background_completion_shows_full_command_and_output(self):
         """Completion notice shows the whole command and log body — no Ctrl+O fold."""
         from agentica.cli.interactive import btw as it

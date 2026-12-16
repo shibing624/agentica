@@ -84,10 +84,24 @@ def test_parent_deletion_only_removes_owned_idle_children(tmp_path, monkeypatch)
     first, files = child(1)
     nested, nested_files = child(2, owner=first)
     _, other = child(3)
-    owned = files + nested_files + other
+    # A child created before work_dir changed (worktree bind) still belongs to this parent.
+    rebound_project = project + "/rebound-wt"
+    rebound = SessionLog(f"{parent.session_id}.subagent.sa_{10:016x}", base_dir=str(parent.base_dir / "subagents"))
+    rebound.append("user", "search")
+    rebound._write_meta({
+        "source": "subagent", "owner_user_id": "alice", "parent_session_id": parent.session_id,
+        "project": rebound_project, "agent_id": f"sa_{10:016x}",
+    })
+    rebound_notes = rebound.path.with_suffix(".notes.md")
+    rebound_notes.write_text("notes")
+    rebound_outputs = Path(get_tool_results_dir(rebound_project, rebound.session_id, user_id="alice"))
+    rebound_outputs.mkdir(parents=True)
+    (rebound_outputs / "result.txt").write_text("output")
+    rebound_files = [rebound.path, rebound.meta_path, rebound_notes, rebound_outputs]
+    owned = files + nested_files + other + rebound_files
     keep = [parent.path]
     for n, override in enumerate((
-        {"source": "cli"}, {"owner_user_id": "bob"}, {"project": project + "/other"},
+        {"source": "cli"}, {"owner_user_id": "bob"},
         {"parent_session_id": "fork"}, {"agent_id": "sa_ffffffffffffffff"},
     )):
         _, paths = child(n + 4, **override)

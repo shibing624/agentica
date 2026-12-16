@@ -551,6 +551,8 @@ class BackgroundProcessRegistry:
             child_env = dict(os.environ)
             if env:
                 child_env.update(env)
+            if self._user_id and "AGENTICA_USER_ID" not in child_env:
+                child_env["AGENTICA_USER_ID"] = self._user_id
             if watch_spec_path is not None:
                 child_env[AGENTICA_BG_WATCH_SPEC_ENV] = watch_spec_path
             process = subprocess.Popen(

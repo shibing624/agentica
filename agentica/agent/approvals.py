@@ -1092,7 +1092,12 @@ def make_approve(
             fc.denied_result = APPROVAL_TIMED_OUT_RESULT.format(
                 seconds=round(expired_after)
             )
-        if decision not in (options if file_grants is not None or desktop_grants is not None else _DECISION_ORDER):
+        allowed_decisions = (
+            options
+            if (file_grants is not None or desktop_grants is not None or delegated_write)
+            else _DECISION_ORDER
+        )
+        if decision not in allowed_decisions:
             decision = "deny"
         grant: Optional[Dict[str, Any]] = None
         if desktop_grants is not None and not mode_resolved:
@@ -1223,6 +1228,8 @@ def _approval_options(fc: FunctionCall, *, work_dir: Optional[str]) -> Tuple[App
     # keeps. "Deny similar" stays: refusing the class for good is still useful.
     # Same ``work_dir`` as ``classify``: a relative path resolves to a
     # sensitive one only against it, and the two must agree on the card.
+    if fc.subagent is not None and fc.function.name in WRITE_FILE_TOOLS:
+        return ("allow", "deny", "deny_prefix")
     if _is_hard_unsafe(fc, work_dir=work_dir):
         if fc.function.name in EXECUTE_TOOLS and not command_allows_prefix(_call_command(fc) or ""):
             return ("allow", "deny")

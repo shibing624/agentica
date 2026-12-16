@@ -44,6 +44,9 @@ class FakeAgentService:
     def is_session_active(self, session_id: str, owner: str) -> bool:
         return False
 
+    def has_active_subagents(self, session_id: str, owner: str) -> bool:
+        return False
+
 
 @pytest.fixture()
 def gateway_repo(tmp_path: Path):
@@ -129,3 +132,13 @@ def test_worktree_uses_requested_project_work_dir_for_unbound_draft_and_can_bind
     })
     assert back.status_code == 200
     assert back.json()["work_dir"] == str(root.resolve())
+
+
+def test_worktree_bind_refuses_to_change_when_subagents_are_active(gateway_repo, monkeypatch):
+    client, root, service = gateway_repo
+    created = client.post("/api/worktrees", json={"session_id": "s1", "action": "new", "name": "feature-sub"})
+    assert created.status_code == 200
+    monkeypatch.setattr(service, "has_active_subagents", lambda *_: True)
+    response = client.post("/api/worktrees", json={"session_id": "s1", "action": "bind", "name": "feature-sub"})
+    assert response.status_code == 409
+    assert service.get_session_work_dir("s1", "alice") == str(root)

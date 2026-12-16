@@ -1,5 +1,6 @@
 """Cross-loop lifecycle tests. Events hold exact boundaries instead of timing sleeps."""
 import asyncio
+import time
 from pathlib import Path
 from threading import Event, Lock
 
@@ -15,7 +16,7 @@ from agentica.run.response import RunResponse
 from agentica.subagents import (
     SubagentRegistry, get_subagent_config, register_custom_subagent, unregister_custom_subagent,
 )
-from agentica.subagents.session import writer_lock
+from agentica.subagents.session import owner_of, writer_lock
 from agentica.tools.builtin import BuiltinFileTool, BuiltinWebSearchTool
 from agentica.tools.builtin_task_tool import BuiltinTaskTool
 
@@ -1042,3 +1043,163 @@ async def test_multiline_spilled_report_is_readable_via_read_file_and_truncates_
         send_gate.set()
         finish.set()
         await no_reader_parent.close()
+
+
+@pytest.mark.asyncio
+async def test_foreground_explore_delayed_send_input_continues_with_tools(tmp_path, monkeypatch):
+    """Issue 1: foreground explore/code/research must survive _settle continued_from follow-up."""
+    from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
+    from agentica.tools.builtin.file_tool import BuiltinFileTool
+
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("beta", encoding="utf-8")
+    registry = SubagentRegistry()
+    parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        tools=[BuiltinFileTool(work_dir=str(tmp_path)), BuiltinExecuteTool(work_dir=str(tmp_path))],
+        work_dir=str(tmp_path),
+        session_id="parent-fg-explore",
+        enable_session_log=False,
+    )
+    parent._subagent_report_callback = lambda _t: None
+    calls = []
+    first_started, allow_finish = Event(), Event()
+    followup_done = Event()
+
+    async def stream(child, prompt, config=None):
+        child._begin_steer_window()
+        if child._on_steer_ready:
+            child._on_steer_ready()
+        tool_names = [
+            fn_name
+            for t in (child.tools or [])
+            for fn_name in (t.functions.keys() if hasattr(t, "functions") else [getattr(t, "__name__", "")])
+        ]
+        calls.append((prompt, sorted(tool_names)))
+        if len(calls) == 1:
+            first_started.set()
+            await _wait(allow_finish)
+            # Keep the steer un-drained so _drive puts it back into session.pending for _settle.
+            child._end_steer_window()
+            yield RunResponse(content="read a.txt")
+        else:
+            followup_done.set()
+            child._end_steer_window()
+            yield RunResponse(content="read b.txt")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    try:
+        async def trigger_late_followup():
+            await _wait(first_started)
+            # Wait until child has entered running state, queue a steer that won't be drained
+            # (since mock run_stream finishes without calling _drain_steer).
+            owner = owner_of(parent)
+            session = next(s for s in registry._sessions.values() if s.owner == owner)
+            receipt = await registry.send_input(parent, session.agent_id, "also check b.txt")
+            assert receipt["delivery"] == "steered"
+            allow_finish.set()
+
+        sender = asyncio.create_task(trigger_late_followup())
+        first = await registry.spawn(parent, "check a.txt", agent_type="explore", background=False)
+        await sender
+        assert first["status"] == "completed"
+        await _wait(followup_done)
+        first_snap = await registry.get_task_result(parent, first["agent_id"], first["run_id"])
+        assert first_snap["continued_by_run_id"]
+        snap = await registry.get_task_result(
+            parent, first["agent_id"], first_snap["continued_by_run_id"], wait=True, timeout=5,
+        )
+        assert snap["status"] == "completed", snap
+        assert snap["result"] == "read b.txt"
+        assert len(calls) == 2
+        assert {"read_file", "glob", "grep", "execute"}.issubset(set(calls[1][1]))
+    finally:
+        allow_finish.set()
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_report_to_parent_falls_back_to_callback_when_parent_turn_ended(tmp_path, monkeypatch):
+    """Issue 3: report_to_parent must reach parent._subagent_report_callback when parent is idle."""
+    notices = []
+    delivered = Event()
+    release = Event()
+
+    async def stream(child, prompt, config=None):
+        send = next(tool for tool in child.tools if callable(tool) and tool.__name__ == "report_to_parent")
+        assert send("blocker: fixture missing") == "Report recorded."
+        await _wait(release)
+        yield RunResponse(content="done")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        work_dir=str(tmp_path),
+        session_id="parent-idle-report",
+        enable_session_log=False,
+    )
+    parent._subagent_report_callback = lambda text: (notices.append(text), delivered.set())
+    registry = SubagentRegistry()
+    try:
+        assert not parent._running
+        await registry.spawn(parent, "report while parent idle", background=True)
+        await _wait(delivered)
+        assert len(notices) == 1
+        assert "blocker: fixture missing" in notices[0]
+    finally:
+        release.set()
+        await parent.close()
+
+
+@pytest.mark.asyncio
+async def test_report_to_parent_does_not_double_deliver_when_waiter_enters_during_spill(tmp_path, monkeypatch):
+    """Minor: entering get_task_result(wait=True) during spill I/O must not duplicate a steered report."""
+    from agentica.subagents import runtime as subagent_runtime
+
+    monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+    long_report = "L" * 2500
+    report_done = Event()
+    finish = Event()
+    waiter_result = {}
+
+    parent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="mock"),
+        tools=[BuiltinFileTool(work_dir=str(tmp_path))],
+        work_dir=str(tmp_path),
+        session_id="parent-no-double-deliver",
+        enable_session_log=False,
+    )
+    parent._begin_steer_window()
+    registry = SubagentRegistry()
+    orig_spill = subagent_runtime.maybe_persist_agent_result
+    entered = Event()
+
+    def spy_spill(*args, **kwargs):
+        entered.set()
+        time.sleep(0.05)
+        return orig_spill(*args, **kwargs)
+
+    monkeypatch.setattr(subagent_runtime, "maybe_persist_agent_result", spy_spill)
+
+    async def stream(child, prompt, config=None):
+        send = next(tool for tool in child.tools if callable(tool) and tool.__name__ == "report_to_parent")
+        assert send(long_report) == "Report recorded."
+        report_done.set()
+        await _wait(finish)
+        yield RunResponse(content="done")
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    try:
+        ticket = await registry.spawn(parent, "race spill and waiter", background=True)
+        await asyncio.to_thread(entered.wait, 5)
+        waiter_result["snap"] = await registry.get_task_result(
+            parent, ticket["agent_id"], ticket["run_id"], wait=True, timeout=0.08,
+        )
+        await _wait(report_done)
+        steered = parent._drain_steer()
+        assert len(steered) == 1
+        assert "reports" not in waiter_result["snap"]
+    finally:
+        finish.set()
+        parent._end_steer_window()
+        await parent.close()

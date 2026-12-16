@@ -258,8 +258,7 @@ class AgentSessionsMixin:
         base_dir, work_dir = self._locate_session(session_id, owner)
         key = self._sk(session_id, owner)
         # A queued first execution owns a slot but has no sidecar yet.
-        agent = self._cache.peek(key)
-        if agent is not None and SubagentRegistry().list_active(agent):
+        if self._has_active_subagents(key):
             raise BlockingIOError("Subagents are still active")
         log = SessionLog(session_id=session_id, base_dir=base_dir)
         log.delete_subagents(user_id=self._owner(owner), work_dir=work_dir)
@@ -768,6 +767,9 @@ class AgentSessionsMixin:
             SessionLog(session_id, base_dir=base_dir).set_workspace_dir(work_dir)
         self._session_log_dirs[key] = base_dir
         self._session_work_dirs[key] = work_dir
+
+    def has_active_subagents(self, session_id: str, owner: Optional[str] = None) -> bool:
+        return self._has_active_subagents(self._sk(session_id, owner))
 
     def get_session_work_dir(self, session_id: str, owner: Optional[str] = None) -> str:
         """Get the working directory for a session (falls back to global base_dir)."""

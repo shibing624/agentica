@@ -1260,9 +1260,12 @@ class SubagentRegistry:
         if owner_of(execution.parent) != session.owner:
             return "cancelled", "Parent session changed."
         if run.continued_from:
+            unavailable: list[str] = []
             execution.tools = self._select_child_tools(
-                execution.tools, config, background=True, parent=execution.parent,
+                execution.parent.tools or [], config, background=True, parent=execution.parent,
+                unavailable=unavailable,
             )
+            run.unavailable_tools = unavailable
         child = execution.child = self._build_child(session, execution)
         with self._lock:
             inputs, session.pending = session.pending, []
@@ -1488,7 +1491,7 @@ class SubagentRegistry:
     def _report(self, session, execution, message):
         text = message.strip()
         same_owner = owner_of(execution.parent) == session.owner
-        steer_args = None
+        deliver_args = None
         with self._lock:
             if not text:
                 return "Report must be non-empty."
@@ -1505,10 +1508,13 @@ class SubagentRegistry:
                 execution.changed.set_result(None)
                 execution.changed = Future()
             elif same_owner:
-                steer_args = (run, parent, seq)
-        # Build notice (redaction + spill I/O) and steer outside the registry lock.
-        if steer_args is not None:
-            run, parent, seq = steer_args
+                # Claim seq before releasing the lock so a waiter entering during
+                # spill I/O cannot deliver the same report via get_task_result.
+                execution.seen_report_seq = max(execution.seen_report_seq, seq)
+                deliver_args = (run, parent, seq)
+        # Build notice (redaction + spill I/O) and deliver outside the registry lock.
+        if deliver_args is not None:
+            run, parent, seq = deliver_args
             notice_text = self._notice(
                 run,
                 "report",
@@ -1516,15 +1522,24 @@ class SubagentRegistry:
                 parent=parent,
                 spill_id=content_spill_id(f"{run.run_id}-report", text),
             )
-            if parent.steer(
+            delivered = parent.steer(
                 notice_text,
                 automated=True,
                 source="subagent",
                 message_id=f"{run.run_id}:{seq}",
-            ):
+            )
+            if not delivered:
+                callback = parent._subagent_report_callback
+                if callback and owner_of(parent) == session.owner:
+                    callback(notice_text)
+                    delivered = True
+            if not delivered:
                 with self._lock:
-                    if session.active is execution:
-                        execution.seen_report_seq = max(execution.seen_report_seq, seq)
+                    if session.active is execution and execution.seen_report_seq == seq:
+                        execution.seen_report_seq = seq - 1
+                        if execution.waiters:
+                            execution.changed.set_result(None)
+                            execution.changed = Future()
         emit = self._events(execution)
         if emit:
             emit(dict(type="subagent.message", message=text[:PREVIEW_CHARS], report_seq=seq))

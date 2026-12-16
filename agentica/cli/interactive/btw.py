@@ -18,6 +18,7 @@ from agentica.model.message import Message
 from agentica.run.response import RunResponse
 from agentica.tools.background_processes import (
     BackgroundProcessCompleted,
+    _watch_outcome,
     background_result_for_agent as _background_result_for_agent,
     exit_detail as _exit_detail,
     exit_status as _exit_status,
@@ -134,16 +135,22 @@ def _print_background_completion(event: BackgroundProcessCompleted) -> None:
     """
     con = get_console()
     status = _exit_status(event.returncode)
-    marker = {
-        "finished": "[green]✓[/green]",
-        "stopped": "[yellow]■[/yellow]",
-        "killed": "[yellow]■[/yellow]",
-        "failed": "[red]✗[/red]",
-    }[status]
+    outcome = _watch_outcome(event.kind, event.returncode, event.watch_outcome)
+    if outcome is not None:
+        outcome_key, display_status, _ = outcome
+        marker = "[yellow]![/yellow]" if outcome_key in ("stalled", "unknown") else "[yellow]■[/yellow]"
+    else:
+        display_status = status
+        marker = {
+            "finished": "[green]✓[/green]",
+            "stopped": "[yellow]■[/yellow]",
+            "killed": "[yellow]■[/yellow]",
+            "failed": "[red]✗[/red]",
+        }[status]
     detail = _exit_detail(event.returncode)
     con.print()
     con.print(
-        f"{marker} Background terminal #{event.num} {status} in {event.elapsed} "
+        f"{marker} Background terminal #{event.num} {display_status} in {event.elapsed} "
         f"({detail})"
     )
     raw_command = event.command or ""

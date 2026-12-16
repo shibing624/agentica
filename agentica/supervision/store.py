@@ -122,9 +122,12 @@ def _append_event(task: SupervisionTask, event: SupervisionEvent) -> bool:
             monitor_ids = {m.id for m in task.monitors}
             if monitor_ids and monitor_ids.issubset(task.monitor_status):
                 states = {task.monitor_status[mid] for mid in monitor_ids}
-                task.status = next(s for s in ("failed", "paused", "killed", "stopped", "completed") if s in states)
-    elif event.kind == "blocked" and not event.monitor_id:
-        task.status = "blocked"
+                task.status = next(s for s in ("failed", "killed", "stopped", "completed", "paused") if s in states)
+    elif event.kind == "blocked":
+        if task.status not in TERMINAL_STATUSES:
+            task.status = "blocked"
+    elif event.kind == "recovered" and task.status == "blocked":
+        task.status = "running"
     return True
 
 
@@ -167,6 +170,37 @@ def get_task(task_id: str, user_id: Optional[str] = None) -> Optional[Supervisio
         return None
 
 
+def find_task(task_id: str, user_id: Optional[str] = None) -> Optional[SupervisionTask]:
+    """Look up a supervision task by id, scoping to ``user_id`` only when provided."""
+    if user_id is not None:
+        return get_task(task_id, user_id)
+    if not _TASK_ID_RE.fullmatch(task_id):
+        return None
+    candidates: List[str] = []
+    env_user = (os.getenv("AGENTICA_USER_ID") or "").strip()
+    if env_user:
+        candidates.append(env_user)
+    if "default" not in candidates:
+        candidates.append("default")
+    for candidate in candidates:
+        found = get_task(task_id, candidate)
+        if found is not None:
+            return found
+    base = Path(os.path.expanduser(os.getenv("AGENTICA_HOME", "~/.agentica"))) / "supervision"
+    if not base.is_dir() or base.is_symlink():
+        return None
+    for user_dir in sorted(base.iterdir()):
+        if user_dir.is_symlink() or not user_dir.is_dir():
+            continue
+        path = user_dir / f"{task_id}.json"
+        if path.is_symlink():
+            continue
+        task = _read(path)
+        if task is not None:
+            return task
+    return None
+
+
 def list_tasks(
     *, user_id: Optional[str] = None, include_done: bool = False, limit: int = 50,
     session_id: Optional[str] = None,
@@ -207,6 +241,8 @@ def attach_monitor(task_id: str, *, monitor_id: str, kind: str = "watch", sessio
     def change(task: SupervisionTask) -> None:
         if not any(m.id == monitor.id for m in task.monitors):
             task.monitors.append(monitor)
+        if task.status == "paused":
+            task.status = "running"
         _append_event(task, _event("attached", f"attached {kind} {monitor_id}", monitor_id=monitor_id,
                                    event_id=f"attached:{monitor_id}"))
     return _mutate(task_id, user_id, change)

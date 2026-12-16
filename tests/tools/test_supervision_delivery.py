@@ -213,3 +213,53 @@ def test_watch_lost_and_stopped_do_not_mark_task_failed(tmp_path, monkeypatch):
     ingest_supervision_record({"id": "term_1", "user_id": "u", "supervision_task_id": task.id,
                                "finished_at": 2.0, "returncode": None, "stop_requested": True})
     assert get_task(task.id, "u").status == "paused"
+
+
+@pytest.mark.parametrize(('terminal_code', 'expected_status'), [
+    (0, 'completed'),
+    (-9, 'killed'),
+    (-15, 'stopped'),
+])
+def test_stopping_watch_observer_does_not_leave_terminated_task_paused(tmp_path, monkeypatch, terminal_code, expected_status):
+    """Issue 6: observer_only paused monitor must not override completed/killed/stopped job status."""
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+    from agentica.supervision.store import TERMINAL_STATUSES, attach_monitor, create_task, get_task
+    from agentica.tools.background_processes import ingest_supervision_record
+    from agentica.tools.supervise_cli import main as supervise_main
+
+    task = create_task(name="run", goal="finish", session_id="s1", user_id="u")
+    attach_monitor(task.id, monitor_id="term_1", kind="command", user_id="u")
+    attach_monitor(task.id, monitor_id="term_2", kind="watch", user_id="u")
+    ingest_supervision_record({
+        "id": "term_1", "kind": "command", "user_id": "u", "supervision_task_id": task.id,
+        "finished_at": 1.0, "returncode": terminal_code,
+    })
+    ingest_supervision_record({
+        "id": "term_2", "kind": "watch", "user_id": "u", "supervision_task_id": task.id,
+        "finished_at": 2.0, "returncode": -15, "stop_requested": True,
+    })
+    updated = get_task(task.id, "u")
+    assert updated.status == expected_status
+    assert updated.status in TERMINAL_STATUSES
+    assert supervise_main(["done", task.id, "--user", "u"]) == 0
+
+
+def test_watch_telemetry_blocked_event_marks_task_blocked(tmp_path, monkeypatch):
+    """Issue 7: telemetry blocked event (with monitor_id) must persist task.status == 'blocked'."""
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+    from agentica.supervision.store import attach_monitor, create_task, get_task, record_event
+    from agentica.tools.background_processes import ingest_supervision_record
+
+    task = create_task(name="run", goal="finish", session_id="s1", user_id="u")
+    attach_monitor(task.id, monitor_id="term_1", kind="watch", user_id="u")
+    ingest_supervision_record({
+        "id": "term_1",
+        "kind": "watch",
+        "user_id": "u",
+        "supervision_task_id": task.id,
+        "telemetry": {"events": [{"kind": "blocked", "id": "b1", "at": 10.0}]},
+    })
+    assert get_task(task.id, "u").status == "blocked"
+    for i in range(205):
+        record_event(task.id, kind="progress", monitor_id="term_1", summary=f"step {i}", user_id="u")
+    assert get_task(task.id, "u").status == "blocked"

@@ -2974,7 +2974,6 @@ class SessionLog:
 
         user = safe_user_segment(user_id if user_id is not None else self.user_id)
         project = work_dir or self._cwd
-        owner_project = str(Path(project).resolve())
         # Session storage may be pinned to a different base from tool spills.
         roots = {self.base_dir, Path(get_project_dir(project, user_id=user))}
         pending = [(self.base_dir / "subagents", self.session_id)]
@@ -2998,9 +2997,11 @@ class SessionLog:
                         or meta.get("source") != "subagent"
                         or meta.get("parent_session_id") != parent
                         or meta.get("owner_user_id") != user
-                        or meta.get("project") != owner_project
                     ):
                         continue
+                    child_project = meta.get("project")
+                    if isinstance(child_project, str) and child_project:
+                        roots.add(Path(get_project_dir(child_project, user_id=user)))
                     transcript = directory / f"{child_id}.jsonl"
                     if transcript.with_suffix(".lock").is_symlink():
                         continue

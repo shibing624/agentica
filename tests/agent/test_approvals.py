@@ -1459,3 +1459,37 @@ class TestDesktopControlInAuto:
 
         assert asyncio.run(scenario()) == "deny"
         assert not registry.desktop_grants
+
+
+async def test_delegated_file_write_never_offers_or_records_allow_prefix(tmp_path):
+    """Issue 2: subagent write_file/apply_patch cannot offer or grant parent/project allow_prefix."""
+    registry, grants = ApprovalRegistry(), SessionGrants()
+    applied = []
+    published = []
+    sub_dir = tmp_path / "sub"
+    sub_dir.mkdir()
+
+    def publish(card):
+        published.append(card)
+        # Even if a client forces allow_prefix, delegated write must not grant parent/project scope.
+        registry.decide(card.tool_call_id, "allow_prefix")
+
+    approve = make_approve(
+        get_mode=lambda: "read-only",
+        get_registry=lambda: registry,
+        get_grants=lambda: grants,
+        get_work_dir=lambda: str(tmp_path),
+        apply_path_grant=lambda *args: applied.append(args),
+        publish=publish,
+    )
+    fc = _fc("write_file", {"file_path": "sub/a.txt"})
+    fc.subagent = dict(role="worker", agent_id="sa_a", run_id="r_a")
+    decision = await approve(fc)
+    assert "allow_prefix" not in published[0].options
+    assert decision == "deny"
+    assert not applied
+    assert not grants.path_prefixes
+    assert not grants.path_exact
+    assert fc.file_write_approval is None
+    sibling = _fc("write_file", {"file_path": "sub/b.txt"})
+    assert classify("read-only", sibling, grants, work_dir=str(tmp_path)) == "ask"

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import Optional, Sequence, Set
 
-from agentica.supervision.store import TERMINAL_STATUSES, VALID_STATUSES, get_task, list_tasks
+from agentica.supervision.store import TERMINAL_STATUSES, VALID_STATUSES, find_task, get_task, list_tasks
 
 _DEFAULT_USER = "default"
 
@@ -37,7 +38,7 @@ def _print_payload(payload: dict, as_json: bool) -> None:
 
 
 def _status(args) -> int:
-    task = get_task(args.task_id, args.user)
+    task = get_task(args.task_id, args.user) if args.user is not None else find_task(args.task_id)
     payload = _task_payload(task)
     _print_payload(payload, args.json)
     if task is None:
@@ -46,14 +47,15 @@ def _status(args) -> int:
 
 
 def _done(args) -> int:
-    task = get_task(args.task_id, args.user)
+    task = get_task(args.task_id, args.user) if args.user is not None else find_task(args.task_id)
     if task is None:
         return 2
     return 0 if task.status in TERMINAL_STATUSES else 1
 
 
 def _list(args) -> int:
-    payload = {"tasks": [t.to_dict() for t in list_tasks(user_id=args.user, include_done=args.include_done, limit=args.limit)]}
+    owner = args.user if args.user is not None else ((os.getenv("AGENTICA_USER_ID") or "").strip() or _DEFAULT_USER)
+    payload = {"tasks": [t.to_dict() for t in list_tasks(user_id=owner, include_done=args.include_done, limit=args.limit)]}
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
     else:
@@ -75,7 +77,7 @@ def _parser() -> argparse.ArgumentParser:
         epilog="For agentica watch --done: agentica supervise status sv_...",
     )
     status.add_argument("task_id")
-    status.add_argument("--user", default=_DEFAULT_USER, help="Supervision owner (default: default)")
+    status.add_argument("--user", default=None, help="Supervision owner (defaults to AGENTICA_USER_ID or matching task owner)")
     status.add_argument("--json", action="store_true", help="Emit the task as JSON")
     status.add_argument(
         "--exit-when",
@@ -90,11 +92,11 @@ def _parser() -> argparse.ArgumentParser:
         help="Quiet check for watch --done: 0 when terminal, 1 when still active.",
     )
     done.add_argument("task_id")
-    done.add_argument("--user", default=_DEFAULT_USER, help="Supervision owner (default: default)")
+    done.add_argument("--user", default=None, help="Supervision owner (defaults to AGENTICA_USER_ID or matching task owner)")
     done.set_defaults(func=_done)
 
     list_cmd = sub.add_parser("list", help="List supervision tasks")
-    list_cmd.add_argument("--user", default=_DEFAULT_USER, help="Supervision owner (default: default)")
+    list_cmd.add_argument("--user", default=None, help="Supervision owner (default: AGENTICA_USER_ID or default)")
     list_cmd.add_argument("--include-done", action="store_true", help="Include all terminal tasks")
     list_cmd.add_argument("--limit", type=int, default=50, help="Maximum rows (default: 50)")
     list_cmd.add_argument("--json", action="store_true", help="Emit JSON")

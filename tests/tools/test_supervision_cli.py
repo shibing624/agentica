@@ -73,3 +73,19 @@ def test_agentica_supervise_done_subcommand_uses_public_cli(tmp_path, monkeypatc
     done = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
     assert done.returncode == 0
     assert done.stdout == ''
+
+
+def test_supervise_done_and_status_find_non_default_user_without_user_flag(tmp_path, monkeypatch, capsys):
+    """Issue 5: agentica supervise done/status sv_... without --user must locate non-default user tasks."""
+    home = str(tmp_path / 'home')
+    monkeypatch.setenv('AGENTICA_HOME', home)
+    task = create_task(name='exp', goal='finish', session_id='s1', user_id='alice')
+    assert supervise_main(['done', task.id]) == 1
+    assert capsys.readouterr().out == ''
+    assert supervise_main(['status', task.id, '--json']) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out['task']['id'] == task.id and out['task']['status'] == 'running'
+    # Explicit --user default remains strictly scoped.
+    assert supervise_main(['done', task.id, '--user', 'default']) == 2
+    update_task(task.id, status='completed', user_id='alice')
+    assert supervise_main(['done', task.id]) == 0
