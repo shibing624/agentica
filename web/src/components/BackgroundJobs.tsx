@@ -84,6 +84,7 @@ export function BackgroundJobItem({
   stopping,
   output,
   outputRef,
+  rowRef,
   onToggle,
   onPressStop,
   onOpenLog,
@@ -97,6 +98,7 @@ export function BackgroundJobItem({
   stopping: boolean;
   output: string;
   outputRef?: RefObject<HTMLPreElement | null>;
+  rowRef?: RefObject<HTMLButtonElement | null>;
   onToggle: () => void;
   onPressStop: () => void;
   onOpenLog?: (path: string) => void;
@@ -124,6 +126,7 @@ export function BackgroundJobItem({
           type="button"
           className={"bg-row" + (liveRow ? " live" : " settled")}
           aria-expanded={isOpen}
+          ref={rowRef}
           title={isOpen ? S.chat.bgCollapseRow : S.chat.bgExpandRow}
           onClick={onToggle}
         >
@@ -255,6 +258,7 @@ export function BackgroundJobs({
   const menuRef = useRef<HTMLDivElement>(null);
   const outputRef = useRef<HTMLPreElement>(null);
   const followRef = useRef(true);
+  const alignOutput = useRef<string | null>(null);
   const hoverOpenTimer = useRef<number | null>(null);
   const hoverCloseTimer = useRef<number | null>(null);
 
@@ -272,7 +276,14 @@ export function BackgroundJobs({
   const setMenuMode = useCallback((next: MenuMode) => {
     clearHoverTimers();
     if (next !== "closed") setNow(Date.now());
-    else { setPane(null); setArmed(null); setExpandedSub(null); }
+    else {
+      setPane(null);
+      setArmed(null);
+      setExpandedSub(null);
+      setExpanded(null);
+      setOutput("");
+      alignOutput.current = null;
+    }
     setMode(next);
   }, [clearHoverTimers]);
 
@@ -305,8 +316,8 @@ export function BackgroundJobs({
   const live = useMemo(() => rows.filter(isLiveJob), [rows]);
   const requestStart = currentRequestStartMs(sess?.msgs ?? []);
   const settled = useMemo(
-    () => settledInRequest(rows.filter((j) => !isLiveJob(j) && !cleared.has(j.id)), requestStart),
-    [rows, cleared, requestStart],
+    () => settledInRequest(rows.filter(j => !isLiveJob(j)), requestStart, cleared, open ? expanded : null),
+    [rows, cleared, requestStart, open, expanded],
   );
   const hasLive = live.length > 0;
   const { active, history } = useMemo(() => groupSupervision(tasks, dismissed), [tasks, dismissed]);
@@ -320,24 +331,31 @@ export function BackgroundJobs({
   }, [active, dismissed, sessionId]);
   const svCount = active.length || history.length;
   const subRuns = sess?.subagents ?? [];
-  const inspect = appState.inspectSubagent;
+  const inspect = appState.inspectBackground;
   const selectedRow = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!inspect) return;
     if (inspect.sessionId !== sessionId) {
-      setState({ inspectSubagent: null });
+      setState({ inspectBackground: null });
       return;
     }
-    if (mode !== "pinned" || pane !== "subagents" || expandedSub !== inspect.run) {
-      setPane("subagents");
-      setExpandedSub(inspect.run);
+    const selected = inspect.pane === "subagents" ? expandedSub === inspect.run : expanded === inspect.jobId;
+    if (mode !== "pinned" || pane !== inspect.pane || !selected) {
+      setPane(inspect.pane);
+      if (inspect.pane === "subagents") setExpandedSub(inspect.run);
+      else {
+        if (!selected) setOutput("");
+        alignOutput.current = inspect.jobId;
+        followRef.current = true;
+        setExpanded(inspect.jobId);
+      }
       setMenuMode("pinned");
       return;
     }
     selectedRow.current?.focus({ preventScroll: true });
-    selectedRow.current?.scrollIntoView({ block: "nearest" });
-    setState({ inspectSubagent: null });
-  }, [inspect, sessionId, mode, pane, expandedSub, setMenuMode]);
+    selectedRow.current?.scrollIntoView({ block: inspect.pane === "terminals" ? "start" : "nearest" });
+    setState({ inspectBackground: null });
+  }, [inspect, sessionId, mode, pane, expandedSub, expanded, setMenuMode]);
   const { live: liveSubs, settled: settledSubs } = useMemo(
     () => groupSubagents(subRuns, dismissedSubs, open ? expandedSub : null),
     [subRuns, dismissedSubs, open, expandedSub],
@@ -403,6 +421,7 @@ export function BackgroundJobs({
       autoExpandedRef.current = false;
       return;
     }
+    if (currentPane === "terminals" && expanded !== null) autoExpandedRef.current = true;
     if (currentPane === "terminals" && !autoExpandedRef.current && expanded === null && live.length === 1) {
       autoExpandedRef.current = true;
       followRef.current = true;
@@ -460,7 +479,7 @@ export function BackgroundJobs({
   }, [open, setMenuMode]);
 
   // Output flows only while someone is looking at the expanded row.
-  const expandedJob = open && !showSupervision ? [...live, ...settled].find((j) => j.id === expanded) : undefined;
+  const expandedJob = open && currentPane === "terminals" && expanded ? byId.get(expanded) : undefined;
   const expandedStatus = expandedJob?.status;
   useEffect(() => {
     if (!expanded || !expandedStatus) return;
@@ -482,6 +501,12 @@ export function BackgroundJobs({
   useLayoutEffect(() => {
     const el = outputRef.current;
     if (el && followRef.current) el.scrollTop = el.scrollHeight;
+    // The initial jump precedes the log fetch. Re-align once when the output
+    // gains height, not on every poll while someone is reading the panel.
+    if (el && output && alignOutput.current === expanded) {
+      selectedRow.current?.scrollIntoView({ block: "start" });
+      alignOutput.current = null;
+    }
   }, [output, expanded, open]);
 
   useEffect(() => {
@@ -565,8 +590,10 @@ export function BackgroundJobs({
         stopping={stopping === job.id}
         output={isOpen ? output : ""}
         outputRef={isOpen ? outputRef : undefined}
+        rowRef={isOpen ? selectedRow : undefined}
         onToggle={() => {
           setMenuMode("pinned");
+          alignOutput.current = null;
           if (!isOpen) setOutput("");
           followRef.current = true;
           setExpanded(isOpen ? null : job.id);

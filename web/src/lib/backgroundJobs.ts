@@ -131,12 +131,15 @@ export function currentRequestStartMs(
 /** Finished jobs belong to the request that started them: once the next request
  *  begins, they leave the header. Running jobs are never dropped, whichever
  *  request started them, so they stay visible and stoppable. */
-export function settledInRequest<T extends { started_at_ms: number }>(
+export function settledInRequest<T extends { id: string; started_at_ms: number }>(
   settled: T[],
   requestStartMs: number | undefined,
+  cleared?: ReadonlySet<string>,
+  inspecting?: string | null,
 ): T[] {
-  if (requestStartMs === undefined) return settled;
-  return settled.filter((j) => j.started_at_ms >= requestStartMs);
+  return settled.filter(j => j.id === inspecting || (
+    !cleared?.has(j.id) && (requestStartMs === undefined || j.started_at_ms >= requestStartMs)
+  ));
 }
 
 const BG_START_RE = /^Started background command #(\d+)\s+\(PID\s+(\d+),\s*id:\s*([A-Za-z0-9_-]+)\)\.(?:\s*\nLog:\s*(.+))?/m;

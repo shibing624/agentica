@@ -30,12 +30,31 @@ function batchSummaryStatus(jobs: AutomatedJob[]): string {
   return nonOk ? nonOk.status : "finished";
 }
 
+function TerminalReportId({ job, sessionId, compact }: {
+  job: AutomatedJob; sessionId?: string | null; compact?: boolean;
+}) {
+  const S = useStrings();
+  const jobs = useAppState().bgJobsBySession[sessionId ?? ""];
+  const label = compact ? job.id : `#${job.num} · ${job.id}`;
+  const linked = useMemo(() => jobs?.some(j => j.id === job.id && j.num === Number(job.num)
+    && (!job.log || j.log_path === job.log)), [jobs, job]);
+  if (!sessionId || !linked) return <span className="auto-job-name">{label}</span>;
+  return (
+    <button type="button" className="auto-job-name" title={`${S.chat.bgTerminals} · ${job.id}`}
+            onClick={() => setState({ inspectBackground: { sessionId, pane: "terminals", jobId: job.id } })}>
+      {label}<IconExternal />
+    </button>
+  );
+}
+
 export function AutomatedJobDetail({
   job,
+  sessionId,
   showHeader,
   onOpenFile,
 }: {
   job: AutomatedJob;
+  sessionId?: string | null;
   showHeader: boolean;
   onOpenFile?: (path: string) => void;
 }) {
@@ -47,7 +66,7 @@ export function AutomatedJobDetail({
           <span className={`auto-job-status ${STATUS_TONE[job.status] ?? "warn"}`}>
             {S.chat.autoStatus[job.status] ?? job.status}
           </span>
-          <span className="auto-job-name">#{job.num} · {job.id}</span>
+          <TerminalReportId job={job} sessionId={sessionId} />
           <span className="auto-job-detail">{job.detail} · {job.elapsed}</span>
         </div>
       )}
@@ -123,7 +142,7 @@ export function SubagentReportCard({ report, ts, updates = [], input: prompt, la
       </button>
       {detail && sessionId ? (
         <button type="button" className="subagent-ids" title={`${S.chat.bgSubagents} · ${ids}`}
-                onClick={() => setState({ inspectSubagent: { sessionId, run: detail } })}>
+                onClick={() => setState({ inspectBackground: { sessionId, pane: "subagents", run: detail } })}>
           {ids}<IconExternal />
         </button>
       ) : <div className="subagent-ids">{ids}</div>}
@@ -186,32 +205,36 @@ export function AutomatedNotice({
     const headStatus = single ? single.status : batchSummaryStatus(report.jobs);
     return (
       <div className={"auto-report-card" + (open ? " open" : "")}>
-        <button type="button" className="auto-report-head" aria-expanded={open}
-                onClick={() => setOpen((v) => !v)}>
-          <span className="auto-report-title">
+        <div className="auto-report-head terminal-report-head">
+          <button type="button" className="auto-report-title" aria-expanded={open}
+                  onClick={() => setOpen((v) => !v)}>
             <span className="auto-report-icon"><IconTerminal /></span>
             <span>{S.chat.autoReportLabel}</span>
-          </span>
+          </button>
           {ts != null && <span className="auto-report-ts">{S.chat.msgStamp(ts)}</span>}
           <span className={`auto-job-status ${STATUS_TONE[headStatus] ?? "warn"}`}>
             {S.chat.autoStatus[headStatus] ?? headStatus}
           </span>
           {single ? (
             <>
-              <span className="auto-job-name">#{single.num} · {single.id}</span>
+              <TerminalReportId job={single} sessionId={sessionId} />
               <span className="auto-job-detail">{single.detail} · {single.elapsed}</span>
             </>
           ) : (
             <span className="auto-job-detail">{S.chat.autoJobCount(report.jobs.length)}</span>
           )}
           <span className="auto-report-chev"><IconChevronDown /></span>
-        </button>
+          {!single && !open && <div className="terminal-report-ids">
+            {report.jobs.map(job => <TerminalReportId key={job.id} job={job} sessionId={sessionId} compact />)}
+          </div>}
+        </div>
         {open && (
           <div className="auto-report-body">
             {report.jobs.map((job, idx) => (
               <AutomatedJobDetail
                 key={`${job.id}-${job.num}-${idx}`}
                 job={job}
+                sessionId={sessionId}
                 showHeader={!single}
                 onOpenFile={onOpenFile}
               />

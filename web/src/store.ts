@@ -286,7 +286,10 @@ export type AppState = {
   messageQueue: QueuedMessage[];
   /** After reload, ChatPage reattaches to this in-flight session. */
   pendingResume: string | null;
-  inspectSubagent: { sessionId: string; run: api.SubagentDetail } | null;
+  inspectBackground:
+    | { sessionId: string; pane: "subagents"; run: api.SubagentDetail }
+    | { sessionId: string; pane: "terminals"; jobId: string }
+    | null;
   /** Composer is in /goal mode: type the objective; click the chip to set a token budget. */
   goalCompose: { budgetText: string } | null;
   serverModel: string;
@@ -474,7 +477,7 @@ const state: AppState = {
   pendingFiles: [],
   messageQueue: [],
   pendingResume: null,
-  inspectSubagent: null,
+  inspectBackground: null,
   goalCompose: null,
   serverModel: "-",
   serverDir: "",

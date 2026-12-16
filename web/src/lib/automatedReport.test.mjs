@@ -70,6 +70,33 @@ const BATCH = [
   GUIDANCE,
 ].join("\n");
 
+test("a terminal report links the session's matching record separately from the disclosure", () => {
+  const job = { id: "term_62", num: 62, log_path: "/tmp/term_62.log" };
+  setState({ lang: "zh", bgJobsBySession: { demo: [job], other: [{ ...job, log_path: "/tmp/another.log" }] } });
+  const render = sessionId => renderToStaticMarkup(React.createElement(AutomatedNotice, { sessionId, text: SINGLE }));
+  const html = render("demo");
+  assert.match(html, /后台终端回报/);
+  assert.match(html, /aria-expanded="false"[^>]*>.*<\/button>.*<button[^>]*title="后台终端 · term_62"[^>]*>#62 · term_62/);
+  for (const session of ["other", "missing"]) {
+    const unlinked = render(session);
+    assert.match(unlinked, /#62 · term_62/);
+    assert.doesNotMatch(unlinked, /title="后台终端 · term_62"/);
+  }
+});
+
+test("each batch detail links its own terminal, including failed jobs", () => {
+  const jobs = parseAutomatedReport(BATCH).jobs;
+  setState({ lang: "zh", bgJobsBySession: { demo: jobs.map(j => ({ id: j.id, num: Number(j.num), log_path: j.log })) } });
+  const header = renderToStaticMarkup(React.createElement(AutomatedNotice, { sessionId: "demo", text: BATCH }));
+  assert.match(header, /4 个终端/);
+  for (const job of jobs) {
+    const html = renderToStaticMarkup(React.createElement(AutomatedJobDetail, { sessionId: "demo", job, showHeader: true }));
+    assert.ok(html.includes(`title="后台终端 · ${job.id}"`));
+    assert.ok(header.includes(`title="后台终端 · ${job.id}"`));
+  }
+  setState({ bgJobsBySession: {} });
+});
+
 test("a single report keeps its facts and drops the model guidance", () => {
   const report = parseAutomatedReport(SINGLE);
   assert.equal(report.jobs.length, 1);

@@ -108,6 +108,19 @@ test("a finished job leaves the header once the next request begins; a running o
   assert.deepEqual(B.settledInRequest([done], B.currentRequestStartMs([{ role: "user", ts: 100 }])).map((j) => j.id), ["prev-done"]);
 });
 
+test("inspecting a report temporarily includes only its hidden terminal without undoing clear", () => {
+  const old = job("term_1", "completed", 100, 150);
+  const hidden = job("term_2", "failed", 300, 350);
+  const recent = job("term_3", "completed", 400, 450);
+  const rows = [recent, hidden, old];
+  const cleared = new Set([hidden.id]);
+  assert.deepEqual(B.settledInRequest(rows, 200, cleared, old.id), [recent, old]);
+  assert.deepEqual(B.settledInRequest(rows, 200, cleared, hidden.id), [recent, hidden]);
+  assert.deepEqual(B.settledInRequest(rows, 200, cleared, recent.id), [recent]);
+  assert.deepEqual(B.settledInRequest(rows, 200, cleared), [recent]);
+  assert.deepEqual(B.settledInRequest(rows, undefined, cleared), [recent, old]);
+});
+
 test("a job's report turn and a steer do not start a new request scope", () => {
   const msgs = [
     { role: "user", ts: 100 },
