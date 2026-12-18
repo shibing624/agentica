@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconExternal, IconFinder,
+  IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconFinder,
   IconFolder, IconFork, IconGitBranch, IconLaptop, IconTerminal, IconTick,
 } from "../icons";
 import { parseFileDiffs, type FileEdits } from "../lib/fileDiff";
 import { isAbsOrHomePath, toWorkspaceRelative } from "../lib/filePath";
-import { cuaPipUrl, formatCuaRelativeTime } from "../lib/cuaFloat";
+import { formatCuaRelativeTime } from "../lib/cuaFloat";
 import { dockTodos } from "../lib/workActivity";
 import { switchTo } from "../sessions";
 import {
@@ -408,28 +408,12 @@ export function SessionDetailsPopover({
         {/* Block 1.5: Computer Use (hidden when no CUA activity in this session) */}
         {hasCua && sessionId && cuaState && (
           <section className="sd-sec sd-cua-sec">
-            <div className="sd-sec-label sd-sec-label-split">
+            <div className="sd-sec-label">
               <span className="sd-cua-head">
                 {cuaRunning && <span className="sd-cua-dot running" aria-hidden="true" />}
                 <span>{S.chat.detailsCuaTitle}</span>
                 <span className="sd-cua-badge">{cuaApps.length || cuaState.count}</span>
               </span>
-              <button
-                type="button"
-                className="sd-icon-btn"
-                title={S.chat.detailsCuaPopout}
-                aria-label={S.chat.detailsCuaPopout}
-                onClick={() => {
-                  window.open(
-                    cuaPipUrl(sessionId),
-                    `agentica-cua-${sessionId}`,
-                    "width=420,height=320,resizable=yes",
-                  );
-                  onClose();
-                }}
-              >
-                <IconExternal />
-              </button>
             </div>
             {(cuaApps.length ? cuaApps : [{
               name: cuaState.appName || S.chat.detailsCuaTitle,

@@ -8,6 +8,10 @@ import {
 } from "../data";
 import { useStrings } from "../i18n";
 import { fmtN, fmtTime } from "../lib/format";
+import {
+  collapseSidebarAuto, initialSidebarAutoState, onNarrowChange, SIDEBAR_AUTO_COLLAPSE_PX,
+  sidebarCollapsed as resolveSidebarCollapsed, toggleSidebarAuto,
+} from "../lib/sidebarAutoCollapse";
 import { computeTriageCounts, type TriageFilter } from "../lib/sessionTriage";
 import { primeSettings } from "../lib/settingsModal";
 const SettingsModal = lazy(() => import("../panels/SettingsModal").then((m) => ({ default: m.SettingsModal })));
@@ -198,6 +202,8 @@ export function AppShell({
   const filterRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const asideRef = useRef<HTMLElement | null>(null);
+  const sidebarAutoRef = useRef(initialSidebarAutoState());
+  const narrowRef = useRef(false);
   const showSearch = active === "chat" || active === "traces";
 
   const triageCounts = useMemo(
@@ -239,6 +245,29 @@ export function AppShell({
     else delete root.dataset.sidebarCollapsed;
   }, [s.sidebarCollapsed]);
 
+  // Narrow windows auto-collapse the sidebar; widening restores the user's own
+  // preference. A toggle while narrow is an override only, so a squeeze never
+  // overwrites what was chosen at full width (deepseek-harness ui-layout).
+  useEffect(() => {
+    const mq = window.matchMedia(`(max-width: ${SIDEBAR_AUTO_COLLAPSE_PX - 1}px)`);
+    const apply = (narrow: boolean, force = false) => {
+      if (!force && narrowRef.current === narrow) return;
+      narrowRef.current = narrow;
+      sidebarAutoRef.current = onNarrowChange(sidebarAutoRef.current);
+      setState({ sidebarCollapsed: resolveSidebarCollapsed(sidebarAutoRef.current, narrow) });
+    };
+    apply(mq.matches, true);
+    const onChange = (e: MediaQueryListEvent) => apply(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const toggleSidebar = () => {
+    const narrow = narrowRef.current;
+    sidebarAutoRef.current = toggleSidebarAuto(sidebarAutoRef.current, narrow);
+    setState({ sidebarCollapsed: resolveSidebarCollapsed(sidebarAutoRef.current, narrow) });
+  };
+
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (s.sidebarCollapsed) return;
     e.preventDefault();
@@ -268,6 +297,7 @@ export function AppShell({
         // inline --sidebar-w that React will not reconcile (its own value never
         // changed), so put it back here.
         asideRef.current?.style.setProperty("--sidebar-w", s.sidebarWidth + "px");
+        sidebarAutoRef.current = collapseSidebarAuto(sidebarAutoRef.current, narrowRef.current);
         setState({ sidebarCollapsed: true });
         return;
       }
@@ -292,7 +322,7 @@ export function AppShell({
              style={{ "--sidebar-w": s.sidebarWidth + "px" } as React.CSSProperties}>
         <div className="side-head">
           <div className="brand"><Logo /><span>Agentica</span></div>
-          <button className="ib" onClick={() => setState({ sidebarCollapsed: !s.sidebarCollapsed })}
+          <button className="ib" onClick={toggleSidebar}
                   title={s.sidebarCollapsed ? S.nav.expand : S.nav.collapse}><IconSidebar /></button>
         </div>
         <button className="side-new" onClick={() => { nav("/chat"); newChat(); }} title={S.nav.newChat}>
@@ -488,7 +518,7 @@ export function AppShell({
           drag row it overlaps (sidebar head, page topbar) to stay clickable. */}
       {s.sidebarCollapsed && (
         <div className="side-seat">
-          <button className="ib" onClick={() => setState({ sidebarCollapsed: false })}
+          <button className="ib" onClick={toggleSidebar}
                   title={S.nav.expand} aria-label={S.nav.expand}><IconSidebar /></button>
           <button className="ib" onClick={() => { nav("/chat"); newChat(); }}
                   title={S.nav.newChat} aria-label={S.nav.newChat}><IconPlus /></button>
