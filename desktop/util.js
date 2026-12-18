@@ -56,6 +56,40 @@ function isAppUrl(url, origin) {
   }
 }
 
+/**
+ * True only for the standalone `/cua-pip` SPA route on this instance's origin.
+ * Used to open a compact, frameless, always-on-top BrowserWindow with zero IPC.
+ */
+function isCuaPipUrl(url, origin) {
+  if (!isAppUrl(url, origin)) return false;
+  try {
+    return new URL(url).pathname === "/cua-pip";
+  } catch {
+    return false;
+  }
+}
+
+/** BrowserWindow options for the pure-HTTP `/cua-pip` standalone popup. */
+function cuaPipWindowOptions({ shouldUseDarkColors = false, icon = null } = {}) {
+  return {
+    width: 420,
+    height: 320,
+    minWidth: 260,
+    minHeight: 200,
+    frame: false,
+    alwaysOnTop: true,
+    resizable: true,
+    backgroundColor: windowBackgroundColor(shouldUseDarkColors),
+    ...(icon ? { icon } : {}),
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webviewTag: false,
+    },
+  };
+}
+
 /** Reads a port out of the shell's own memory file; null when absent/invalid. */
 function parsePort(content) {
   const m = /^(\d{1,5})\s*$/.exec(String(content).trim());
@@ -214,6 +248,8 @@ module.exports = {
   restartDelayMs,
   windowBackgroundColor,
   isAppUrl,
+  isCuaPipUrl,
+  cuaPipWindowOptions,
   parsePort,
   iconPath,
 };

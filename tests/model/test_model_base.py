@@ -263,6 +263,37 @@ class TestRunFunctionCalls:
         assert results[0].content == "[image attached]"
 
     @pytest.mark.asyncio
+    async def test_multimodal_tool_result_exposes_images_via_tool_display_meta_only(self):
+        """Side-channel consumers read images from tool_display_meta without polluting tool Message."""
+        from agentica.model.media import multimodal_tool_result
+
+        model = self._make_model_instance()
+        model.supports_images = False
+
+        def cua_shot() -> dict:
+            """Return a CUA screenshot envelope."""
+            return multimodal_tool_result(
+                text="ok",
+                images=[{"url": "data:image/png;base64,AAAA"}],
+                text_summary="[Image(s) attached for direct viewing]",
+            )
+
+        fc = self._make_fc(cua_shot, call_id="cua-1")
+        results = []
+        events = []
+        async for response in model.run_function_calls([fc], results):
+            events.append(response)
+
+        completed = next(
+            r for r in events if r.event == ModelResponseEvent.tool_call_completed.value
+        )
+        assert completed.tool_call["tool_display_meta"]["images"] == [
+            {"url": "data:image/png;base64,AAAA"}
+        ]
+        assert len(results) == 1
+        assert "tool_display_meta" not in results[0].to_model_dict()
+
+    @pytest.mark.asyncio
     async def test_parallel_execution_faster_than_serial(self):
         """N concurrency_safe tools each sleeping 0.1s should complete in ≈0.1s (parallel), not N*0.1s."""
         model = self._make_model_instance()

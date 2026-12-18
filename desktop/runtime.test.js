@@ -686,3 +686,31 @@ test("dev-bundle-name module loads without mutating on import and runs prestart 
     }
   }
 });
+
+test("CUA standalone PiP helpers validate /cua-pip URLs and enforce zero-IPC frameless alwaysOnTop options", () => {
+  const { isCuaPipUrl, cuaPipWindowOptions, WINDOW_BG_DARK, WINDOW_BG_LIGHT } = require("./util");
+  const origin = "http://127.0.0.1:8787";
+
+  assert.equal(isCuaPipUrl("http://127.0.0.1:8787/cua-pip?session=s1", origin), true);
+  assert.equal(isCuaPipUrl("http://127.0.0.1:8787/chat?session=s1", origin), false);
+  assert.equal(isCuaPipUrl("http://127.0.0.1:9999/cua-pip?session=s1", origin), false);
+  assert.equal(isCuaPipUrl("javascript:alert(1)", origin), false);
+
+  const darkOpts = cuaPipWindowOptions({ shouldUseDarkColors: true });
+  assert.equal(darkOpts.frame, false);
+  assert.equal(darkOpts.alwaysOnTop, true);
+  assert.equal(darkOpts.resizable, true);
+  assert.equal(darkOpts.width, 420);
+  assert.equal(darkOpts.height, 320);
+  assert.equal(darkOpts.backgroundColor, WINDOW_BG_DARK);
+  assert.deepEqual(darkOpts.webPreferences, {
+    nodeIntegration: false,
+    contextIsolation: true,
+    sandbox: true,
+    webviewTag: false,
+  });
+  assert.equal("preload" in darkOpts.webPreferences, false);
+
+  const lightOpts = cuaPipWindowOptions({ shouldUseDarkColors: false });
+  assert.equal(lightOpts.backgroundColor, WINDOW_BG_LIGHT);
+});

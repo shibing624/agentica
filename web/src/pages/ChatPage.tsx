@@ -6,6 +6,8 @@ import { ComposerDir } from "../components/ComposerDir";
 import { ProjectBadge } from "../components/ProjectBadge";
 import { SessionActionMenu } from "../components/SessionActionMenu";
 import { SessionDetailsPopover } from "../components/SessionDetailsPopover";
+import { CuaFloatLayer } from "../components/CuaFloatLayer";
+import { isInterruptedBannerVisible } from "../lib/cuaFloat";
 import { gitChangesSignature, shouldAutoOpenSessionDetails } from "../lib/sessionDetailsAutoOpen";
 import { TerminalDrawer } from "../components/TerminalDrawer";
 import { ForkTimelineDivider, ModelSwitchDivider, TimelineSystemDivider } from "../components/TimelineDivider";
@@ -41,7 +43,8 @@ import {
   IconCheck, IconTrash, IconQueue, IconSearch, IconCompact, IconSessionDetails, IconPanelBottom,
 } from "../icons";
 import {
-  bump, dequeueApproval, dequeueQuestion, enqueueApproval, enqueueQuestion, getState,
+  applyCuaActivity, bump, clearInterruptedState, dequeueApproval, dequeueQuestion,
+  dismissInterruptedBanner, enqueueApproval, enqueueQuestion, getState,
   isStreamResuming, markStreamResuming, normDir, projectNameForDir, saveSessions,
   sessionViews, setState, updateTerminalDrawer,
   showToast, useAppState, type ApprovalDecision, type ApprovalRequest, type ChatMsg, type QueuedMessage,
@@ -987,6 +990,42 @@ export function ChatPage() {
           {!!queued.length && (
             <QueueDock queued={queued} streaming={streaming} />
           )}
+          {s.curSess && isInterruptedBannerVisible({
+            session: cur,
+            busy,
+            loadingChat,
+            hasPendingApproval: !!pendingReq,
+            hasPendingQuestion: !!pendingQuestion,
+            dismissedMarker: s.dismissedInterrupted[s.curSess],
+          }) && (
+            <div className="interrupted-banner" role="status">
+              <span className="interrupted-banner-dot" aria-hidden="true" />
+              <span className="interrupted-banner-text">{S.chat.interruptedTitle}</span>
+              <div className="interrupted-banner-actions">
+                <button
+                  type="button"
+                  className="interrupted-banner-btn"
+                  onClick={() => {
+                    const sid = s.curSess;
+                    if (!sid) return;
+                    clearInterruptedState(sid);
+                    void sendMessage(sid, S.chat.interruptedResumePrompt, []);
+                  }}
+                >
+                  {S.chat.interruptedResumeBtn}
+                </button>
+                <button
+                  type="button"
+                  className="interrupted-banner-close"
+                  title={S.chat.interruptedDismiss}
+                  aria-label={S.chat.interruptedDismiss}
+                  onClick={() => dismissInterruptedBanner(s.curSess!, cur?.sizeBytes)}
+                >
+                  <IconClose />
+                </button>
+              </div>
+            </div>
+          )}
           <div hidden={!pendingReq && !!pendingQuestion} className={"input-box" + (composerLocked ? " approval-locked" : "")} onPaste={(e) => {
             if (composerLocked) return;
             const files = imageFilesFromClipboard(e.clipboardData);
@@ -1340,6 +1379,7 @@ export function ChatPage() {
         }}
       />
       <WorktreePanel />
+      <CuaFloatLayer sessionId={s.curSess} turnBusy={busy} />
     </>
   );
 }
@@ -2488,6 +2528,10 @@ function applyLiveSseEvent(aiMsg: ChatMsg, evt: any, sessId?: string): boolean {
     }
     return true;
   }
+  if (evt.event === "cua_activity" && sessId && evt.data) {
+    applyCuaActivity(sessId, evt.data, true);
+    return true;
+  }
   if (evt.event === "thinking") {
     appendThink(aiMsg, evt.data);
     bumpStream();
@@ -2864,6 +2908,7 @@ async function sendMessage(sessId: string, text: string, files: File[]) {
   const sess = st.sessions[sessId];
   if (!sess) return;
   const S = getStrings();
+  clearInterruptedState(sessId);
 
   const userMsg: ChatMsg = { role: "user", content: text, ts: Date.now(), files: [], previews: [] };
   const abortCtrl = new AbortController();

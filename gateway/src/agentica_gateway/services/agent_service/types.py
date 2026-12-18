@@ -20,6 +20,7 @@ from agentica.run.display import RunDisplayEventKind, classify_run_response
 from agentica.utils.log import logger
 
 from ...config import settings
+from ..cua_activity import cua_store
 from ..response_formatter import format_tool_call_args, format_tool_result
 
 
@@ -165,6 +166,10 @@ async def dispatch_stream_chunk(
     on_tool_call: Optional[Callable[[str, dict], Any]] = None,
     on_tool_result: Optional[Callable[..., Any]] = None,
     on_thinking: Optional[Callable[[str], Any]] = None,
+    *,
+    on_cua_activity: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    session_id: str = "",
+    owner: str = "",
 ) -> None:
     """Fan a ``run_stream`` chunk out to the same callbacks chat uses."""
     if chunk is None:
@@ -187,12 +192,38 @@ async def dispatch_stream_chunk(
             await _emit(
                 on_tool_call, tool_name, display_args, tool_info.tool_call_id or "",
             )
+            if on_cua_activity is not None and session_id:
+                activity = cua_store.on_tool_started(
+                    owner,
+                    session_id,
+                    tool_name,
+                    tool_info.tool_args,
+                    tool_info.tool_call_id or "",
+                )
+                if activity is not None:
+                    await _emit(on_cua_activity, activity)
         return
 
     if display_event.kind == RunDisplayEventKind.TOOL_COMPLETED:
-        if chunk.tool_call and on_tool_result:
-            t_name, result_str, extra = format_tool_result(chunk.tool_call)
-            await _emit(on_tool_result, t_name, result_str, extra)
+        if chunk.tool_call:
+            if on_tool_result:
+                t_name, result_str, extra = format_tool_result(chunk.tool_call)
+                await _emit(on_tool_result, t_name, result_str, extra)
+            if on_cua_activity is not None and session_id:
+                tool_info = chunk.tool_call
+                meta = tool_info.tool_display_meta or {}
+                activity = cua_store.on_tool_completed(
+                    owner,
+                    session_id,
+                    tool_info.tool_name or "unknown",
+                    tool_info.tool_args,
+                    tool_info.tool_call_id or "",
+                    str(tool_info.content or ""),
+                    is_error=bool(tool_info.is_error),
+                    images=meta.get("images") if isinstance(meta, dict) else None,
+                )
+                if activity is not None:
+                    await _emit(on_cua_activity, activity)
         return
 
     if display_event.kind in (

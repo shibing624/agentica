@@ -847,7 +847,24 @@ def chat_turn_page(
         "has_more": start > 0,
         "next_before": start,
         "older_turns": older_turns,
+        "interrupted": _tail_is_interrupted(chat_entries[:end]),
     }
+
+
+def _tail_is_interrupted(entries: List[Dict[str, Any]]) -> bool:
+    last_replayable: Optional[Dict[str, Any]] = None
+    for entry in entries:
+        etype = entry.get("type")
+        if etype == "compact_boundary":
+            last_replayable = None
+            continue
+        if etype in ("user", "assistant", "tool", "tool_audit"):
+            last_replayable = entry
+    return bool(
+        last_replayable is not None
+        and last_replayable.get("type") == "assistant"
+        and last_replayable.get("finish_reason") == "interrupted"
+    )
 
 
 # ---------------------------------------------------------------------------

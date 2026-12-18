@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File, Form
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from agentica.config.profiles import get_profiles
@@ -29,6 +29,7 @@ from ..models import (
 )
 from ..services.agent_service import AgentService
 from ..services import chat_images, live_turn
+from ..services.cua_activity import cua_store
 from ..services.media_understanding import is_gemini
 from ..services.uploads import save_upload
 from ..workspace_files import WorkspacePathError, resolve_root
@@ -70,6 +71,13 @@ def _sse_stream_hooks(publish):
         publish({"event": "thinking", "data": delta})
 
     return on_content, on_tool_call, on_tool_result, on_thinking
+
+
+def _cua_activity_hook(publish):
+    def on_cua_activity(activity: dict):
+        publish({"event": "cua_activity", "data": activity})
+
+    return on_cua_activity
 
 
 _SSE_HEADERS = {
@@ -330,6 +338,7 @@ async def run_goal(
 
     async def run_goal_turn(turn: live_turn.LiveTurn):
         on_content, on_tool_call, on_tool_result, on_thinking = _sse_stream_hooks(turn.publish)
+        on_cua_activity = _cua_activity_hook(turn.publish)
 
         def on_event(data: dict):
             turn.publish({"event": "status", "data": data})
@@ -342,6 +351,7 @@ async def run_goal(
             on_tool_call=on_tool_call,
             on_tool_result=on_tool_result,
             on_thinking=on_thinking,
+            on_cua_activity=on_cua_activity,
         )
         turn.publish({"event": "done", "data": result})
 
@@ -423,6 +433,7 @@ def _chat_turn(
 ):
     async def run_chat_turn(turn: live_turn.LiveTurn):
         on_content, on_tool_call, on_tool_result, on_thinking = _sse_stream_hooks(turn.publish)
+        on_cua_activity = _cua_activity_hook(turn.publish)
         t0 = time.time()
         result = await svc.chat_stream(
             message=message,
@@ -437,6 +448,7 @@ def _chat_turn(
             automated=automated,
             input_meta=input_meta,
             on_user_logged=turn.user_logged.set,
+            on_cua_activity=on_cua_activity,
         )
         if result_box is not None:
             result_box["result"] = result
@@ -632,6 +644,24 @@ async def cancel_chat(
 
 
 # ============== Sessions ==============
+
+@router.get("/api/sessions/{session_id}/cua/activity")
+async def get_cua_activity(session_id: str, request: Request):
+    """Current CUA state, operated apps, and latest frame URL for this session."""
+    return cua_store.get_activity(_account(request), session_id)
+
+
+@router.get("/api/sessions/{session_id}/cua/frames/{frame_id}")
+async def get_cua_frame(session_id: str, frame_id: str, request: Request):
+    """Serve an in-memory CUA preview screenshot frame (side-channel only)."""
+    frame = cua_store.get_frame(_account(request), session_id, frame_id)
+    if frame is None:
+        raise HTTPException(status_code=404, detail="CUA frame not found")
+    return Response(
+        content=frame.data,
+        media_type=frame.mime,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 @router.get("/api/sessions/pulse")
 async def sessions_pulse(request: Request):

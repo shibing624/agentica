@@ -98,6 +98,8 @@ export type ChatMsg = {
   subagentUsage?: SubagentTurnUsage[];
   previews?: string[];
   aborted?: boolean;
+  /** True when this assistant turn was sealed by ``seal_incomplete_turn``. */
+  interrupted?: boolean;
   error?: string;
   /** Wall clock when a blocking run error was set; used for the on-screen stamp. */
   errorTs?: number;
@@ -172,6 +174,8 @@ export type Session = {
   forkedAtUuid?: string;
   /** Server says a run is in flight (refresh can reattach). */
   running?: boolean;
+  /** True when the session's tail was sealed after an unexpected interruption. */
+  interrupted?: boolean;
   /** Pending tool approval name (cross-session "Needs you"). */
   pendingApproval?: string;
   /** Pending ask_user_question prompt preview (cross-session "Needs you"). */
@@ -201,6 +205,19 @@ export type Session = {
 };
 
 export type QueuedMessage = { id: string; sessionId: string; text: string; files: File[]; ts: number };
+
+export type CuaSessionState = {
+  status: "idle" | "running" | "done" | "error";
+  appName: string;
+  step: string;
+  frameUrl: string;
+  ts: number;
+  count: number;
+  apps: api.CuaAppEntry[];
+  floatOpen: boolean;
+  pinned: boolean;
+  closedForTurn: boolean;
+};
 
 /**
  * When a turn's process line (`已完成，用时 …`) is collapsed, which assistant
@@ -265,6 +282,10 @@ export type AppState = {
   sessions: Record<string, Session>;
   /** An agent-proposed URL per chat, awaiting explicit user confirmation. */
   pendingBrowserUrls: Map<string, string>;
+  /** Per-session CUA activity + floating preview state (Zero Token side-channel). */
+  cuaBySession: Record<string, CuaSessionState>;
+  /** Interrupted banners explicitly dismissed by the user (keyed by sessionId -> sizeBytes). */
+  dismissedInterrupted: Record<string, number>;
   streams: Record<string, {
     abortCtrl: AbortController;
     aiMsg: ChatMsg;
@@ -477,6 +498,8 @@ const state: AppState = {
   booting: true,
   sessions: {},
   pendingBrowserUrls: new Map(),
+  cuaBySession: {},
+  dismissedInterrupted: {},
   streams: {},
   goalRuns: {},
   commandRuns: {},
@@ -866,4 +889,104 @@ export function markStreamResuming(sessId: string, active: boolean) {
 
 export function isStreamResuming(sessId: string): boolean {
   return resumingStreams.has(sessId);
+}
+
+function emptyCuaState(): CuaSessionState {
+  return {
+    status: "idle",
+    appName: "",
+    step: "",
+    frameUrl: "",
+    ts: 0,
+    count: 0,
+    apps: [],
+    floatOpen: false,
+    pinned: false,
+    closedForTurn: false,
+  };
+}
+
+export function applyCuaActivity(sessId: string, raw: Partial<api.CuaActivity>, fromLiveSse = false) {
+  if (!sessId) return;
+  const prev = state.cuaBySession[sessId] ?? emptyCuaState();
+  const nextStatus = (raw.status || prev.status || "idle") as CuaSessionState["status"];
+  const isStartingRun = fromLiveSse && nextStatus === "running" && prev.status !== "running";
+  const closedForTurn = isStartingRun ? false : prev.closedForTurn;
+  const shouldOpen = fromLiveSse && nextStatus === "running" && !closedForTurn
+    ? true
+    : prev.floatOpen;
+  state.cuaBySession = {
+    ...state.cuaBySession,
+    [sessId]: {
+      status: nextStatus,
+      appName: raw.app_name ?? prev.appName,
+      step: raw.step ?? prev.step,
+      frameUrl: raw.frame_url ?? prev.frameUrl,
+      ts: typeof raw.ts === "number" ? raw.ts : prev.ts,
+      count: typeof raw.count === "number" ? raw.count : prev.count,
+      apps: Array.isArray(raw.apps) ? raw.apps : prev.apps,
+      floatOpen: shouldOpen,
+      pinned: prev.pinned,
+      closedForTurn,
+    },
+  };
+  bump();
+}
+
+export function openCuaFloat(sessId: string) {
+  if (!sessId) return;
+  const prev = state.cuaBySession[sessId] ?? emptyCuaState();
+  state.cuaBySession = {
+    ...state.cuaBySession,
+    [sessId]: { ...prev, floatOpen: true, closedForTurn: false },
+  };
+  bump();
+}
+
+export function closeCuaFloat(sessId: string, opts?: { auto?: boolean }) {
+  if (!sessId) return;
+  const prev = state.cuaBySession[sessId];
+  if (!prev) return;
+  state.cuaBySession = {
+    ...state.cuaBySession,
+    [sessId]: {
+      ...prev,
+      floatOpen: false,
+      pinned: opts?.auto ? prev.pinned : false,
+      closedForTurn: opts?.auto ? prev.closedForTurn : true,
+    },
+  };
+  bump();
+}
+
+export function toggleCuaFloatPin(sessId: string) {
+  if (!sessId) return;
+  const prev = state.cuaBySession[sessId] ?? emptyCuaState();
+  state.cuaBySession = {
+    ...state.cuaBySession,
+    [sessId]: { ...prev, floatOpen: true, pinned: !prev.pinned },
+  };
+  bump();
+}
+
+export function dismissInterruptedBanner(sessId: string, sizeBytes?: number) {
+  if (!sessId) return;
+  state.dismissedInterrupted = {
+    ...state.dismissedInterrupted,
+    [sessId]: sizeBytes ?? -1,
+  };
+  bump();
+}
+
+export function clearInterruptedState(sessId: string) {
+  if (!sessId) return;
+  const sess = state.sessions[sessId];
+  if (sess) {
+    sess.interrupted = false;
+    state.dismissedInterrupted = {
+      ...state.dismissedInterrupted,
+      [sessId]: sess.sizeBytes ?? -1,
+    };
+    bump();
+  }
 }

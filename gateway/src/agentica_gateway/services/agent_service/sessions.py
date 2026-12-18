@@ -61,6 +61,7 @@ from agentica.tools.background_processes import (
 from agentica.utils.log import logger
 
 from ...config import settings
+from ..cua_activity import cua_store
 from .types import (
     _TITLE_PROMPT,
     _log_report_failure,
@@ -178,6 +179,7 @@ class AgentSessionsMixin:
                 "work_dir": turn_dir,
                 "git_branch": live_log._git_branch or "",
                 "running": True,
+                "interrupted": False,
                 "background_jobs": 0,
                 "pending_approval": pending_approval,
                 "pending_question": pending_question,
@@ -281,6 +283,7 @@ class AgentSessionsMixin:
         self._stale_agents.discard(key)
         self._report_wakes.pop(key, None)
         self._subagent_feeds.pop(key, None)
+        cua_store.clear_session(self._owner(owner), session_id)
         log_existed = False
         try:
             forget_preview(str(log.path))

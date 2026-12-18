@@ -2,14 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconFinder,
+  IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconExternal, IconFinder,
   IconFolder, IconFork, IconGitBranch, IconLaptop, IconTerminal, IconTick,
 } from "../icons";
 import { parseFileDiffs, type FileEdits } from "../lib/fileDiff";
 import { isAbsOrHomePath, toWorkspaceRelative } from "../lib/filePath";
+import { cuaPipUrl, formatCuaRelativeTime } from "../lib/cuaFloat";
 import { dockTodos } from "../lib/workActivity";
 import { switchTo } from "../sessions";
-import { getState, projectNameForDir, setState, showToast, useAppState } from "../store";
+import {
+  applyCuaActivity, getState, openCuaFloat, projectNameForDir, setState, showToast, useAppState,
+} from "../store";
 import { CommitBar } from "../workspace/CommitBar";
 
 const APP_CHOICE_KEY = "ag_open_in_app";
@@ -23,6 +26,23 @@ function AppGlyph({ app }: { app: api.OpenApp }) {
     <img
       className="sd-app-icon"
       src={api.openAppIconUrl(app.id)}
+      alt=""
+      width={15}
+      height={15}
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function CuaAppGlyph({ name }: { name: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [name]);
+  if (!name || failed) return <IconLaptop />;
+  return (
+    <img
+      className="sd-app-icon"
+      src={api.cuaAppIconUrl(name)}
       alt=""
       width={15}
       height={15}
@@ -107,7 +127,14 @@ export function SessionDetailsPopover({
     void api.fetchOpenApps().then(({ ok, data }) => {
       if (ok && data?.apps) setApps(data.apps);
     });
-  }, [refreshGit]);
+    if (sessionId) {
+      void api.fetchCuaActivity(sessionId).then(({ ok, data }) => {
+        if (ok && data && (data.count > 0 || data.apps?.length > 0)) {
+          applyCuaActivity(sessionId, data, false);
+        }
+      });
+    }
+  }, [refreshGit, sessionId]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -252,6 +279,12 @@ export function SessionDetailsPopover({
 
   const todos = cur ? dockTodos(cur.msgs, !!cur.running) : [];
   const todoDone = todos.filter((t) => t.status === "completed").length;
+  const cuaState = sessionId ? s.cuaBySession[sessionId] : undefined;
+  const cuaApps = cuaState?.apps ?? [];
+  const hasCua = Boolean(sessionId && cuaState && (cuaState.count > 0 || cuaApps.length > 0));
+  const cuaRunning = cuaState?.status === "running";
+  const nowSec = Math.floor(Date.now() / 1000);
+  const isZh = s.lang === "zh";
 
   return (
     <div ref={ref} className="sd-pop" role="dialog" aria-label={S.chat.sessionDetails}>
@@ -369,6 +402,63 @@ export function SessionDetailsPopover({
                 )}
               </div>
             )}
+          </section>
+        )}
+
+        {/* Block 1.5: Computer Use (hidden when no CUA activity in this session) */}
+        {hasCua && sessionId && cuaState && (
+          <section className="sd-sec sd-cua-sec">
+            <div className="sd-sec-label sd-sec-label-split">
+              <span className="sd-cua-head">
+                {cuaRunning && <span className="sd-cua-dot running" aria-hidden="true" />}
+                <span>{S.chat.detailsCuaTitle}</span>
+                <span className="sd-cua-badge">{cuaApps.length || cuaState.count}</span>
+              </span>
+              <button
+                type="button"
+                className="sd-icon-btn"
+                title={S.chat.detailsCuaPopout}
+                aria-label={S.chat.detailsCuaPopout}
+                onClick={() => {
+                  window.open(
+                    cuaPipUrl(sessionId),
+                    `agentica-cua-${sessionId}`,
+                    "width=420,height=320,resizable=yes",
+                  );
+                  onClose();
+                }}
+              >
+                <IconExternal />
+              </button>
+            </div>
+            {(cuaApps.length ? cuaApps : [{
+              name: cuaState.appName || S.chat.detailsCuaTitle,
+              status: cuaState.status,
+              last_ts: cuaState.ts,
+              count: cuaState.count,
+            }]).map((app) => {
+              const appActive = app.status === "running" && cuaRunning;
+              const rel = appActive
+                ? S.chat.detailsCuaOperating
+                : formatCuaRelativeTime(app.last_ts, nowSec, isZh);
+              return (
+                <div key={app.name} className="sd-row">
+                  <button
+                    type="button"
+                    className="sd-row-main"
+                    title={S.chat.detailsCuaPreview}
+                    onClick={() => {
+                      openCuaFloat(sessionId);
+                      onClose();
+                    }}
+                  >
+                    <span className="sd-row-icon"><CuaAppGlyph name={app.name} /></span>
+                    <span className="sd-row-label">{app.name}</span>
+                    <span className={"sd-cua-status" + (appActive ? " running" : "")}>{rel}</span>
+                  </button>
+                </div>
+              );
+            })}
           </section>
         )}
 

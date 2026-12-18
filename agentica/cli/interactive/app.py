@@ -39,6 +39,7 @@ from agentica.cli.commands.registry import COMMAND_HANDLERS, echo_command_invoca
 from agentica.cli.commands.session import (
     display_resumed_transcript,
     hydrate_resumed_session,
+    print_interrupted_resume_notice,
 )
 from agentica.cli.display import (
     StreamDisplayManager,
@@ -869,6 +870,8 @@ def run_interactive(
             f"[green]Resumed session: {current_agent.session_id}"
             f" — restored {runs_built} runs into context[/green]"
         )
+        if not agent_config.get("_resume_at_uuid"):
+            print_interrupted_resume_notice(con, current_agent._session_log)
 
     # Always scan installed skills for auto-commands
     if skills_registry is None or len(skills_registry) == 0:

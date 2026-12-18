@@ -67,6 +67,21 @@ export type OpenApp = { id: string; name: string; kind: "files" | "editor" | "te
 /** Apps installed on the gateway's machine that a folder can open in. */
 export const fetchOpenApps = () => request<{ apps: OpenApp[] }>("/api/open/apps");
 export const openAppIconUrl = (id: string) => `/api/open/apps/${encodeURIComponent(id)}/icon`;
+export const cuaAppIconUrl = (name: string) => `/api/app-icon?name=${encodeURIComponent(name)}`;
+export type CuaAppEntry = { name: string; status: string; last_ts: number; count: number };
+export type CuaActivity = {
+  session_id: string;
+  status: "idle" | "running" | "done" | "error";
+  app_name: string;
+  step: string;
+  frame_url: string;
+  frame_id?: string;
+  ts: number;
+  count: number;
+  apps: CuaAppEntry[];
+};
+export const fetchCuaActivity = (sessionId: string) =>
+  request<CuaActivity>(`/api/sessions/${encodeURIComponent(sessionId)}/cua/activity`);
 export const openUrlApi = (url: string) => postJson("/api/open", { url, app: "finder" });
 /** Select the file in Finder / Explorer (Linux: open its folder). */
 export const revealPathApi = (path: string) => postJson("/api/open", { path, app: "reveal" });
@@ -359,6 +374,7 @@ export type TraceEventsPage = {
   has_more?: boolean;
   next_before?: number;
   older_turns?: number;
+  interrupted?: boolean;
 };
 export const fetchTraceEvents = (sessionId: string, offset = 0, limit = 200) =>
   request<TraceEventsPage>(`/api/sessions/${sessionId}/trace/events?offset=${offset}&limit=${limit}`);

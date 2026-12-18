@@ -339,6 +339,7 @@ function applyAssistant(m: ChatMsg, e: Record<string, unknown>) {
       m.aborted = true;
     }
   }
+  m.interrupted = sealed;
   if (content) {
     freezeOpenThink(m, ts);
     pushText(m, content);

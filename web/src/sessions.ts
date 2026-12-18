@@ -16,7 +16,7 @@ import { normalizeApprovalMode, resolveChatTier } from "./lib/approvalMode";
 import { normalizeSubagentUsage } from "./lib/turnUsage";
 import { syncSessionUsage } from "./components/ContextUsageTip";
 import {
-  askConfirm, bump, getState, isStreamResuming, projectIdForDir, pushPrefs, readLastSessionId, readSessionCache,
+  applyCuaActivity, askConfirm, bump, getState, isStreamResuming, projectIdForDir, pushPrefs, readLastSessionId, readSessionCache,
   saveSessions, sessionViews, setState, showToast, writeLastSessionId,
   type ChatMsg, type Session,
 } from "./store";
@@ -121,6 +121,7 @@ export function loadSessions(
         forkedFrom: sv.forked_from || mem?.forkedFrom || "",
         forkedAtUuid: sv.forked_at_uuid || mem?.forkedAtUuid || "",
         running: sessionIsLive(id) || !!sv.running,
+        interrupted: !sessionIsLive(id) && !sv.running && !!sv.interrupted,
         pendingApproval: sv.pending_approval || "",
         pendingQuestion: sv.pending_question || "",
         backgroundJobs: Number(sv.background_jobs) || 0,
@@ -465,6 +466,7 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
       sess.olderTurns = olderTurns;
       sess.loadingOlder = false;
       sess.hydratedSize = sess.sizeBytes;
+      sess.interrupted = !sess.running && Boolean(data.interrupted ?? msgs.at(-1)?.interrupted);
       sess.lastTs = lastQueryTs(sess);
       saveSessions();
       bump();
@@ -472,6 +474,11 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
         void syncSessionRoundStats(id);
         void syncFeedback(id);
       }
+      void api.fetchCuaActivity(id).then(({ ok: cuaOk, data: cuaData }) => {
+        if (cuaOk && cuaData && (cuaData.count > 0 || cuaData.apps?.length > 0)) {
+          applyCuaActivity(id, cuaData, false);
+        }
+      });
     })().finally(() => {
       if (hydrateFlights.get(id)?.promise === flight.promise) hydrateFlights.delete(id);
     });

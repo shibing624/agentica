@@ -234,6 +234,7 @@ def _row(
         "work_dir": entry.get("workspace_dir") or entry.get("work_dir") or project_work_dir,
         "git_branch": str(preview.get("git_branch") or ""),
         "running": running,
+        "interrupted": (not running) and SessionLog.tail_interrupted(entry["path"]),
         "background_jobs": bg_running,
         "pending_approval": pending_approval,
         "pending_question": pending_question,

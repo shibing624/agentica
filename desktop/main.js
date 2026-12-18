@@ -54,7 +54,7 @@ const { canSelfUpdate, checkForUpdatesInteractive, startUpdates } = require("./u
 const { keepVisiblePosition, readWindowState, writeWindowState } = require("./window-state");
 const { desktopStatePaths, waitForChat } = require("./smoke");
 const {
-  BROWSER_PARTITION, HEALTHY_AFTER_MS, MAX_GATEWAY_RESTARTS, collectFinishedCronNotifications, formatCronNotification, formatTurnNotification, hardenWebview, iconPath, isAppUrl, isBrowsableUrl, resolveNativeThemeSource, restartDelayMs, windowBackgroundColor,
+  BROWSER_PARTITION, HEALTHY_AFTER_MS, MAX_GATEWAY_RESTARTS, collectFinishedCronNotifications, cuaPipWindowOptions, formatCronNotification, formatTurnNotification, hardenWebview, iconPath, isAppUrl, isBrowsableUrl, isCuaPipUrl, resolveNativeThemeSource, restartDelayMs, windowBackgroundColor,
 } = require("./util");
 
 const log = (msg) => console.log(`[desktop] ${msg}`);
@@ -96,10 +96,15 @@ let sessionEnding = false;
 let stopping = null;
 let restarts = 0;
 let prefsThemeListenerInstalled = false;
+const cuaPipWindows = new Set();
 
 function applyWindowBackground() {
+  const bg = windowBackgroundColor(nativeTheme.shouldUseDarkColors);
   if (win && !win.isDestroyed()) {
-    win.setBackgroundColor(windowBackgroundColor(nativeTheme.shouldUseDarkColors));
+    win.setBackgroundColor(bg);
+  }
+  for (const child of cuaPipWindows) {
+    if (!child.isDestroyed()) child.setBackgroundColor(bg);
   }
 }
 
@@ -256,9 +261,34 @@ function createWindow() {
   // another gateway on another port — is the web, and belongs in the user's own
   // browser where their extensions and password manager live.
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isCuaPipUrl(url, origin)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: cuaPipWindowOptions({
+          shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+          icon,
+        }),
+      };
+    }
     if (isAppUrl(url, origin)) return { action: "allow" };
     void shell.openExternal(url);
     return { action: "deny" };
+  });
+  win.webContents.on("did-create-window", (childWin, details) => {
+    if (!isCuaPipUrl(details.url, origin)) return;
+    cuaPipWindows.add(childWin);
+    childWin.setAlwaysOnTop(true, "floating");
+    childWin.on("closed", () => cuaPipWindows.delete(childWin));
+    childWin.webContents.setWindowOpenHandler(({ url }) => {
+      if (isBrowsableUrl(url)) void shell.openExternal(url);
+      return { action: "deny" };
+    });
+    childWin.webContents.on("will-navigate", (event, url) => {
+      if (!isAppUrl(url, origin)) {
+        event.preventDefault();
+        if (isBrowsableUrl(url)) void shell.openExternal(url);
+      }
+    });
   });
   win.webContents.on("will-navigate", (event, url) => {
     if (!isAppUrl(url, origin)) {

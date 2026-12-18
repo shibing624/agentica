@@ -5,6 +5,7 @@ import { ChatPage } from "./pages/ChatPage";
 const LoginPage = lazy(() => import("./pages/LoginPage").then((m) => ({ default: m.LoginPage })));
 const AutomationsPage = lazy(() => import("./pages/AutomationsPage").then((m) => ({ default: m.AutomationsPage })));
 const TracesPage = lazy(() => import("./pages/TracesPage").then((m) => ({ default: m.TracesPage })));
+const CuaPipPage = lazy(() => import("./pages/CuaPipPage").then((m) => ({ default: m.CuaPipPage })));
 import { AppLayout } from "./components/AppShell";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PageFind } from "./components/PageFind";
@@ -93,6 +94,7 @@ export function App() {
               <Route path="/plugins" element={<SettingsRoute tab="plugins" />} />
             </Route>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/cua-pip" element={<CuaPipPage />} />
             <Route path="*" element={<Navigate to="/chat" replace />} />
           </Routes>
         </Suspense>

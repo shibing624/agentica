@@ -37,6 +37,7 @@ from agentica.cli.commands.worktree_cmd import _cmd_worktree
 from agentica.cli.commands.session import (
     _cmd_clear,
     _cmd_compact,
+    _cmd_continue,
     _cmd_export,
     _cmd_history,
     _cmd_new,
@@ -67,6 +68,7 @@ COMMAND_REGISTRY = {
     "/export": (_cmd_export, "Save session JSONL (jsonl | analysis | messages [path])"),
     "/save": (_cmd_export, "Save session JSONL (alias for /export)"),
     "/retry": (_cmd_retry, "Retry the last message (resend to agent)"),
+    "/continue": (_cmd_continue, "Continue from an interrupted session"),
     "/undo": (_cmd_undo, "Deprecated — use /rewind (code + conversation rollback)"),
     "/compact": (_cmd_compact, "Start a new context window"),
     "/rename": (_cmd_rename, "Rename the current session for easy resume"),

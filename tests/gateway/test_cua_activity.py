@@ -1,0 +1,235 @@
+# -*- coding: utf-8 -*-
+"""Tests for B-7 CUA activity extraction, bounded frame side-channel, and /api/app-icon."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
+pytest.importorskip("httpx")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from agentica.model.media import multimodal_tool_result  # noqa: E402
+from agentica.run.display import RunDisplayEventKind  # noqa: E402
+from agentica.run.response import RunEvent, RunResponse, ToolCallInfo  # noqa: E402
+from agentica_gateway.routes import settings as settings_routes  # noqa: E402
+from agentica_gateway.routes.chat import _cua_activity_hook, _sse_stream_hooks  # noqa: E402
+from agentica_gateway.services.agent_service.types import dispatch_stream_chunk  # noqa: E402
+from agentica_gateway.services.cua_activity import (  # noqa: E402
+    CuaSessionStore,
+    cua_store,
+    extract_app_from_result,
+    extract_app_selector_from_code,
+    normalize_app_name,
+    resolve_cua_tool,
+)
+
+# 1x1 valid PNG bytes
+_TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+_TINY_DATA_URL = "data:image/png;base64," + base64.b64encode(_TINY_PNG).decode("ascii")
+
+
+def test_resolve_cua_tool_handles_direct_prefixed_and_use_capability():
+    assert resolve_cua_tool("cua_run_code", {"description": "Click Save", "code": "cua.getApp('Finder')"}) == (
+        "cua_run_code",
+        {"description": "Click Save", "code": "cua.getApp('Finder')"},
+    )
+    assert resolve_cua_tool("dsh_cua__cua_reset", {}) == ("cua_reset", {})
+    assert resolve_cua_tool("cua_get_api_reference", {}) == ("cua_get_api_reference", {})
+    assert resolve_cua_tool(
+        "use_capability",
+        {
+            "action": "call",
+            "name": "cua_run_code",
+            "arguments": {"description": "Open sheet", "code": "cua.launchApp('Microsoft Excel')"},
+        },
+    ) == (
+        "cua_run_code",
+        {"description": "Open sheet", "code": "cua.launchApp('Microsoft Excel')"},
+    )
+    assert resolve_cua_tool("use_capability", {"action": "list"}) is None
+    assert resolve_cua_tool("execute", {"command": "ls"}) is None
+
+
+def test_app_extraction_and_normalization():
+    assert extract_app_selector_from_code('const app = await cua.getApp("com.google.Chrome");') == "com.google.Chrome"
+    assert extract_app_selector_from_code("const a = cua.launchApp('Finder');") == "Finder"
+    assert extract_app_selector_from_code("const a = cua.getApp('12345');") == ""
+    assert normalize_app_name("com.google.Chrome") == "Google Chrome"
+    assert normalize_app_name("com.apple.finder") == "Finder"
+    assert normalize_app_name("/Applications/Visual Studio Code.app") == "Visual Studio Code"
+    assert extract_app_from_result('{"appName": "Numbers", "title": "Budget"}') == "Numbers"
+    assert extract_app_from_result('{"window": {"bundleId": "com.apple.Safari"}}') == "Safari"
+
+
+def test_cua_session_store_bounded_frames_and_owner_isolation():
+    store = CuaSessionStore(max_frames_per_session=2, max_total_frames=3)
+    s1 = store.on_tool_started("alice", "sess-1", "cua_run_code", {
+        "description": "Focus Chrome",
+        "code": 'const app = cua.getApp("com.google.Chrome");',
+    }, "tc-1")
+    assert s1 is not None
+    assert s1["status"] == "running"
+    assert s1["app_name"] == "Google Chrome"
+    assert s1["step"] == "Focus Chrome"
+    assert s1["count"] == 1
+
+    # Complete with 3 images -> store bounds to 2 per session.
+    c1 = store.on_tool_completed(
+        "alice",
+        "sess-1",
+        "cua_run_code",
+        {"description": "Focus Chrome", "code": 'cua.getApp("com.google.Chrome")'},
+        "tc-1",
+        "ok",
+        images=[{"url": _TINY_DATA_URL}, {"url": _TINY_DATA_URL}, {"url": _TINY_DATA_URL}],
+    )
+    assert c1 is not None
+    assert c1["status"] == "done"
+    assert c1["frame_url"].startswith("/api/sessions/sess-1/cua/frames/")
+    fid = c1["frame_id"]
+    assert store.get_frame("alice", "sess-1", fid).data == _TINY_PNG
+    # Owner isolation: bob cannot see alice's frames or activity.
+    assert store.get_frame("bob", "sess-1", fid) is None
+    assert store.get_activity("bob", "sess-1")["count"] == 0
+
+    # Adding frames for bob evicts alice's older global LRU frame when total > 3.
+    store.on_tool_started("bob", "sess-2", "cua_run_code", {"description": "Finder"}, "tc-2")
+    c2 = store.on_tool_completed(
+        "bob", "sess-2", "cua_run_code", {"description": "Finder"}, "tc-2", "ok",
+        images=[{"url": _TINY_DATA_URL}, {"url": _TINY_DATA_URL}],
+    )
+    assert store.get_frame("bob", "sess-2", c2["frame_id"]) is not None
+    assert len(store._global_lru) <= 3
+
+    store.clear_session("alice", "sess-1")
+    assert store.get_activity("alice", "sess-1")["count"] == 0
+
+
+def test_dispatch_stream_chunk_emits_cua_activity_without_leaking_base64_to_tool_result():
+    sid = "sess-stream-cua"
+    cua_store.clear_session("default", sid)
+    published = []
+    on_content, on_tool_call, on_tool_result, on_thinking = _sse_stream_hooks(published.append)
+    on_cua = _cua_activity_hook(published.append)
+
+    start_chunk = RunResponse(
+        event=RunEvent.tool_call_started.value,
+        tool_call=ToolCallInfo(
+            tool_call_id="call-cua-1",
+            tool_name="cua_run_code",
+            tool_args={"description": "Inspect window", "code": 'cua.getApp("Safari")'},
+        ),
+    )
+    done_chunk = RunResponse(
+        event=RunEvent.tool_call_completed.value,
+        tool_call=ToolCallInfo(
+            tool_call_id="call-cua-1",
+            tool_name="cua_run_code",
+            tool_args={"description": "Inspect window", "code": 'cua.getApp("Safari")'},
+            content="[Image(s) attached for direct viewing]",
+            tool_display_meta={"images": [{"url": _TINY_DATA_URL}]},
+        ),
+    )
+
+    async def scenario():
+        await dispatch_stream_chunk(
+            start_chunk, on_content, on_tool_call, on_tool_result, on_thinking,
+            on_cua_activity=on_cua, session_id=sid, owner="default",
+        )
+        await dispatch_stream_chunk(
+            done_chunk, on_content, on_tool_call, on_tool_result, on_thinking,
+            on_cua_activity=on_cua, session_id=sid, owner="default",
+        )
+
+    asyncio.run(scenario())
+
+    cua_events = [e for e in published if e["event"] == "cua_activity"]
+    tool_results = [e for e in published if e["event"] == "tool_result"]
+    assert len(cua_events) == 2
+    assert cua_events[0]["data"]["status"] == "running"
+    assert cua_events[0]["data"]["app_name"] == "Safari"
+    assert cua_events[1]["data"]["status"] == "done"
+    assert cua_events[1]["data"]["frame_url"].startswith(f"/api/sessions/{sid}/cua/frames/")
+    assert len(tool_results) == 1
+    assert "images" not in tool_results[0]["data"]
+    assert "_cua_images" not in tool_results[0]["data"]
+    cua_store.clear_session("default", sid)
+
+
+def test_cua_routes_and_app_icon_route(tmp_path, monkeypatch):
+    from agentica_gateway.main import app
+    from agentica_gateway import deps
+
+    sid = "sess-http-cua"
+    cua_store.clear_session("default", sid)
+    cua_store.on_tool_started("default", sid, "cua_run_code", {
+        "description": "Screenshot Finder",
+        "code": 'cua.getApp("Finder")',
+    }, "tc-http")
+    done = cua_store.on_tool_completed(
+        "default", sid, "cua_run_code",
+        {"description": "Screenshot Finder", "code": 'cua.getApp("Finder")'},
+        "tc-http", "ok", images=[{"url": _TINY_DATA_URL}],
+    )
+
+    svc = MagicMock()
+    svc._ensure_initialized = AsyncMock()
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        orig = deps.agent_service
+        deps.agent_service = svc
+        try:
+            act = client.get(f"/api/sessions/{sid}/cua/activity")
+            assert act.status_code == 200
+            body = act.json()
+            assert body["status"] == "done"
+            assert body["app_name"] == "Finder"
+            assert body["frame_url"] == done["frame_url"]
+
+            frame_resp = client.get(done["frame_url"])
+            assert frame_resp.status_code == 200
+            assert frame_resp.headers["content-type"] == "image/png"
+            assert frame_resp.content == _TINY_PNG
+
+            assert client.get(f"/api/sessions/{sid}/cua/frames/nonexistent").status_code == 404
+
+            # Path traversal rejections on /api/app-icon
+            monkeypatch.setattr(settings_routes.sys, "platform", "darwin")
+            for bad in ("../etc/passwd", "Foo/Bar", "a\\b", ".."):
+                assert client.get("/api/app-icon", params={"name": bad}).status_code == 404
+
+            # Off-macOS 404
+            monkeypatch.setattr(settings_routes.sys, "platform", "linux")
+            assert client.get("/api/app-icon", params={"name": "Finder"}).status_code == 404
+
+            # On macOS with mocked bundle resolver + icon generator
+            monkeypatch.setattr(settings_routes.sys, "platform", "darwin")
+            monkeypatch.setattr(settings_routes, "AGENTICA_HOME", str(tmp_path))
+            monkeypatch.setattr(
+                settings_routes, "_resolve_mac_app_bundle",
+                lambda name: "/System/Library/CoreServices/Finder.app" if name == "Finder" else None,
+            )
+
+            def fake_icon(_bundle: str, out: Path) -> bool:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(_TINY_PNG)
+                return True
+
+            monkeypatch.setattr(settings_routes, "_bundle_icon_png", fake_icon)
+            icon_ok = client.get("/api/app-icon", params={"name": "Finder"})
+            assert icon_ok.status_code == 200
+            assert icon_ok.content == _TINY_PNG
+            assert client.get("/api/app-icon", params={"name": "MissingApp"}).status_code == 404
+        finally:
+            deps.agent_service = orig
+            cua_store.clear_session("default", sid)

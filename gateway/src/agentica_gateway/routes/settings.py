@@ -4,8 +4,10 @@
 @description: Config routes: /api/config/*, /api/models, /api/model, /api/open, /api/status.
 """
 import asyncio
+import hashlib
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -16,7 +18,7 @@ from pathlib import Path
 from io import StringIO
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
 from .. import deps
@@ -1006,6 +1008,100 @@ async def open_app_icon(app_id: str):
     if bundle is None:
         raise HTTPException(status_code=404, detail="No icon")
     out = Path(AGENTICA_HOME) / "cache" / "app-icons" / f"{app_id}.png"
+    if not out.is_file() and not await asyncio.to_thread(_bundle_icon_png, bundle, out):
+        raise HTTPException(status_code=404, detail="No icon")
+    return FileResponse(out, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
+
+
+def _sanitize_app_lookup_name(raw_name: str) -> Optional[str]:
+    """Reject empty or path-traversal strings before resolving a macOS app bundle."""
+    cleaned = (raw_name or "").strip()
+    if not cleaned or len(cleaned) > 200:
+        return None
+    if any(tok in cleaned for tok in ("/", "\\", "\x00", "..")):
+        return None
+    return cleaned
+
+
+def _mac_app_search_dirs(home: Optional[str] = None) -> list[Path]:
+    user_home = Path(home or os.path.expanduser("~"))
+    return [
+        Path("/Applications"),
+        Path("/Applications/Utilities"),
+        Path("/System/Applications"),
+        Path("/System/Applications/Utilities"),
+        Path("/System/Library/CoreServices"),
+        user_home / "Applications",
+    ]
+
+
+def _resolve_mac_app_bundle(name: str, home: Optional[str] = None) -> Optional[str]:
+    """Find an installed macOS ``.app`` bundle by app name or bundle identifier."""
+    cleaned = _sanitize_app_lookup_name(name)
+    if cleaned is None:
+        return None
+    target = cleaned[:-4] if cleaned.lower().endswith(".app") else cleaned
+    target_cf = target.casefold()
+
+    for app_id, _kind, bundle_names in _MAC_APPS:
+        display_cf = _APP_NAMES.get(app_id, "").casefold()
+        if target_cf == app_id.casefold() or target_cf == display_cf:
+            found = _mac_bundle(bundle_names, home=home)
+            if found:
+                return found
+
+    dirs = _mac_app_search_dirs(home=home)
+    # Fast exact-stem match first.
+    for base in dirs:
+        candidate = base / f"{target}.app"
+        if candidate.is_dir():
+            return str(candidate)
+
+    # Case-insensitive directory stem or Info.plist metadata match.
+    bundle_paths: list[Path] = []
+    for base in dirs:
+        if not base.is_dir():
+            continue
+        try:
+            for entry in sorted(base.iterdir()):
+                if entry.suffix.lower() == ".app" and entry.is_dir():
+                    if entry.stem.casefold() == target_cf:
+                        return str(entry)
+                    bundle_paths.append(entry)
+        except OSError:
+            continue
+
+    for bundle in bundle_paths:
+        plist_path = bundle / "Contents" / "Info.plist"
+        if not plist_path.is_file():
+            continue
+        try:
+            with open(plist_path, "rb") as fh:
+                info = plistlib.load(fh)
+        except Exception:
+            continue
+        if not isinstance(info, dict):
+            continue
+        for key in ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleName"):
+            val = info.get(key)
+            if isinstance(val, str) and val.strip().casefold() == target_cf:
+                return str(bundle)
+    return None
+
+
+@router.get("/api/app-icon")
+async def app_icon_by_name(name: str = Query(..., min_length=1, max_length=200)):
+    """Resolve a macOS app bundle icon by app name or bundle id; 404 off macOS or missing."""
+    if sys.platform != "darwin":
+        raise HTTPException(status_code=404, detail="No icon")
+    cleaned = _sanitize_app_lookup_name(name)
+    if cleaned is None:
+        raise HTTPException(status_code=404, detail="No icon")
+    bundle = await asyncio.to_thread(_resolve_mac_app_bundle, cleaned)
+    if bundle is None:
+        raise HTTPException(status_code=404, detail="No icon")
+    digest = hashlib.sha256(bundle.encode("utf-8")).hexdigest()[:16]
+    out = Path(AGENTICA_HOME) / "cache" / "app-icons" / f"name_{digest}.png"
     if not out.is_file() and not await asyncio.to_thread(_bundle_icon_png, bundle, out):
         raise HTTPException(status_code=404, detail="No icon")
     return FileResponse(out, media_type="image/png", headers={"Cache-Control": "max-age=86400"})

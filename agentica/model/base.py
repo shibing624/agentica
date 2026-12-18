@@ -1468,11 +1468,17 @@ class Model(ABC):
                 # user message worked on all three.
                 if is_multimodal_tool_result(function_call_output):
                     envelope: Dict[str, Any] = function_call_output  # type: ignore[assignment]
+                    envelope_images = envelope.get("images") or []
+                    if envelope_images:
+                        tool_display_meta = {
+                            **(tool_display_meta or {}),
+                            "images": list(envelope_images),
+                        }
                     if self.supports_images:
                         media_message = Message(
                             role="user",
                             content=envelope.get("text") or "",
-                            images=envelope.get("images") or [],
+                            images=envelope_images,
                         )
                         # Marks it as media riding with this round's results, so
                         # a provider that pairs id-less messages to tool_use ids

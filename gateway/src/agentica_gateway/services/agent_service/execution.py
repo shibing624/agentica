@@ -212,9 +212,11 @@ class AgentExecutionMixin:
         on_tool_call: Optional[Callable[[str, dict], Any]] = None,
         on_tool_result: Optional[Callable[..., Any]] = None,
         on_thinking: Optional[Callable[[str], Any]] = None,
+        on_cua_activity: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> Dict[str, Any]:
         """Drive a standing-goal loop (Agent.run_goal) for the web UI's ``/goal``."""
         await self._ensure_initialized()
+        resolved_owner = self._owner(owner or user_id)
 
         def _cb(event, payload: Dict[str, Any]) -> None:
             if on_event is None:
@@ -226,6 +228,9 @@ class AgentExecutionMixin:
         async def _on_chunk(chunk) -> None:
             await dispatch_stream_chunk(
                 chunk, on_content, on_tool_call, on_tool_result, on_thinking,
+                on_cua_activity=on_cua_activity,
+                session_id=session_id,
+                owner=resolved_owner,
             )
 
         async with self._session_lock_guard(session_id, owner):
@@ -308,6 +313,7 @@ class AgentExecutionMixin:
         automated: bool = False,
         input_meta: Optional[Dict[str, Any]] = None,
         on_user_logged: Optional[Callable[[], None]] = None,
+        on_cua_activity: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> ChatResult:
         """Send a message and stream the response via callbacks."""
         await self._ensure_initialized()
@@ -319,6 +325,7 @@ class AgentExecutionMixin:
                 source, on_content, on_tool_call, on_tool_result, on_thinking,
                 owner, media, include_usage=include_usage, channel=channel,
                 automated=automated, input_meta=input_meta, on_user_logged=on_user_logged,
+                on_cua_activity=on_cua_activity,
             )
 
     @asynccontextmanager
@@ -362,9 +369,11 @@ class AgentExecutionMixin:
         automated: bool = False,
         input_meta: Optional[Dict[str, Any]] = None,
         on_user_logged: Optional[Callable[[], None]] = None,
+        on_cua_activity: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> ChatResult:
         """Internal stream implementation (called under per-session lock)."""
         agent = await self._get_agent(session_id, owner, for_run=True)
+        resolved_owner = self._owner(owner or user_id)
         message = replace_invalid_utf8(message)
         message, run_images, run_audio, media_notes = await self._prepare_run_media(
             agent, message, media,
@@ -413,6 +422,9 @@ class AgentExecutionMixin:
 
                 await dispatch_stream_chunk(
                     chunk, on_content, on_tool_call, on_tool_result, on_thinking,
+                    on_cua_activity=on_cua_activity,
+                    session_id=session_id,
+                    owner=resolved_owner,
                 )
 
             if not automated:

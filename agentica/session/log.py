@@ -1919,6 +1919,70 @@ class SessionLog:
         )
         return sealed_uuid
 
+    @staticmethod
+    def tail_interrupted(path: Union[str, Path]) -> bool:
+        """True when the tail's last replayable entry was sealed as ``interrupted``."""
+        from agentica.session.search import drop_shadowed_by_boundary
+
+        p = Path(path)
+        try:
+            stat = p.stat()
+        except OSError:
+            return False
+        if stat.st_size <= 0:
+            return False
+
+        role_markers = (b'"user"', b'"assistant"', b'"tool"', b'"tool_audit"', b'"compact_boundary"', b"\\u")
+        for window in (64 * 1024, 256 * 1024, None):
+            offset = 0 if (window is None or stat.st_size <= window) else (stat.st_size - window)
+            try:
+                with open(p, "rb") as fh:
+                    if offset > 0:
+                        fh.seek(offset)
+                    raw = fh.read()
+            except OSError:
+                return False
+            if offset > 0:
+                if b"\n" not in raw:
+                    continue
+                raw = raw.split(b"\n", 1)[1]
+            typed: List[Dict[str, Any]] = []
+            for line in raw.splitlines():
+                if not line.strip() or not any(tok in line for tok in role_markers):
+                    continue
+                try:
+                    entry = fast_json.loads(line)
+                except Exception:
+                    continue
+                if entry.get("type", "") in ("user", "assistant", "tool", "tool_audit", "compact_boundary"):
+                    typed.append(entry)
+            if offset > 0 and not any(
+                e.get("type") == "user" and classify_user(e).opens_round for e in typed
+            ):
+                # Ensure we have at least one turn boundary or compact_boundary if scanning a slice.
+                if not any(e.get("type") == "compact_boundary" for e in typed):
+                    continue
+            last_replayable: Optional[Dict[str, Any]] = None
+            for entry in drop_shadowed_by_boundary(mark_window_replays(typed)):
+                etype = entry.get("type")
+                if etype == "compact_boundary":
+                    last_replayable = None
+                    continue
+                if is_window_replay(entry) and etype != "user":
+                    continue
+                if etype in ("user", "assistant", "tool", "tool_audit"):
+                    last_replayable = entry
+            return bool(
+                last_replayable is not None
+                and last_replayable.get("type") == "assistant"
+                and last_replayable.get("finish_reason") == "interrupted"
+            )
+        return False
+
+    def is_tail_interrupted(self) -> bool:
+        """True when this log's tail was sealed with ``finish_reason == 'interrupted'``."""
+        return self.tail_interrupted(self.path)
+
     # ------------------------------------------------------------------
     # Trajectory metrics (read what the writer already records)
     # ------------------------------------------------------------------

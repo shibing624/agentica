@@ -424,6 +424,17 @@ def display_resumed_transcript(runs: list[AgentRun], session_label: str) -> Hist
     return display_conversation_history(runs, f"Resumed transcript: {session_label}")
 
 
+def print_interrupted_resume_notice(con, session_log: Optional[SessionLog]) -> bool:
+    """Print a concise notice when a resumed log's tail was sealed as interrupted."""
+    if session_log is None or not session_log.is_tail_interrupted():
+        return False
+    con.print(
+        "  [yellow]! Previous run was interrupted before replying.[/yellow] "
+        "[dim]Type `/continue` or send a message to resume.[/dim]"
+    )
+    return True
+
+
 
 def _split_resume_at(args_str: str) -> tuple[str, Optional[str]]:
     """Split ``<session> at <uuid>`` into its two halves."""
@@ -693,6 +704,7 @@ def _cmd_resume(ctx: CommandContext, cmd_args: str = ""):
                 f"[green]Resumed session: {session_label}"
                 f" — restored {runs_built} runs into context[/green]"
             )
+            print_interrupted_resume_notice(con, current_agent._session_log)
 
         # If the resumed session had an active goal, demote to paused for
         # safety — automatic continuation on resume is too surprising
@@ -997,6 +1009,19 @@ def _cmd_retry(ctx: CommandContext, cmd_args: str = ""):
         ctx.pending_queue.put(user_text)
         preview = user_text[:60] + ("..." if len(user_text) > 60 else "")
         con.print(f"  [green]Retrying: {preview}[/green]")
+
+
+def _cmd_continue(ctx: CommandContext, cmd_args: str = ""):
+    """Queue a continuation prompt after resuming an interrupted session."""
+    con = get_console()
+    agent = ctx.current_agent
+    if not agent:
+        con.print("[yellow]No active conversation to continue.[/yellow]")
+        return
+    prompt = (cmd_args or "").strip() or "Continue from where you were interrupted."
+    if ctx.pending_queue is not None:
+        ctx.pending_queue.put(prompt)
+        con.print(f"  [green]Continuing interrupted session:[/green] [dim]{prompt}[/dim]")
 
 
 
