@@ -7,6 +7,12 @@ Preview screenshots returned by ``cua_run_code`` are captured from
 ``tool_display_meta["images"]`` into an in-memory per-session bounded store and
 exposed over HTTP + SSE ``cua_activity`` events so preview frames never enter
 the LLM context or session JSONL.
+
+Frames are also written under ``$AGENTICA_CACHE_DIR/cua/<owner>/<session>/`` so
+they outlive the provider's own temp files (a CUA screenshot lands in the OS
+temp dir, which the OS prunes) and a gateway restart: memory is a bounded cache
+in front of the files, and the last activity snapshot is restored from disk when
+a session has no live state.
 """
 from __future__ import annotations
 
@@ -14,6 +20,7 @@ import base64
 import binascii
 import json
 import re
+import shutil
 import threading
 import time
 from collections import OrderedDict
@@ -23,12 +30,33 @@ from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import quote
 from uuid import uuid4
 
+from agentica.config import AGENTICA_CACHE_DIR
+
 CUA_TOOL_NAMES = frozenset({"cua_run_code", "cua_get_api_reference", "cua_reset"})
 MAX_FRAMES_PER_SESSION = 32
 MAX_TOTAL_FRAMES = 256
 MAX_FRAME_BYTES = 12 * 1024 * 1024
 MAX_TOTAL_BYTES = 128 * 1024 * 1024
 MAX_TRACKED_SESSIONS = 64
+MAX_DISK_FRAMES_PER_SESSION = 64
+MAX_DISK_BYTES_PER_SESSION = 256 * 1024 * 1024
+
+_EXT_BY_MIME = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+}
+_MIME_BY_EXT = {ext: mime for mime, ext in _EXT_BY_MIME.items()}
+_FRAME_ID_RE = re.compile(r"^[0-9a-f]{6,32}$")
+_ACTIVITY_FILE = "activity.json"
+
+
+def _safe_component(value: str) -> str:
+    """A path component that cannot escape its parent, whatever the input."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", value or "").strip("._")
+    return (cleaned or "default")[:64]
 
 _APP_CALL_RE = re.compile(
     r"""\b(?:[A-Za-z_]\w*\.)?(?:getApp|launchApp)\(\s*(["'])([^"'\r\n]+)\1""",
@@ -203,6 +231,7 @@ class CuaFrame:
     ts: float
     app_name: str
     step: str
+    path: Optional[Path] = None
 
 
 @dataclass
@@ -237,7 +266,7 @@ class _SessionCuaState:
 
 
 class CuaSessionStore:
-    """In-memory per-session bounded CUA activity & screenshot frame store."""
+    """Per-session bounded CUA activity & screenshot frame store (memory + disk)."""
 
     def __init__(
         self,
@@ -246,11 +275,15 @@ class CuaSessionStore:
         max_total_frames: int = MAX_TOTAL_FRAMES,
         max_total_bytes: int = MAX_TOTAL_BYTES,
         max_sessions: int = MAX_TRACKED_SESSIONS,
+        frames_root: Optional[Path] = None,
     ) -> None:
         self._max_per_session = max(1, int(max_frames_per_session))
         self._max_total = max(1, int(max_total_frames))
         self._max_total_bytes = max(1024, int(max_total_bytes))
         self._max_sessions = max(1, int(max_sessions))
+        self._frames_root = (
+            Path(frames_root) if frames_root is not None else Path(AGENTICA_CACHE_DIR) / "cua"
+        )
         self._total_bytes = 0
         self._lock = threading.Lock()
         self._sessions: "OrderedDict[tuple[str, str], _SessionCuaState]" = OrderedDict()
@@ -258,6 +291,106 @@ class CuaSessionStore:
 
     def _key(self, owner: str, session_id: str) -> tuple[str, str]:
         return (owner or "default", session_id)
+
+    def _session_dir(self, owner: str, session_id: str) -> Path:
+        return self._frames_root / _safe_component(owner) / _safe_component(session_id)
+
+    def _frame_path(self, owner: str, session_id: str, frame_id: str, mime: str) -> Path:
+        ext = _EXT_BY_MIME.get((mime or "").lower(), "png")
+        return self._session_dir(owner, session_id) / f"{frame_id}.{ext}"
+
+    def _frame_file(self, owner: str, session_id: str, frame_id: str) -> Optional[Path]:
+        """The stored file for a frame id, or None. Ids are shape-checked first."""
+        if not _FRAME_ID_RE.match(frame_id or ""):
+            return None
+        directory = self._session_dir(owner, session_id)
+        for ext in _EXT_BY_MIME.values():
+            path = directory / f"{frame_id}.{ext}"
+            try:
+                if path.is_file():
+                    return path
+            except OSError:
+                continue
+        return None
+
+    def _persist_frame(self, owner: str, session_id: str, frame: CuaFrame) -> None:
+        """Write one frame under the cache dir; memory still serves it on failure."""
+        try:
+            path = self._frame_path(owner, session_id, frame.frame_id, frame.mime)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_bytes(frame.data)
+            tmp.replace(path)
+            frame.path = path
+        except OSError:
+            return
+        self._prune_disk(owner, session_id)
+
+    def _prune_disk(self, owner: str, session_id: str) -> None:
+        """Keep the newest frames; the cache dir must not grow without bound."""
+        directory = self._session_dir(owner, session_id)
+        try:
+            sized = [
+                (p.stat().st_mtime, p.stat().st_size, p)
+                for p in directory.iterdir()
+                if p.is_file() and p.suffix != ".tmp"
+            ]
+        except OSError:
+            return
+        sized.sort(key=lambda item: item[0])
+        total = sum(size for _, size, _ in sized)
+        while sized and (
+            len(sized) > MAX_DISK_FRAMES_PER_SESSION or total > MAX_DISK_BYTES_PER_SESSION
+        ):
+            _, size, victim = sized.pop(0)
+            try:
+                victim.unlink()
+                total -= size
+            except OSError:
+                break
+
+    def _persist_activity(self, owner: str, session_id: str, snapshot: Dict[str, Any]) -> None:
+        try:
+            directory = self._session_dir(owner, session_id)
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / _ACTIVITY_FILE
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)
+        except OSError:
+            pass
+
+    def _restore_activity(self, owner: str, session_id: str) -> Optional[_SessionCuaState]:
+        """Last known activity for a session this process never saw run."""
+        path = self._session_dir(owner, session_id) / _ACTIVITY_FILE
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        st = _SessionCuaState(
+            # A stored "running" cannot still be true after a restart.
+            status="idle" if payload.get("status") == "running" else str(payload.get("status") or "idle"),
+            app_name=str(payload.get("app_name") or ""),
+            step=str(payload.get("step") or ""),
+            frame_id=str(payload.get("frame_id") or ""),
+            frame_url=str(payload.get("frame_url") or ""),
+            ts=float(payload.get("ts") or 0.0),
+            count=int(payload.get("count") or 0),
+        )
+        for app in payload.get("apps") or []:
+            if not isinstance(app, dict) or not app.get("name"):
+                continue
+            st.apps[str(app["name"])] = _CuaAppRecord(
+                name=str(app["name"]),
+                status=str(app.get("status") or "idle"),
+                last_ts=float(app.get("last_ts") or 0.0),
+                count=int(app.get("count") or 0),
+            )
+        if st.frame_id and self._frame_file(owner, session_id, st.frame_id) is None:
+            st.frame_id, st.frame_url = "", ""
+        return st
 
     def _get_or_create(self, owner: str, session_id: str) -> _SessionCuaState:
         k = self._key(owner, session_id)
@@ -327,6 +460,7 @@ class CuaSessionStore:
         st.frames[fid] = frame
         self._total_bytes += len(raw)
         self._global_lru[(owner, session_id, fid)] = None
+        self._persist_frame(owner, session_id, frame)
         while len(st.frames) > self._max_per_session:
             oldest_fid, oldest_frame = st.frames.popitem(last=False)
             self._total_bytes = max(0, self._total_bytes - len(oldest_frame.data))
@@ -372,7 +506,7 @@ class CuaSessionStore:
                 st.in_flight_apps[tool_call_id] = app_name
                 st.in_flight_steps[tool_call_id] = step
             self._touch_app(st, app_name, status="running", ts=ts, increment=True)
-            return self._snapshot(session_id, st, frame_url=st.frame_url)
+            return self._record(norm_owner, session_id, self._snapshot(session_id, st, frame_url=st.frame_url))
 
     def on_tool_completed(
         self,
@@ -429,7 +563,12 @@ class CuaSessionStore:
                 # If start marked a previous placeholder app running, settle it.
                 if started_app and started_app != app_name and started_app in st.apps:
                     st.apps[started_app].status = status
-            return self._snapshot(session_id, st, frame_url=st.frame_url)
+            return self._record(norm_owner, session_id, self._snapshot(session_id, st, frame_url=st.frame_url))
+
+    def _record(self, owner: str, session_id: str, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist the snapshot so a restart can still show what happened."""
+        self._persist_activity(owner, session_id, snapshot)
+        return snapshot
 
     def _snapshot(self, session_id: str, st: _SessionCuaState, *, frame_url: str) -> Dict[str, Any]:
         return {
@@ -445,9 +584,14 @@ class CuaSessionStore:
         }
 
     def get_activity(self, owner: str, session_id: str) -> Dict[str, Any]:
+        norm_owner = owner or "default"
         with self._lock:
-            st = self._sessions.get(self._key(owner or "default", session_id))
+            st = self._sessions.get(self._key(norm_owner, session_id))
             if st is None:
+                restored = self._restore_activity(norm_owner, session_id)
+                if restored is not None:
+                    self._sessions[self._key(norm_owner, session_id)] = restored
+                    return self._snapshot(session_id, restored, frame_url=restored.frame_url)
                 return {
                     "session_id": session_id,
                     "status": "idle",
@@ -462,11 +606,30 @@ class CuaSessionStore:
             return self._snapshot(session_id, st, frame_url=st.frame_url)
 
     def get_frame(self, owner: str, session_id: str, frame_id: str) -> Optional[CuaFrame]:
+        norm_owner = owner or "default"
         with self._lock:
-            st = self._sessions.get(self._key(owner or "default", session_id))
-            if st is None:
-                return None
-            return st.frames.get(frame_id)
+            st = self._sessions.get(self._key(norm_owner, session_id))
+            if st is not None:
+                frame = st.frames.get(frame_id)
+                if frame is not None:
+                    return frame
+            path = self._frame_file(norm_owner, session_id, frame_id)
+        if path is None:
+            return None
+        try:
+            data = path.read_bytes()
+            mtime = path.stat().st_mtime
+        except OSError:
+            return None
+        return CuaFrame(
+            frame_id=frame_id,
+            data=data,
+            mime=_MIME_BY_EXT.get(path.suffix.lstrip(".").lower(), "image/png"),
+            ts=mtime,
+            app_name="",
+            step="",
+            path=path,
+        )
 
     def clear_session(self, owner: str, session_id: str) -> None:
         norm_owner = owner or "default"
@@ -476,6 +639,7 @@ class CuaSessionStore:
                 for fid, frame in list(st.frames.items()):
                     self._total_bytes = max(0, self._total_bytes - len(frame.data))
                     self._global_lru.pop((norm_owner, session_id, fid), None)
+        shutil.rmtree(self._session_dir(norm_owner, session_id), ignore_errors=True)
 
 
 cua_store = CuaSessionStore()

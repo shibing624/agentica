@@ -114,6 +114,11 @@ fewer platforms.
      (`pbpaste` / `pbcopy`), always pass `env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" }`
      because CUA starts with an empty `process.env` and non-UTF-8 locales
      corrupt non-ASCII text.
+   - **Never write a screenshot you may need later to `/tmp`.** The OS prunes
+     that directory, so a picture the user wants to look at afterwards is gone.
+     Save under the Agentica cache instead — `$AGENTICA_CACHE_DIR/cua/<session>/`
+     (default `~/.agentica/cache/cua/`) — or keep it in the conversation with
+     `inspect(...)`, which is what the desktop preview panel already does.
 5. Observe and act via `cua_run_code`. Keep actions scoped to the window the
    user asked about; if the task requires taking over foreground focus or shared
    keyboard/mouse input, explain what will happen and ask once first.

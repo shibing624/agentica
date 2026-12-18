@@ -242,17 +242,53 @@ def test_cua_routes_and_app_icon_route(tmp_path, monkeypatch):
             cua_store.clear_session("default", sid)
 
 
-def test_cua_store_enforces_byte_budget_and_session_lru():
+def test_cua_store_enforces_byte_budget_and_session_lru(tmp_path):
     from agentica_gateway.services.cua_activity import CuaSessionStore
 
-    store = CuaSessionStore(max_frames_per_session=10, max_total_frames=50, max_total_bytes=2000, max_sessions=2)
+    store = CuaSessionStore(
+        max_frames_per_session=10, max_total_frames=50, max_total_bytes=2000,
+        max_sessions=2, frames_root=tmp_path / "cua",
+    )
     big_png = "data:image/png;base64," + base64.b64encode(b"x" * 1200).decode("ascii")
 
     r1 = store.on_tool_completed("u", "s1", "cua_run_code", {"description": "f1"}, "c1", images=[{"url": big_png}])
     r2 = store.on_tool_completed("u", "s2", "cua_run_code", {"description": "f2"}, "c2", images=[{"url": big_png}])
-    # Total bytes > 2000 -> oldest frame from s1 evicted
-    assert store.get_frame("u", "s1", r1["frame_id"]) is None
+    # Total bytes > 2000 -> the oldest frame leaves memory (its file stays on disk).
+    assert store._total_bytes <= 2000
+    assert r1["frame_id"] not in store._sessions[("u", "s1")].frames
     assert store.get_frame("u", "s2", r2["frame_id"]) is not None
-    # 3rd session evicts oldest session s1 completely
+    # A third session evicts the oldest session's in-memory state.
     store.on_tool_completed("u", "s3", "cua_run_code", {"description": "f3"}, "c3", images=[{"url": big_png}])
-    assert store.get_activity("u", "s1")["count"] == 0
+    assert ("u", "s1") not in store._sessions
+
+
+def test_cua_frames_outlive_memory_and_a_restart(tmp_path):
+    from agentica_gateway.services.cua_activity import CuaSessionStore
+
+    root = tmp_path / "cua-cache"
+    store = CuaSessionStore(max_frames_per_session=1, frames_root=root)
+    first = store.on_tool_completed(
+        "u", "s1", "cua_run_code", {"description": "one"}, "c1", images=[{"url": _TINY_DATA_URL}],
+    )
+    second = store.on_tool_completed(
+        "u", "s1", "cua_run_code", {"description": "two"}, "c2", images=[{"url": _TINY_DATA_URL}],
+    )
+    # Memory keeps only the newest frame, but the file is still on disk.
+    assert store.get_frame("u", "s1", first["frame_id"]).data == _TINY_PNG
+    assert store.get_frame("u", "s1", second["frame_id"]).data == _TINY_PNG
+    assert (root / "u" / "s1" / f"{first['frame_id']}.png").is_file()
+
+    # A frame id can never walk out of the session directory.
+    assert store.get_frame("u", "s1", "../../etc/passwd") is None
+    assert store.get_frame("u", "s1", "not-a-frame-id") is None
+
+    # A fresh store (gateway restart) still serves the frame and the last activity.
+    restarted = CuaSessionStore(frames_root=root)
+    assert restarted.get_frame("u", "s1", first["frame_id"]).data == _TINY_PNG
+    activity = restarted.get_activity("u", "s1")
+    assert activity["frame_id"] == second["frame_id"]
+    assert activity["status"] != "running"
+
+    restarted.clear_session("u", "s1")
+    assert not (root / "u" / "s1").exists()
+    assert restarted.get_frame("u", "s1", first["frame_id"]) is None
