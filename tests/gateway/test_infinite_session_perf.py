@@ -46,10 +46,7 @@ def test_incremental_analysis_matches_full_scan_exactly(tmp_path):
         assert spy.called
 
     full = analyze_entries(list(log.iter_raw_entries()))
-    assert second["totals"] == full["totals"]
-    assert len(second["rounds"]) == len(full["rounds"]) == 7
-    assert [r["replyUuid"] for r in second["rounds"]] == [r["replyUuid"] for r in full["rounds"]]
-    assert [r["tokens"] for r in second["rounds"]] == [r["tokens"] for r in full["rounds"]]
+    assert second == full
 
 
 def test_cold_tail_turn_index_matches_full_chat_turn_page(tmp_path):
@@ -90,3 +87,45 @@ def test_analyze_recent_rounds_slices_rounds_while_keeping_totals(tmp_path):
     assert sliced["truncatedRounds"] == 7
     assert len(sliced["rounds"]) == 3
     assert sliced["totals"]["rounds"] == 10
+
+
+def test_cold_tail_turn_index_with_compact_boundary_matches_full_page(tmp_path):
+    _analysis_cache.clear()
+    _raw_entries_cache.clear()
+    log = SessionLog("s-idx-boundary", base_dir=str(tmp_path))
+    for t in range(1, 10):
+        _append_round(log, t, payload="b" * 1024)
+    log.append_compact_boundary("", model="gpt-4o", window_id=1, window_topic="mid")
+    for t in range(10, 14):
+        _append_round(log, t, payload="b" * 1024)
+
+    with patch("agentica.session.log._TURN_INDEX_MIN_BYTES", 1024):
+        log.chat_turn_page(4, projected=True)
+        _raw_entries_cache.clear()
+        cold_page = log.chat_turn_page(4, projected=True)
+
+    full_page = chat_turn_page(list(log.iter_raw_entries()), 4, projected=True)
+    assert cold_page["older_turns"] == full_page["older_turns"]
+    assert cold_page["total"] == full_page["total"]
+    assert cold_page["offset"] == full_page["offset"]
+
+
+def test_raw_entries_cache_respects_cap_and_detects_in_place_rewrite(tmp_path):
+    _raw_entries_cache.clear()
+    log = SessionLog("s-cap-rewrite", base_dir=str(tmp_path))
+    for t in range(1, 4):
+        log.append("user", f"turn-{t}-aa")
+
+    assert len(log._load_raw_entries_incremental()) == 3
+    # Same-size in-place rewrite must not return stale cached content (M3)
+    raw_bytes = log.path.read_bytes().replace(b"turn-1-aa", b"turn-1-ZZ")
+    log.path.write_bytes(raw_bytes)
+    reloaded = log._load_raw_entries_incremental()
+    assert reloaded[0]["content"] == "turn-1-ZZ"
+
+    # Append past _RAW_ENTRIES_MAX_BYTES must evict instead of growing unbounded (H3)
+    with patch("agentica.session.log._RAW_ENTRIES_MAX_BYTES", 256):
+        log.append("user", "x" * 400)
+        rows = log._load_raw_entries_incremental()
+        assert len(rows) == 4
+        assert str(log.path) not in _raw_entries_cache

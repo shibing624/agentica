@@ -1,3 +1,5 @@
+import os
+import tempfile
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
@@ -88,7 +90,18 @@ def _load_mcp_servers() -> dict:
 def _save_mcp_servers(servers: dict) -> None:
     p = _mcp_config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"mcpServers": servers}, indent=2, ensure_ascii=False), encoding="utf-8")
+    content = json.dumps({"mcpServers": servers}, indent=2, ensure_ascii=False)
+    fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=".mcp-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_name, p)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 @router.get("/mcp/servers")

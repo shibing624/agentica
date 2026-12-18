@@ -27,6 +27,8 @@ CUA_TOOL_NAMES = frozenset({"cua_run_code", "cua_get_api_reference", "cua_reset"
 MAX_FRAMES_PER_SESSION = 32
 MAX_TOTAL_FRAMES = 256
 MAX_FRAME_BYTES = 12 * 1024 * 1024
+MAX_TOTAL_BYTES = 128 * 1024 * 1024
+MAX_TRACKED_SESSIONS = 64
 
 _APP_CALL_RE = re.compile(
     r"""\b(?:[A-Za-z_]\w*\.)?(?:getApp|launchApp)\(\s*(["'])([^"'\r\n]+)\1""",
@@ -242,11 +244,16 @@ class CuaSessionStore:
         *,
         max_frames_per_session: int = MAX_FRAMES_PER_SESSION,
         max_total_frames: int = MAX_TOTAL_FRAMES,
+        max_total_bytes: int = MAX_TOTAL_BYTES,
+        max_sessions: int = MAX_TRACKED_SESSIONS,
     ) -> None:
         self._max_per_session = max(1, int(max_frames_per_session))
         self._max_total = max(1, int(max_total_frames))
+        self._max_total_bytes = max(1024, int(max_total_bytes))
+        self._max_sessions = max(1, int(max_sessions))
+        self._total_bytes = 0
         self._lock = threading.Lock()
-        self._sessions: Dict[tuple[str, str], _SessionCuaState] = {}
+        self._sessions: "OrderedDict[tuple[str, str], _SessionCuaState]" = OrderedDict()
         self._global_lru: "OrderedDict[tuple[str, str, str], None]" = OrderedDict()
 
     def _key(self, owner: str, session_id: str) -> tuple[str, str]:
@@ -258,6 +265,13 @@ class CuaSessionStore:
         if st is None:
             st = _SessionCuaState()
             self._sessions[k] = st
+        self._sessions.move_to_end(k)
+        while len(self._sessions) > self._max_sessions:
+            old_key, old_st = self._sessions.popitem(last=False)
+            old_owner, old_sid = old_key
+            for fid, frame in old_st.frames.items():
+                self._total_bytes = max(0, self._total_bytes - len(frame.data))
+                self._global_lru.pop((old_owner, old_sid, fid), None)
         return st
 
     def _touch_app(
@@ -285,7 +299,9 @@ class CuaSessionStore:
     def _evict_frame_key(self, owner: str, session_id: str, frame_id: str) -> None:
         st = self._sessions.get(self._key(owner, session_id))
         if st is not None:
-            st.frames.pop(frame_id, None)
+            removed = st.frames.pop(frame_id, None)
+            if removed is not None:
+                self._total_bytes = max(0, self._total_bytes - len(removed.data))
         self._global_lru.pop((owner, session_id, frame_id), None)
 
     def _store_frame(
@@ -309,15 +325,21 @@ class CuaSessionStore:
             step=step,
         )
         st.frames[fid] = frame
+        self._total_bytes += len(raw)
         self._global_lru[(owner, session_id, fid)] = None
         while len(st.frames) > self._max_per_session:
-            oldest_fid, _ = st.frames.popitem(last=False)
+            oldest_fid, oldest_frame = st.frames.popitem(last=False)
+            self._total_bytes = max(0, self._total_bytes - len(oldest_frame.data))
             self._global_lru.pop((owner, session_id, oldest_fid), None)
-        while len(self._global_lru) > self._max_total:
+        while len(self._global_lru) > self._max_total or (
+            self._total_bytes > self._max_total_bytes and len(self._global_lru) > 1
+        ):
             (old_owner, old_sid, old_fid), _ = self._global_lru.popitem(last=False)
             old_st = self._sessions.get(self._key(old_owner, old_sid))
             if old_st is not None:
-                old_st.frames.pop(old_fid, None)
+                removed = old_st.frames.pop(old_fid, None)
+                if removed is not None:
+                    self._total_bytes = max(0, self._total_bytes - len(removed.data))
         return frame
 
     def on_tool_started(
@@ -451,7 +473,8 @@ class CuaSessionStore:
         with self._lock:
             st = self._sessions.pop(self._key(norm_owner, session_id), None)
             if st is not None:
-                for fid in list(st.frames.keys()):
+                for fid, frame in list(st.frames.items()):
+                    self._total_bytes = max(0, self._total_bytes - len(frame.data))
                     self._global_lru.pop((norm_owner, session_id, fid), None)
 
 

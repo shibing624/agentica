@@ -35,6 +35,11 @@ def test_two_section_notes_and_pre_overwrite_history_snapshots(tmp_path):
     assert "Always reply in Chinese" in lines[0]["content"]
     assert "Step 2" in lines[1]["content"]
 
+    # Notes history sidecar must never be listed as a resumable session (H1)
+    (tmp_path / "sess.jsonl").write_text('{"type":"user","content":"hi"}\n', encoding="utf-8")
+    listed = SessionLog.list_sessions(base_dir=str(tmp_path))
+    assert [s["session_id"] for s in listed] == ["sess"]
+
 
 def test_window_toc_appears_in_context_window_and_boundary(tmp_path):
     log = SessionLog("s-toc", base_dir=str(tmp_path))

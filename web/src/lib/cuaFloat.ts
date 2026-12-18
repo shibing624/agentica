@@ -110,19 +110,29 @@ export function shouldAutoHideCuaFloat(params: {
   return true;
 }
 
+export function interruptedMarkerFor(
+  session: { sizeBytes?: number; msgs?: Array<{ uuid?: string }> } | null | undefined,
+): string {
+  if (!session) return "none";
+  const tailUuid = session.msgs?.at(-1)?.uuid;
+  if (tailUuid) return `u:${tailUuid}`;
+  if (typeof session.sizeBytes === "number" && session.sizeBytes > 0) return `s:${session.sizeBytes}`;
+  return `n:${session.msgs?.length ?? 0}`;
+}
+
 export function isInterruptedBannerVisible(params: {
-  session: { interrupted?: boolean; sizeBytes?: number; running?: boolean } | null | undefined;
+  session: { interrupted?: boolean; sizeBytes?: number; running?: boolean; msgs?: Array<{ uuid?: string }> } | null | undefined;
   busy: boolean;
   loadingChat: boolean;
   hasPendingApproval: boolean;
   hasPendingQuestion: boolean;
-  dismissedMarker?: number;
+  dismissedMarker?: string;
 }): boolean {
   const sess = params.session;
   if (!sess || !sess.interrupted) return false;
   if (sess.running || params.busy || params.loadingChat) return false;
   if (params.hasPendingApproval || params.hasPendingQuestion) return false;
-  const marker = sess.sizeBytes ?? -1;
+  const marker = interruptedMarkerFor(sess);
   if (params.dismissedMarker !== undefined && params.dismissedMarker === marker) return false;
   return true;
 }

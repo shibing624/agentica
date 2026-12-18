@@ -702,6 +702,9 @@ def analyze_entries_incremental(
         for c in r.get("calls") or []:
             if isinstance(c.get("index"), int):
                 c["index"] += split_msg_idx
+        for re_entry in r.get("entries") or []:
+            if isinstance(re_entry.get("index"), int):
+                re_entry["index"] += split_msg_idx
     for t in tail["tasks"]:
         t["taskIndex"] += split_ti
         if isinstance(t.get("messageFrom"), int) and t["messageFrom"] >= 0:
@@ -710,6 +713,8 @@ def analyze_entries_incremental(
             t["messageTo"] += split_msg_idx
     for req in tail["requests"]:
         req["taskIndex"] += split_ti
+        if isinstance(req.get("index"), int):
+            req["index"] += split_msg_idx
     for seg in tail["modelSegments"]:
         seg["taskIndex"] += split_ti
     for sp in tail["toolSpans"]:
@@ -747,18 +752,12 @@ def analyze_entries_incremental(
     )
     cache_cliff_count = sum(1 for req in all_requests if req.get("cacheCliff"))
 
-    usage_trend: List[Dict[str, Any]] = []
-    for req in all_requests:
-        toks = req.get("tokens")
-        if not isinstance(toks, dict):
-            continue
-        usage_trend.append({
-            "ts": req.get("startTs") or "",
-            "input": int(toks.get("input") or 0),
-            "cacheRead": int(toks.get("cacheRead") or 0),
-            "cacheWrite": int(toks.get("cacheWrite") or 0),
-            "output": int(toks.get("output") or 0),
-        })
+    prefix_trend_count = sum(
+        1 for e in entries[:split_msg_idx]
+        if e.get("type") == "event" and e.get("name") == "token_usage"
+    )
+    prev_trend = prev_analysis.get("usageTrend") or []
+    usage_trend = [dict(x) for x in prev_trend[:prefix_trend_count]] + list(tail.get("usageTrend") or [])
 
     return {
         "elapsedMs": elapsed_ms,

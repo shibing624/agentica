@@ -88,6 +88,26 @@ _raw_entries_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 _raw_entries_lock = threading.Lock()
 _TURN_INDEX_MIN_BYTES = 256 * 1024
 
+_TAIL_INTERRUPTED_CACHE_MAX = 512
+_tail_interrupted_cache: "OrderedDict[str, tuple[int, int, bool]]" = OrderedDict()
+_tail_interrupted_lock = threading.Lock()
+
+_WINDOW_TOC_CACHE_MAX = 64
+_window_toc_cache: "OrderedDict[str, tuple[int, int, List[tuple]]]" = OrderedDict()
+_window_toc_lock = threading.Lock()
+
+
+def _raw_prefix_digest(fh, upto_offset: int) -> str:
+    """Fast fingerprint over head (4KB) and pre-tail (512B) to catch in-place rewrites."""
+    h = hashlib.sha1()
+    fh.seek(0)
+    h.update(fh.read(min(4096, upto_offset)))
+    if upto_offset > 4096:
+        tail_start = max(4096, upto_offset - 512)
+        fh.seek(tail_start)
+        h.update(fh.read(upto_offset - tail_start))
+    return h.hexdigest()
+
 
 def _drop_consumed_window_preamble(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Drop an idle-/compact placeholder that the next user turn already folded in.
@@ -723,6 +743,16 @@ class SessionLog:
         """Return ``[(window_id, topic), ...]`` for past compact boundaries."""
         if not self.path.exists():
             return []
+        path_str = str(self.path)
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return []
+        with _window_toc_lock:
+            cached = _window_toc_cache.get(path_str)
+            if cached is not None and cached[0] == stat.st_size and cached[1] == stat.st_mtime_ns:
+                _window_toc_cache.move_to_end(path_str)
+                return list(cached[2][-max(1, limit):])
         items: List[tuple] = []
         try:
             with open(self.path, "rb") as f:
@@ -741,6 +771,11 @@ class SessionLog:
                         items.append((int(wid), str(topic)[:100]))
         except OSError:
             return []
+        with _window_toc_lock:
+            _window_toc_cache[path_str] = (stat.st_size, stat.st_mtime_ns, items)
+            _window_toc_cache.move_to_end(path_str)
+            while len(_window_toc_cache) > _WINDOW_TOC_CACHE_MAX:
+                _window_toc_cache.popitem(last=False)
         return items[-max(1, limit):]
 
     def lineage_key(self, model: Optional[str] = None) -> str:
@@ -1855,14 +1890,25 @@ class SessionLog:
         with _raw_entries_lock:
             cached = _raw_entries_cache.get(path_str)
             if cached is not None:
-                if cached["size_bytes"] == stat.st_size and cached["mtime_ns"] == stat.st_mtime_ns:
+                if (
+                    cached["size_bytes"] == stat.st_size
+                    and cached["mtime_ns"] == stat.st_mtime_ns
+                    and cached.get("ino") == stat.st_ino
+                ):
                     _raw_entries_cache.move_to_end(path_str)
                     return list(cached["entries"])
                 prev_off = int(cached["scanned_offset"])
-                if 0 < prev_off <= stat.st_size:
+                if (
+                    0 < prev_off <= stat.st_size
+                    and stat.st_size <= _RAW_ENTRIES_MAX_BYTES
+                    and cached.get("ino") == stat.st_ino
+                ):
                     try:
                         with open(self.path, "rb") as f:
-                            if _read_cache.line_boundary_intact(f, prev_off):
+                            if (
+                                _read_cache.line_boundary_intact(f, prev_off)
+                                and _raw_prefix_digest(f, prev_off) == cached.get("prefix_hash")
+                            ):
                                 f.seek(prev_off)
                                 new_entries: List[Dict[str, Any]] = []
                                 new_off = prev_off
@@ -1883,13 +1929,22 @@ class SessionLog:
                                 cached["size_bytes"] = stat.st_size
                                 cached["mtime_ns"] = stat.st_mtime_ns
                                 cached["scanned_offset"] = new_off
+                                cached["prefix_hash"] = _raw_prefix_digest(f, new_off)
                                 _raw_entries_cache.move_to_end(path_str)
+                                while len(_raw_entries_cache) > 1 and (
+                                    len(_raw_entries_cache) > _RAW_ENTRIES_CACHE_MAX
+                                    or sum(int(v["size_bytes"]) for v in _raw_entries_cache.values()) > _RAW_ENTRIES_MAX_BYTES
+                                ):
+                                    _raw_entries_cache.popitem(last=False)
                                 return list(merged)
                     except OSError:
                         pass
+                if stat.st_size > _RAW_ENTRIES_MAX_BYTES:
+                    _raw_entries_cache.pop(path_str, None)
 
             entries: List[Dict[str, Any]] = []
             scanned_off = 0
+            prefix_hash = ""
             with open(self.path, "rb") as f:
                 while True:
                     raw = f.readline()
@@ -1903,10 +1958,14 @@ class SessionLog:
                         entries.append(fast_json.loads(raw))
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         continue
+                if stat.st_size <= _RAW_ENTRIES_MAX_BYTES:
+                    prefix_hash = _raw_prefix_digest(f, scanned_off)
             if stat.st_size <= _RAW_ENTRIES_MAX_BYTES:
                 _raw_entries_cache[path_str] = {
                     "size_bytes": stat.st_size,
                     "mtime_ns": stat.st_mtime_ns,
+                    "ino": stat.st_ino,
+                    "prefix_hash": prefix_hash,
                     "scanned_offset": scanned_off,
                     "entries": entries,
                 }
@@ -1961,16 +2020,16 @@ class SessionLog:
             e for e in chat_entries
             if (
                 e.get("type") in ("user", "assistant", "tool", "tool_audit", "compact_boundary")
-                or (e.get("type") == "event" and e.get("name") in ("model_switch", "tool_search_missing"))
+                or (e.get("type") == "event" and e.get("name") == "model_switch")
             )
         ]
         turns_idx: List[List[int]] = []
         last_boundary_off = -1
-        for chat_pos, e in enumerate(filtered):
+        for e in filtered:
             if e.get("type") == "compact_boundary":
                 last_boundary_off = int(e.get("_byte_offset") or 0)
             elif e.get("type") == "user" and classify_user(e).starts_turn:
-                turns_idx.append([int(e.get("_byte_offset") or 0), chat_pos, last_boundary_off])
+                turns_idx.append([int(e.get("_byte_offset") or 0), last_boundary_off])
 
         idx_path = self._turn_index_path()
         payload = json.dumps({
@@ -2023,23 +2082,27 @@ class SessionLog:
                         and len(idx_turns) > turns + 2
                     ):
                         start_turn_idx = len(idx_turns) - turns - 2
-                        turn_off, chat_idx, boundary_off = idx_turns[start_turn_idx]
+                        row_idx = idx_turns[start_turn_idx]
+                        turn_off = int(row_idx[0])
+                        boundary_off = int(row_idx[-1])
                         seek_off = turn_off
-                        if 0 <= boundary_off < turn_off and (
-                            start_turn_idx == 0 or boundary_off >= idx_turns[start_turn_idx - 1][0]
-                        ):
-                            seek_off = boundary_off
+                        # Only fast-path when the entire tail sits strictly after the latest
+                        # compact_boundary, so mark_window_replays never lacks pre-boundary context.
+                        latest_boundary_off = int(idx_turns[-1][-1])
+                        if latest_boundary_off >= turn_off:
+                            seek_off = -1
                         tail_entries: List[Dict[str, Any]] = []
-                        with open(self.path, "rb") as f:
-                            if _read_cache.line_boundary_intact(f, idx_off):
-                                f.seek(seek_off)
-                                for raw in f:
-                                    if not raw.strip():
-                                        continue
-                                    try:
-                                        tail_entries.append(fast_json.loads(raw))
-                                    except (json.JSONDecodeError, UnicodeDecodeError):
-                                        continue
+                        if seek_off >= 0:
+                            with open(self.path, "rb") as f:
+                                if _read_cache.line_boundary_intact(f, idx_off):
+                                    f.seek(seek_off)
+                                    for raw in f:
+                                        if not raw.strip():
+                                            continue
+                                        try:
+                                            tail_entries.append(fast_json.loads(raw))
+                                        except (json.JSONDecodeError, UnicodeDecodeError):
+                                            continue
                         if tail_entries:
                             tail_page = _trace_chat_turn_page(
                                 tail_entries, turns, None, None, projected=projected,
@@ -2059,8 +2122,17 @@ class SessionLog:
         entries = self._load_raw_entries_incremental()
         if self.path.exists():
             try:
-                if self.path.stat().st_size >= _TURN_INDEX_MIN_BYTES and not self._turn_index_path().is_file():
-                    self._write_turn_index()
+                st = self.path.stat()
+                if st.st_size >= _TURN_INDEX_MIN_BYTES:
+                    idx_path = self._turn_index_path()
+                    stale = not idx_path.is_file()
+                    if not stale:
+                        try:
+                            stale = json.loads(idx_path.read_text(encoding="utf-8")).get("size_bytes") != st.st_size
+                        except Exception:
+                            stale = True
+                    if stale:
+                        self._write_turn_index()
             except OSError:
                 pass
         return _trace_chat_turn_page(entries, turns, before, include_turn, projected=projected)
@@ -2207,9 +2279,17 @@ class SessionLog:
         if stat.st_size <= 0:
             return False
 
+        norm_p = _read_cache._norm_path(str(p))
+        with _tail_interrupted_lock:
+            cached = _tail_interrupted_cache.get(norm_p)
+            if cached is not None and cached[0] == stat.st_size and cached[1] == stat.st_mtime_ns:
+                _tail_interrupted_cache.move_to_end(norm_p)
+                return cached[2]
+
         role_markers = (b'"user"', b'"assistant"', b'"tool"', b'"tool_audit"', b'"compact_boundary"', b"\\u")
-        for window in (64 * 1024, 256 * 1024, None):
-            offset = 0 if (window is None or stat.st_size <= window) else (stat.st_size - window)
+        result = False
+        for window in (64 * 1024, 256 * 1024):
+            offset = 0 if stat.st_size <= window else (stat.st_size - window)
             try:
                 with open(p, "rb") as fh:
                     if offset > 0:
@@ -2231,10 +2311,9 @@ class SessionLog:
                     continue
                 if entry.get("type", "") in ("user", "assistant", "tool", "tool_audit", "compact_boundary"):
                     typed.append(entry)
-            if offset > 0 and not any(
+            if offset > 0 and window < 256 * 1024 and not any(
                 e.get("type") == "user" and classify_user(e).opens_round for e in typed
             ):
-                # Ensure we have at least one turn boundary or compact_boundary if scanning a slice.
                 if not any(e.get("type") == "compact_boundary" for e in typed):
                     continue
             last_replayable: Optional[Dict[str, Any]] = None
@@ -2247,12 +2326,18 @@ class SessionLog:
                     continue
                 if etype in ("user", "assistant", "tool", "tool_audit"):
                     last_replayable = entry
-            return bool(
+            result = bool(
                 last_replayable is not None
                 and last_replayable.get("type") == "assistant"
                 and last_replayable.get("finish_reason") == "interrupted"
             )
-        return False
+            break
+        with _tail_interrupted_lock:
+            _tail_interrupted_cache[norm_p] = (stat.st_size, stat.st_mtime_ns, result)
+            _tail_interrupted_cache.move_to_end(norm_p)
+            while len(_tail_interrupted_cache) > _TAIL_INTERRUPTED_CACHE_MAX:
+                _tail_interrupted_cache.popitem(last=False)
+        return result
 
     def is_tail_interrupted(self) -> bool:
         """True when this log's tail was sealed with ``finish_reason == 'interrupted'``."""
@@ -2488,7 +2573,7 @@ class SessionLog:
             with os.scandir(base) as it:
                 for entry in it:
                     name = entry.name
-                    if name.endswith(".jsonl") and entry.is_file():
+                    if name.endswith(".jsonl") and ".notes." not in name and entry.is_file():
                         try:
                             files_with_stat.append((Path(entry.path), entry.stat()))
                         except OSError:
@@ -2536,7 +2621,9 @@ class SessionLog:
             return recorded
         try:
             transcripts = sorted(
-                base.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True
+                (p for p in base.glob("*.jsonl") if ".notes." not in p.name),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
             )
         except OSError:
             return None
@@ -2599,7 +2686,7 @@ class SessionLog:
                 # glob.escape keeps an id prefix literal; resolving the project's
                 # work_dir is deferred until something actually matched, so a
                 # store with hundreds of projects costs one directory scan each.
-                found = list(base.glob(f"{glob.escape(needle)}*.jsonl"))
+                found = [p for p in base.glob(f"{glob.escape(needle)}*.jsonl") if ".notes." not in p.name]
             except OSError:
                 continue
             if not found:

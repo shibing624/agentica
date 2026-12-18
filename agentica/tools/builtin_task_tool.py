@@ -75,7 +75,7 @@ class BuiltinTaskTool(Tool):
     Workers share the parent's default cwd and cannot call `worktree` themselves:
     for parallel or multi-feature edits, create one worktree per track first via
     `worktree(action="new", name=...)` and instruct each worker to pass that path
-    as `work_dir` (`path` on `glob`/`grep`), or assign disjoint files and
+    as `work_dir` (`path` for file-search tools), or assign disjoint files and
     serialize conflicts. Keep integration, verification, correctness
     judgements, commits and delivery with the parent.
 

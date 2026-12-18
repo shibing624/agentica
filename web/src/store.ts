@@ -285,7 +285,7 @@ export type AppState = {
   /** Per-session CUA activity + floating preview state (Zero Token side-channel). */
   cuaBySession: Record<string, CuaSessionState>;
   /** Interrupted banners explicitly dismissed by the user (keyed by sessionId -> sizeBytes). */
-  dismissedInterrupted: Record<string, number>;
+  dismissedInterrupted: Record<string, string>;
   streams: Record<string, {
     abortCtrl: AbortController;
     aiMsg: ChatMsg;
@@ -969,11 +969,11 @@ export function toggleCuaFloatPin(sessId: string) {
   bump();
 }
 
-export function dismissInterruptedBanner(sessId: string, sizeBytes?: number) {
+export function dismissInterruptedBanner(sessId: string, marker: string) {
   if (!sessId) return;
   state.dismissedInterrupted = {
     ...state.dismissedInterrupted,
-    [sessId]: sizeBytes ?? -1,
+    [sessId]: marker,
   };
   bump();
 }
@@ -983,9 +983,10 @@ export function clearInterruptedState(sessId: string) {
   const sess = state.sessions[sessId];
   if (sess) {
     sess.interrupted = false;
+    const tailUuid = sess.msgs.at(-1)?.uuid || `${sess.msgs.length}:${sess.sizeBytes ?? 0}`;
     state.dismissedInterrupted = {
       ...state.dismissedInterrupted,
-      [sessId]: sess.sizeBytes ?? -1,
+      [sessId]: tailUuid,
     };
     bump();
   }

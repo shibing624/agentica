@@ -57,7 +57,7 @@ test("formatCuaRelativeTime and shouldAutoHideCuaFloat behave cleanly", () => {
 });
 
 test("isInterruptedBannerVisible and eventsToChatMsgs track sealed interrupted turns", () => {
-  const sess = { interrupted: true, sizeBytes: 512, running: false };
+  const sess = { interrupted: true, sizeBytes: 512, running: false, msgs: [{ uuid: "m-1" }] };
   assert.equal(cua.isInterruptedBannerVisible({
     session: sess, busy: false, loadingChat: false, hasPendingApproval: false, hasPendingQuestion: false,
   }), true);
@@ -65,10 +65,10 @@ test("isInterruptedBannerVisible and eventsToChatMsgs track sealed interrupted t
     session: sess, busy: true, loadingChat: false, hasPendingApproval: false, hasPendingQuestion: false,
   }), false);
   assert.equal(cua.isInterruptedBannerVisible({
-    session: sess, busy: false, loadingChat: false, hasPendingApproval: false, hasPendingQuestion: false, dismissedMarker: 512,
+    session: sess, busy: false, loadingChat: false, hasPendingApproval: false, hasPendingQuestion: false, dismissedMarker: "u:m-1",
   }), false);
   assert.equal(cua.isInterruptedBannerVisible({
-    session: { ...sess, sizeBytes: 1024 }, busy: false, loadingChat: false, hasPendingApproval: false, hasPendingQuestion: false, dismissedMarker: 512,
+    session: { ...sess, msgs: [{ uuid: "m-2" }] }, busy: false, loadingChat: false, hasPendingApproval: false, hasPendingQuestion: false, dismissedMarker: "u:m-1",
   }), true);
 
   const msgs = eventsToChatMsgs([

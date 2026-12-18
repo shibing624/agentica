@@ -19,7 +19,7 @@ from io import StringIO
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .. import deps
 from ..config import settings
@@ -1099,7 +1099,7 @@ async def app_icon_by_name(name: str = Query(..., min_length=1, max_length=200))
         raise HTTPException(status_code=404, detail="No icon")
     bundle = await asyncio.to_thread(_resolve_mac_app_bundle, cleaned)
     if bundle is None:
-        raise HTTPException(status_code=404, detail="No icon")
+        return JSONResponse({"detail": "No icon"}, status_code=404, headers={"Cache-Control": "max-age=300"})
     digest = hashlib.sha256(bundle.encode("utf-8")).hexdigest()[:16]
     out = Path(AGENTICA_HOME) / "cache" / "app-icons" / f"name_{digest}.png"
     if not out.is_file() and not await asyncio.to_thread(_bundle_icon_png, bundle, out):

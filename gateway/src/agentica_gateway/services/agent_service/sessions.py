@@ -293,6 +293,15 @@ class AgentSessionsMixin:
             meta = log.base_dir / f"{session_id}.meta.json"
             if meta.exists():
                 meta.unlink()
+            for sidecar_name in (
+                f"{session_id}.notes.md",
+                f"{session_id}.notes.history.json",
+                f"{session_id}.notes.history.jsonl",
+                f"{session_id}.idx.json",
+            ):
+                sidecar = log.base_dir / sidecar_name
+                if sidecar.exists():
+                    sidecar.unlink()
             session_artifacts = log.base_dir / session_id
             if session_artifacts.is_dir():
                 shutil.rmtree(session_artifacts, ignore_errors=True)

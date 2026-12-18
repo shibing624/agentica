@@ -96,11 +96,11 @@ def notes_instruction(
 def notes_history_path_for(notes_path: str) -> Path:
     p = Path(notes_path)
     name = p.name[:-9] if p.name.endswith(".notes.md") else p.stem
-    return p.with_name(f"{name}.notes.history.jsonl")
+    return p.with_name(f"{name}.notes.history.json")
 
 
 def _snapshot_existing_notes(path: Path) -> None:
-    """Save a bounded pre-overwrite snapshot of ``path`` to ``.notes.history.jsonl``."""
+    """Save a bounded pre-overwrite snapshot of ``path`` to ``.notes.history.json``."""
     if not path.is_file():
         return
     try:

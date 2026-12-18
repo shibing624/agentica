@@ -134,9 +134,15 @@ export function PluginsPanel() {
     if (!ok || !data) { showToast(S.plugins.mcpImportFailed, 2500); return; }
     const srvs = data.servers || [];
     setImportPreview({ servers: srvs, errors: data.errors || [] });
-    const fresh = srvs.filter((srv) => !srv.already_exists).map((srv) => srv.name);
-    setImportSelected(fresh);
-    setImportDefer(fresh.length >= 3);
+    const seenNames = new Set<string>();
+    const freshKeys: string[] = [];
+    for (const srv of srvs) {
+      if (srv.already_exists || seenNames.has(srv.name)) continue;
+      seenNames.add(srv.name);
+      freshKeys.push(`${srv.source}:${srv.name}`);
+    }
+    setImportSelected(freshKeys);
+    setImportDefer(freshKeys.length >= 3);
   };
 
   useEffect(() => {
@@ -151,15 +157,34 @@ export function PluginsPanel() {
   const runImport = async () => {
     if (!importSelected.length) return;
     setImportLoading(true);
-    const { ok, data } = await api.importMcpServersApi({
-      names: importSelected,
-      defer_schema: importDefer,
-    });
+    const bySource = new Map<string, string[]>();
+    for (const key of importSelected) {
+      const idx = key.indexOf(":");
+      const src = idx > 0 ? key.slice(0, idx) : "";
+      const name = idx > 0 ? key.slice(idx + 1) : key;
+      if (!src || !name) continue;
+      const list = bySource.get(src) || [];
+      list.push(name);
+      bySource.set(src, list);
+    }
+    let totalImported = 0;
+    for (const [src, names] of bySource.entries()) {
+      const { ok, data } = await api.importMcpServersApi({
+        sources: [src],
+        names,
+        defer_schema: importDefer,
+      });
+      if (!ok || !data) {
+        setImportLoading(false);
+        showToast(S.plugins.mcpImportFailed, 2500);
+        return;
+      }
+      totalImported += (data.imported || []).length;
+    }
     setImportLoading(false);
-    if (!ok || !data) { showToast(S.plugins.mcpImportFailed, 2500); return; }
     setImportOpen(false);
     await loadPlugins();
-    showToast(S.plugins.mcpImportedCount((data.imported || []).length));
+    showToast(S.plugins.mcpImportedCount(totalImported));
   };
 
   const toggleMcpDefer = async (name: string, next: boolean) => {
@@ -258,15 +283,16 @@ export function PluginsPanel() {
                     ) : (
                       <div className="plugin-list">
                         {importPreview.servers.map((srv: any) => {
-                          const checked = importSelected.includes(srv.name);
+                          const rowKey = `${srv.source}:${srv.name}`;
+                          const checked = importSelected.includes(rowKey);
                           return (
-                            <label key={`${srv.source}:${srv.name}`} className="plugin-row mcp-import-row">
+                            <label key={rowKey} className="plugin-row mcp-import-row">
                               <input
                                 type="checkbox"
                                 checked={checked}
                                 disabled={srv.already_exists}
                                 onChange={(e) => setImportSelected((prev) =>
-                                  e.target.checked ? [...prev, srv.name] : prev.filter((x) => x !== srv.name),
+                                  e.target.checked ? [...prev, rowKey] : prev.filter((x) => x !== rowKey),
                                 )}
                               />
                               <div className="plugin-row-main">

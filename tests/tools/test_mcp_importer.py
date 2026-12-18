@@ -55,6 +55,17 @@ def test_discover_and_import_claude_code_and_codex(tmp_path):
     assert written["mcpServers"]["cc-docs"]["url"] == "https://existing.local"
 
 
+def test_default_target_preserves_legacy_mcp_config_json(tmp_path, monkeypatch):
+    from agentica.mcp.importer import default_agentica_mcp_path
+
+    agentica_home = tmp_path / "home"
+    agentica_home.mkdir()
+    legacy = agentica_home / "mcp_config.json"
+    legacy.write_text('{"mcpServers":{"old":{"command":"echo"}}}', encoding="utf-8")
+    monkeypatch.setenv("AGENTICA_HOME", str(agentica_home))
+    assert default_agentica_mcp_path() == legacy
+
+
 def test_auto_defer_threshold_marks_large_implicit_mcp_server(tmp_path, monkeypatch):
     pytest.importorskip("mcp", reason="MCP tests require the mcp extra")
     from agentica.agent import Agent

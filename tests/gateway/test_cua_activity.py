@@ -233,3 +233,19 @@ def test_cua_routes_and_app_icon_route(tmp_path, monkeypatch):
         finally:
             deps.agent_service = orig
             cua_store.clear_session("default", sid)
+
+
+def test_cua_store_enforces_byte_budget_and_session_lru():
+    from agentica_gateway.services.cua_activity import CuaSessionStore
+
+    store = CuaSessionStore(max_frames_per_session=10, max_total_frames=50, max_total_bytes=2000, max_sessions=2)
+    big_png = "data:image/png;base64," + base64.b64encode(b"x" * 1200).decode("ascii")
+
+    r1 = store.on_tool_completed("u", "s1", "cua_run_code", {"description": "f1"}, "c1", images=[{"url": big_png}])
+    r2 = store.on_tool_completed("u", "s2", "cua_run_code", {"description": "f2"}, "c2", images=[{"url": big_png}])
+    # Total bytes > 2000 -> oldest frame from s1 evicted
+    assert store.get_frame("u", "s1", r1["frame_id"]) is None
+    assert store.get_frame("u", "s2", r2["frame_id"]) is not None
+    # 3rd session evicts oldest session s1 completely
+    store.on_tool_completed("u", "s3", "cua_run_code", {"description": "f3"}, "c3", images=[{"url": big_png}])
+    assert store.get_activity("u", "s1")["count"] == 0

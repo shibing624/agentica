@@ -1018,10 +1018,16 @@ def _cmd_continue(ctx: CommandContext, cmd_args: str = ""):
     if not agent:
         con.print("[yellow]No active conversation to continue.[/yellow]")
         return
+    if ctx.pending_queue is None:
+        con.print("[yellow]Interactive queue unavailable; type your continuation directly.[/yellow]")
+        return
+    slog = getattr(agent, "_session_log", None)
+    if not (cmd_args or "").strip() and slog is not None and not slog.is_tail_interrupted():
+        con.print("[dim]Last turn was not interrupted; pass `/continue <prompt>` to queue a follow-up.[/dim]")
+        return
     prompt = (cmd_args or "").strip() or "Continue from where you were interrupted."
-    if ctx.pending_queue is not None:
-        ctx.pending_queue.put(prompt)
-        con.print(f"  [green]Continuing interrupted session:[/green] [dim]{prompt}[/dim]")
+    ctx.pending_queue.put(prompt)
+    con.print(f"  [green]Continuing interrupted session:[/green] [dim]{prompt}[/dim]")
 
 
 

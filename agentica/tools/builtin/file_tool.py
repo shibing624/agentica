@@ -1776,12 +1776,14 @@ class BuiltinFileTool(Tool):
             limit: int,
     ) -> str:
         timeout = _GREP_TIMEOUT
+        stop = threading.Event()
         try:
             return await asyncio.wait_for(
-                run_in_tool_pool(self._grep_fallback, pattern, path, limit),
+                run_in_tool_pool(self._grep_fallback, pattern, path, limit, stop),
                 timeout=timeout,
             )
         except asyncio.TimeoutError:
+            stop.set()
             raise TimeoutError(
                 f"grep timed out after {timeout} seconds. "
                 f"Narrow `path`."
@@ -1792,6 +1794,7 @@ class BuiltinFileTool(Tool):
             pattern: str,
             path: str,
             limit: int,
+            stop: Optional[threading.Event] = None,
     ) -> str:
         base_path = self._resolve_path(path)
         try:
@@ -1807,7 +1810,7 @@ class BuiltinFileTool(Tool):
             files = list(base_path.glob("**/*"))
             nested = _nested_checkouts(base_path)
             unreadable_count, unreadable_first = _scan_unreadable_dirs(
-                base_path, _NOISE_DIRS, nested,
+                base_path, _NOISE_DIRS, nested, stop=stop,
             )
 
         if base_path.is_file():

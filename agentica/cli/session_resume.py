@@ -81,10 +81,15 @@ def find_sessions_by_id(
     needle = normalize_needle(needle)
     if not needle:
         return []
+    exact_local = [s for s in local_sessions if s["session_id"] == needle]
+    if exact_local:
+        return exact_local
     local = [s for s in local_sessions if s["session_id"].startswith(needle)]
     if local:
         return local
-    return SessionLog.find_sessions(needle, user_id=user_id)
+    global_matches = SessionLog.find_sessions(needle, user_id=user_id)
+    exact_global = [s for s in global_matches if s["session_id"] == needle]
+    return exact_global or global_matches
 
 
 def resume_cwd_preference() -> str:

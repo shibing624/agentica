@@ -26,7 +26,14 @@ SUPPORTED_SOURCES = ("claude-code", "codex")
 
 def default_agentica_mcp_path() -> Path:
     home = os.path.expanduser(os.getenv("AGENTICA_HOME", AGENTICA_HOME))
-    return Path(home) / "mcp.json"
+    base = Path(home)
+    primary = base / "mcp.json"
+    if primary.exists():
+        return primary
+    legacy = base / "mcp_config.json"
+    if legacy.exists():
+        return legacy
+    return primary
 
 
 def _source_path(source: str, *, home_dir: Optional[Path] = None, env: Optional[Mapping[str, str]] = None) -> Path:

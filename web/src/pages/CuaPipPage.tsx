@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import * as api from "../api";
 import { useStrings } from "../i18n";
-import { IconClose, IconLaptop, IconPin, IconPinOff } from "../icons";
+import { IconClose, IconLaptop } from "../icons";
 
 function PipAppGlyph({ name }: { name: string }) {
   const [failed, setFailed] = useState(false);
@@ -26,7 +26,6 @@ export function CuaPipPage() {
   const sessionId = (params.get("session") || "").trim();
   const S = useStrings();
   const [activity, setActivity] = useState<api.CuaActivity | null>(null);
-  const [pinned, setPinned] = useState(true);
   const lastPulseRef = useRef<number>(-1);
 
   useEffect(() => {
@@ -141,16 +140,6 @@ export function CuaPipPage() {
           <span className="cua-pip-app-name">{appName}</span>
         </div>
         <div className="cua-pip-controls">
-          <button
-            type="button"
-            className={"cua-float-btn" + (pinned ? " active" : "")}
-            title={pinned ? S.chat.cuaUnpin : S.chat.cuaPin}
-            aria-label={pinned ? S.chat.cuaUnpin : S.chat.cuaPin}
-            aria-pressed={pinned}
-            onClick={() => setPinned((p) => !p)}
-          >
-            {pinned ? <IconPinOff /> : <IconPin filled={false} />}
-          </button>
           <button
             type="button"
             className="cua-float-btn"

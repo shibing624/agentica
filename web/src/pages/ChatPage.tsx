@@ -7,7 +7,7 @@ import { ProjectBadge } from "../components/ProjectBadge";
 import { SessionActionMenu } from "../components/SessionActionMenu";
 import { SessionDetailsPopover } from "../components/SessionDetailsPopover";
 import { CuaFloatLayer } from "../components/CuaFloatLayer";
-import { isInterruptedBannerVisible } from "../lib/cuaFloat";
+import { interruptedMarkerFor, isInterruptedBannerVisible } from "../lib/cuaFloat";
 import { gitChangesSignature, shouldAutoOpenSessionDetails } from "../lib/sessionDetailsAutoOpen";
 import { TerminalDrawer } from "../components/TerminalDrawer";
 import { ForkTimelineDivider, ModelSwitchDivider, TimelineSystemDivider } from "../components/TimelineDivider";
@@ -1031,7 +1031,7 @@ export function ChatPage() {
                   className="interrupted-banner-close"
                   title={S.chat.interruptedDismiss}
                   aria-label={S.chat.interruptedDismiss}
-                  onClick={() => dismissInterruptedBanner(s.curSess!, cur?.sizeBytes)}
+                  onClick={() => dismissInterruptedBanner(s.curSess!, interruptedMarkerFor(cur))}
                 >
                   <IconClose />
                 </button>
