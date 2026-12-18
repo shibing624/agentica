@@ -230,5 +230,47 @@ class TestCacheCliffPropagation:
         assert events == []
 
 
+class TestShrinkingPromptIsNotACliff:
+    def test_a_smaller_prompt_served_from_cache_reports_no_cliff(self, tmp_path):
+        from agentica.runner.persist import PersistMixin
+        from agentica.run.response import RunResponse
+
+        log = SessionLog("s-shrink", base_dir=str(tmp_path))
+        events = []
+        rr = RunResponse()
+        agent = SimpleNamespace(
+            model=SimpleNamespace(id="m-a"),
+            _session_log=log,
+            run_response=rr,
+            _parent_run_id=None,
+            _event_callback=events.append,
+        )
+        first = [
+            Message(role="system", content="sys"),
+            Message(role="user", content="hello"),
+            Message(role="assistant", content="hi", metrics={
+                "prompt_tokens": 4000, "output_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            }),
+        ]
+        PersistMixin._trace_token_usage(agent, first)
+        assert rr.cache_cliff is False
+
+        # The prompt shrank (trimmed tool results) and 95% of what is left still
+        # came from cache: nothing was lost, so this must not fire a cliff.
+        second = [
+            Message(role="system", content="sys"),
+            Message(role="user", content="hello"),
+            Message(role="assistant", content="hi2", metrics={
+                "prompt_tokens": 2800, "output_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 2660},
+            }),
+        ]
+        PersistMixin._trace_token_usage(agent, second)
+        assert rr.cache_cliff is False
+        assert rr.prefix_reuse_ratio == round(2660 / 2800, 4)
+        assert events == []
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

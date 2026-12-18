@@ -449,10 +449,12 @@ def analyze_entries(
             ratio_val = request.get("prefix_reuse_ratio")
             if isinstance(ratio_val, (int, float)):
                 reuse_ratio: Optional[float] = float(ratio_val)
-                ref_prev = int(request.get("prev_prompt") or prev_window_prompt)
+                ref_prev = min(int(request.get("prev_prompt") or prev_window_prompt), curr_prompt)
             elif prev_window_prompt > 0 and curr_prompt > 0:
-                reuse_ratio = round(cache_read / prev_window_prompt, 4)
-                ref_prev = prev_window_prompt
+                # Same rule as the writer: a shrunken prompt cannot have lost its
+                # prefix, so the reusable ceiling is this request's own prompt.
+                ref_prev = min(prev_window_prompt, curr_prompt)
+                reuse_ratio = round(cache_read / ref_prev, 4)
             else:
                 reuse_ratio = None
                 ref_prev = 0

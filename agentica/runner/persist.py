@@ -1074,10 +1074,14 @@ class PersistMixin:
 
             prev_prompt = slog._last_request_prompt_tokens
             if prev_prompt > 0:
-                reuse_ratio = round(cache_read / prev_prompt, 4)
+                # The reusable prefix can never be larger than this request's own
+                # prompt, so a prompt that shrank (trimmed tool results, a rewind)
+                # must not read as a lost cache: divide by the smaller of the two.
+                ref_prompt = min(prev_prompt, prompt_actual)
+                reuse_ratio = round(cache_read / ref_prompt, 4)
                 req_payload["prev_prompt"] = prev_prompt
                 req_payload["prefix_reuse_ratio"] = reuse_ratio
-                if prev_prompt >= 1024 and reuse_ratio < 0.9:
+                if ref_prompt >= 1024 and reuse_ratio < 0.9:
                     req_payload["cache_cliff"] = True
             slog._last_request_prompt_tokens = prompt_actual
             digests = PersistMixin._request_digests(messages)
