@@ -366,12 +366,13 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 /* Opens upward, like .model-dd and .account-pop next to it: the trigger sits in
    the composer footer, so downward is off-screen. Click to open, click outside
    or Esc to close. */
-.ctx-wrap .ctx-tip{position:absolute;bottom:calc(100% + 8px);right:0;width:min(300px,calc(100vw - 24px));box-sizing:border-box;background:var(--bg);color:var(--fg2);font-size:12px;line-height:20px;padding:12px;border-radius:12px;z-index:200;box-shadow:var(--elev-pop)!important;border:var(--hair) solid var(--border);cursor:default;white-space:normal}
+.ctx-wrap .ctx-tip{position:absolute;bottom:calc(100% + 8px);right:0;width:min(320px,calc(100vw - 24px));box-sizing:border-box;background:var(--bg);color:var(--fg2);font-size:12px;line-height:20px;padding:12px;border-radius:12px;z-index:200;box-shadow:var(--elev-pop)!important;border:var(--hair) solid var(--border);cursor:default;white-space:normal}
 .input-ctx.on{background:var(--bg3);color:var(--fg)}
-.ctx-tip-head{display:flex;align-items:center;gap:6px}
-.ctx-tip-headline{color:var(--fg3)}
-.ctx-tip-pct{font-weight:600;color:var(--fg)}
-.ctx-tip-figures{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums;color:var(--fg);font-family:var(--mono);font-size:11px}
+.ctx-tip-head{display:flex;align-items:baseline;gap:6px;white-space:nowrap}
+.ctx-tip-headline{color:var(--fg3);flex-shrink:0;white-space:nowrap}
+.ctx-tip-pct{font-weight:600;color:var(--fg);flex-shrink:0;white-space:nowrap}
+.ctx-tip-figures{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums;color:var(--fg);font-family:var(--mono);font-size:11px;white-space:nowrap}
+.ctx-tip-limit{margin-top:1px;text-align:right;font-family:var(--mono);font-size:11px;line-height:16px;color:var(--fg3);font-variant-numeric:tabular-nums}
 .ctx-bar{display:flex;gap:1px;height:4px;margin:10px 0 10px;border-radius:999px;background:var(--bg3);overflow:hidden}
 .ctx-bar-seg{flex:none;min-width:2px;height:100%;border-radius:1px;background:var(--tint,var(--fg3))}
 .ctx-swatch{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:var(--tint,var(--fg3));flex-shrink:0}
@@ -575,8 +576,6 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 .msg-usage:hover,.msg-usage.open{background:var(--bg3);color:var(--fg2)}
 .msg-usage:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
 .msg-usage svg{width:12px;height:12px;flex-shrink:0}
-.msg-usage.cliff{color:var(--warn, #d97706)}
-.msg-usage-cliff-dot{width:6px;height:6px;border-radius:50%;background:var(--warn, #f59e0b);flex-shrink:0}
 .turn-usage{position:fixed;z-index:1100;box-sizing:border-box;width:max-content;min-width:min(280px,calc(100vw - 24px));max-width:min(420px,calc(100vw - 24px));padding:14px 16px;border:var(--hair) solid var(--border);border-radius:12px;background:var(--bg);box-shadow:var(--elev-pop);font-size:12px;line-height:18px;color:var(--fg2);cursor:default;animation:turnUsageIn .12s ease-out}
 @keyframes turnUsageIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .turn-usage-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:8px;color:var(--fg);font-weight:600}

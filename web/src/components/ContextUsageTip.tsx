@@ -184,11 +184,11 @@ export function ContextUsageTip({ sessionId, fallback }: {
       <div className="ctx-tip-head">
         <span className="ctx-tip-headline">{S.chat.ctxUsed}</span>
         <span className="ctx-tip-pct">{pct}%</span>
-        <span className="ctx-tip-figures">
-          ~{fmtN(contextTokens)} / {fmtN(windowSize)}
-          {providerWindow > 0 ? ` (${S.chat.ctxModelLimit(fmtN(providerWindow))})` : ""}
-        </span>
+        <span className="ctx-tip-figures">~{fmtN(contextTokens)} / {fmtN(windowSize)}</span>
       </div>
+      {providerWindow > 0 && (
+        <div className="ctx-tip-limit">({S.chat.ctxModelLimit(fmtN(providerWindow))})</div>
+      )}
       <div className="ctx-bar">
         {segments.filter((seg) => seg.width > 0).map((seg) => (
           <div key={seg.key} className="ctx-bar-seg"
