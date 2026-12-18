@@ -1,0 +1,101 @@
+# -*- coding: utf-8 -*-
+"""Tests for A-6: two-section notes, pre-overwrite snapshots, Window TOC, and search_session recency."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+from agentica.compression.manager import CompressionManager
+from agentica.compression.new_window import notes_path_for
+from agentica.compression.notes_author import (
+    notes_history_path_for,
+    notes_instruction,
+    write_notes_atomically,
+)
+from agentica.model.message import Message
+from agentica.session.log import SessionLog
+from agentica.tools.builtin.context_tool import BuiltinContextTool
+
+
+def test_two_section_notes_and_pre_overwrite_history_snapshots(tmp_path):
+    notes_file = tmp_path / "sess.notes.md"
+    instr = notes_instruction(str(notes_file))
+    assert "## Standing Facts & Constraints" in instr
+    assert "## Active Working State" in instr
+
+    write_notes_atomically(str(notes_file), "## Standing Facts & Constraints\n- Always reply in Chinese\n")
+    # First write has no prior file -> no history yet
+    hist_path = notes_history_path_for(str(notes_file))
+    assert not hist_path.exists()
+
+    write_notes_atomically(str(notes_file), "## Standing Facts & Constraints\n- Rule 1\n## Active Working State\n- Step 2\n", snapshot=True)
+    write_notes_atomically(str(notes_file), "## Standing Facts & Constraints\n- Rule 1\n## Active Working State\n- Step 3\n", snapshot=True)
+
+    lines = [json.loads(ln) for ln in hist_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == 2
+    assert "Always reply in Chinese" in lines[0]["content"]
+    assert "Step 2" in lines[1]["content"]
+
+
+def test_window_toc_appears_in_context_window_and_boundary(tmp_path):
+    log = SessionLog("s-toc", base_dir=str(tmp_path))
+    notes_path = notes_path_for(log)
+    write_notes_atomically(
+        notes_path,
+        "## Standing Facts & Constraints\n- Repo path /tmp/repo\n\n## Active Working State\n- Implementing A-6 Window TOC\n",
+    )
+
+    model = SimpleNamespace(context_window=128_000, id="gpt-4o")
+    import weakref
+    agent = type("FakeAgent", (), {"_session_log": log, "_event_callback": None})()
+    model._agent_ref = weakref.ref(agent)
+
+    cm = CompressionManager()
+    msgs = [
+        Message(role="system", content="sys"),
+        Message(role="user", content="first turn"),
+        Message(role="assistant", content="first answer"),
+        Message(role="user", content="pending question"),
+    ]
+    asyncio.run(cm.auto_compact(msgs, model=model, force=True))
+
+    joined = "\n".join(str(m.content) for m in msgs)
+    assert "Window index (oldest -> newest):" in joined
+    assert "W1:" in joined
+
+    toc = log.window_toc()
+    assert len(toc) == 1
+    assert toc[0][0] == 1
+    assert "Repo path /tmp/repo" in toc[0][1] or "Implementing A-6" in toc[0][1]
+
+
+def test_search_session_tags_window_turn_and_weights_recency(tmp_path):
+    log = SessionLog("s-recency", base_dir=str(tmp_path))
+
+    # Window 1: older decision about deploy_port
+    log.append("user", "set deploy_port to 8080")
+    log.append("assistant", "ack deploy_port 8080")
+    log.append_compact_boundary("", model="gpt-4o", window_id=1, window_topic="Initial deploy_port 8080")
+
+    # Window 2: newer decision about deploy_port
+    log.append("user", "change deploy_port to 9090")
+    log.append("assistant", "ack deploy_port 9090")
+
+    hits = log.search_entries("deploy_port", limit=5)
+    assert len(hits) >= 2
+    # Newer window (W2) must rank ahead of older window (W1) when keyword relevance matches equally
+    assert hits[0]["window_id"] == 2
+    assert "9090" in hits[0]["snippet"]
+    assert hits[0]["turn"] == 2
+
+    recent_only = log.search_entries("deploy_port", limit=5, recent_windows=1)
+    assert all(h["window_id"] == 2 for h in recent_only)
+
+    # Verify BuiltinContextTool formats [W2 T2] cleanly
+    import weakref
+    agent = type("FakeAgent", (), {"_session_log": log, "user_id": "default"})()
+    tool = BuiltinContextTool()
+    tool._agent_ref = weakref.ref(agent)
+    formatted = asyncio.run(tool.search_session(query="deploy_port", recent_windows=1))
+    hits_section = formatted.split("Recent user questions")[0]
+    assert "[W2 T2]" in hits_section
+    assert "8080" not in hits_section

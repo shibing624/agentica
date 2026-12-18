@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 from collections import OrderedDict, deque
@@ -78,8 +79,14 @@ _LARGE_FILE_THRESHOLD = 5 * 1024 * 1024
 # serves. Keyed by (path, mtime, size), so a log that grows is read afresh.
 _ANALYSIS_CACHE_MAX_ENTRIES = 3
 _ANALYSIS_CACHE_MAX_BYTES = 192 * 1024 * 1024  # of source logs, a proxy for memory held
-_analysis_cache: "OrderedDict[tuple, Dict[str, Any]]" = OrderedDict()
+_analysis_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 _analysis_cache_lock = threading.Lock()
+
+_RAW_ENTRIES_CACHE_MAX = 4
+_RAW_ENTRIES_MAX_BYTES = 192 * 1024 * 1024
+_raw_entries_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+_raw_entries_lock = threading.Lock()
+_TURN_INDEX_MIN_BYTES = 256 * 1024
 
 
 def _drop_consumed_window_preamble(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -662,6 +669,7 @@ class SessionLog:
         window_id: Optional[int] = None,
         trigger: str = "auto",
         notes_path: Optional[str] = None,
+        window_topic: str = "",
     ) -> str:
         """Mark a compaction boundary. Breaks the UUID chain (parent_uuid=null).
 
@@ -684,7 +692,7 @@ class SessionLog:
         no ``<session_notes>`` (empty notes file).
         """
         entry_uuid = str(uuid4())
-        self._append({
+        row = {
             "type": "compact_boundary",
             "uuid": entry_uuid,
             "parent_uuid": None,  # breaks the chain — CC convention
@@ -700,12 +708,40 @@ class SessionLog:
             "lineage_key": self.lineage_key(model),
             "model": model,
             "covered_prefix_hash": covered_prefix_hash,
-        })
+        }
+        clean_topic = " ".join((window_topic or "").split())[:100]
+        if clean_topic:
+            row["window_topic"] = clean_topic
+        self._append(row)
         self._last_uuid = entry_uuid
         self._last_request_prompt_tokens = 0
         self._last_request_digests = None
         self._last_request_model_id = None
         return entry_uuid
+
+    def window_toc(self, limit: int = 20) -> List[tuple]:
+        """Return ``[(window_id, topic), ...]`` for past compact boundaries."""
+        if not self.path.exists():
+            return []
+        items: List[tuple] = []
+        try:
+            with open(self.path, "rb") as f:
+                for raw in f:
+                    if b'"compact_boundary"' not in raw:
+                        continue
+                    try:
+                        entry = fast_json.loads(raw)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if entry.get("type") != "compact_boundary":
+                        continue
+                    wid = entry.get("window_id")
+                    topic = entry.get("window_topic") or entry.get("summary") or ""
+                    if wid is not None and topic:
+                        items.append((int(wid), str(topic)[:100]))
+        except OSError:
+            return []
+        return items[-max(1, limit):]
 
     def lineage_key(self, model: Optional[str] = None) -> str:
         """Identity of the cached projection boundary: session + cwd + branch + model.
@@ -1254,10 +1290,23 @@ class SessionLog:
         # ``drop_shadowed_by_boundary`` where a preserved tail begins, and the
         # tail re-logs rows an in-turn flush already wrote. The boundary itself
         # is not a searchable row and is filtered out below.
-        typed = [
-            e for e in self._iter_entries()
-            if e.get("type", "") in ("user", "assistant", "tool", "tool_audit", "compact_boundary")
-        ]
+        typed = []
+        win_id = 1
+        turn_no = 0
+        for e in self._load_raw_entries_incremental():
+            etype = e.get("type", "")
+            if etype not in ("user", "assistant", "tool", "tool_audit", "compact_boundary"):
+                continue
+            if etype == "compact_boundary":
+                win_id += 1
+                typed.append(e)
+                continue
+            if etype == "user" and classify_user(e).starts_turn:
+                turn_no += 1
+            annotated = dict(e)
+            annotated["_window_id"] = win_id
+            annotated["_turn_no"] = turn_no
+            typed.append(annotated)
         rows: List[Dict[str, Any]] = []
         for entry in drop_shadowed_by_boundary(mark_window_replays(typed)):
             if entry.get("type") == "compact_boundary":
@@ -1274,6 +1323,7 @@ class SessionLog:
         query: str,
         limit: int = 8,
         role: str = "",
+        recent_windows: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """Keyword search over conversation rows, including pre-boundary.
 
@@ -1292,7 +1342,7 @@ class SessionLog:
             rows = [e for e in rows if e.get("type") in ("tool", "tool_audit")]
         elif want:
             rows = [e for e in rows if e.get("type") == want]
-        return rank_entries(rows, q, limit=min(20, max(1, int(limit))))
+        return rank_entries(rows, q, limit=min(20, max(1, int(limit))), recent_windows=recent_windows)
 
     def find_entries(self, handle: str) -> List[Dict[str, Any]]:
         """Conversation rows addressed by ``handle``, full text.
@@ -1789,6 +1839,231 @@ class SessionLog:
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
 
+    def _turn_index_path(self) -> Path:
+        return self.base_dir / f"{self.session_id}.idx.json"
+
+    def _load_raw_entries_incremental(self) -> List[Dict[str, Any]]:
+        """Return parsed JSONL entries, incrementally reading only appended bytes."""
+        if not self.path.exists():
+            return []
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return list(self._iter_entries())
+
+        path_str = str(self.path)
+        with _raw_entries_lock:
+            cached = _raw_entries_cache.get(path_str)
+            if cached is not None:
+                if cached["size_bytes"] == stat.st_size and cached["mtime_ns"] == stat.st_mtime_ns:
+                    _raw_entries_cache.move_to_end(path_str)
+                    return list(cached["entries"])
+                prev_off = int(cached["scanned_offset"])
+                if 0 < prev_off <= stat.st_size:
+                    try:
+                        with open(self.path, "rb") as f:
+                            if _read_cache.line_boundary_intact(f, prev_off):
+                                f.seek(prev_off)
+                                new_entries: List[Dict[str, Any]] = []
+                                new_off = prev_off
+                                while True:
+                                    raw = f.readline()
+                                    if not raw:
+                                        break
+                                    if raw.endswith(b"\n"):
+                                        new_off = f.tell()
+                                    if not raw.strip():
+                                        continue
+                                    try:
+                                        new_entries.append(fast_json.loads(raw))
+                                    except (json.JSONDecodeError, UnicodeDecodeError):
+                                        continue
+                                merged = [*cached["entries"], *new_entries]
+                                cached["entries"] = merged
+                                cached["size_bytes"] = stat.st_size
+                                cached["mtime_ns"] = stat.st_mtime_ns
+                                cached["scanned_offset"] = new_off
+                                _raw_entries_cache.move_to_end(path_str)
+                                return list(merged)
+                    except OSError:
+                        pass
+
+            entries: List[Dict[str, Any]] = []
+            scanned_off = 0
+            with open(self.path, "rb") as f:
+                while True:
+                    raw = f.readline()
+                    if not raw:
+                        break
+                    if raw.endswith(b"\n"):
+                        scanned_off = f.tell()
+                    if not raw.strip():
+                        continue
+                    try:
+                        entries.append(fast_json.loads(raw))
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+            if stat.st_size <= _RAW_ENTRIES_MAX_BYTES:
+                _raw_entries_cache[path_str] = {
+                    "size_bytes": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns,
+                    "scanned_offset": scanned_off,
+                    "entries": entries,
+                }
+                _raw_entries_cache.move_to_end(path_str)
+                while len(_raw_entries_cache) > 1 and (
+                    len(_raw_entries_cache) > _RAW_ENTRIES_CACHE_MAX
+                    or sum(int(v["size_bytes"]) for v in _raw_entries_cache.values()) > _RAW_ENTRIES_MAX_BYTES
+                ):
+                    _raw_entries_cache.popitem(last=False)
+            return list(entries)
+
+    def _write_turn_index(self) -> None:
+        """Persist a sparse byte-offset index of user turns for fast cold-start tail reads."""
+        from agentica.session.trace import _collapse_model_switches
+
+        if not self.path.exists():
+            return
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return
+        if stat.st_size < _TURN_INDEX_MIN_BYTES:
+            return
+
+        raw_entries: List[Dict[str, Any]] = []
+        entry_offsets: List[int] = []
+        scanned_off = 0
+        with open(self.path, "rb") as f:
+            while True:
+                off = f.tell()
+                raw = f.readline()
+                if not raw:
+                    break
+                if raw.endswith(b"\n"):
+                    scanned_off = f.tell()
+                if not raw.strip():
+                    continue
+                try:
+                    entry = fast_json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                raw_entries.append(entry)
+                entry_offsets.append(off)
+
+        for idx, e in enumerate(raw_entries):
+            e["_byte_offset"] = entry_offsets[idx]
+        chat_entries = _collapse_model_switches([
+            e for e in mark_window_replays(raw_entries)
+            if (e.get("type") == "user" or not is_window_replay(e))
+        ])
+        filtered = [
+            e for e in chat_entries
+            if (
+                e.get("type") in ("user", "assistant", "tool", "tool_audit", "compact_boundary")
+                or (e.get("type") == "event" and e.get("name") in ("model_switch", "tool_search_missing"))
+            )
+        ]
+        turns_idx: List[List[int]] = []
+        last_boundary_off = -1
+        for chat_pos, e in enumerate(filtered):
+            if e.get("type") == "compact_boundary":
+                last_boundary_off = int(e.get("_byte_offset") or 0)
+            elif e.get("type") == "user" and classify_user(e).starts_turn:
+                turns_idx.append([int(e.get("_byte_offset") or 0), chat_pos, last_boundary_off])
+
+        idx_path = self._turn_index_path()
+        payload = json.dumps({
+            "v": 1,
+            "size_bytes": stat.st_size,
+            "scanned_offset": scanned_off,
+            "total_chat": len(filtered),
+            "turns": turns_idx,
+        }, ensure_ascii=False)
+        try:
+            fd, tmp = tempfile.mkstemp(dir=str(idx_path.parent), prefix=".idx-", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp, idx_path)
+        except OSError:
+            pass
+
+    def chat_turn_page(
+        self,
+        turns: int,
+        before: Optional[int] = None,
+        include_turn: Optional[int] = None,
+        *,
+        projected: bool = False,
+    ) -> Dict[str, Any]:
+        """Paginated chat turn reader using incremental parse cache and sparse byte-offset index."""
+        from agentica.session.trace import chat_turn_page as _trace_chat_turn_page
+
+        if not self.path.exists():
+            return _trace_chat_turn_page([], turns, before, include_turn, projected=projected)
+
+        path_str = str(self.path)
+        with _raw_entries_lock:
+            warm = path_str in _raw_entries_cache
+        if not warm and before is None and include_turn is None:
+            idx_path = self._turn_index_path()
+            try:
+                stat = self.path.stat()
+            except OSError:
+                stat = None
+            if stat is not None and stat.st_size >= _TURN_INDEX_MIN_BYTES and idx_path.is_file():
+                try:
+                    idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+                    idx_turns = idx_data.get("turns") or []
+                    idx_off = int(idx_data.get("scanned_offset") or 0)
+                    if (
+                        idx_data.get("v") == 1
+                        and idx_data.get("size_bytes") == stat.st_size
+                        and 0 < idx_off <= stat.st_size
+                        and len(idx_turns) > turns + 2
+                    ):
+                        start_turn_idx = len(idx_turns) - turns - 2
+                        turn_off, chat_idx, boundary_off = idx_turns[start_turn_idx]
+                        seek_off = turn_off
+                        if 0 <= boundary_off < turn_off and (
+                            start_turn_idx == 0 or boundary_off >= idx_turns[start_turn_idx - 1][0]
+                        ):
+                            seek_off = boundary_off
+                        tail_entries: List[Dict[str, Any]] = []
+                        with open(self.path, "rb") as f:
+                            if _read_cache.line_boundary_intact(f, idx_off):
+                                f.seek(seek_off)
+                                for raw in f:
+                                    if not raw.strip():
+                                        continue
+                                    try:
+                                        tail_entries.append(fast_json.loads(raw))
+                                    except (json.JSONDecodeError, UnicodeDecodeError):
+                                        continue
+                        if tail_entries:
+                            tail_page = _trace_chat_turn_page(
+                                tail_entries, turns, None, None, projected=projected,
+                            )
+                            prefix_turns = start_turn_idx
+                            prefix_chat = int(idx_data.get("total_chat") or 0) - tail_page["total"]
+                            if prefix_chat >= 0:
+                                tail_page["offset"] += prefix_chat
+                                tail_page["next_before"] += prefix_chat
+                                tail_page["total"] += prefix_chat
+                                tail_page["older_turns"] += prefix_turns
+                                tail_page["has_more"] = tail_page["offset"] > 0
+                                return tail_page
+                except Exception:
+                    pass
+
+        entries = self._load_raw_entries_incremental()
+        if self.path.exists():
+            try:
+                if self.path.stat().st_size >= _TURN_INDEX_MIN_BYTES and not self._turn_index_path().is_file():
+                    self._write_turn_index()
+            except OSError:
+                pass
+        return _trace_chat_turn_page(entries, turns, before, include_turn, projected=projected)
     def has_entry(self, entry_uuid: str) -> bool:
         """Whether a row with this ``uuid`` is in the log."""
         return bool(entry_uuid) and any(e.get("uuid") == entry_uuid for e in self._iter_entries())
@@ -3418,26 +3693,40 @@ class SessionLog:
         it.** Concurrent callers wait for one scan instead of each running
         their own.
         """
-        from agentica.session.trace import analyze_entries
+        from agentica.session.trace import analyze_entries, analyze_entries_incremental
 
         try:
             stat = self.path.stat()
         except OSError:
             return analyze_entries(self.iter_raw_entries())
-        key = (str(self.path), stat.st_mtime_ns, stat.st_size)
+        path_str = str(self.path)
         with _analysis_cache_lock:
-            hit = _analysis_cache.get(key)
-            if hit is not None:
-                _analysis_cache.move_to_end(key)
-                return hit
-            analysis = analyze_entries(self.iter_raw_entries())
+            cached = _analysis_cache.get(path_str)
+            if cached is not None and cached["mtime_ns"] == stat.st_mtime_ns and cached["size_bytes"] == stat.st_size:
+                _analysis_cache.move_to_end(path_str)
+                return cached["analysis"]
+            entries = self._load_raw_entries_incremental()
+            if (
+                cached is not None
+                and stat.st_size >= cached["size_bytes"]
+                and len(entries) >= cached["entry_count"]
+            ):
+                analysis = analyze_entries_incremental(
+                    entries, cached["analysis"], cached["entry_count"],
+                )
+            else:
+                analysis = analyze_entries(entries)
             if stat.st_size <= _ANALYSIS_CACHE_MAX_BYTES:
-                for old in [k for k in _analysis_cache if k[0] == key[0]]:
-                    del _analysis_cache[old]  # an earlier version of this same log
-                _analysis_cache[key] = analysis
+                _analysis_cache[path_str] = {
+                    "mtime_ns": stat.st_mtime_ns,
+                    "size_bytes": stat.st_size,
+                    "entry_count": len(entries),
+                    "analysis": analysis,
+                }
+                _analysis_cache.move_to_end(path_str)
                 while len(_analysis_cache) > 1 and (
                     len(_analysis_cache) > _ANALYSIS_CACHE_MAX_ENTRIES
-                    or sum(k[2] for k in _analysis_cache) > _ANALYSIS_CACHE_MAX_BYTES
+                    or sum(int(v["size_bytes"]) for v in _analysis_cache.values()) > _ANALYSIS_CACHE_MAX_BYTES
                 ):
                     _analysis_cache.popitem(last=False)
             return analysis
@@ -3454,7 +3743,13 @@ class SessionLog:
 
         return search_calls_in(self._full_analysis(), query, limit)
 
-    def analyze(self, *, lite: bool = False, calls: bool = True) -> Dict[str, Any]:
+    def analyze(
+        self,
+        *,
+        lite: bool = False,
+        calls: bool = True,
+        recent_rounds: Optional[int] = None,
+    ) -> Dict[str, Any]:
         """Read-time Trace analysis over this JSONL (same payload as Web ``/traces``).
 
         Does not write. Empty or missing files still return a valid analysis
@@ -3468,7 +3763,16 @@ class SessionLog:
         if lite:
             analysis = lite_view(self._full_analysis(), calls=calls)
         else:
-            analysis = analyze_entries(self.iter_raw_entries())
+            analysis = analyze_entries(self._load_raw_entries_incremental())
+        all_rounds = analysis.get("rounds") or []
+        total_rounds = len(all_rounds)
+        if recent_rounds is not None and recent_rounds > 0 and total_rounds > recent_rounds:
+            analysis["rounds"] = all_rounds[-recent_rounds:]
+            analysis["totalRounds"] = total_rounds
+            analysis["truncatedRounds"] = total_rounds - recent_rounds
+        else:
+            analysis["totalRounds"] = total_rounds
+            analysis["truncatedRounds"] = 0
         analysis["session_id"] = self.session_id
         analysis["meta"]["cwd"] = self._cwd
         analysis["meta"]["gitBranch"] = self._git_branch

@@ -12,7 +12,7 @@ Window preambles (``<context_window>``) are skipped because we injected
 them, not because of the words they contain.
 """
 import re
-from typing import Dict, Iterable, List, Sequence, Set
+from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 from agentica.session.rows import classify_user
 from agentica.session.log import local_turn_stamp
@@ -213,34 +213,50 @@ def rank_entries(
     entries: List[Dict],
     query: str,
     limit: int,
+    *,
+    recent_windows: Optional[int] = None,
 ) -> List[Dict]:
     """Score conversation rows; highest first, then later rows win ties."""
     q = (query or "").strip()
     terms = search_terms(q)
     if not q or not terms:
         return []
+    max_window = max((int(e.get("_window_id") or 1) for e in entries), default=1)
+    min_window = max(1, max_window - recent_windows + 1) if recent_windows and recent_windows > 0 else 1
     scored: List[tuple] = []
     for i, entry in enumerate(entries):
+        win_id = int(entry.get("_window_id") or 1)
+        if win_id < min_window:
+            continue
         content = _prose(entry)
         if not content.strip():
             continue
         sc = score_content(content, q, terms)
         if sc <= 0:
             continue
-        scored.append((sc, i, entry, content))
-    scored.sort(key=lambda x: (-x[0], -x[1]))
+        # Lightweight window recency bonus: recent windows break ties and lift
+        # newer decisions when keyword relevance is close, without overriding
+        # strong exact-phrase or distinctive-identifier hits.
+        recency_bonus = (win_id / max_window) * 1.5 if max_window > 1 else 0.0
+        scored.append((sc + recency_bonus, sc, win_id, i, entry, content))
+    scored.sort(key=lambda x: (-x[0], -x[3]))
     hits: List[Dict] = []
-    for sc, _, entry, content in scored[:limit]:
+    for _, raw_sc, win_id, _, entry, content in scored[:limit]:
         etype = entry.get("type", "")
         if etype == "tool_audit":
             etype = "tool"
-        hits.append({
+        hit: Dict = {
             "uuid": entry.get("uuid", ""),
             "type": etype,
             "snippet": snippet_for(content, q, list(terms)),
-            "score": sc,
+            "score": raw_sc,
             "timestamp": entry.get("timestamp", ""),
-        })
+        }
+        if entry.get("_window_id") is not None:
+            hit["window_id"] = win_id
+        if entry.get("_turn_no"):
+            hit["turn"] = int(entry["_turn_no"])
+        hits.append(hit)
     return hits
 
 

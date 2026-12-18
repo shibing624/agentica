@@ -7,7 +7,7 @@ full-window identity block on each new window. Fragments are separate
 user messages, never folded into the frozen system prefix — a per-turn
 oil-gauge in the system message would reprice the whole conversation.
 """
-from typing import Optional
+from typing import List, Optional, Sequence, Tuple
 
 from agentica.model.message import Message
 
@@ -40,10 +40,32 @@ def tokens_remaining(context_tokens: int, working_window: int) -> int:
     return max(0, working_window - max(0, context_tokens))
 
 
+def _format_window_toc(
+    window_toc: Optional[Sequence[Tuple[int, str]]],
+    max_chars: int = 2000,
+) -> List[str]:
+    if not window_toc:
+        return []
+    recent = list(window_toc)[-20:]
+    lines = ["Window index (oldest -> newest):"]
+    used = len(lines[0])
+    for wid, topic in recent:
+        clean = " ".join((topic or "").split())[:100]
+        if not clean:
+            continue
+        item = f"- W{wid}: {clean}"
+        if used + len(item) + 1 > max_chars:
+            break
+        lines.append(item)
+        used += len(item) + 1
+    return lines if len(lines) > 1 else []
+
+
 def full_window_text(
     window_id: int,
     tokens_left: int,
     notes_path: Optional[str] = None,
+    window_toc: Optional[Sequence[Tuple[int, str]]] = None,
 ) -> str:
     """Full-context metadata for a freshly opened window.
 
@@ -73,6 +95,7 @@ def full_window_text(
             "Session notes (goals, constraints, IDs, decisions) are rewritten "
             f"automatically whenever the window rolls over: {notes_path}"
         )
+    lines.extend(_format_window_toc(window_toc))
     return CONTEXT_WINDOW_OPEN + "\n".join(lines) + CONTEXT_WINDOW_CLOSE
 
 

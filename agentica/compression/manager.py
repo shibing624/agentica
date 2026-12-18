@@ -14,7 +14,7 @@ This is Codex TokenBudget compact (#29743): same lifecycle name, no summarizer.
 import hashlib
 import weakref
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from agentica.agent.history_filter import ensure_history_portable, model_identity
 from agentica.compression.evict import trailing_user_turn_start
@@ -157,6 +157,26 @@ def _covered_prefix_hash(msgs: List["Message"]) -> str:
     return h.hexdigest()[:16]
 
 
+def _derive_window_topic(notes_text: Optional[str], covered: Sequence["Message"]) -> str:
+    """Derive a concise <=100-char topic line for the Window TOC with zero extra LLM calls."""
+    if notes_text:
+        for raw_line in notes_text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith(("- ", "* ")):
+                line = line[2:].strip()
+            if line:
+                return " ".join(line.split())[:100]
+    for msg in covered:
+        if msg.role == "user":
+            content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+            flat = " ".join(content.split())
+            if flat and not flat.startswith("<context_window>"):
+                return flat[:100]
+    return ""
+
+
 @dataclass
 class CompressionManager:
     """Open a fresh context window when the activity window is full.
@@ -182,6 +202,7 @@ class CompressionManager:
     reminder_claimed: bool = False
     # Whether the last cut's notes were written by the model (False: digest only).
     last_notes_authored: bool = False
+    _window_toc: List[Tuple[int, str]] = field(default_factory=list)
 
     def should_native_compact(
         self,
@@ -312,6 +333,17 @@ class CompressionManager:
             covered = [m for m in messages if m.role != "system"]
         covered_hash = _covered_prefix_hash(covered)
         notes_text, dropped_span = rollover_handover(covered, notes_path)
+        window_topic = _derive_window_topic(notes_text, covered)
+        toc_entries: List[Tuple[int, str]] = []
+        if slog is not None:
+            toc_entries = slog.window_toc(limit=20)
+        elif self._window_toc:
+            toc_entries = list(self._window_toc[-20:])
+        if window_topic:
+            self._window_toc.append((self.window_id, window_topic))
+            if len(self._window_toc) > 20:
+                self._window_toc = self._window_toc[-20:]
+            toc_entries = [*toc_entries, (self.window_id, window_topic)][-20:]
 
         start_new_context_window(
             messages,
@@ -321,6 +353,7 @@ class CompressionManager:
             notes_text=notes_text,
             dropped_span=dropped_span,
             keep_trailing_turn=keep_trailing_turn,
+            window_toc=toc_entries,
         )
 
         self.stats["auto_compact_count"] = self.stats.get("auto_compact_count", 0) + 1
@@ -338,6 +371,7 @@ class CompressionManager:
                     window_id=self.window_id,
                     trigger=trigger,
                     notes_path=notes_path,
+                    window_topic=window_topic,
                 )
                 tail = [m for m in messages if m.role != "system"]
                 slog.append_post_compact_messages(tail)

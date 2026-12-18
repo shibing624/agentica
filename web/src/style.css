@@ -2974,3 +2974,4 @@ html[data-desktop="mac"] .auto-detail-bar{-webkit-app-region:drag}
 .toast.has-action{display:inline-flex;align-items:center;gap:12px;pointer-events:auto;padding-right:10px}
 .toast-act{border:none;border-radius:6px;padding:4px 9px;background:color-mix(in srgb,var(--bg) 18%,transparent);color:var(--bg);font:600 12px/1 var(--sans);cursor:pointer}
 .toast-act:hover{background:color-mix(in srgb,var(--bg) 28%,transparent)}
+.trace-truncated-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 14px;margin:8px 16px 0;border:var(--hair) solid var(--border);border-radius:10px;background:var(--bg2);font-size:12px;color:var(--fg2)}

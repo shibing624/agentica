@@ -207,7 +207,8 @@ export function ChatPage() {
     if (totalMsgs <= visibleTail) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
-        setVisibleTailFor(s.curSess, totalMsgs);
+        const cap = Math.min(totalMsgs, Math.max(visibleTail, 200));
+        if (cap > visibleTail) setVisibleTailFor(s.curSess, cap);
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -866,6 +867,14 @@ export function ChatPage() {
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
               });
+              if (
+                followRef.current.stick
+                && s.curSess
+                && visibleTail > MSG_WINDOW_SIZE * 2
+                && totalMsgs > MSG_WINDOW_SIZE
+              ) {
+                setVisibleTailFor(s.curSess, MSG_WINDOW_SIZE);
+              }
               saveCurrentSessionScroll();
               syncJump();
               maybeLoadOlder(true);
@@ -949,6 +958,9 @@ export function ChatPage() {
                       programmaticScrollRef.current = null;
                       followRef.current.resume();
                       if (el) stickToBottom(el, followRef.current);
+                      if (s.curSess && visibleTail > MSG_WINDOW_SIZE * 2) {
+                        setVisibleTailFor(s.curSess, MSG_WINDOW_SIZE);
+                      }
                       saveCurrentSessionScroll();
                       setShowJump(false);
                     }}>

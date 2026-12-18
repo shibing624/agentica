@@ -15,8 +15,10 @@ the context again; only the trailing instruction is new. Tools are not run:
 this pass reads the window and writes prose, it does not continue the task.
 """
 import asyncio
+import json
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -26,6 +28,7 @@ from agentica.model.message import Message
 from agentica.utils.log import logger
 
 NOTES_AUTHOR_TIMEOUT_SECONDS = 120.0
+NOTES_HISTORY_MAX_ENTRIES = 20
 
 _INSTRUCTIONS = """Write the session notes file for the next context window.
 
@@ -33,13 +36,19 @@ This context window is about to be replaced by a fresh one. Do not continue
 the task and do not call tools: your whole reply is saved as the notes file
 and injected at the top of the next window.
 
-Keep what is needed to continue this session cold:
-- the user's goal in their own terms, and how far it got
-- constraints and preferences the user stated
+Organize the notes into exactly two markdown sections:
+
+## Standing Facts & Constraints
+- constraints, standing rules, and preferences the user stated
 - identifiers that cannot be re-derived: paths, ports, branch names, ticket
   or order numbers, commit hashes, service names
-- decisions already made and why, so they are not re-litigated
-- what is still open, and the next concrete step
+- architecture decisions made and why, so they are not re-litigated
+(Preserve standing facts and constraints across rollovers unless explicitly
+superseded or retracted by the user.)
+
+## Active Working State
+- the user's current goal in their own terms, and how far it got
+- what is still open, blockers, and the next concrete step
 
 Facts only, as markdown bullets, under 3000 characters. No narration of the
 steps taken: the full transcript stays in the session log and search_session
@@ -48,8 +57,8 @@ can find it. Reply with the file contents only."""
 _REVISE = """
 
 The notes file already has this content. Your reply replaces it, so carry
-forward what is still true, drop what is done or superseded, and fold in what
-happened since:
+forward `## Standing Facts & Constraints` unchanged unless explicitly superseded,
+drop completed items from `## Active Working State`, and fold in what happened since:
 
 <current_notes>
 {existing}
@@ -84,7 +93,51 @@ def notes_instruction(
     return base + _REVISE.format(existing=existing)
 
 
-def write_notes_atomically(notes_path: str, text: str) -> None:
+def notes_history_path_for(notes_path: str) -> Path:
+    p = Path(notes_path)
+    name = p.name[:-9] if p.name.endswith(".notes.md") else p.stem
+    return p.with_name(f"{name}.notes.history.jsonl")
+
+
+def _snapshot_existing_notes(path: Path) -> None:
+    """Save a bounded pre-overwrite snapshot of ``path`` to ``.notes.history.jsonl``."""
+    if not path.is_file():
+        return
+    try:
+        old_text = path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    if not old_text.strip():
+        return
+    hist_path = notes_history_path_for(str(path))
+    record = json.dumps(
+        {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "chars": len(old_text),
+            "content": old_text,
+        },
+        ensure_ascii=False,
+    )
+    lines: List[str] = []
+    if hist_path.is_file():
+        try:
+            lines = [ln for ln in hist_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except OSError:
+            lines = []
+    lines.append(record)
+    if len(lines) > NOTES_HISTORY_MAX_ENTRIES:
+        lines = lines[-NOTES_HISTORY_MAX_ENTRIES:]
+    fd, tmp_hist = tempfile.mkstemp(dir=str(hist_path.parent), prefix=".notes-hist-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        os.replace(tmp_hist, hist_path)
+    except BaseException:
+        Path(tmp_hist).unlink(missing_ok=True)
+        raise
+
+
+def write_notes_atomically(notes_path: str, text: str, *, snapshot: bool = False) -> None:
     """Write via one rename, so a crash cannot leave a half-written file.
 
     The file is injected as ``<session_notes>`` at every later cut; a torn
@@ -92,6 +145,8 @@ def write_notes_atomically(notes_path: str, text: str) -> None:
     """
     path = Path(notes_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if snapshot:
+        _snapshot_existing_notes(path)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".notes-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -151,6 +206,6 @@ async def author_session_notes(
     if not text:
         logger.warning("Session notes request returned no text; the digest carries the window")
         return None
-    write_notes_atomically(notes_path, text + "\n")
+    write_notes_atomically(notes_path, text + "\n", snapshot=True)
     logger.info(f"Session notes written by the harness: {len(text)} chars -> {notes_path}")
     return text
