@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import * as api from "../api";
 import { loadPlugins } from "../data";
 import { getStrings, useStrings, type Strings } from "../i18n";
-import { IconClose } from "../icons";
+import { IconClose, IconPlug } from "../icons";
 import {
   askConfirm, getState, setState, showToast,
   useAppState, type McpForm, type SkillForm,
@@ -274,19 +274,30 @@ export function PluginsPanel() {
             {s.mcpForm && <McpFormView />}
             {importOpen && (
               <div className="settings-form mcp-import-box">
-                <h4>{S.plugins.importMcpTitle}</h4>
+                <div className="mcp-import-head">
+                  <span className="mcp-import-title">
+                    <IconPlug />
+                    {S.plugins.importMcpTitle}
+                  </span>
+                  {importPreview && importPreview.servers.length > 0 && (
+                    <span className="mcp-import-count">{importSelected.length} / {importPreview.servers.length}</span>
+                  )}
+                </div>
                 {importLoading && !importPreview && <div className="settings-empty">{S.common.loading}</div>}
                 {importPreview && (
                   <>
                     {importPreview.servers.length === 0 ? (
                       <div className="settings-empty">{S.plugins.mcpImportEmpty}</div>
                     ) : (
-                      <div className="plugin-list">
+                      <div className="plugin-list mcp-import-list">
                         {importPreview.servers.map((srv: any) => {
                           const rowKey = `${srv.source}:${srv.name}`;
                           const checked = importSelected.includes(rowKey);
                           return (
-                            <label key={rowKey} className="plugin-row mcp-import-row">
+                            <label
+                              key={rowKey}
+                              className={"plugin-row mcp-import-row" + (checked ? " on" : "") + (srv.already_exists ? " disabled" : "")}
+                            >
                               <input
                                 type="checkbox"
                                 checked={checked}
@@ -298,8 +309,8 @@ export function PluginsPanel() {
                               <div className="plugin-row-main">
                                 <div className="plugin-row-title">
                                   {srv.name}
-                                  <span className="plugin-loc">{srv.source}</span>
-                                  <span className="plugin-loc">{srv.type}</span>
+                                  <span className="plugin-badge loc">{srv.source}</span>
+                                  <span className="plugin-badge">{srv.type}</span>
                                   {srv.already_exists && <span className="plugin-readonly">{S.plugins.mcpAlreadyExists}</span>}
                                 </div>
                                 <div className="plugin-row-desc">
@@ -311,15 +322,17 @@ export function PluginsPanel() {
                         })}
                       </div>
                     )}
-                    <label className="mcp-defer-check">
-                      <input type="checkbox" checked={importDefer} onChange={(e) => setImportDefer(e.target.checked)} />
-                      <span>{S.plugins.mcpDeferLabel}</span>
-                    </label>
-                    <div className="pf-actions">
-                      <button className="dp-btn" onClick={() => setImportOpen(false)}>{S.common.cancel}</button>
-                      <button className="dp-btn primary" disabled={importLoading || !importSelected.length} onClick={() => void runImport()}>
-                        {S.plugins.mcpImportRun(importSelected.length)}
-                      </button>
+                    <div className="mcp-import-foot">
+                      <label className="mcp-defer-check">
+                        <input type="checkbox" checked={importDefer} onChange={(e) => setImportDefer(e.target.checked)} />
+                        <span>{S.plugins.mcpDeferLabel}</span>
+                      </label>
+                      <div className="pf-actions">
+                        <button className="dp-btn" onClick={() => setImportOpen(false)}>{S.common.cancel}</button>
+                        <button className="dp-btn primary" disabled={importLoading || !importSelected.length} onClick={() => void runImport()}>
+                          {S.plugins.mcpImportRun(importSelected.length)}
+                        </button>
+                      </div>
                     </div>
                   </>
                 )}

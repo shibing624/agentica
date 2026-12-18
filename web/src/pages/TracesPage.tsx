@@ -4,7 +4,7 @@ import "../trace.css";
 import * as api from "../api";
 import { useStrings, type Strings } from "../i18n";
 import { fmtCost, fmtDurationMs, fmtFileSize, fmtN, fmtTps } from "../lib/format";
-import { IconChevronDown, IconCopy, IconSearch } from "../icons";
+import { IconChevronDown, IconCopy, IconLayers, IconSearch } from "../icons";
 import { getState, normDir, projectNameForDir, sessionViews, showToast, useAppState } from "../store";
 import { newChatInDir, renameSession, switchTo } from "../sessions";
 import { ProjectBadge } from "../components/ProjectBadge";
@@ -303,10 +303,18 @@ export function TracesPage() {
         {analysis && (
           <>
             {(analysis.truncatedRounds || 0) > 0 && (
-              <div className="trace-truncated-bar">
-                <span>{S.traces.showingRecent(analysis.rounds.length, analysis.totalRounds || analysis.rounds.length)}</span>
-                <button type="button" className="dp-btn" onClick={() => setLoadAllRounds(true)}>
-                  {S.traces.loadAllRounds(analysis.totalRounds || analysis.rounds.length)}
+              <div className="trace-truncated-bar" role="status">
+                <span className="trace-truncated-info">
+                  <IconLayers />
+                  <span>{S.traces.showingRecent(analysis.rounds.length, analysis.totalRounds || analysis.rounds.length)}</span>
+                </span>
+                <button
+                  type="button"
+                  className="trace-truncated-btn"
+                  title={S.traces.loadAllRounds(analysis.totalRounds || analysis.rounds.length)}
+                  onClick={() => setLoadAllRounds(true)}
+                >
+                  {S.traces.loadAllShort}
                 </button>
               </div>
             )}
