@@ -29,6 +29,17 @@ export function CuaPipPage() {
   const lastPulseRef = useRef<number>(-1);
 
   useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        window.close();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
     document.title = activity?.app_name
       ? `${activity.app_name} · ${S.chat.detailsCuaTitle}`
       : S.chat.detailsCuaTitle;
@@ -120,8 +131,26 @@ export function CuaPipPage() {
 
   if (!sessionId) {
     return (
-      <div className="cua-pip-root cua-pip-empty">
-        <p>{S.chat.cuaMissingSession}</p>
+      <div className="cua-pip-root">
+        <div className="cua-pip-dragbar">
+          <div className="cua-pip-title">
+            <span className="cua-pip-app-name">{S.chat.detailsCuaTitle}</span>
+          </div>
+          <div className="cua-pip-controls">
+            <button
+              type="button"
+              className="cua-float-btn"
+              title={S.chat.cuaClose}
+              aria-label={S.chat.cuaClose}
+              onClick={() => window.close()}
+            >
+              <IconClose />
+            </button>
+          </div>
+        </div>
+        <div className="cua-pip-stage">
+          <p className="cua-pip-waiting">{S.chat.cuaMissingSession}</p>
+        </div>
       </div>
     );
   }

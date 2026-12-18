@@ -203,6 +203,13 @@ def test_cua_routes_and_app_icon_route(tmp_path, monkeypatch):
 
             assert client.get(f"/api/sessions/{sid}/cua/frames/nonexistent").status_code == 404
 
+            # Standalone PiP SPA route must return HTML (never FastAPI's 404 JSON)
+            from agentica_gateway import auth as gw_auth
+            assert "/cua-pip" in gw_auth._SHELL_PREFIXES
+            pip_resp = client.get("/cua-pip", params={"session": sid})
+            assert pip_resp.status_code in (200, 503)
+            assert "text/html" in (pip_resp.headers.get("content-type") or "")
+
             # Path traversal rejections on /api/app-icon
             monkeypatch.setattr(settings_routes.sys, "platform", "darwin")
             for bad in ("../etc/passwd", "Foo/Bar", "a\\b", ".."):

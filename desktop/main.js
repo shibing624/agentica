@@ -279,11 +279,45 @@ function createWindow() {
     cuaPipWindows.add(childWin);
     childWin.setAlwaysOnTop(true, "floating");
     childWin.on("closed", () => cuaPipWindows.delete(childWin));
+    childWin.webContents.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown") return;
+      const key = String(input.key || "").toLowerCase();
+      if (key === "escape" || ((input.meta || input.control) && key === "w")) {
+        event.preventDefault();
+        if (!childWin.isDestroyed()) childWin.close();
+      }
+    });
+    const loadPipFallback = (message) => {
+      if (childWin.isDestroyed()) return;
+      const bg = windowBackgroundColor(nativeTheme.shouldUseDarkColors);
+      const fg = nativeTheme.shouldUseDarkColors ? "#f4f4f5" : "#18181b";
+      const safeMsg = String(message || "Preview unavailable")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+      const html = `<!doctype html><html><body style="margin:0;height:100vh;display:flex;flex-direction:column;background:${bg};color:${fg};font-family:system-ui,-apple-system,sans-serif;-webkit-app-region:drag">`
+        + `<div style="display:flex;justify-content:flex-end;padding:8px 10px">`
+        + `<button onclick="window.close()" style="-webkit-app-region:no-drag;border:0;border-radius:6px;padding:4px 10px;cursor:pointer;background:rgba(128,128,128,.2);color:inherit">✕</button>`
+        + `</div>`
+        + `<div style="flex:1;display:flex;align-items:center;justify-content:center;padding:16px;font-size:13px;text-align:center">${safeMsg}</div>`
+        + `</body></html>`;
+      void childWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    };
+    childWin.webContents.on("did-navigate", (_event, url, httpResponseCode) => {
+      if (typeof httpResponseCode === "number" && httpResponseCode >= 400 && !url.startsWith("data:")) {
+        loadPipFallback(`Failed to load CUA preview (HTTP ${httpResponseCode})`);
+      }
+    });
+    childWin.webContents.on("did-fail-load", (_event, errorCode, errorDesc, validatedURL) => {
+      if (errorCode === -3 || String(validatedURL || "").startsWith("data:")) return;
+      loadPipFallback(errorDesc || `Failed to load CUA preview (${errorCode})`);
+    });
     childWin.webContents.setWindowOpenHandler(({ url }) => {
       if (isBrowsableUrl(url)) void shell.openExternal(url);
       return { action: "deny" };
     });
     childWin.webContents.on("will-navigate", (event, url) => {
+      if (url.startsWith("data:text/html")) return;
       if (!isAppUrl(url, origin)) {
         event.preventDefault();
         if (isBrowsableUrl(url)) void shell.openExternal(url);
