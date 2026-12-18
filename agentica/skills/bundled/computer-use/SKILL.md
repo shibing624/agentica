@@ -1,8 +1,14 @@
 ---
 name: computer-use
 description: >-
-  Use when a user asks a local interactive desktop session to inspect or
-  operate a native app window, such as a spreadsheet or document editor.
+  Inspect or operate native macOS/Windows desktop applications and OS windows
+  (chat apps like WeChat/WeCom/Slack, Finder/Explorer, spreadsheets, editors,
+  IDEs, system dialogs) via `dsh_cua` MCP, Codex `cua_repl` MCP, or Peekaboo.
+  Load BEFORE clicking, typing, reading UI trees, or screenshotting desktop
+  apps in a local interactive session. Skip for web pages (`browser` skill),
+  CLI/API-solvable tasks, or unattended/remote/IM runs.
+metadata:
+  version: "1.1"
 ---
 
 # Computer use on the desktop
@@ -10,9 +16,16 @@ description: >-
 Use this workflow only for a person’s request in a local interactive desktop
 session, not for a remote gateway, IM, headless run, or scheduled job. The
 `dsh_cua` driver supports macOS and native Windows; other drivers may support
-fewer platforms. Prefer a purpose-built app API, connector, or CLI when it can
-finish the task without touching the desktop. Use the `browser` skill for
-ordinary browser tasks.
+fewer platforms.
+
+## When to use vs skip
+
+| Situation | Action |
+|---|---|
+| User asks to inspect, screenshot, click, type, or automate a native desktop app window (WeCom, WeChat, Finder, Office/Excel, IDE, OS dialogs) | **Use `computer-use`.** Pick the highest-priority available driver below (`dsh_cua` → `cua_repl` → `peekaboo`). |
+| Task is inside a web page / localhost UI / browser flow | **Skip `computer-use` → use the `browser` skill.** |
+| An app CLI, REST API, local file, or dedicated MCP server can do the job directly | **Skip `computer-use` → use the API/CLI/tool directly.** |
+| Remote gateway, IM channel, headless run, or unattended cron job | **Do not use `computer-use`.** |
 
 ## Choose a driver
 
@@ -74,9 +87,6 @@ ordinary browser tasks.
      target point — do not repeat the same input; follow the alternative named
      in the error. `USER_ACTIVE` means the user was active and the input wait
      budget expired — continue background work or wait for the user.
-   - Ask for desktop unlock if `sessionLocked` is true or `SESSION_LOCKED`
-     occurs. Do not act when the session state is unknown until a usable
-     unlocked desktop is verified.
    - When reading or restoring clipboard text via `node:child_process`
      (`pbpaste` / `pbcopy`), always pass `env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" }`
      because CUA starts with an empty `process.env` and non-UTF-8 locales

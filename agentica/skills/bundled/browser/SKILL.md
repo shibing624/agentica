@@ -1,13 +1,14 @@
 ---
 name: browser
 description: >-
-  Drive a real or headless browser to verify web UI changes, click through
-  flows, inspect console/network errors, or act inside the user's logged-in
-  Chrome/Edge session. Prefers the strong-typed BrowserTool when available;
-  otherwise drives browser CLIs from the shell (agent-browser, lightpanda,
-  bsk BrowserSkill, playwright-cli).
+  Drive a real or headless browser to verify web UI / frontend changes, click
+  through interactive flows, take screenshots, inspect console/network errors,
+  or act inside a logged-in Chrome/Edge session. Load BEFORE verifying a web
+  app change or debugging DOM/JS/visual bugs (prefers BrowserTool when mounted;
+  else agent-browser, lightpanda, bsk BrowserSkill, playwright-cli). Skip for
+  static public URL reads (`fetch_url`) or native desktop apps (`computer-use`).
 metadata:
-  version: "1.1"
+  version: "1.2"
 ---
 
 # Browser automation
@@ -138,21 +139,20 @@ playwright-cli -s=dev close
 
 ---
 
-## 4. Logged-in state — measured 2026-11-21
+## 4. Logged-in state (verified behavior)
 
-Measured on macOS with agent-browser 0.41.2 against a throwaway local HTTP
-server that sets `sid=abc123; Max-Age=86400`. Every path below was actually
-run, not inferred from `--help`.
+Verified against a local HTTP server setting `sid=abc123; Max-Age=86400`
+with `agent-browser` 0.41.x:
 
-| Path | Command | Measured | When to use |
+| Path | Command | Behavior | When to use |
 |---|---|---|---|
 | `--profile <dir>` | `agent-browser --profile /path/to/profile --session X open <url>` | **PASS**: cookie survives `close` + a new daemon | Dedicated persistent profile per workspace |
-| `--restore` | `agent-browser --session X --restore open <url>` | **PASS**: cookie restored on reopen (`restore: loaded`) | Easiest default; state in `~/.agent-browser` |
+| `--restore` | `agent-browser --session X --restore open <url>` | **PASS**: cookie restored on reopen (`restore: loaded`) | Easiest default; state in `~/.agentica-browser` / `~/.agent-browser` |
 | `state load` | `agent-browser state load ./auth.json` then `reload` | **PASS** | Portable, explicit auth state file |
 | `--state <file>` | `agent-browser --state ./auth.json open <url>` | **FAIL**: lands on `about:blank`, URL navigation is ignored; a second `open` still showed an empty body | Do not use for navigation |
-| `--auto-connect` | `agent-browser --auto-connect open <url>` | **FAIL**: `No running Chrome instance found. Launch Chrome with --remote-debugging-port or use --cdp.` | Only when Chrome already runs with a debug port |
-| `connect <port>` | `agent-browser connect 9222` | **FAIL** when nothing listens on 9222 | Same prerequisite |
-| `bsk` | see §5 | **Not installed on this machine** | Needs the BrowserSkill extension |
+| `--auto-connect` | `agent-browser --auto-connect open <url>` | **Requires debug port**: fails unless Chrome was started with `--remote-debugging-port` | Only when Chrome already runs with a debug port |
+| `connect <port>` | `agent-browser connect 9222` | **Requires listener on 9222** | Same prerequisite |
+| `bsk` | see §5 | Probe with `command -v bsk` first | Best option when BrowserSkill extension is installed |
 
 ### 4.1 `--profile` caveat (measured)
 
@@ -200,8 +200,8 @@ use `bsk` (§5), which goes through an extension instead.
 ## 5. Logged-in user browser (`bsk` / BrowserSkill)
 
 Use `bsk` when the user wants work done inside accounts they are already
-signed into in Chrome or Edge. On this machine `bsk` is **not installed**; if
-it is missing, fall back to §4.2 A/B with a dedicated profile that the user
+signed into in Chrome or Edge. Probe with `command -v bsk` first; if `bsk` is
+not installed, fall back to §4.2 A/B with a dedicated profile that the user
 signs into once.
 
 ### Process-group rule (critical)
@@ -241,8 +241,8 @@ explicitly requires that open tab.
 
 ## 6. Hygiene
 
-- `agent-browser doctor` on 2026-11-21 reported Chrome for Testing 157 while
-  stable was 158 (295 CVEs). Run `agent-browser install` to refresh.
+- If `agent-browser doctor` reports an outdated Chrome for Testing binary, run
+  `agent-browser install` to refresh it.
 - `close` is mandatory in `finally`: whether the task succeeds or fails
   midway, end the session to avoid zombie daemons and leaked Chromium.
 - `wait --load networkidle` can hang on SPAs that never go idle; fall back to

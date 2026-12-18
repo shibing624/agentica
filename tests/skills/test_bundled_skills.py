@@ -330,6 +330,20 @@ class TestBundledSkillContent(unittest.TestCase):
         self.assertIn("worktree(action=\"new\")", body)
         self.assertNotIn("list_agents", body)
 
+    def test_the_worktree_skill_guides_proactive_isolation_for_large_and_parallel_work(self):
+        skill = Skill.from_skill_md(
+            SkillLoader.BUNDLED_SKILL_DIR / "worktree" / "SKILL.md", location="bundled",
+        )
+        desc = skill.description or ""
+        # Frontmatter description is what sits in the Skills catalog every turn;
+        # it must name multi-task/cross-module and parallel-worker triggers.
+        self.assertIn("3+ tasks", desc)
+        self.assertIn("worker", desc)
+        body = skill.content
+        self.assertIn("When to use vs skip", body)
+        self.assertIn("Skip worktree", body)
+        self.assertIn("work_dir=<path>", body)
+
     def test_the_browser_skill_routes_clean_vs_logged_in_and_guards_daemon(self):
         body = self._body("browser")
         for driver in ("agent-browser", "lightpanda", "bsk", "playwright-cli"):
@@ -338,6 +352,29 @@ class TestBundledSkillContent(unittest.TestCase):
         self.assertIn("BSK_AUTO_START=0", body)
         self.assertIn("bsk daemon start --foreground", body)
         self.assertIn("bsk session stop", body)
+        self.assertNotIn("Not installed on this machine", body)
+        self.assertNotIn("On this machine `bsk` is **not installed**", body)
+
+    def test_bundled_skill_descriptions_encode_clear_boundaries(self):
+        def _desc(name: str) -> str:
+            return Skill.from_skill_md(
+                SkillLoader.BUNDLED_SKILL_DIR / name / "SKILL.md", location="bundled",
+            ).description or ""
+
+        self.assertIn("long-running-jobs", _desc("cron"))
+        self.assertIn("cron", _desc("long-running-jobs"))
+        self.assertIn("browser", _desc("computer-use"))
+        self.assertIn("fetch_url", _desc("browser"))
+        self.assertIn("mcp.json", _desc("agentica"))
+
+    def test_bundled_subagent_descriptions_are_not_truncated_in_task_table(self):
+        from agentica.tools.builtin_task_tool import BuiltinTaskTool
+
+        table = BuiltinTaskTool()._build_subagent_table()
+        for role in ("worker", "explore", "code", "research"):
+            row = next((line for line in table.splitlines() if line.startswith(f"| `{role}` |")), None)
+            self.assertIsNotNone(row, f"missing `{role}` row in subagent table")
+            self.assertNotIn("...", row, f"`{role}` description was truncated in subagent table: {row}")
 
 
 if __name__ == "__main__":
