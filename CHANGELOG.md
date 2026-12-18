@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Computer Use Skill v1.2 补齐动态 UI 的点击后复核**：对齐 DSH 0.3.0-rc.4 的
+  `computer-use` 指引，写明 `dispatched` 只代表事件已派发；点击后必须重读
+  `app.getWindows()` 并检查新增顶层窗口（例如企微侧栏“助理”会另开“大圆”窗口，
+  原窗口仍停在旧页面，不可仅凭旧窗口截图判点击失败）。窗口
+  `isOnScreen: false` 时先用 `window.show()` / `app.show()` 并复读窗口列表，
+  `app.activate()` 返回 `foregroundChanged: true` 也不等于窗口可见。
+
 - **全面优化内置 Skill 与内置 Subagent 的触发条件、边界说明及子代理表展示**：
   1. **内置 `worktree` Skill 与工具触发指引（v2.4）**：补全 `worktree/SKILL.md` 摘要与 `WorktreeTool.worktree` docstring 的主动隔离条件（3+ 任务/跨模块计划、大范围高风险重构、并行编辑 `worker` 子代理）及跳过边界（1~2 文件小改与只读调查），并在 `BuiltinTaskTool` 与 `worker.md` 中写清「父代理先建 worktree → 子代理统一传 `work_dir=`/`path=`」的协同规则。
   2. **其余 5 个内置 Skill 触发摘要与内容纠偏**：`computer-use`（v1.1）补齐原生桌面应用范围、`When to use vs skip` 边界表与去重；`browser`（v1.2）明确前端验证触发时机及与 `fetch_url`/`computer-use` 的分工，清除此前遗留的本机状态硬编码（如 `Not installed on this machine` 与过期日期）；`cron`（v1.1）与 `long-running-jobs`（v2.1）在摘要中互锁正负边界（禁止用分钟级 cron 轮询训练/构建任务）；`agentica`（v1.1）补齐 `mcp.json` 与 `supervision/` 目录映射。

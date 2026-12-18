@@ -101,6 +101,9 @@ class TestSkillRegistrationLogging(unittest.TestCase):
         self.assertIn("WINDOW_OBSCURED", expanded)
         self.assertIn("USER_ACTIVE", expanded)
         self.assertIn("dispatch, not completion", expanded)
+        self.assertIn("app.getWindows()", expanded)
+        self.assertIn("isOnScreen: false", expanded)
+        self.assertIn("window.show()", expanded)
         self.assertIn("Peekaboo", expanded)
         self.assertNotIn("LCU", expanded)
         self.assertEqual(cmds["/cron"].name, "cron")
@@ -354,6 +357,14 @@ class TestBundledSkillContent(unittest.TestCase):
         self.assertIn("bsk session stop", body)
         self.assertNotIn("Not installed on this machine", body)
         self.assertNotIn("On this machine `bsk` is **not installed**", body)
+
+    def test_computer_use_requires_post_action_window_recheck(self):
+        body = self._body("computer-use")
+        self.assertIn("Call `app.getWindows()` **after the action**", body)
+        self.assertIn("new top-level window can be the success", body)
+        self.assertIn("new windows may have an empty", body.lower())
+        self.assertIn("`isOnScreen: false` needs `show()`", body)
+        self.assertIn("`app.activate()` returning", body)
 
     def test_bundled_skill_descriptions_encode_clear_boundaries(self):
         def _desc(name: str) -> str:

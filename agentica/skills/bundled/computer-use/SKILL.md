@@ -8,7 +8,7 @@ description: >-
   apps in a local interactive session. Skip for web pages (`browser` skill),
   CLI/API-solvable tasks, or unattended/remote/IM runs.
 metadata:
-  version: "1.1"
+  version: "1.2"
 ---
 
 # Computer use on the desktop
@@ -81,8 +81,31 @@ fewer platforms.
      explain the foreground change first, call `app.activate()`, and pass
      `{ useSystemInput: true }` to `pressKey` only if `capabilities.systemInput`
      is `true`.
-   - Action results report dispatch, not completion. Re-observe the app to
-     verify the requested effect before continuing.
+   - **Action results report dispatch, not completion — re-observe globally
+     before the next action.** `dispatched: true` only says the event was
+     posted. After a click, key, or command that should change the UI:
+     - Read the target window again. If its screenshot or tree is unchanged,
+       do **not** conclude the click failed yet.
+     - Call `app.getWindows()` **after the action** and compare it with the
+       pre-action window list. A new top-level window can be the success
+       signal while the original window stays on the old page; sidebar tabs
+       and toolbar buttons often work this way. New windows may have an empty
+       `title` and little accessibility content until loaded, so match by the
+       new `windowId`, bounds, or `appName` rather than by title. Call
+       `app.getWindow(windowId)`, then read its tree or screenshot and
+       continue there.
+     - Only after checking the post-action window list and finding no change
+       may you retry. Never call a control "unclickable" after inspecting
+       only the pre-action window, and do not loop on the same coordinate.
+   - **`isOnScreen: false` needs `show()`, not repeated clicks.** Check
+     `app.getWindows()` before pointer input. If the target window is not on
+     screen (or is on another Space), restore it with `window.show()` /
+     `app.show()` and re-read `getWindows()` before clicking.
+     `app.activate()` returning `foregroundChanged: true` does not prove that
+     the window is visible or restored; use foreground focus only when it is
+     actually required, and re-observe after activation. `mouseMove` can fail
+     while a window is hidden — that does not imply the control is
+     unclickable.
    - `WINDOW_OBSCURED` means another window or system surface covers the
      target point — do not repeat the same input; follow the alternative named
      in the error. `USER_ACTIVE` means the user was active and the input wait
