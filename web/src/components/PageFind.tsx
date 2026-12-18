@@ -18,6 +18,7 @@ export function PageFind() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [{ matches, index }, setResult] = useState(EMPTY);
+  const [top, setTop] = useState(8);
   const input = useRef<HTMLInputElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -65,6 +66,20 @@ export function PageFind() {
     if (!open) return;
     input.current?.focus({ preventScroll: true });
     input.current?.select();
+  }, [open]);
+
+  // Sit just under the page's top bar so the bar never covers its right-hand
+  // controls (session details, panel toggles) — those stay clickable.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const header = document.querySelector(".topbar");
+      const bottom = header ? header.getBoundingClientRect().bottom : 0;
+      setTop(Math.round(bottom + 8));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
   }, [open]);
 
   useEffect(() => {
@@ -124,11 +139,17 @@ export function PageFind() {
 
   if (!open) return null;
   return (
-    <div ref={bar} className="page-find" data-page-find role="search" aria-label={S.pageFind.label}>
+    <div ref={bar} className="page-find" data-page-find role="search" aria-label={S.pageFind.label} style={{ top }}>
       <span className="page-find-icon" aria-hidden="true"><IconSearch /></span>
       <input ref={input} type="text" autoComplete="off" spellCheck={false} placeholder={S.pageFind.label}
              aria-label={S.pageFind.label} value={query} onChange={(e) => setQuery(e.target.value)}
              onKeyDown={(e) => {
+               if (e.nativeEvent.isComposing) return;
+               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                 e.preventDefault();
+                 move(e.key === "ArrowDown" ? 1 : -1);
+                 return;
+               }
                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
                e.preventDefault();
                move(e.shiftKey ? -1 : 1);
