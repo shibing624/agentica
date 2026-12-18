@@ -55,6 +55,70 @@ export function computeDefaultFloatRect(
   );
 }
 
+export const CUA_FLOAT_RECT_KEY = "ag_cua_float_rect";
+
+/** The slice of `Storage` the float needs, so tests can pass a plain object. */
+export type RectStorage = {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+};
+
+/** A persisted rect is only trusted when all four numbers are finite and usable. */
+export function sanitizeFloatRect(raw: unknown): FloatRect | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const parts = [r.x, r.y, r.width, r.height];
+  if (!parts.every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  const width = Math.round(r.width as number);
+  const height = Math.round(r.height as number);
+  if (width < 120 || height < 90) return null;
+  return {
+    x: Math.round(r.x as number),
+    y: Math.round(r.y as number),
+    width,
+    height,
+  };
+}
+
+/** The remembered rect, clamped into the current viewport; null when unusable. */
+export function readStoredFloatRect(
+  storage: RectStorage | null | undefined,
+  viewport: ViewportSize,
+): FloatRect | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(CUA_FLOAT_RECT_KEY);
+    if (!raw) return null;
+    const rect = sanitizeFloatRect(JSON.parse(raw));
+    return rect ? clampFloatRect(rect, viewport) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredFloatRect(
+  storage: RectStorage | null | undefined,
+  rect: FloatRect,
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(CUA_FLOAT_RECT_KEY, JSON.stringify(rect));
+  } catch {
+    /* private mode / quota: the float just falls back to the default spot */
+  }
+}
+
+/** Where the float opens: last time's rect when there is one, else bottom-right. */
+export function restoreFloatRect(
+  storage: RectStorage | null | undefined,
+  viewport: ViewportSize,
+): { rect: FloatRect; restored: boolean } {
+  const stored = readStoredFloatRect(storage, viewport);
+  return stored
+    ? { rect: stored, restored: true }
+    : { rect: computeDefaultFloatRect(viewport), restored: false };
+}
+
 export function resizeFloatRect(
   startRect: FloatRect,
   corner: ResizeCorner,

@@ -4,11 +4,28 @@ import * as api from "../api";
 import { useStrings } from "../i18n";
 import { IconClose, IconExternal, IconLaptop, IconPin, IconPinOff } from "../icons";
 import {
-  clampFloatRect, computeDefaultFloatRect, CUA_FLOAT_AUTOHIDE_MS, CUA_FLOAT_DEFAULT_EDGE,
-  cuaPipUrl, resizeFloatRect, sizeForLongEdge, shouldAutoHideCuaFloat,
+  clampFloatRect, CUA_FLOAT_AUTOHIDE_MS, CUA_FLOAT_DEFAULT_EDGE,
+  cuaPipUrl, resizeFloatRect, restoreFloatRect, shouldAutoHideCuaFloat, sizeForLongEdge,
+  writeStoredFloatRect,
   type FloatRect, type ResizeCorner,
 } from "../lib/cuaFloat";
 import { closeCuaFloat, toggleCuaFloatPin, useAppState } from "../store";
+
+/** `localStorage` can throw (private mode, blocked storage); the float then just uses defaults. */
+function rectStorage() {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function viewportNow() {
+  return {
+    width: typeof window !== "undefined" ? window.innerWidth : 1280,
+    height: typeof window !== "undefined" ? window.innerHeight : 800,
+  };
+}
 
 function CuaAppGlyph({ name }: { name: string }) {
   const [failed, setFailed] = useState(false);
@@ -33,13 +50,14 @@ export function CuaFloatLayer({ sessionId, turnBusy }: { sessionId: string | nul
   const cua = sessionId ? s.cuaBySession[sessionId] : undefined;
   const isVisible = Boolean(sessionId && cua?.floatOpen);
 
-  const [aspect, setAspect] = useState(16 / 10);
-  const [rect, setRect] = useState<FloatRect>(() =>
-    computeDefaultFloatRect({
-      width: typeof window !== "undefined" ? window.innerWidth : 1280,
-      height: typeof window !== "undefined" ? window.innerHeight : 800,
-    }),
-  );
+  // Open where the user left it last time; only a never-touched float adapts
+  // its size to the frame aspect (the image is object-fit: contain anyway).
+  const [boot] = useState(() => restoreFloatRect(rectStorage(), viewportNow()));
+  const [aspect, setAspect] = useState(boot.rect.width / boot.rect.height);
+  const [rect, setRect] = useState<FloatRect>(boot.rect);
+  const rectRef = useRef(rect);
+  rectRef.current = rect;
+  const userSizedRef = useRef(boot.restored);
   const [interacting, setInteracting] = useState(false);
   const interactionRef = useRef<
     | { kind: "drag"; startX: number; startY: number; startRect: FloatRect }
@@ -95,6 +113,9 @@ export function CuaFloatLayer({ sessionId, turnBusy }: { sessionId: string | nul
     const onUp = () => {
       interactionRef.current = null;
       setInteracting(false);
+      // A move or a resize is the user's decision: remember it for next time.
+      userSizedRef.current = true;
+      writeStoredFloatRect(rectStorage(), rectRef.current);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -151,6 +172,7 @@ export function CuaFloatLayer({ sessionId, turnBusy }: { sessionId: string | nul
           alt={captionParts.join(" · ")}
           draggable={false}
           onLoad={(e) => {
+            if (userSizedRef.current) return;
             const nw = e.currentTarget.naturalWidth;
             const nh = e.currentTarget.naturalHeight;
             if (nw > 0 && nh > 0) {

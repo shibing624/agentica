@@ -54,10 +54,40 @@ const { canSelfUpdate, checkForUpdatesInteractive, startUpdates } = require("./u
 const { keepVisiblePosition, readWindowState, writeWindowState } = require("./window-state");
 const { desktopStatePaths, waitForChat } = require("./smoke");
 const {
-  BROWSER_PARTITION, HEALTHY_AFTER_MS, MAX_GATEWAY_RESTARTS, collectFinishedCronNotifications, cuaPipWindowOptions, formatCronNotification, formatTurnNotification, hardenWebview, iconPath, isAppUrl, isBrowsableUrl, isCuaPipUrl, resolveNativeThemeSource, restartDelayMs, windowBackgroundColor,
+  BROWSER_PARTITION, CUA_PIP_DEFAULT_BOUNDS, HEALTHY_AFTER_MS, MAX_GATEWAY_RESTARTS, collectFinishedCronNotifications, cuaPipWindowOptions, formatCronNotification, formatTurnNotification, hardenWebview, iconPath, isAppUrl, isBrowsableUrl, isCuaPipUrl, normalizeCuaPipBounds, resolveNativeThemeSource, restartDelayMs, windowBackgroundColor,
 } = require("./util");
 
 const log = (msg) => console.log(`[desktop] ${msg}`);
+
+/**
+ * The `/cua-pip` popup opens where the user left it last time: a moved or
+ * resized popup writes its bounds on close, and the next one reuses them
+ * (dropped when they no longer land on a connected display).
+ */
+function cuaPipStateFile() {
+  return path.join(app.getPath("userData"), "cua-pip-state.json");
+}
+
+function readCuaPipBounds() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(cuaPipStateFile(), "utf8"));
+    return keepVisiblePosition(normalizeCuaPipBounds(saved), screen.getAllDisplays());
+  } catch {
+    return { ...CUA_PIP_DEFAULT_BOUNDS };
+  }
+}
+
+function writeCuaPipBounds(target) {
+  try {
+    if (!target || target.isDestroyed()) return;
+    const file = cuaPipStateFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(normalizeCuaPipBounds(target.getNormalBounds())));
+    fs.renameSync(`${file}.tmp`, file);
+  } catch (err) {
+    log(`could not save CUA PiP bounds: ${err.message}`);
+  }
+}
 const smoke = process.env.AGENTICA_DESKTOP_SMOKE === "1";
 const isolatedRoot = process.env.AGENTICA_DESKTOP_STATE_DIR;
 if (isolatedRoot) {
@@ -267,6 +297,7 @@ function createWindow() {
         overrideBrowserWindowOptions: cuaPipWindowOptions({
           shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
           icon,
+          bounds: readCuaPipBounds(),
         }),
       };
     }
@@ -278,6 +309,7 @@ function createWindow() {
     if (!isCuaPipUrl(details.url, origin)) return;
     cuaPipWindows.add(childWin);
     childWin.setAlwaysOnTop(true, "floating");
+    childWin.on("close", () => writeCuaPipBounds(childWin));
     childWin.on("closed", () => cuaPipWindows.delete(childWin));
     childWin.webContents.on("before-input-event", (event, input) => {
       if (input.type !== "keyDown") return;

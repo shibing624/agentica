@@ -69,11 +69,29 @@ function isCuaPipUrl(url, origin) {
   }
 }
 
+/** First-run size of the `/cua-pip` popup; a saved rect overrides it. */
+const CUA_PIP_DEFAULT_BOUNDS = Object.freeze({ width: 420, height: 320 });
+
+/** Trust a saved popup rect only when every field is a usable integer. */
+function normalizeCuaPipBounds(value) {
+  const bounds = { ...CUA_PIP_DEFAULT_BOUNDS };
+  if (!value || typeof value !== "object") return bounds;
+  const { width, height, x, y } = value;
+  if (Number.isInteger(width) && width >= 260 && width <= 3840) bounds.width = width;
+  if (Number.isInteger(height) && height >= 200 && height <= 2160) bounds.height = height;
+  if (Number.isInteger(x)) bounds.x = x;
+  if (Number.isInteger(y)) bounds.y = y;
+  return bounds;
+}
+
 /** BrowserWindow options for the pure-HTTP `/cua-pip` standalone popup. */
-function cuaPipWindowOptions({ shouldUseDarkColors = false, icon = null } = {}) {
+function cuaPipWindowOptions({ shouldUseDarkColors = false, icon = null, bounds = null } = {}) {
+  const saved = normalizeCuaPipBounds(bounds);
   return {
-    width: 420,
-    height: 320,
+    width: saved.width,
+    height: saved.height,
+    ...(Number.isInteger(saved.x) ? { x: saved.x } : {}),
+    ...(Number.isInteger(saved.y) ? { y: saved.y } : {}),
     minWidth: 260,
     minHeight: 200,
     frame: false,
@@ -235,6 +253,7 @@ function hardenWebview(webPreferences, params) {
 
 module.exports = {
   BROWSER_PARTITION,
+  CUA_PIP_DEFAULT_BOUNDS,
   WINDOW_BG_DARK,
   WINDOW_BG_LIGHT,
   collectFinishedCronNotifications,
@@ -250,6 +269,7 @@ module.exports = {
   isAppUrl,
   isCuaPipUrl,
   cuaPipWindowOptions,
+  normalizeCuaPipBounds,
   parsePort,
   iconPath,
 };

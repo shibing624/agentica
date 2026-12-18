@@ -45,6 +45,43 @@ test("resizeFloatRect clamps long edge to 240..720 and keeps viewport bounds", (
   assert.equal(nw.x + nw.width, start.x + start.width);
 });
 
+test("the float reopens at the remembered position and size", () => {
+  const vp = { width: 1200, height: 800 };
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+
+  // Nothing stored yet: the default bottom-right spot, flagged as not restored.
+  const first = cua.restoreFloatRect(storage, vp);
+  assert.equal(first.restored, false);
+  assert.deepEqual(first.rect, cua.computeDefaultFloatRect(vp));
+
+  // After a move/resize, the next open reuses exactly that rect.
+  const moved = { x: 120, y: 90, width: 520, height: 325 };
+  cua.writeStoredFloatRect(storage, moved);
+  const second = cua.restoreFloatRect(storage, vp);
+  assert.equal(second.restored, true);
+  assert.deepEqual(second.rect, moved);
+
+  // A smaller window clamps it back inside instead of losing it off-screen.
+  const small = cua.restoreFloatRect(storage, { width: 480, height: 360 });
+  assert.equal(small.restored, true);
+  assert.ok(small.rect.x + small.rect.width <= 480 - cua.CUA_FLOAT_MARGIN);
+  assert.ok(small.rect.y + small.rect.height <= 360 - cua.CUA_FLOAT_MARGIN);
+
+  // Junk, partial and undersized rects fall back to the default.
+  for (const bad of ["not json", "{}", '{"x":1,"y":2}', '{"x":1,"y":2,"width":10,"height":10}', '{"x":"a","y":2,"width":300,"height":200}']) {
+    store.set(cua.CUA_FLOAT_RECT_KEY, bad);
+    assert.equal(cua.restoreFloatRect(storage, vp).restored, false);
+  }
+
+  // No storage at all (private mode) must not throw.
+  assert.equal(cua.restoreFloatRect(null, vp).restored, false);
+  cua.writeStoredFloatRect(null, moved);
+});
+
 test("formatCuaRelativeTime and shouldAutoHideCuaFloat behave cleanly", () => {
   assert.equal(cua.formatCuaRelativeTime(1000, 1020, true), "刚刚");
   assert.equal(cua.formatCuaRelativeTime(1000, 1180, true), "3分钟前");

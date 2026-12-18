@@ -688,7 +688,10 @@ test("dev-bundle-name module loads without mutating on import and runs prestart 
 });
 
 test("CUA standalone PiP helpers validate /cua-pip URLs and enforce zero-IPC frameless alwaysOnTop options", () => {
-  const { isCuaPipUrl, cuaPipWindowOptions, WINDOW_BG_DARK, WINDOW_BG_LIGHT } = require("./util");
+  const {
+    isCuaPipUrl, cuaPipWindowOptions, normalizeCuaPipBounds, CUA_PIP_DEFAULT_BOUNDS,
+    WINDOW_BG_DARK, WINDOW_BG_LIGHT,
+  } = require("./util");
   const origin = "http://127.0.0.1:8787";
 
   assert.equal(isCuaPipUrl("http://127.0.0.1:8787/cua-pip?session=s1", origin), true);
@@ -713,4 +716,22 @@ test("CUA standalone PiP helpers validate /cua-pip URLs and enforce zero-IPC fra
 
   const lightOpts = cuaPipWindowOptions({ shouldUseDarkColors: false });
   assert.equal(lightOpts.backgroundColor, WINDOW_BG_LIGHT);
+
+  // A saved rect is reused, so the popup reopens where the user left it.
+  const savedOpts = cuaPipWindowOptions({ bounds: { x: 120, y: 80, width: 560, height: 400 } });
+  assert.equal(savedOpts.x, 120);
+  assert.equal(savedOpts.y, 80);
+  assert.equal(savedOpts.width, 560);
+  assert.equal(savedOpts.height, 400);
+  assert.equal(savedOpts.frame, false);
+  assert.equal("preload" in savedOpts.webPreferences, false);
+
+  // Junk and out-of-range sizes fall back to the defaults; a bad x/y is dropped.
+  assert.deepEqual(normalizeCuaPipBounds(null), { ...CUA_PIP_DEFAULT_BOUNDS });
+  assert.deepEqual(normalizeCuaPipBounds({ width: 10, height: 10 }), { ...CUA_PIP_DEFAULT_BOUNDS });
+  assert.deepEqual(normalizeCuaPipBounds({ width: 480, height: 360, x: "a" }), { width: 480, height: 360 });
+  const junkOpts = cuaPipWindowOptions({ bounds: { width: 99999, height: -5 } });
+  assert.equal(junkOpts.width, CUA_PIP_DEFAULT_BOUNDS.width);
+  assert.equal(junkOpts.height, CUA_PIP_DEFAULT_BOUNDS.height);
+  assert.equal("x" in junkOpts, false);
 });
