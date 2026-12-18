@@ -1,12 +1,14 @@
 ---
 name: long-running-jobs
 description: >-
-  Run work that outlives a session (hours of training, a server, a remote
-  queue) with tmux/nohup/setsid, `agentica watch`, and durable `supervise`
-  task state. Use before launching anything that must keep running after this
-  session exits, or to track a job you did not start here.
+  Launch, monitor, and coordinate long-running or detached jobs (model
+  training, evals, benchmarks, servers, remote SSH/cluster queues, multi-hour
+  pipelines) using tmux/nohup/setsid, `agentica watch`, and durable `supervise`
+  state. Load BEFORE starting or monitoring any job longer than a single turn
+  or that must survive session/Gateway restarts — instead of foreground sleep
+  loops or minute-level cron polling.
 metadata:
-  version: "2.0"
+  version: "2.1"
 ---
 
 # Long-running jobs

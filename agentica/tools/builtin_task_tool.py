@@ -72,8 +72,11 @@ class BuiltinTaskTool(Tool):
     When asked for multiple agents, plan the requested split, then launch
     independent tasks in the same turn. Give each a self-contained goal, inputs,
     ownership (files or scope), shared constraints and expected evidence.
-    Workers share the checkout: avoid overlapping writes; serialize conflicts or
-    arrange isolated worktrees first. Keep integration, verification, correctness
+    Workers share the parent's default cwd and cannot call `worktree` themselves:
+    for parallel or multi-feature edits, create one worktree per track first via
+    `worktree(action="new", name=...)` and instruct each worker to pass that path
+    as `work_dir` (`path` on `glob`/`grep`), or assign disjoint files and
+    serialize conflicts. Keep integration, verification, correctness
     judgements, commits and delivery with the parent.
 
     - Independent tasks run in parallel, up to {limit} at a time across foreground,
@@ -126,8 +129,8 @@ class BuiltinTaskTool(Tool):
             "|------|------|-------|---------|-------------|",
         ]
         for st in get_available_subagent_types():
-            desc_first_line = st["description"].split("\n")[0]
-            desc = desc_first_line[:60] + ("..." if len(desc_first_line) > 60 else "")
+            desc_clean = " ".join(st["description"].split())
+            desc = desc_clean[:200] + ("..." if len(desc_clean) > 200 else "")
             timeout = f"{st['timeout']}s" if st["timeout"] else "none"
             model = f"profile: {st['profile']}" if st.get("profile") else st["model_tier"]
             lines.append(
@@ -339,7 +342,7 @@ class BuiltinTaskTool(Tool):
         Args:
             description: Short (3-5 word) label for this task, shown to the user.
             prompt: Self-contained assignment with goal, constraints, files or scope owned, and verification expected. The child does not share the full conversation.
-            subagent_type: Subagent type id (default "worker"). Choose "explore" for lightweight read-only searches.
+            subagent_type: Subagent type id (default "worker"). Use "worker" for edits/tests/MCP, "explore" for read-only repo search, "code" for call-graph/flow analysis, "research" for external web/docs synthesis.
             timeout: Execution deadline in seconds. Omit for the role default (worker: no wall-clock limit). A positive value sets a deadline for an unbounded role or extends a finite one.
             max_turns: ReAct turn budget; defaults to the type's own (100-200). Pass only to raise it, e.g. when resuming.
             background: Return agent_id and run_id immediately so you can keep working.

@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **全面优化内置 Skill 与内置 Subagent 的触发条件、边界说明及子代理表展示**：
+  1. **内置 `worktree` Skill 与工具触发指引（v2.4）**：补全 `worktree/SKILL.md` 摘要与 `WorktreeTool.worktree` docstring 的主动隔离条件（3+ 任务/跨模块计划、大范围高风险重构、并行编辑 `worker` 子代理）及跳过边界（1~2 文件小改与只读调查），并在 `BuiltinTaskTool` 与 `worker.md` 中写清「父代理先建 worktree → 子代理统一传 `work_dir=`/`path=`」的协同规则。
+  2. **其余 5 个内置 Skill 触发摘要与内容纠偏**：`computer-use`（v1.1）补齐原生桌面应用范围、`When to use vs skip` 边界表与去重；`browser`（v1.2）明确前端验证触发时机及与 `fetch_url`/`computer-use` 的分工，清除此前遗留的本机状态硬编码（如 `Not installed on this machine` 与过期日期）；`cron`（v1.1）与 `long-running-jobs`（v2.1）在摘要中互锁正负边界（禁止用分钟级 cron 轮询训练/构建任务）；`agentica`（v1.1）补齐 `mcp.json` 与 `supervision/` 目录映射。
+  3. **修复 `BuiltinTaskTool._build_subagent_table` 在 60 字符处截断子代理说明的问题，并重写 4 个内置 Subagent（`worker`/`explore`/`code`/`research`）的描述与指南**：将表格描述上限从 60 放宽到 200 字符，避免 `explore`/`code`/`research`/`worker` 的分工边界在系统提示词中被腰斩，同时强化 `research` 的一手信源核验、`code` 的 `path:line` 证据与 `worker` 的 `work_dir` 遵守规范。
+
 ## [1.6.6] - 2026-12-16
 
 - **修复前台 `explore` / `code` / `research` 延迟追问失败**：收尾阶段的 `send_input` 续跑改为从父代理当前工具重新挑选，不再对已经包过的 `Tool` 再走一遍后台隔离，因此不会再抛 `Cannot use ['read_file', ...] on the background loop`，也不会把一次成功结果后面接一条错误唤醒。
