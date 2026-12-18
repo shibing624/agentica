@@ -330,7 +330,8 @@ export const createProfileApi = (body: unknown) => postJson("/api/profile", body
 export const updateProfileApi = (name: string, body: unknown) => putJson(`/api/profile/${encodeURIComponent(name)}`, body);
 export const deleteProfileApi = (name: string) => request(`/api/profile/${encodeURIComponent(name)}`, { method: "DELETE" });
 /** Lite: rounds, calls and numbers, no bodies (`fetchTraceCallBody` loads one). */
-export const fetchTraceAnalysis = (sessionId: string) => request(`/api/sessions/${sessionId}/trace/analysis?lite=true`);
+export const fetchTraceAnalysis = (sessionId: string, recentRounds?: number) =>
+  request(`/api/sessions/${sessionId}/trace/analysis?lite=true${recentRounds ? `&recent_rounds=${recentRounds}` : ""}`);
 /** Round totals only (time, tokens, cost): what a reply's footer needs. The call
  *  lists are most of the payload on a long session and the chat never shows them. */
 export type TraceRound = {
@@ -358,8 +359,10 @@ export type TraceRound = {
   prefixDivergedAt?: number | null;
   prefixReuseRatio?: number | null;
 };
-export const fetchTraceRounds = (sessionId: string) =>
-  request<{ rounds: TraceRound[]; meta?: { model?: unknown } }>(`/api/sessions/${sessionId}/trace/analysis?lite=true&calls=false`);
+export const fetchTraceRounds = (sessionId: string, recentRounds = 80) =>
+  request<{ rounds: TraceRound[]; meta?: { model?: unknown } }>(
+    `/api/sessions/${sessionId}/trace/analysis?lite=true&calls=false${recentRounds ? `&recent_rounds=${recentRounds}` : ""}`,
+  );
 export const fetchTraceCallBody = (sessionId: string, index: number, signal?: AbortSignal) =>
   request(`/api/sessions/${sessionId}/trace/calls/${index}`, { signal });
 export const searchTraceCalls = (sessionId: string, q: string, signal?: AbortSignal) =>

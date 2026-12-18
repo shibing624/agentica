@@ -133,6 +133,8 @@ type Analysis = {
     costUsd: number | null;
     tps: number;
   };
+  totalRounds?: number;
+  truncatedRounds?: number;
   rounds: Round[];
   file: { path: string; sizeBytes: number; modifiedAt: string; name: string };
 };
@@ -163,6 +165,11 @@ export function TracesPage() {
   // Kept as the status code, not a sentence, so a language switch re-renders it.
   const [errStatus, setErrStatus] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [loadAllRounds, setLoadAllRounds] = useState(false);
+
+  useEffect(() => {
+    setLoadAllRounds(false);
+  }, [sessionId]);
 
   // The trace is this session's current page: picking the session again (or
   // reopening the app) comes back here. Following a call link from the chat
@@ -179,7 +186,7 @@ export function TracesPage() {
     // Leaving for another session before this one answers must not let the late
     // reply overwrite the page (or clear its loading state) for the new one.
     let current = true;
-    void api.fetchTraceAnalysis(sessionId).then(({ ok, status, data }) => {
+    void api.fetchTraceAnalysis(sessionId, loadAllRounds ? undefined : 80).then(({ ok, status, data }) => {
       if (!current) return;
       setLoading(false);
       if (ok) { setAnalysis(data as Analysis); setErrStatus(0); return; }
@@ -187,7 +194,7 @@ export function TracesPage() {
       setErrStatus(status || 500);
     });
     return () => { current = false; };
-  }, [sessionId]);
+  }, [sessionId, loadAllRounds]);
 
   const sessTitle = s.sessions[sessionId]?.title || analysis?.file.name || sessionId;
   const sess = s.sessions[sessionId];
@@ -293,7 +300,19 @@ export function TracesPage() {
             <p>{errStatus === 404 ? S.traces.missing : S.traces.loadFailed(errStatus)}</p>
           </div>
         )}
-        {analysis && <TraceDetail key={sessionId} a={analysis} focusCall={focusCall} />}
+        {analysis && (
+          <>
+            {(analysis.truncatedRounds || 0) > 0 && (
+              <div className="trace-truncated-bar">
+                <span>{S.traces.showingRecent(analysis.rounds.length, analysis.totalRounds || analysis.rounds.length)}</span>
+                <button type="button" className="dp-btn" onClick={() => setLoadAllRounds(true)}>
+                  {S.traces.loadAllRounds(analysis.totalRounds || analysis.rounds.length)}
+                </button>
+              </div>
+            )}
+            <TraceDetail key={`${sessionId}:${loadAllRounds ? "all" : "recent"}`} a={analysis} focusCall={focusCall} />
+          </>
+        )}
       </div>
     </div>
   );

@@ -1,11 +1,13 @@
 ---
 name: cron
 description: >-
-  Schedule, list, pause, resume, edit, or run the user's agentica cron jobs
-  with the cronjob tool. Use when asked to remind, schedule a recurring or
-  one-shot task, try a job now, or manage jobs that fire unattended.
+  Schedule, list, pause, resume, edit, or test-run recurring or one-shot
+  unattended jobs and reminders with the `cronjob` tool. Load BEFORE creating
+  or managing clock-scheduled tasks that fire in a fresh session. Do NOT use
+  cron to poll a running training/build/eval job — load `long-running-jobs`
+  (`agentica watch` / `supervise`) instead.
 metadata:
-  version: "1.0"
+  version: "1.1"
 ---
 
 # Scheduled jobs
@@ -16,6 +18,14 @@ hand. The tool schema lists the actions; do not invent them.
 A job runs in a **fresh session** with none of this conversation. The prompt
 must be self-contained: goal, constraints, where things are, what to do when
 blocked. A prompt that needs a follow-up question will stall unattended.
+
+## When to use vs skip
+
+| Situation | Action |
+|---|---|
+| Recurring clock schedule (daily digest, weekly check, periodic feed scan) or one-shot future reminder | **Use `cronjob`.** |
+| Low-frequency safety review (e.g. every 6–12h) for a multi-day unattended goal | **Use `cronjob` as fallback review clock**, paired with `supervise`. |
+| Waiting for a running build, test, training run, eval, or `tmux`/`nohup`/SSH job to finish | **Skip `cron` → load `long-running-jobs`** (`execute(background=True)` + `agentica watch`). |
 
 ## Waiting on something this session started? Not cron.
 

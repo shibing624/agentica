@@ -19,7 +19,7 @@ consecutive user roles (some providers and gateways 400 on that).
 """
 from fractions import Fraction
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
 from agentica.compression.evict import trailing_user_turn_start
 from agentica.compression.notes import clip_head_tail
@@ -94,8 +94,9 @@ def _preamble(
     continuation: bool,
     notes_text: Optional[str] = None,
     dropped_span: Optional[str] = None,
+    window_toc: Optional[Sequence[Tuple[int, str]]] = None,
 ) -> str:
-    parts = [full_window_text(window_id, tokens_left, notes_path)]
+    parts = [full_window_text(window_id, tokens_left, notes_path, window_toc=window_toc)]
     excerpt = notes_excerpt(notes_path, notes_text=notes_text)
     if excerpt:
         parts.append(excerpt)
@@ -116,6 +117,7 @@ def start_new_context_window(
     notes_text: Optional[str] = None,
     dropped_span: Optional[str] = None,
     keep_trailing_turn: bool = True,
+    window_toc: Optional[Sequence[Tuple[int, str]]] = None,
 ) -> List[Message]:
     """Rewrite ``messages`` in place into the new window. Returns the tail kept."""
     preserved_system = [m for m in messages if m.role == "system"]
@@ -131,6 +133,7 @@ def start_new_context_window(
         continuation=not keep_trailing_turn,
         notes_text=notes_text,
         dropped_span=dropped_span,
+        window_toc=window_toc,
     )
 
     rebuilt = list(preserved_system)

@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from agentica.session.trace import chat_turn_page, with_row_views
+from agentica.session.trace import with_row_views
 
 from .. import deps
 from ..services.agent_service import AgentService
@@ -32,7 +32,7 @@ async def trace_events(
         raise HTTPException(status_code=404, detail="Session not found")
     if turns is not None:
         def page_response():
-            page = chat_turn_page(log.iter_raw_entries(), turns, before, include_turn, projected=projected)
+            page = log.chat_turn_page(turns, before, include_turn, projected=projected)
             return JSONResponse({"session_id": session_id, **page})
 
         return await asyncio.to_thread(page_response)
@@ -53,6 +53,7 @@ async def trace_analysis(
     request: Request,
     lite: bool = Query(False),
     calls: bool = Query(True),
+    recent_rounds: Optional[int] = Query(None, ge=1, le=5000),
     svc: AgentService = Depends(deps.get_agent_service),
 ):
     """``lite``: no bodies — the page loads each one with ``/trace/calls/{index}``.
@@ -64,7 +65,7 @@ async def trace_analysis(
     log = svc.session_log_for(session_id, owner=request.state.principal.user_id)
     if not log.path.exists():
         raise HTTPException(status_code=404, detail="Session not found")
-    return await asyncio.to_thread(log.analyze, lite=lite, calls=calls)
+    return await asyncio.to_thread(log.analyze, lite=lite, calls=calls, recent_rounds=recent_rounds)
 
 
 @router.get("/api/sessions/{session_id}/trace/calls/{index}")

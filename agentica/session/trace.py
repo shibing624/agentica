@@ -157,7 +157,15 @@ def _ensure_task(task_stats: Dict[int, Dict[str, Any]], ti: int) -> Dict[str, An
     return t
 
 
-def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) -> Dict[str, Any]:
+def analyze_entries(
+    entries: Iterable[Dict[str, Any]],
+    *,
+    lite: bool = False,
+    initial_prev_window_prompt: int = 0,
+    seed_meta: Optional[Dict[str, Any]] = None,
+    initial_model: Optional[str] = None,
+    initial_provider: Optional[str] = None,
+) -> Dict[str, Any]:
     """Scan a session log once and return the Trace analysis payload.
 
     Invariants (aligned with PenguinHarness ``analyze()``, agentica envelope):
@@ -207,11 +215,11 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
     prefix_reuse_steps = 0
     prefix_reuse_hits = 0
     cache_cliff_count = 0
-    prev_window_prompt = 0
+    prev_window_prompt = initial_prev_window_prompt
     usage_trend: List[Dict[str, Any]] = []
     # Seconds to the first streamed token, one per answered request.
     ttfts: List[float] = []
-    meta: Dict[str, Any] = {
+    meta: Dict[str, Any] = dict(seed_meta) if seed_meta is not None else {
         "model": None,
         "provider": None,
         "contextWindow": None,
@@ -221,8 +229,10 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
         "tools": [],
         "systemPromptTokens": 0,
     }
-    current_model: Optional[str] = None
-    current_provider: Optional[str] = None
+    if seed_meta is not None and isinstance(seed_meta.get("tools"), list):
+        meta["tools"] = list(seed_meta["tools"])
+    current_model: Optional[str] = initial_model
+    current_provider: Optional[str] = initial_provider
 
     for mi, entry in enumerate(messages):
         ts = entry.get("timestamp") or ""
@@ -588,6 +598,193 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
             for c in r["calls"]:
                 c.pop("body")
     return out
+
+
+def analyze_entries_incremental(
+    entries: List[Dict[str, Any]],
+    prev_analysis: Dict[str, Any],
+    prev_entry_count: int,
+) -> Dict[str, Any]:
+    """Incrementally re-analyze only the trailing rounds when entries are appended.
+
+    Freezes ``tasks[:len(tasks)-2]`` and re-runs ``analyze_entries`` starting at
+    ``tasks[-2].messageFrom`` so per-turn end-of-round analysis stays O(new turn)
+    instead of rescanning hundreds of prior rounds. Falls back to full
+    ``analyze_entries`` whenever structural prelude/switch/compaction changes
+    appear or the boundary is not clean.
+    """
+    prev_tasks = prev_analysis.get("tasks") or []
+    prev_rounds = prev_analysis.get("rounds") or []
+    prev_msg_task = prev_analysis.get("messageTask") or []
+    if (
+        len(prev_tasks) < 4
+        or len(prev_rounds) != len(prev_tasks)
+        or len(entries) < prev_entry_count
+        or prev_entry_count <= 0
+    ):
+        return analyze_entries(entries)
+
+    new_slice = entries[prev_entry_count:]
+    for e in new_slice:
+        etype = e.get("type")
+        ename = e.get("name") if etype == "event" else None
+        if etype == "compact_boundary" or ename in (
+            "session_meta", "model_switch", "tool_list_ready", "system_prompt",
+        ):
+            return analyze_entries(entries)
+
+    split_ti = len(prev_tasks) - 2
+    if split_ti < 1:
+        return analyze_entries(entries)
+    if prev_tasks[split_ti].get("compaction") or prev_tasks[split_ti - 1].get("compaction"):
+        return analyze_entries(entries)
+
+    split_msg_idx = int(prev_tasks[split_ti].get("messageFrom", -1))
+    if split_msg_idx <= 0 or split_msg_idx >= prev_entry_count:
+        return analyze_entries(entries)
+    if any(0 <= int(t) < split_ti for t in prev_msg_task[split_msg_idx:]):
+        return analyze_entries(entries)
+    prev_e = entries[split_msg_idx - 1]
+    if entries[split_msg_idx].get("type") != "user":
+        return analyze_entries(entries)
+    if prev_e.get("type") != "assistant" and not (
+        prev_e.get("type") == "event"
+        and prev_e.get("name") in ("run_completed", "run_cancelled", "run_failed")
+    ):
+        return analyze_entries(entries)
+    if any(e.get("type") == "compact_boundary" for e in entries[split_msg_idx:]):
+        return analyze_entries(entries)
+
+    prev_requests = prev_analysis.get("requests") or []
+    prefix_requests = [dict(r) for r in prev_requests if r.get("taskIndex", -1) < split_ti]
+    init_prev_prompt = 0
+    for req in reversed(prefix_requests):
+        toks = req.get("tokens")
+        if isinstance(toks, dict):
+            p = int(toks.get("input") or 0) + int(toks.get("cacheRead") or 0) + int(toks.get("cacheWrite") or 0)
+            if p > 0:
+                init_prev_prompt = p
+                break
+    last_req_task = prefix_requests[-1]["taskIndex"] if prefix_requests else -1
+    if any(t.get("compaction") and t.get("taskIndex", -1) > last_req_task for t in prev_tasks[:split_ti]):
+        init_prev_prompt = 0
+
+    init_model = None
+    init_provider = None
+    for req in reversed(prefix_requests):
+        if req.get("model"):
+            init_model = req.get("model")
+            init_provider = req.get("provider")
+            break
+    if not init_model:
+        init_model = (prev_analysis.get("meta") or {}).get("model")
+        init_provider = (prev_analysis.get("meta") or {}).get("provider")
+
+    tail = analyze_entries(
+        entries[split_msg_idx:],
+        initial_prev_window_prompt=init_prev_prompt,
+        seed_meta=prev_analysis.get("meta"),
+        initial_model=init_model,
+        initial_provider=init_provider,
+    )
+
+    prefix_tasks = [dict(t) for t in prev_tasks[:split_ti]]
+    prefix_rounds = list(prev_rounds[:split_ti])
+    prefix_segments = [dict(s) for s in (prev_analysis.get("modelSegments") or []) if s.get("taskIndex", -1) < split_ti]
+    prefix_spans = [dict(s) for s in (prev_analysis.get("toolSpans") or []) if s.get("taskIndex", -1) < split_ti]
+    prefix_msg_task = list(prev_msg_task[:split_msg_idx])
+
+    for r in tail["rounds"]:
+        local_ti = r["taskIndex"]
+        r["taskIndex"] += split_ti
+        if r.get("title") == f"Round {local_ti + 1}":
+            r["title"] = f"Round {r['taskIndex'] + 1}"
+        for c in r.get("calls") or []:
+            if isinstance(c.get("index"), int):
+                c["index"] += split_msg_idx
+    for t in tail["tasks"]:
+        t["taskIndex"] += split_ti
+        if isinstance(t.get("messageFrom"), int) and t["messageFrom"] >= 0:
+            t["messageFrom"] += split_msg_idx
+        if isinstance(t.get("messageTo"), int) and t["messageTo"] >= 0:
+            t["messageTo"] += split_msg_idx
+    for req in tail["requests"]:
+        req["taskIndex"] += split_ti
+    for seg in tail["modelSegments"]:
+        seg["taskIndex"] += split_ti
+    for sp in tail["toolSpans"]:
+        sp["taskIndex"] += split_ti
+        if isinstance(sp.get("index"), int):
+            sp["index"] += split_msg_idx
+    shifted_msg_task = [
+        (ti + split_ti if ti >= 0 else ti) for ti in tail["messageTask"]
+    ]
+
+    all_tasks = prefix_tasks + tail["tasks"]
+    all_requests = prefix_requests + tail["requests"]
+    all_rounds = prefix_rounds + tail["rounds"]
+    all_segments = prefix_segments + tail["modelSegments"]
+    all_spans = prefix_spans + tail["toolSpans"]
+    all_msg_task = prefix_msg_task + shifted_msg_task
+
+    elapsed_ms = 0
+    for t in all_tasks:
+        dur = _ms_between(t["startTs"], t["endTs"]) if t.get("startTs") else 0
+        elapsed_ms += dur or 0
+
+    compaction_count = sum(1 for r in all_rounds if r.get("compaction"))
+    reconnect_count = sum(1 for e in entries if e.get("type") == "event" and e.get("name") == "reconnect")
+    ttfts: List[float] = []
+    for e in entries:
+        if e.get("type") == "assistant":
+            ttft = (e.get("metrics") or {}).get("time_to_first_token")
+            if isinstance(ttft, (int, float)) and ttft > 0:
+                ttfts.append(float(ttft))
+    prefix_reuse_steps = sum(1 for req in all_requests if req.get("prefixReuseRatio") is not None)
+    prefix_reuse_hits = sum(
+        1 for req in all_requests
+        if isinstance(req.get("prefixReuseRatio"), (int, float)) and req["prefixReuseRatio"] >= 0.9
+    )
+    cache_cliff_count = sum(1 for req in all_requests if req.get("cacheCliff"))
+
+    usage_trend: List[Dict[str, Any]] = []
+    for req in all_requests:
+        toks = req.get("tokens")
+        if not isinstance(toks, dict):
+            continue
+        usage_trend.append({
+            "ts": req.get("startTs") or "",
+            "input": int(toks.get("input") or 0),
+            "cacheRead": int(toks.get("cacheRead") or 0),
+            "cacheWrite": int(toks.get("cacheWrite") or 0),
+            "output": int(toks.get("output") or 0),
+        })
+
+    return {
+        "elapsedMs": elapsed_ms,
+        "hasTimeline": bool(prev_analysis.get("hasTimeline") or tail.get("hasTimeline")),
+        "requests": all_requests,
+        "tasks": all_tasks,
+        "modelSegments": all_segments,
+        "toolSpans": all_spans,
+        "otherSpans": [],
+        "reconnectCount": reconnect_count,
+        "compactionCount": compaction_count,
+        "usageTrend": usage_trend,
+        "messageTask": all_msg_task,
+        "meta": tail["meta"],
+        "rounds": all_rounds,
+        "totals": _totals(
+            all_rounds,
+            all_requests,
+            elapsed_ms,
+            compaction_count,
+            ttfts,
+            prefix_reuse_steps=prefix_reuse_steps,
+            prefix_reuse_hits=prefix_reuse_hits,
+            cache_cliffs=cache_cliff_count,
+        ),
+    }
 
 
 def lite_view(analysis: Dict[str, Any], *, calls: bool = True) -> Dict[str, Any]:

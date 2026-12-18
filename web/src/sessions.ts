@@ -600,7 +600,8 @@ export async function syncSessionRoundStats(id: string) {
   const existing = getState().sessions[id];
   if (!existing || (!existing.sizeBytes && !existing.msgs.some((m) => m.role === "assistant"))) return;
   const promise = (async () => {
-    const { ok, data } = await api.fetchTraceRounds(id);
+    const recentRounds = Math.max(80, Math.ceil((existing.msgs.length || 0) / 2) + 20);
+    const { ok, data } = await api.fetchTraceRounds(id, recentRounds);
     if (!ok || !data?.rounds) return;
   const sess = getState().sessions[id];
   if (!sess) return;

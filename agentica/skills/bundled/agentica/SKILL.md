@@ -1,14 +1,14 @@
 ---
 name: agentica
 description: >-
-  How to answer questions about the agentica product you are running inside —
-  CLI flags, config.yaml profiles, API keys, models, sessions, resume,
-  workspace, AGENTS.md standing rules, skills, logs, upgrade, and
-  self_manage. Use when asked how agentica works, how to configure or upgrade
-  it, where state lives on disk, where to write "remember: always X", or how
-  to change your own settings.
+  Answer questions about the agentica product you are running inside and manage
+  its configuration: CLI flags, config.yaml profiles, API keys, models,
+  mcp.json, sessions, resume, workspace, AGENTS.md standing rules, skills,
+  logs, upgrade, and self_manage. Load BEFORE answering "how does agentica
+  work / where does state live?", writing "remember: always X" rules, or
+  changing your own config, skills, or version.
 metadata:
-  version: "1.0"
+  version: "1.1"
 ---
 
 # Driving agentica
@@ -54,10 +54,12 @@ Everything agentica keeps is under `~/.agentica` (or `$AGENTICA_HOME`):
 |---|---|
 | `config.yaml` | named profiles + `active_profile`; the file is hand-editable and comments survive writes |
 | `.env` | hand-maintained keys, loaded in addition to `config.yaml` |
+| `mcp.json` | MCP server definitions auto-loaded on agent construction (supports `defer_schema: true`) |
 | `logs/` | one log per CLI process; often the fastest way to see what another session actually did |
 | `workspace/` | long-term memory; standing rules in `users/<id>/AGENTS.md` (see below) |
 | `skills/` | user-installed skills, one directory per skill with a `SKILL.md` |
 | `projects/` | session transcripts as JSONL, partitioned per working directory |
+| `supervision/` | durable `supervise` task states (`sv_*.json`) for multi-hour/day goals |
 | `cache/peers/` | the live-session directory and mailboxes (`/list-agents`, cron delivery) |
 
 Read these files directly when you need a fact about the current setup. Never
@@ -136,9 +138,9 @@ worth more than a confident paragraph, because the user's installed version is
 the only version that matters. If `--help` and your memory disagree, `--help`
 is right and your memory is stale.
 
-To isolate *this* session in a git worktree of the current repo, use the
-`worktree` skill. Scheduling unattended jobs is the `cron` skill (the
-`cronjob` tool). Use `task(description, prompt)` for execution and MCP data
-analysis (default `worker`), or `task(..., subagent_type="explore")` for
-lightweight read-only investigation.
+To isolate multi-task, risky, or parallel edits in a git worktree of the
+current repo, use the `worktree` skill. Scheduling unattended jobs is the
+`cron` skill (the `cronjob` tool). Use `task(description, prompt)` for
+execution and MCP data analysis (default `worker`), or
+`task(..., subagent_type="explore")` for lightweight read-only investigation.
 Use `execute(background=True)` for background commands.

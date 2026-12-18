@@ -1014,6 +1014,8 @@ const en = {
   traces: {
     backToChat: "Back to chat",
     missing: "This session has no trace on disk yet (created but never sent, or already deleted).",
+    showingRecent: (shown: number, total: number) => `Showing latest ${shown} of ${total} rounds`,
+    loadAllRounds: (total: number) => `Load all ${total} rounds`,
     loadFailed: (code: number) => `Could not load the trace (HTTP ${code})`,
     copyPath: "Copy path",
     copiedPath: "Trace file path copied",
@@ -2297,6 +2299,8 @@ const zh: Strings = {
   traces: {
     backToChat: "返回对话",
     missing: "这个会话还没有写入磁盘轨迹（新建但未发消息，或已被删除）。",
+    showingRecent: (shown: number, total: number) => `当前展示最近 ${shown} / ${total} 轮`,
+    loadAllRounds: (total: number) => `加载全部 ${total} 轮`,
     loadFailed: (code: number) => `读取轨迹失败（HTTP ${code}）`,
     copyPath: "复制路径",
     copiedPath: "已复制轨迹文件路径",

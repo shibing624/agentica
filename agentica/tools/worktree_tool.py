@@ -30,8 +30,13 @@ class WorktreeTool(Tool):
     async def worktree(self, action: str = "status", name: str = "", base: str = "") -> str:
         """Create a git worktree of this repository, or dispose of one.
 
-        Isolation for parallel work: one directory and one branch per task,
-        sharing the repository's history. This session does not move. Pass the
+        Isolation for multi-task, risky, or parallel work: one directory and one
+        branch per task, sharing the repository's history. Call proactively
+        before editing when implementing a multi-task plan (3+ tasks or
+        cross-module changes) on ``main``, doing a large/risky refactor,
+        spawning parallel editing ``worker`` subagents (one worktree per track),
+        or when another session is dirty in this checkout. Skip for small 1-2
+        file fixes or read-only tasks. This session does not move; pass the
         returned path as ``work_dir`` on file / execute calls (``path`` on
         glob / grep).
 

@@ -123,7 +123,12 @@ class BuiltinContextTool(Tool):
             body = f"{hit.get('type', '')}: {body}"
         if hit.get("automated"):
             body = f"(auto) {body}"
-        prefix = " ".join(p for p in (stamp, f"[{hit['uuid'][:8]}]") if p)
+        loc = ""
+        if hit.get("window_id") is not None and hit.get("turn"):
+            loc = f"[W{hit['window_id']} T{hit['turn']}]"
+        elif hit.get("window_id") is not None:
+            loc = f"[W{hit['window_id']}]"
+        prefix = " ".join(p for p in (stamp, loc, f"[{hit['uuid'][:8]}]") if p)
         return f"- {prefix} {body}"
 
     def _format_user_questions(self, questions) -> str:
@@ -239,6 +244,7 @@ class BuiltinContextTool(Tool):
         uuid: str = "",
         scope: str = "session",
         session_id: str = "",
+        recent_windows: int = 0,
     ) -> str:
         """Search this session's transcript (including turns before the last compact boundary) or earlier sessions."""
         current = self._session_log()
@@ -263,7 +269,7 @@ class BuiltinContextTool(Tool):
         q_block = self._format_user_questions(questions)
         if not q:
             return q_block or "No user questions in this session log."
-        hits = slog.search_entries(q, limit=cap, role=role)
+        hits = slog.search_entries(q, limit=cap, role=role, recent_windows=recent_windows or None)
         notes = None if (role or "").strip() or slog is not current else self._notes_hit(slog, q)
         if not hits and not notes:
             head = f"No session-log matches for {q!r}."
