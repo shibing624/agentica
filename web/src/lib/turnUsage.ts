@@ -23,10 +23,6 @@ export type TurnUsageInput = {
   cacheRead?: number;
   cacheWrite?: number;
   cacheHitPercent?: number | null;
-  cacheCliff?: boolean;
-  prefixIntact?: boolean | null;
-  prefixDivergedAt?: number | null;
-  prefixReuseRatio?: number | null;
   requests?: number;
   model?: string;
   llmMs?: number;
@@ -44,9 +40,6 @@ export type TurnUsageLabels = {
   turnUsageRequests: string;
   turnUsageSpeed: string;
   costUsdTip: string;
-  turnUsageCacheCliff?: string;
-  turnUsageCacheDiverged?: (idx?: number | null) => string;
-  turnUsageCacheProviderMiss?: string;
   turnUsageSubagents?: string;
   turnUsageSubagentCalls?: (n: number) => string;
 };
@@ -118,13 +111,6 @@ export function turnUsageRows(m: TurnUsageInput, L: TurnUsageLabels): {
   const rows: TurnUsageRow[] = [];
   if (m.model) rows.push({ label: L.turnUsageModel, value: m.model, mono: true });
   if (m.cacheHitPercent != null) rows.push({ label: L.cacheHitTip, value: `${m.cacheHitPercent.toFixed(1)}%` });
-  if (m.cacheCliff && L.turnUsageCacheCliff) {
-    const reason = m.prefixIntact === false
-      ? (L.turnUsageCacheDiverged ? L.turnUsageCacheDiverged(m.prefixDivergedAt) : "Prefix diverged")
-      : (m.prefixIntact === true && L.turnUsageCacheProviderMiss ? L.turnUsageCacheProviderMiss : "Low prefix reuse");
-    const pct = m.prefixReuseRatio != null ? ` (${Math.round(m.prefixReuseRatio * 100)}%)` : "";
-    rows.push({ label: L.turnUsageCacheCliff, value: `${reason}${pct}` });
-  }
   rows.push({ label: L.turnUsageInput, value: tok(Math.max(prompt - cacheRead - cacheWrite, 0)) });
   if (m.cacheRead != null) rows.push({ label: L.turnUsageCacheRead, value: tok(cacheRead) });
   if (cacheWrite) rows.push({ label: L.turnUsageCacheWrite, value: tok(cacheWrite) });

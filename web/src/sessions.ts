@@ -630,7 +630,6 @@ export async function syncSessionRoundStats(id: string) {
       && m.requests === (rd.requests ?? m.requests)
       && (!rdModel || m.model === rdModel)
       && subSame
-      && !!m.cacheCliff === !!rd.cacheCliff
     ) continue;
     m.llmMs = rd.llmMs;
     m.durationMs = rd.durationMs;
@@ -645,17 +644,6 @@ export async function syncSessionRoundStats(id: string) {
     if (rd.costUsd != null) m.costUsd = rd.costUsd;
     if (nextSub) m.subagentUsage = nextSub;
     else delete m.subagentUsage;
-    if (rd.cacheCliff) {
-      m.cacheCliff = true;
-      m.prefixIntact = rd.prefixIntact ?? null;
-      m.prefixDivergedAt = rd.prefixDivergedAt ?? null;
-      m.prefixReuseRatio = rd.prefixReuseRatio ?? null;
-    } else if (m.cacheCliff) {
-      delete m.cacheCliff;
-      delete m.prefixIntact;
-      delete m.prefixDivergedAt;
-      delete m.prefixReuseRatio;
-    }
     changed = true;
   }
   if (!changed) return;

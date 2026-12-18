@@ -354,10 +354,6 @@ export type TraceRound = {
   };
   costUsd: number | null;
   subagentUsage?: SubagentTurnUsage[];
-  cacheCliff?: boolean;
-  prefixIntact?: boolean | null;
-  prefixDivergedAt?: number | null;
-  prefixReuseRatio?: number | null;
 };
 export const fetchTraceRounds = (sessionId: string, recentRounds = 80) =>
   request<{ rounds: TraceRound[]; meta?: { model?: unknown } }>(

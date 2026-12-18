@@ -86,10 +86,6 @@ export type ChatMsg = {
   /** Prompt tokens written to the provider cache this turn (Anthropic-style). */
   cacheWrite?: number;
   cacheHitPercent?: number | null;
-  cacheCliff?: boolean;
-  prefixIntact?: boolean | null;
-  prefixDivergedAt?: number | null;
-  prefixReuseRatio?: number | null;
   /** Model API calls this turn took (tool loops make it more than one). */
   requests?: number;
   /** Model ids this turn called, e.g. "deepseek-v4" or "a, b" after a fallback. */

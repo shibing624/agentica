@@ -2726,12 +2726,6 @@ async function consumeSse(
         }
         const subUsage = normalizeSubagentUsage(turn.subagent_usage);
         if (subUsage) aiMsg.subagentUsage = subUsage;
-        if (turn.cache_cliff) {
-          aiMsg.cacheCliff = true;
-          aiMsg.prefixIntact = turn.prefix_intact ?? null;
-          aiMsg.prefixDivergedAt = turn.prefix_diverged_at ?? null;
-          aiMsg.prefixReuseRatio = turn.prefix_reuse_ratio ?? null;
-        }
         if (evt.data.context_window) setState({ serverContextWindow: evt.data.context_window });
         if (evt.data.usage) applySessionUsage(sessId, evt.data.usage);
         const nextCost = getState().sessions[sessId]?.costUsd ?? sess.costUsd;
