@@ -4,8 +4,9 @@ import "../trace.css";
 import * as api from "../api";
 import { useStrings, type Strings } from "../i18n";
 import { fmtCost, fmtDurationMs, fmtFileSize, fmtN, fmtTps } from "../lib/format";
-import { IconChevronDown, IconCopy, IconLayers, IconSearch } from "../icons";
-import { getState, normDir, projectNameForDir, sessionViews, showToast, useAppState } from "../store";
+import { IconChevronDown, IconLayers, IconSearch } from "../icons";
+import { getState, normDir, projectNameForDir, sessionViews, useAppState } from "../store";
+import { CopyIconButton } from "../components/CopyButton";
 import { newChatInDir, renameSession, switchTo } from "../sessions";
 import { ProjectBadge } from "../components/ProjectBadge";
 import { SessionActionMenu } from "../components/SessionActionMenu";
@@ -422,10 +423,7 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
         <span className="trace-meta-item">{fmtFileSize(a.file.sizeBytes)}</span>
         <span className="trace-meta-path" title={a.file.path}>
           <code>{a.file.path}</code>
-          <button type="button" className="trace-cwd-copy" title={S.traces.copyPath} aria-label={S.traces.copyPath}
-                  onClick={() => { void navigator.clipboard.writeText(a.file.path); showToast(S.traces.copiedPath); }}>
-            <IconCopy />
-          </button>
+          <CopyIconButton className="trace-cwd-copy" title={S.traces.copyPath} text={a.file.path} />
         </span>
       </div>
       <div className="tr-stats">
@@ -1206,10 +1204,7 @@ function BodyView({ sessionId, c, body, tab, modelTools, onOpenCall }: {
   if (!text) return <p className="trace-note">{S.traces.empty}</p>;
   return (
     <div className="tr-pre-wrap">
-      <button className="entry-copy" title={S.common.copy}
-              onClick={() => { void navigator.clipboard.writeText(text).then(() => showToast(S.common.copied)); }}>
-        <IconCopy />
-      </button>
+      <CopyIconButton className="entry-copy" text={text} />
       <pre className={"tr-pre" + (tab === "result" && c.isError ? " err" : "")}>{text}</pre>
     </div>
   );

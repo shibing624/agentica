@@ -5,6 +5,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
+import { CopyIconButton } from "../components/CopyButton";
 import { useStrings } from "../i18n";
 import {
   IconChevronDown, IconCopy, IconDownload, IconEditorApp, IconExternal, IconFinder,
@@ -156,8 +157,6 @@ export function PlainText({
   revealNonce?: number;
   active?: boolean;
 }) {
-  const S = useStrings();
-  const [copied, setCopied] = useState(false);
   const preRef = useRef<HTMLPreElement>(null);
   useLayoutEffect(() => {
     const el = preRef.current;
@@ -178,20 +177,7 @@ export function PlainText({
   }, [text, revealLine, revealNonce, active]);
   return (
     <div className={"pv-plain" + (wrap ? " wrap" : "")} data-code-wrap={wrap}>
-      <button
-        type="button"
-        className="pv-plain-copy"
-        title={copied ? S.common.copied : S.common.copy}
-        aria-label={copied ? S.common.copied : S.common.copy}
-        onClick={() => {
-          void navigator.clipboard.writeText(text).then(() => {
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1200);
-          });
-        }}
-      >
-        {copied ? <IconTick /> : <IconCopy />}
-      </button>
+      <CopyIconButton className="pv-plain-copy" text={text} />
       <pre ref={preRef}>{text}</pre>
     </div>
   );

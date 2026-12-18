@@ -207,7 +207,7 @@ test("read, search, plain and terminal results have one icon-only copy action an
   for (const [name, result] of [["read_file", READ], ["read_file", Array(6).fill(READ).join("\n")],
     ["glob", GLOB], ["grep", GREP], ["custom", "OK"], ["execute", "printed"]]) {
     const html = expandedTool(name, result, { command: "echo printed" });
-    assert.equal(html.match(/class="tool-copy-btn"/g)?.length, 1, name);
+    assert.equal(html.match(/class="[^"]*\btool-copy-btn\b[^"]*"/g)?.length, 1, name);
     assert.match(html, /aria-label="复制"[^>]*><svg/);
     assert.doesNotMatch(html, /tool-res-head|工具结果|>复制</);
   }
@@ -221,7 +221,7 @@ test("editing shows old and new file coordinates, resets across hunks and files,
   assert.deepEqual(pairs.map(m => m.slice(1)), [["context", "41", "52"], ["del", "42", ""], ["add", "", "53"],
     ["del", "84", ""], ["add", "", "95"], ["add", "", "1"]]);
   assert.match(html, /a\.ts.*before.*after.*b\.ts.*&lt;example&gt;.*120 more chars/s);
-  assert.equal(html.match(/class="tool-copy-btn"/g)?.length, 1);
+  assert.equal(html.match(/class="[^"]*\btool-copy-btn\b[^"]*"/g)?.length, 1);
   assert.doesNotMatch(html, /code-frame-bar|tool-res-head|工具结果/);
 });
 

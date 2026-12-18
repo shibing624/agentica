@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import * as api from "../api";
 import { ChatNav } from "../components/ChatNav";
 import { ComposerDir } from "../components/ComposerDir";
+import { CopyIconButton } from "../components/CopyButton";
 import { ProjectBadge } from "../components/ProjectBadge";
 import { SessionActionMenu } from "../components/SessionActionMenu";
 import { SessionDetailsPopover } from "../components/SessionDetailsPopover";
@@ -38,7 +39,7 @@ import { titleForFirstMessage } from "../lib/sessionTitle";
 import { loadCronJobs } from "../data";
 import {
   Logo, IconPlus, IconClose, IconBook, IconAsk, IconAuto, IconSidebarRight,
-  IconAllowAll, IconSend, IconStop, IconCopy, IconArrowDown, IconPencil,
+  IconAllowAll, IconSend, IconStop, IconArrowDown, IconPencil,
   IconChevronDown, IconThumbUp, IconThumbDown, IconFork, IconSpinner,
   IconCheck, IconTrash, IconQueue, IconSearch, IconCompact, IconSessionDetails, IconPanelBottom,
 } from "../icons";
@@ -1601,17 +1602,11 @@ function CompactCard({ c, onOpenFile, fileContext }: { c: NonNullable<ChatMsg["c
                     <span className="compact-path-name">{c.notesPath}</span>
                   )}
                 </button>
-                <button
-                  type="button"
+                <CopyIconButton
                   className="compact-path-copy"
                   title={S.files.copyPath}
-                  aria-label={S.files.copyPath}
-                  onClick={() => {
-                    void navigator.clipboard.writeText(c.notesPath!).then(() => showToast(S.common.copied));
-                  }}
-                >
-                  <IconCopy />
-                </button>
+                  text={() => c.notesPath || ""}
+                />
               </span>
             </div>
           )}
@@ -1883,18 +1878,11 @@ function MessageFooter({ m, live, sessionId, idx, copyText }: {
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   if (live || m.command) return null;
-  const copy = () => {
+  const copyBtn = (
     // Always the original message for user turns (a rendered skill chip is a view,
     // not the text the user sent). For assistant turns, copy the visible final
     // answer when collapsed, or paragraph-joined text when expanded, plus any error.
-    const text = copyText ?? m.content;
-    if (!text) return;
-    void navigator.clipboard.writeText(text).then(() => showToast(S.common.copied));
-  };
-  const copyBtn = (
-    <button type="button" className="msg-act" title={S.common.copy} onClick={copy}>
-      <IconCopy />
-    </button>
+    <CopyIconButton className="msg-act" text={() => copyText ?? m.content ?? ""} />
   );
   if (m.role === "user") {
     return (

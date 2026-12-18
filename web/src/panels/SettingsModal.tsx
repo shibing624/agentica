@@ -3,9 +3,10 @@ import type { ReactNode } from "react";
 import * as api from "../api";
 import { loadPlugins, loadProfiles, loadProviders, loadStatus } from "../data";
 import { openPasswordDialog } from "../components/ChangePasswordDialog";
+import { CopyIconButton } from "../components/CopyButton";
 import { getStrings, LANGS, setLang, useStrings, type Strings } from "../i18n";
 import {
-  IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconCopy, IconDatabase,
+  IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconDatabase,
   IconExpand, IconGear, IconPlug, IconProfiles, IconSearch, DefaultAvatar,
 } from "../icons";
 import { filterArchivedSessions } from "../lib/archivedSessions";
@@ -416,15 +417,6 @@ function MemoryTab() {
     setEntryDocs((d) => ({ ...d, [filename]: state }));
   };
 
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(S.common.copied);
-    } catch {
-      showToast(S.settings.setFailed, 2500);
-    }
-  };
-
   if (editing) {
     return (
       <div className="mem-page">
@@ -451,8 +443,8 @@ function MemoryTab() {
           <span>{M.sourceLabel}</span>
           <div className="mem-source-actions">
             {!!content.trim() && (
-              <button type="button" className="mem-src-btn" title={M.copySource}
-                      onClick={() => void copyText(content)}><IconCopy /></button>
+              <CopyIconButton className="mem-src-btn" title={M.copySource} text={content}
+                               onError={() => showToast(S.settings.setFailed, 2500)} />
             )}
             <button type="button" className="mem-src-btn" title={M.openFile}
                     disabled={!path} onClick={() => void api.openPathApi(path, "finder")}><IconExpand /></button>
@@ -509,8 +501,8 @@ function MemoryTab() {
                           : <>
                               <div className="mem-entry-toolbar">
                                 <span className="mem-entry-path" title={doc.path}>{doc.path}</span>
-                                <button type="button" className="mem-src-btn" title={M.copySource}
-                                        onClick={() => void copyText(doc.content)}><IconCopy /></button>
+                                <CopyIconButton className="mem-src-btn" title={M.copySource} text={doc.content}
+                                                 onError={() => showToast(S.settings.setFailed, 2500)} />
                                 <button type="button" className="mem-src-btn" title={M.openFile}
                                         onClick={() => void api.openPathApi(doc.path, "finder")}><IconExpand /></button>
                               </div>

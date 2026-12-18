@@ -1,26 +1,19 @@
 import { memo, useState, type ReactNode } from "react";
-import { IconCopy, IconTick } from "../icons";
+import { CopyIconButton } from "./CopyButton";
 import { useStrings } from "../i18n";
 import { hunkRows, MAX_RENDERED_LINES, parseFileDiffs, renderedEdits } from "../lib/fileDiff";
 import { CARD_MAX_ROWS, type ToolResultCard } from "../lib/toolResultCards";
 
 export function CopyResultButton({ text }: { text: string }) {
-  const S = useStrings();
-  const [copied, setCopied] = useState(false);
-  const label = copied ? S.common.copied : S.common.copy;
   return (
-    <button type="button" className="tool-copy-btn" title={label} aria-label={label}
-            onClick={(e) => {
-              e.preventDefault(); // Copying inside a summary must not toggle its disclosure.
-              e.stopPropagation();
-              if (!navigator.clipboard?.writeText) return;
-              void navigator.clipboard.writeText(text).then(() => {
-                setCopied(true);
-                window.setTimeout(() => setCopied(false), 1500);
-              });
-            }}>
-      {copied ? <IconTick /> : <IconCopy />}
-    </button>
+    <CopyIconButton
+      className="tool-copy-btn"
+      text={text}
+      onClick={(e) => {
+        e.preventDefault(); // Copying inside a summary must not toggle its disclosure.
+        e.stopPropagation();
+      }}
+    />
   );
 }
 

@@ -15,11 +15,12 @@ import {
 } from "../lib/workActivity";
 import { cardCounts, parseToolResultCard, type ToolResultCard } from "../lib/toolResultCards";
 import { CopyResultButton, ToolDiff, ToolResultBox, ToolResultCardView } from "./ToolResultCardView";
+import { CopyIconButton } from "./CopyButton";
 import {
-  IconBook, IconBrain, IconChevronDown, IconClock, IconCopy, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
+  IconBook, IconBrain, IconChevronDown, IconClock, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
   IconExternal, IconSpinner, IconTerminal, IconUser, IconSubagent,
 } from "../icons";
-import { getState, setState, showToast, type ApprovalDecision, type ApprovalRequest } from "../store";
+import { getState, setState, type ApprovalDecision, type ApprovalRequest } from "../store";
 import { useStrings } from "../i18n";
 import { PreviewableImage } from "./ImageLightbox";
 import { parseSkillTurn } from "../lib/skillInvocation";
@@ -817,10 +818,6 @@ export function SteerChip({ text, ts, previews = [], onOpenSkill }: {
 }) {
   const S = useStrings();
   const skill = parseSkillTurn(text, invocableSkills(getState().pluginsData.skills || []));
-  const copy = () => {
-    if (!text) return;
-    void navigator.clipboard.writeText(text).then(() => showToast(S.common.copied));
-  };
   return (
     <div className="steer-chip">
       <div className="steer-chip-box">
@@ -839,9 +836,7 @@ export function SteerChip({ text, ts, previews = [], onOpenSkill }: {
       </div>
       <div className="steer-chip-footer">
         {text && (
-          <button type="button" className="msg-act" title={S.common.copy} aria-label={S.common.copy} onClick={copy}>
-            <IconCopy />
-          </button>
+          <CopyIconButton className="msg-act" text={text} />
         )}
         {ts != null && (
           <span className="steer-chip-meta">{S.chat.msgStamp(ts)}</span>

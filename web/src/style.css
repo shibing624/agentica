@@ -229,6 +229,14 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 .msg-act.active{color:var(--fg);background:var(--accent-soft);border-color:var(--border)}
 .msg-act.danger:hover{color:#dc2626;border-color:rgba(220,38,38,.25);background:rgba(220,38,38,.06)}
 .msg-act svg{width:14px;height:14px}
+
+/* ===== COPY FEEDBACK: the icon turns into a tick for a moment, then reverts ===== */
+.copy-btn{transition:color var(--t),background var(--t)}
+.copy-btn.copied,.copy-btn.copied:hover{color:#16a34a}
+[data-theme="dark"] .copy-btn.copied,[data-theme="dark"] .copy-btn.copied:hover{color:#4ade80}
+.copy-btn.copied svg{animation:copyPop .3s cubic-bezier(.2,1.5,.4,1)}
+@keyframes copyPop{0%{transform:scale(.3);opacity:0}55%{transform:scale(1.22);opacity:1}100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.copy-btn.copied svg{animation:none}}
 .s-empty{padding:20px;text-align:center;color:var(--fg3);font-size:13px}
 .session-error button,.s-more{border:none;background:transparent;color:var(--fg2);cursor:pointer;font-size:11px;border-radius:6px;padding:3px 6px}
 .session-error button:hover,.s-more:hover{background:var(--bg3);color:var(--fg)}

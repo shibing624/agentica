@@ -3,9 +3,7 @@ import {
   type CSSProperties, type MouseEvent, type ReactNode,
 } from "react";
 import { HIGHLIGHT_LIMIT, highlightToHtml, splitHighlightedHtmlLines } from "../lib/highlight";
-import { IconCopy, IconTick } from "../icons";
-import { showToast } from "../store";
-import { useStrings } from "../i18n";
+import { CopyIconButton } from "./CopyButton";
 
 type Bars = {
   v: boolean;
@@ -195,23 +193,12 @@ export function CodeFrame({
   revealNonce?: number;
   active?: boolean;
 }) {
-  const S = useStrings();
-  const [copied, setCopied] = useState(false);
   const trimmed = lineNumbers && code.endsWith("\n") ? code.slice(0, -1) : code;
   const { html, lineCount } = useMemo(() => {
     const rawHtml = highlightToHtml(trimmed, language, highlight);
     if (!lineNumbers) return { html: rawHtml, lineCount: 0 };
     return splitHighlightedHtmlLines(rawHtml);
   }, [trimmed, language, highlight, lineNumbers]);
-
-  const copy = () => {
-    if (!code) return;
-    void navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1200);
-      if (!pane) showToast(S.common.copied);
-    });
-  };
 
   const style = lineNumbers
     ? ({ "--code-line-no-w": `${Math.max(2, String(lineCount).length)}ch` } as CSSProperties)
@@ -231,15 +218,7 @@ export function CodeFrame({
     >
       <div className="code-frame-bar">
         <span className="code-frame-lang">{language || "text"}</span>
-        <button
-          type="button"
-          className="code-frame-copy"
-          title={copied ? S.common.copied : S.common.copy}
-          aria-label={copied ? S.common.copied : S.common.copy}
-          onClick={copy}
-        >
-          {copied ? <IconTick /> : <IconCopy />}
-        </button>
+        <CopyIconButton className="code-frame-copy" text={code} />
       </div>
       <CodeScroll
         html={html}
