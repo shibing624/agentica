@@ -853,16 +853,25 @@ class TestCompressionManagerAutoCompact(unittest.TestCase):
 class TestCompactTokenLimit(unittest.TestCase):
     """compact_token_limit is a cap on the existing layers, not a third window."""
 
-    def test_unset_matches_ratio(self):
+    def test_unset_matches_ratio_and_large_window_default_soft_cap(self):
         from agentica.compression.manager import (
             AUTO_COMPACT_THRESHOLD_RATIO,
+            DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT,
             auto_compact_threshold,
             working_context_window,
         )
 
-        window = 1_000_000
+        window = 200_000
         self.assertEqual(auto_compact_threshold(window), int(window * AUTO_COMPACT_THRESHOLD_RATIO))
         self.assertEqual(working_context_window(window), window)
+
+        large_window = 1_000_000
+        self.assertEqual(auto_compact_threshold(large_window), DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT)
+        self.assertEqual(working_context_window(large_window), DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT)
+        self.assertEqual(auto_compact_threshold(large_window, "off"), int(large_window * AUTO_COMPACT_THRESHOLD_RATIO))
+        self.assertEqual(working_context_window(large_window, "off"), large_window)
+        self.assertEqual(auto_compact_threshold(large_window, "max"), int(large_window * AUTO_COMPACT_THRESHOLD_RATIO))
+        self.assertEqual(auto_compact_threshold(large_window, "unlimited"), int(large_window * AUTO_COMPACT_THRESHOLD_RATIO))
 
     def test_cap_below_window_is_absolute_layer2_trigger(self):
         from agentica.compression.manager import (

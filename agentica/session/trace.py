@@ -466,6 +466,10 @@ def analyze_entries(entries: Iterable[Dict[str, Any]], *, lite: bool = False) ->
                     open_request["prefixReuseRatio"] = reuse_ratio
                 if is_cliff:
                     open_request["cacheCliff"] = True
+                if isinstance(request.get("prefix_intact"), bool):
+                    open_request["prefixIntact"] = request.get("prefix_intact")
+                if isinstance(request.get("prefix_diverged_at"), int):
+                    open_request["prefixDivergedAt"] = request.get("prefix_diverged_at")
             t["tokens"]["input"] += fresh_input
             t["tokens"]["cacheRead"] += cache_read
             t["tokens"]["cacheWrite"] += cache_write
@@ -1540,6 +1544,16 @@ def _build_rounds(
         sub_usage = _aggregate_subagent_usage(entries)
         if sub_usage:
             round_row["subagentUsage"] = sub_usage
+        cliff_reqs = [req for req in task_requests if req.get("cacheCliff")]
+        if cliff_reqs:
+            last_cliff = cliff_reqs[-1]
+            round_row["cacheCliff"] = True
+            if last_cliff.get("prefixReuseRatio") is not None:
+                round_row["prefixReuseRatio"] = last_cliff.get("prefixReuseRatio")
+            if isinstance(last_cliff.get("prefixIntact"), bool):
+                round_row["prefixIntact"] = last_cliff.get("prefixIntact")
+            if isinstance(last_cliff.get("prefixDivergedAt"), int):
+                round_row["prefixDivergedAt"] = last_cliff.get("prefixDivergedAt")
         rounds.append(round_row)
     return rounds
 

@@ -21,7 +21,7 @@ from agentica.agent.config import (
     WorkspaceMemoryConfig,
 )
 from agentica.agent.permissions import validate_sandbox_mode
-from agentica.compression.manager import parse_compact_token_limit
+from agentica.compression.manager import parse_compact_token_limit_setting
 from agentica.config.profiles import get_setting
 from agentica.utils.log import logger
 
@@ -50,14 +50,14 @@ def resolve_compact_token_limit(
 ) -> Optional[int]:
     """Return working token cap: explicit override -> profile -> config.yaml settings."""
     if agent_config:
-        cap = parse_compact_token_limit(agent_config.get("compact_token_limit"))
+        cap = parse_compact_token_limit_setting(agent_config.get("compact_token_limit"))
         if cap is not None:
             return cap
     if profile:
-        cap = parse_compact_token_limit(profile.get("compact_token_limit"))
+        cap = parse_compact_token_limit_setting(profile.get("compact_token_limit"))
         if cap is not None:
             return cap
-    return parse_compact_token_limit(get_setting_fn("compact_token_limit", None))
+    return parse_compact_token_limit_setting(get_setting_fn("compact_token_limit", None))
 
 
 def resolve_sandbox_settings(

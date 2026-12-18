@@ -185,5 +185,50 @@ class TestCacheWarmthHint:
         assert log.cache_warmth_hint("m-a", ttl_seconds=300) == "warm"
 
 
+class TestCacheCliffPropagation:
+    def test_trace_token_usage_surfaces_cache_cliff_and_skips_model_switch(self, tmp_path):
+        from agentica.runner.persist import PersistMixin
+        from agentica.run.response import RunResponse
+
+        log = SessionLog("s-cliff", base_dir=str(tmp_path))
+        events = []
+        rr = RunResponse()
+        agent = SimpleNamespace(
+            model=SimpleNamespace(id="m-a"),
+            _session_log=log,
+            run_response=rr,
+            _parent_run_id=None,
+            _event_callback=events.append,
+        )
+        msgs1 = [
+            Message(role="system", content="sys"),
+            Message(role="user", content="hello"),
+            Message(role="assistant", content="hi", metrics={"prompt_tokens": 2000, "output_tokens": 20}),
+        ]
+        PersistMixin._trace_token_usage(agent, msgs1)
+        assert rr.cache_cliff is False
+
+        # Second request on same model with mutated message #1 and 0 cache_read -> cache_cliff + prefix_intact=False
+        msgs2 = [
+            Message(role="system", content="sys"),
+            Message(role="user", content="MUTATED"),
+            Message(role="assistant", content="hi2", metrics={"prompt_tokens": 2200, "output_tokens": 20}),
+        ]
+        PersistMixin._trace_token_usage(agent, msgs2)
+        assert rr.cache_cliff is True
+        assert rr.prefix_intact is False
+        assert rr.prefix_diverged_at == 1
+        assert any(e.get("type") == "cache.cliff" and e.get("prefix_intact") is False for e in events)
+
+        # Model switch on next turn resets baseline so no false cliff is fired
+        rr2 = RunResponse()
+        agent.run_response = rr2
+        agent.model = SimpleNamespace(id="m-b")
+        events.clear()
+        PersistMixin._trace_token_usage(agent, msgs2)
+        assert rr2.cache_cliff is False
+        assert events == []
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -64,6 +64,7 @@ async def usage_payload(agent: Any, *, model_provider: str = "") -> Dict[str, An
         "model": model,
         # The working window, so every consumer's ratio matches the policy's.
         "window": breakdown.window,
+        "provider_window": breakdown.provider_window,
         "context_tokens": total,
         "percent_full": round(breakdown.percent_full, 1),
         # The same set the Conversation row measured. Counting
@@ -113,4 +114,12 @@ def turn_usage_payload(agent: Any) -> Optional[Dict[str, Any]]:
     sub_rows = subagent_usage_rows(sub_tracker)
     if sub_rows:
         out["subagent_usage"] = sub_rows
+    if isinstance(agent.run_response, RunResponse) and agent.run_response.cache_cliff:
+        out["cache_cliff"] = True
+        if agent.run_response.prefix_reuse_ratio is not None:
+            out["prefix_reuse_ratio"] = agent.run_response.prefix_reuse_ratio
+        if agent.run_response.prefix_intact is not None:
+            out["prefix_intact"] = agent.run_response.prefix_intact
+        if agent.run_response.prefix_diverged_at is not None:
+            out["prefix_diverged_at"] = agent.run_response.prefix_diverged_at
     return out

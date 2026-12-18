@@ -221,8 +221,21 @@ def _cmd_config(ctx: CommandContext, cmd_args: str = ""):
         cap = ctx.agent_config.get("compact_token_limit")
         if not cap and ctx.current_agent is not None:
             cap = ctx.current_agent.tool_config.compact_token_limit
-        if cap:
-            con.print(f"  Compact at:  {int(cap):,} tokens")
+        from agentica.compression.manager import (
+            default_compact_token_limit,
+            is_compact_limit_disabled,
+            parse_compact_token_limit,
+        )
+        if is_compact_limit_disabled(cap):
+            con.print("  Compact at:  off (model limit)")
+        else:
+            parsed_cap = parse_compact_token_limit(cap)
+            if parsed_cap:
+                con.print(f"  Compact at:  {parsed_cap:,} tokens")
+            else:
+                default_cap = default_compact_token_limit(model.context_window)
+                if default_cap:
+                    con.print(f"  Compact at:  {default_cap:,} tokens (1M default)")
 
     con.print()
     con.print("  [bold]-- Terminal --[/bold]")

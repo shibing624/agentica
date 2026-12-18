@@ -246,7 +246,10 @@ export function SettingsModal() {
                   <button className="settings-new-btn" onClick={() => setState({ skillForm: emptySkillForm() })}>{S.plugins.newSkill}</button>
                 )}
                 {s.pluginsTab === "mcp" && (
-                  <button className="settings-new-btn" onClick={() => setState({ mcpForm: emptyMcpForm() })}>{S.plugins.addServer}</button>
+                  <>
+                    <button className="dp-btn" onClick={() => window.dispatchEvent(new CustomEvent("ag:mcp-import-toggle"))}>{S.plugins.importMcp}</button>
+                    <button className="settings-new-btn" onClick={() => setState({ mcpForm: emptyMcpForm() })}>{S.plugins.addServer}</button>
+                  </>
                 )}
               </>
             )}

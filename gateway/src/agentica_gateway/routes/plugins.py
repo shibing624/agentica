@@ -15,6 +15,7 @@ cache; the next request rebuilds the agent and it picks up the new tools.
 Skills are plain SKILL.md files under AGENTICA_SKILL_DIR and are fully
 user-editable, so the web UI supports create/update/delete for them.
 """
+import asyncio
 import json
 import re
 import shutil
@@ -23,11 +24,19 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 
 from agentica.config import AGENTICA_HOME, AGENTICA_SKILL_DIR
+from agentica.mcp.config import AUTO_DEFER_MCP_TOOL_THRESHOLD
+from agentica.mcp.importer import SUPPORTED_SOURCES, discover_external_mcp_servers, import_mcp_servers
 from agentica.skills.skill_loader import SkillLoader
 from agentica.tools.builtin import get_builtin_tools
 
 from .. import deps
-from ..models import McpServerRequest, SkillCreateRequest, SkillUpdateRequest
+from ..models import (
+    McpImportRequest,
+    McpServerRequest,
+    McpServerUpdateRequest,
+    SkillCreateRequest,
+    SkillUpdateRequest,
+)
 from ..services.agent_service import AgentService
 
 router = APIRouter(prefix="/api")
@@ -94,9 +103,15 @@ async def list_mcp_servers():
             "args": cfg.get("args") or [],
             "url": cfg.get("url", ""),
             "env_keys": list((cfg.get("env") or {}).keys()),
+            "defer_schema": cfg.get("defer_schema") is True,
+            "defer_schema_explicit": "defer_schema" in cfg,
         })
     out.sort(key=lambda x: x["name"])
-    return {"servers": out, "total": len(out)}
+    return {
+        "servers": out,
+        "total": len(out),
+        "auto_defer_threshold": AUTO_DEFER_MCP_TOOL_THRESHOLD,
+    }
 
 
 @router.post("/mcp/servers")
@@ -124,6 +139,8 @@ async def create_mcp_server(
         entry["headers"] = body.headers
     if body.timeout:
         entry["timeout"] = body.timeout
+    if body.defer_schema is not None:
+        entry["defer_schema"] = bool(body.defer_schema)
     servers[name] = entry
     _save_mcp_servers(servers)
     # New tool must be visible to the agent(s) already backing this web session,
@@ -131,6 +148,56 @@ async def create_mcp_server(
     # its next turn instead of only affecting brand-new sessions.
     await svc._invalidate_cache()
     return {"status": "created", "name": name}
+
+
+@router.put("/mcp/servers/{name}")
+async def update_mcp_server(
+    name: str,
+    body: McpServerUpdateRequest,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    servers = _load_mcp_servers()
+    if name not in servers:
+        raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found")
+    entry = dict(servers[name])
+    entry["defer_schema"] = bool(body.defer_schema)
+    servers[name] = entry
+    _save_mcp_servers(servers)
+    await svc._invalidate_cache()
+    return {"status": "updated", "name": name, "defer_schema": entry["defer_schema"]}
+
+
+@router.get("/mcp/import/preview")
+async def preview_mcp_import():
+    preview = await asyncio.to_thread(discover_external_mcp_servers, SUPPORTED_SOURCES)
+    sanitized_servers = [
+        {k: v for k, v in item.items() if k != "config"}
+        for item in preview["servers"]
+    ]
+    return {
+        "target_path": preview["target_path"],
+        "sources": preview["sources"],
+        "servers": sanitized_servers,
+        "errors": preview["errors"],
+    }
+
+
+@router.post("/mcp/import")
+async def run_mcp_import(
+    body: McpImportRequest,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    sources = tuple(body.sources) if body.sources else SUPPORTED_SOURCES
+    result = await asyncio.to_thread(
+        import_mcp_servers,
+        sources,
+        names=body.names,
+        overwrite=body.overwrite,
+        defer_schema=body.defer_schema,
+    )
+    if result["imported"]:
+        await svc._invalidate_cache()
+    return result
 
 
 @router.delete("/mcp/servers/{name}")

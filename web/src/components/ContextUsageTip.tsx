@@ -32,6 +32,8 @@ export type SessionUsage = {
   model: string;
   /** The budget occupancy is judged against: the compact cap when set. */
   window: number;
+  /** Model's physical context window when larger than the working budget. */
+  provider_window?: number;
   context_tokens: number;
   percent_full: number;
   messages: number;
@@ -151,6 +153,9 @@ export function ContextUsageTip({ sessionId, fallback }: {
   // is the one that fills and triggers compaction. /config and /usage are
   // where the model's hard limit is spelled out.
   const windowSize = usage?.window || getState().serverContextWindow || 128000;
+  const providerWindow = usage?.provider_window && usage.provider_window > windowSize
+    ? usage.provider_window
+    : 0;
   const contextTokens = usage?.context_tokens ?? fallback?.contextTokens ?? fallback?.lastInputTokens ?? 0;
   const messages = usage?.messages ?? fallback?.msgs?.length ?? 0;
   const apiCalls = usage?.api_calls ?? fallback?.requests ?? 0;
@@ -179,7 +184,10 @@ export function ContextUsageTip({ sessionId, fallback }: {
       <div className="ctx-tip-head">
         <span className="ctx-tip-headline">{S.chat.ctxUsed}</span>
         <span className="ctx-tip-pct">{pct}%</span>
-        <span className="ctx-tip-figures">~{fmtN(contextTokens)} / {fmtN(windowSize)}</span>
+        <span className="ctx-tip-figures">
+          ~{fmtN(contextTokens)} / {fmtN(windowSize)}
+          {providerWindow > 0 ? ` (${S.chat.ctxModelLimit(fmtN(providerWindow))})` : ""}
+        </span>
       </div>
       <div className="ctx-bar">
         {segments.filter((seg) => seg.width > 0).map((seg) => (

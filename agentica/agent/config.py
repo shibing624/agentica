@@ -114,7 +114,7 @@ class ToolConfig:
     # (that is the provider hard limit). Unset → Layer 2 new window at 95%
     # of the window. Set → Layer 2 at min(this, window×0.95). Layer 1 prunes
     # at the same line, never before it.
-    compact_token_limit: Optional[int] = None
+    compact_token_limit: Optional[Union[int, str]] = None
     compression_manager: Optional[Any] = None
 
     # Unified 3-tier tool permission mode shared by the SDK, CLI, and Gateway.

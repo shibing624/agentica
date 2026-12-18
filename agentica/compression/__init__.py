@@ -16,9 +16,15 @@ from agentica.compression.evict import (
 from agentica.compression.manager import (
     CompressionManager,
     parse_compact_token_limit,
+    parse_compact_token_limit_setting,
+    default_compact_token_limit,
+    effective_compact_token_limit,
     working_context_window,
     auto_compact_threshold,
     AUTO_COMPACT_THRESHOLD_RATIO,
+    LARGE_CONTEXT_WINDOW_THRESHOLD,
+    DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT,
+    UNLIMITED_COMPACT_LIMIT,
 )
 from agentica.compression.new_window import (
     notes_path_for,
@@ -53,9 +59,15 @@ from agentica.compression.tool_result_classification import (
 __all__ = [
     "CompressionManager",
     "parse_compact_token_limit",
+    "parse_compact_token_limit_setting",
+    "default_compact_token_limit",
+    "effective_compact_token_limit",
     "working_context_window",
     "auto_compact_threshold",
     "AUTO_COMPACT_THRESHOLD_RATIO",
+    "LARGE_CONTEXT_WINDOW_THRESHOLD",
+    "DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT",
+    "UNLIMITED_COMPACT_LIMIT",
     "notes_path_for",
     "start_new_context_window",
     "compose_transcript_digest",

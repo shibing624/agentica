@@ -1,0 +1,323 @@
+# -*- coding: utf-8 -*-
+"""Import MCP server definitions from external coding tools (Claude Code, Codex)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from agentica.config import AGENTICA_HOME
+
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore[assignment]
+
+
+SUPPORTED_SOURCES = ("claude-code", "codex")
+
+
+def default_agentica_mcp_path() -> Path:
+    home = os.path.expanduser(os.getenv("AGENTICA_HOME", AGENTICA_HOME))
+    return Path(home) / "mcp.json"
+
+
+def _source_path(source: str, *, home_dir: Optional[Path] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    env_map = env if env is not None else os.environ
+    home = home_dir if home_dir is not None else Path.home()
+    if source == "claude-code":
+        cfg_dir = (env_map.get("CLAUDE_CONFIG_DIR") or "").strip()
+        base = Path(cfg_dir).expanduser() if cfg_dir else home
+        return base / ".claude.json"
+    if source == "codex":
+        codex_home = (env_map.get("CODEX_HOME") or "").strip()
+        base = Path(codex_home).expanduser() if codex_home else (home / ".codex")
+        return base / "config.toml"
+    raise ValueError(f"Unsupported MCP import source: {source!r}")
+
+
+def _normalize_server_entry(raw: Mapping[str, Any], *, source: str) -> Optional[Dict[str, Any]]:
+    if raw.get("disabled") is True or raw.get("enable") is False or raw.get("enabled") is False:
+        return None
+
+    url = raw.get("url")
+    command = raw.get("command")
+    entry: Dict[str, Any] = {}
+    if isinstance(url, str) and url.strip():
+        entry["url"] = url.strip()
+        headers = raw.get("headers") or raw.get("http_headers")
+        if isinstance(headers, Mapping) and headers:
+            entry["headers"] = {str(k): str(v) for k, v in headers.items()}
+    elif isinstance(command, str) and command.strip():
+        entry["command"] = command.strip()
+        raw_args = raw.get("args")
+        if isinstance(raw_args, list):
+            entry["args"] = [str(a) for a in raw_args]
+        else:
+            entry["args"] = []
+        cwd = raw.get("cwd")
+        if isinstance(cwd, str) and cwd.strip():
+            entry["cwd"] = cwd.strip()
+    else:
+        return None
+
+    raw_env = raw.get("env")
+    if isinstance(raw_env, Mapping) and raw_env:
+        entry["env"] = {str(k): str(v) for k, v in raw_env.items()}
+
+    if source == "codex":
+        startup_timeout = raw.get("startup_timeout_sec")
+        if isinstance(startup_timeout, (int, float)) and startup_timeout > 0:
+            entry["timeout"] = float(startup_timeout)
+        tool_timeout = raw.get("tool_timeout_sec")
+        if isinstance(tool_timeout, (int, float)) and tool_timeout > 0:
+            entry["read_timeout"] = float(tool_timeout)
+    else:
+        timeout = raw.get("timeout")
+        if isinstance(timeout, (int, float)) and timeout > 0:
+            entry["timeout"] = float(timeout)
+        read_timeout = raw.get("read_timeout")
+        if isinstance(read_timeout, (int, float)) and read_timeout > 0:
+            entry["read_timeout"] = float(read_timeout)
+
+    return entry
+
+
+def _read_claude_code(path: Path) -> Dict[str, Dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8") or "{}")
+    if not isinstance(data, dict):
+        raise ValueError("Top-level Claude Code config must be a JSON object")
+    servers = data.get("mcpServers")
+    if servers is None:
+        return {}
+    if not isinstance(servers, dict):
+        raise ValueError("mcpServers must be a JSON object")
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, raw in servers.items():
+        if not isinstance(name, str) or not isinstance(raw, Mapping):
+            continue
+        norm = _normalize_server_entry(raw, source="claude-code")
+        if norm is not None:
+            out[name] = norm
+    return out
+
+
+def _read_codex(path: Path) -> Dict[str, Dict[str, Any]]:
+    if tomllib is None:
+        raise RuntimeError("Reading Codex config.toml requires Python 3.11+ or the 'tomli' package")
+    data = tomllib.loads(path.read_text(encoding="utf-8") or "")
+    servers = data.get("mcp_servers")
+    if servers is None:
+        return {}
+    if not isinstance(servers, dict):
+        raise ValueError("mcp_servers must be a TOML table")
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, raw in servers.items():
+        if not isinstance(name, str) or not isinstance(raw, Mapping):
+            continue
+        norm = _normalize_server_entry(raw, source="codex")
+        if norm is not None:
+            out[name] = norm
+    return out
+
+
+def _load_target_servers(path: Path) -> Dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    servers = data.get("mcpServers")
+    return dict(servers) if isinstance(servers, dict) else {}
+
+
+def _write_target_servers(path: Path, servers: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: Dict[str, Any] = {}
+    if path.exists():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8") or "{}")
+            if isinstance(existing, dict):
+                payload = dict(existing)
+        except Exception:
+            payload = {}
+    payload["mcpServers"] = servers
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".mcp-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def discover_external_mcp_servers(
+    sources: Sequence[str] = SUPPORTED_SOURCES,
+    *,
+    home_dir: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    target_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Discover importable MCP servers from Claude Code and/or Codex without writing."""
+    dest = Path(target_path) if target_path is not None else default_agentica_mcp_path()
+    existing = _load_target_servers(dest)
+
+    discovered: List[Dict[str, Any]] = []
+    errors: List[Dict[str, str]] = []
+    source_files: List[Dict[str, Any]] = []
+
+    for src in sources:
+        if src not in SUPPORTED_SOURCES:
+            errors.append({"source": src, "error": f"Unknown source {src!r}"})
+            continue
+        p = _source_path(src, home_dir=home_dir, env=env)
+        if not p.exists():
+            source_files.append({"source": src, "path": str(p), "exists": False, "count": 0})
+            continue
+        try:
+            parsed = _read_claude_code(p) if src == "claude-code" else _read_codex(p)
+        except Exception as exc:
+            source_files.append({"source": src, "path": str(p), "exists": True, "count": 0, "error": str(exc)})
+            errors.append({"source": src, "path": str(p), "error": str(exc)})
+            continue
+
+        source_files.append({"source": src, "path": str(p), "exists": True, "count": len(parsed)})
+        for name, cfg in parsed.items():
+            discovered.append({
+                "source": src,
+                "name": name,
+                "type": "sse" if cfg.get("url") else "stdio",
+                "command": cfg.get("command", ""),
+                "args": list(cfg.get("args") or []),
+                "url": cfg.get("url", ""),
+                "env_keys": sorted(list((cfg.get("env") or {}).keys())),
+                "already_exists": name in existing,
+                "config": cfg,
+            })
+
+    return {
+        "target_path": str(dest),
+        "sources": source_files,
+        "servers": discovered,
+        "errors": errors,
+    }
+
+
+def import_mcp_servers(
+    sources: Sequence[str] = SUPPORTED_SOURCES,
+    *,
+    names: Optional[Iterable[str]] = None,
+    overwrite: bool = False,
+    defer_schema: bool = False,
+    dry_run: bool = False,
+    target_path: Optional[Path] = None,
+    home_dir: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Dict[str, Any]:
+    """Import MCP servers from external tools into Agentica's ``mcp.json``."""
+    preview = discover_external_mcp_servers(
+        sources, home_dir=home_dir, env=env, target_path=target_path,
+    )
+    dest = Path(preview["target_path"])
+    selected = set(names) if names is not None else None
+    target_servers = _load_target_servers(dest)
+
+    imported: List[Dict[str, str]] = []
+    skipped: List[Dict[str, str]] = []
+
+    for item in preview["servers"]:
+        name = item["name"]
+        if selected is not None and name not in selected:
+            continue
+        if name in target_servers and not overwrite:
+            skipped.append({"name": name, "source": item["source"], "reason": "already_exists"})
+            continue
+        cfg = dict(item["config"])
+        if defer_schema:
+            cfg["defer_schema"] = True
+        target_servers[name] = cfg
+        imported.append({"name": name, "source": item["source"]})
+
+    if imported and not dry_run:
+        _write_target_servers(dest, target_servers)
+
+    return {
+        "target_path": str(dest),
+        "dry_run": dry_run,
+        "imported": imported,
+        "skipped": skipped,
+        "errors": preview["errors"],
+    }
+
+
+def mcp_main(argv: Optional[List[str]] = None) -> int:
+    """CLI entrypoint for ``agentica mcp ...``."""
+    parser = argparse.ArgumentParser(prog="agentica mcp", description="Manage Agentica MCP servers")
+    sub = parser.add_subparsers(dest="subcommand")
+
+    p_import = sub.add_parser("import", help="Import MCP servers from Claude Code or Codex")
+    p_import.add_argument(
+        "source",
+        nargs="?",
+        default="all",
+        choices=["claude-code", "codex", "all"],
+        help="Source tool to import from (default: all)",
+    )
+    p_import.add_argument("--overwrite", action="store_true", help="Overwrite existing servers with the same name")
+    p_import.add_argument("--defer-schema", action="store_true", help="Mark imported servers with defer_schema=true")
+    p_import.add_argument("--dry-run", action="store_true", help="Preview changes without modifying mcp.json")
+
+    sub.add_parser("list", help="List configured Agentica MCP servers")
+
+    args = parser.parse_args(argv)
+    if args.subcommand == "list":
+        dest = default_agentica_mcp_path()
+        servers = _load_target_servers(dest)
+        if not servers:
+            print(f"No MCP servers configured at {dest}")
+            return 0
+        print(f"Configured MCP servers ({dest}):")
+        for name in sorted(servers):
+            cfg = servers[name]
+            kind = "sse" if cfg.get("url") else "stdio"
+            defer = " [defer_schema]" if cfg.get("defer_schema") else ""
+            target = cfg.get("url") or f"{cfg.get('command', '')} {' '.join(cfg.get('args') or [])}".strip()
+            print(f"  - {name} ({kind}{defer}): {target}")
+        return 0
+
+    if args.subcommand == "import":
+        sources = SUPPORTED_SOURCES if args.source == "all" else (args.source,)
+        res = import_mcp_servers(
+            sources,
+            overwrite=bool(args.overwrite),
+            defer_schema=bool(args.defer_schema),
+            dry_run=bool(args.dry_run),
+        )
+        prefix = "[dry-run] " if res["dry_run"] else ""
+        print(f"{prefix}Target: {res['target_path']}")
+        for item in res["imported"]:
+            print(f"  + imported {item['name']} (from {item['source']})")
+        for item in res["skipped"]:
+            print(f"  - skipped  {item['name']} (from {item['source']}: {item['reason']})")
+        for err in res["errors"]:
+            print(f"  ! error    {err['source']}: {err['error']}", file=sys.stderr)
+        if not res["imported"] and not res["skipped"] and not res["errors"]:
+            print("  (no external MCP servers found)")
+        return 0
+
+    parser.print_help()
+    return 0

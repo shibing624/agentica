@@ -1,0 +1,97 @@
+# -*- coding: utf-8 -*-
+"""Tests for Claude Code / Codex MCP importer and auto_defer threshold."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from agentica.mcp.config import AUTO_DEFER_MCP_TOOL_THRESHOLD, MCPConfig
+from agentica.mcp.importer import discover_external_mcp_servers, import_mcp_servers
+
+
+def test_discover_and_import_claude_code_and_codex(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".claude.json").write_text(json.dumps({
+        "mcpServers": {
+            "cc-docs": {"url": "https://example.com/mcp", "headers": {"Authorization": "Bearer abc"}},
+            "cc-off": {"command": "npx", "disabled": True},
+        }
+    }), encoding="utf-8")
+
+    codex_dir = home / ".codex"
+    codex_dir.mkdir()
+    (codex_dir / "config.toml").write_text(
+        '[mcp_servers.cx-files]\ncommand = "npx"\nargs = ["-y", "@example/files"]\n'
+        '[mcp_servers.cx-files.env]\nAPI_TOKEN = "secret"\n\n'
+        '[mcp_servers.cx-off]\ncommand = "node"\nenabled = false\n',
+        encoding="utf-8",
+    )
+
+    target = tmp_path / "agentica" / "mcp.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"mcpServers": {"cc-docs": {"url": "https://existing.local"}}}), encoding="utf-8")
+
+    preview = discover_external_mcp_servers(home_dir=home, env={}, target_path=target)
+    names = [s["name"] for s in preview["servers"]]
+    assert names == ["cc-docs", "cx-files"]
+    assert preview["servers"][0]["already_exists"] is True
+    assert preview["servers"][1]["already_exists"] is False
+    assert preview["servers"][1]["env_keys"] == ["API_TOKEN"]
+
+    res = import_mcp_servers(
+        home_dir=home,
+        env={},
+        target_path=target,
+        defer_schema=True,
+        overwrite=False,
+    )
+    assert res["imported"] == [{"name": "cx-files", "source": "codex"}]
+    assert res["skipped"] == [{"name": "cc-docs", "source": "claude-code", "reason": "already_exists"}]
+
+    written = json.loads(target.read_text(encoding="utf-8"))
+    assert written["mcpServers"]["cx-files"]["defer_schema"] is True
+    assert written["mcpServers"]["cx-files"]["env"]["API_TOKEN"] == "secret"
+    assert written["mcpServers"]["cc-docs"]["url"] == "https://existing.local"
+
+
+def test_auto_defer_threshold_marks_large_implicit_mcp_server(tmp_path, monkeypatch):
+    pytest.importorskip("mcp", reason="MCP tests require the mcp extra")
+    from agentica.agent import Agent
+    from agentica.agent.config import ToolConfig
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools import mcp_tool
+
+    cfg_path = tmp_path / "mcp.json"
+    cfg_path.write_text(json.dumps({
+        "mcpServers": {
+            "large_implicit": {"command": "test-large"},
+            "large_eager": {"command": "test-eager", "defer_schema": False},
+        }
+    }), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    many = [{"name": f"t_{i}"} for i in range(AUTO_DEFER_MCP_TOOL_THRESHOLD + 2)]
+
+    def discover(servers):
+        for s in servers:
+            s._register_tool_specs(many)
+        return servers
+
+    monkeypatch.setattr(mcp_tool, "prepare_mcp_servers", discover)
+
+    cfg = MCPConfig(config_path=str(cfg_path))
+    assert cfg.servers["large_implicit"].defer_schema_explicit is False
+    assert cfg.servers["large_eager"].defer_schema_explicit is True
+
+    agent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="fake"),
+        tool_config=ToolConfig(auto_load_mcp=True),
+    )
+    agent.update_model()
+    wire_names = {t.get("function", {}).get("name") or t.get("name") for t in (agent.model.tools or [])}
+    # large_implicit (> threshold, no explicit defer_schema) was auto-deferred -> UseCapabilityTool added
+    assert "use_capability" in wire_names
+    assert "t_0" not in wire_names or any(
+        fn.deferred for fn in agent.model.functions.values() if fn.origin and fn.origin.provider_name == "large_implicit"
+    )

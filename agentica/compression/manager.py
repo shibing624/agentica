@@ -14,7 +14,7 @@ This is Codex TokenBudget compact (#29743): same lifecycle name, no summarizer.
 import hashlib
 import weakref
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from agentica.agent.history_filter import ensure_history_portable, model_identity
 from agentica.compression.evict import trailing_user_turn_start
@@ -31,6 +31,10 @@ from agentica.utils.tokens import count_tokens
 # absolute value is wrong at both ends. 0.95 also buys time for tool results
 # to land in prompt cache before the window reset.
 AUTO_COMPACT_THRESHOLD_RATIO = 0.95
+LARGE_CONTEXT_WINDOW_THRESHOLD = 900_000
+DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT = 400_000
+UNLIMITED_COMPACT_LIMIT = -1
+_COMPACT_OFF_STRINGS = frozenset({"off", "max", "unlimited"})
 
 
 def parse_compact_token_limit(raw: Any) -> Optional[int]:
@@ -44,9 +48,55 @@ def parse_compact_token_limit(raw: Any) -> Optional[int]:
     return n if n > 0 else None
 
 
+def is_compact_limit_disabled(raw: Any) -> bool:
+    """Return True when the user explicitly disabled the default 1M soft cap."""
+    if raw == UNLIMITED_COMPACT_LIMIT:
+        return True
+    if isinstance(raw, str) and raw.strip().lower() in _COMPACT_OFF_STRINGS:
+        return True
+    return False
+
+
+def parse_compact_token_limit_setting(raw: Any) -> Optional[int]:
+    """Parse a configured ``compact_token_limit`` including explicit off sentinels."""
+    if is_compact_limit_disabled(raw):
+        return UNLIMITED_COMPACT_LIMIT
+    return parse_compact_token_limit(raw)
+
+
+def default_compact_token_limit(context_window: int) -> Optional[int]:
+    """Default working soft cap for very large (e.g. 1M) context windows.
+
+    Unset on a 1M window used to wait until 950K tokens before Layer 1/2 ran,
+    incurring high cost, latency, and long-context degradation.
+    """
+    if context_window >= LARGE_CONTEXT_WINDOW_THRESHOLD:
+        return DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT
+    return None
+
+
+def effective_compact_token_limit(
+    context_window: int,
+    compact_token_limit: Optional[Union[int, str]] = None,
+) -> Optional[int]:
+    """Resolve the active working cap for ``context_window``.
+
+    - Explicit ``"off"`` / ``"max"`` / ``"unlimited"`` / ``UNLIMITED_COMPACT_LIMIT``:
+      returns ``None`` (use the full provider window).
+    - Positive integer: returns that cap.
+    - Unset (``None`` / ``""`` / ``0``): applies ``default_compact_token_limit``.
+    """
+    if is_compact_limit_disabled(compact_token_limit):
+        return None
+    cap = parse_compact_token_limit(compact_token_limit)
+    if cap is not None:
+        return cap
+    return default_compact_token_limit(context_window)
+
+
 def working_context_window(
     context_window: int,
-    compact_token_limit: Optional[int] = None,
+    compact_token_limit: Optional[Union[int, str]] = None,
 ) -> int:
     """The budget compaction and the occupancy bar treat as full.
 
@@ -54,7 +104,7 @@ def working_context_window(
     """
     if context_window <= 0:
         return 0
-    cap = parse_compact_token_limit(compact_token_limit)
+    cap = effective_compact_token_limit(context_window, compact_token_limit)
     if cap is None:
         return context_window
     return min(cap, context_window)
@@ -69,23 +119,24 @@ def compact_token_limit_of(tool_config: Any) -> Optional[int]:
     this rather than each re-deriving it from ``agent_config``, which is how a
     status bar and a runner came to disagree about one session.
     """
-    return parse_compact_token_limit(tool_config.compact_token_limit)
+    return parse_compact_token_limit_setting(tool_config.compact_token_limit)
 
 
 def auto_compact_threshold(
     context_window: int,
-    compact_token_limit: Optional[int] = None,
+    compact_token_limit: Optional[Union[int, str]] = None,
 ) -> int:
     """Layer 2 trigger: min(compact_token_limit or ∞, int(window × 0.95)).
 
     A user cap is an absolute working budget (Codex-style 300k on a 1M
-    model), not 95% of that budget. Unset → 95% of the window.
+    model), not 95% of that budget. Unset on >=900k → default 400k soft cap
+    (pass ``"off"`` to disable); unset on <=200k → 95% of the window.
     A cap above the window is ignored; the ratio still leaves headroom.
     """
     if context_window <= 0:
         return 0
     ratio = int(context_window * AUTO_COMPACT_THRESHOLD_RATIO)
-    cap = parse_compact_token_limit(compact_token_limit)
+    cap = effective_compact_token_limit(context_window, compact_token_limit)
     if cap is None:
         return ratio
     return min(cap, ratio)
@@ -124,7 +175,7 @@ class CompressionManager:
         ```
     """
     model: Optional[Any] = None
-    compact_token_limit: Optional[int] = None
+    compact_token_limit: Optional[Union[int, str]] = None
 
     stats: Dict[str, Any] = field(default_factory=dict)
     window_id: int = 0
@@ -159,7 +210,7 @@ class CompressionManager:
         logger.debug(
             f"Auto-compact threshold hit: {tokens:,} tokens "
             f">= {threshold:,} (window={context_window:,}"
-            f"{f', cap={self.compact_token_limit:,}' if self.compact_token_limit else ''})"
+            f"{f', cap={self.compact_token_limit:,}' if isinstance(self.compact_token_limit, int) and self.compact_token_limit > 0 else ''})"
         )
         return True
 

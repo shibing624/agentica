@@ -71,11 +71,14 @@ export function TurnUsagePanel({ m, onOpenChange }: { m: ChatMsg; onOpenChange?:
 
   return (
     <>
-      <button type="button" ref={triggerRef} className={"msg-usage" + (open ? " open" : "")}
-              aria-haspopup="dialog" aria-expanded={open} title={open ? undefined : S.chat.turnUsageOpen}
+      <button type="button" ref={triggerRef}
+              className={"msg-usage" + (open ? " open" : "") + (m.cacheCliff ? " cliff" : "")}
+              aria-haspopup="dialog" aria-expanded={open}
+              title={open ? undefined : (m.cacheCliff ? S.chat.turnUsageCacheCliffTitle : S.chat.turnUsageOpen)}
               onClick={() => setOpen(!open)}>
         <IconDatabase />
         <span>{S.chat.usageTokens(compact)}</span>
+        {m.cacheCliff && <span className="msg-usage-cliff-dot" aria-hidden="true" />}
       </button>
       {open && createPortal(
         <div ref={panelRef} className="turn-usage" role="dialog" aria-label={S.chat.turnUsageTitle}

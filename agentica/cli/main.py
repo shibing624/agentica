@@ -72,6 +72,11 @@ def main():
 
         sys.exit(supervise_main(sys.argv[2:]))
 
+    if len(sys.argv) > 1 and sys.argv[1] == "mcp":
+        from agentica.mcp.importer import mcp_main
+
+        sys.exit(mcp_main(sys.argv[2:]))
+
     args = _sym("parse_args")()
 
     # Enable a default file log for the CLI (SDK stays silent by default).

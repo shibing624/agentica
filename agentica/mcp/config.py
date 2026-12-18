@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from agentica.config import AGENTICA_HOME
 from agentica.utils.log import logger
 
+AUTO_DEFER_MCP_TOOL_THRESHOLD = 8
+
 
 @dataclass
 class MCPServerConfig:
@@ -26,6 +28,7 @@ class MCPServerConfig:
     read_timeout: float = 300.0
     enable: bool = True  # Whether to load this MCP server
     defer_schema: bool = False
+    defer_schema_explicit: bool = False
     include_tools: Optional[list[str]] = None
     exclude_tools: Optional[list[str]] = None
 
@@ -128,6 +131,7 @@ class MCPConfig:
                     read_timeout=read_timeout_val,
                     enable=enable,
                     defer_schema=server_config.get('defer_schema') is True,
+                    defer_schema_explicit=('defer_schema' in server_config),
                     include_tools=server_config.get('include_tools'),
                     exclude_tools=server_config.get('exclude_tools'),
                 )

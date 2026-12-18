@@ -575,6 +575,8 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 .msg-usage:hover,.msg-usage.open{background:var(--bg3);color:var(--fg2)}
 .msg-usage:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
 .msg-usage svg{width:12px;height:12px;flex-shrink:0}
+.msg-usage.cliff{color:var(--warn, #d97706)}
+.msg-usage-cliff-dot{width:6px;height:6px;border-radius:50%;background:var(--warn, #f59e0b);flex-shrink:0}
 .turn-usage{position:fixed;z-index:1100;box-sizing:border-box;width:max-content;min-width:min(280px,calc(100vw - 24px));max-width:min(420px,calc(100vw - 24px));padding:14px 16px;border:var(--hair) solid var(--border);border-radius:12px;background:var(--bg);box-shadow:var(--elev-pop);font-size:12px;line-height:18px;color:var(--fg2);cursor:default;animation:turnUsageIn .12s ease-out}
 @keyframes turnUsageIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .turn-usage-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:8px;color:var(--fg);font-weight:600}

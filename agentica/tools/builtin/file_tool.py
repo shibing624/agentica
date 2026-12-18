@@ -93,6 +93,52 @@ _RG_MAX_LINE_BYTES = 10 * 1024 * 1024
 # Leftmost `path:line:` — a greedy `(.*):(\d+):` steals `"12:30:45"` from JSONL.
 _RG_LINE_PREFIX = re.compile(r"^(.*?):(\d+):(.*)$")
 _RG_COLUMN_PREFIX = re.compile(r"^(\d+):(.*)$")
+_ORIG_PATH_GLOB = Path.glob
+
+
+def _scan_unreadable_dirs(
+    base_path: Path,
+    noise_dirs: frozenset,
+    nested: tuple,
+    stop: Optional[threading.Event] = None,
+) -> tuple[int, str]:
+    """Return ``(count, first_sample)`` for subdirectories that fail ``scandir``."""
+    if not base_path.is_dir():
+        return 0, ""
+    count = 0
+    first = ""
+    nested_prefixes = tuple(os.path.realpath(p) for p in nested)
+
+    def _walk(cur: Path) -> None:
+        nonlocal count, first
+        if stop is not None and stop.is_set():
+            return
+        try:
+            with os.scandir(cur) as it:
+                subdirs = []
+                for entry in it:
+                    if stop is not None and stop.is_set():
+                        return
+                    if entry.name in noise_dirs:
+                        continue
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if nested_prefixes:
+                        real = os.path.realpath(entry.path)
+                        if any(real == np or real.startswith(np + os.sep) for np in nested_prefixes):
+                            continue
+                    subdirs.append(Path(entry.path))
+        except OSError as exc:
+            count += 1
+            if not first:
+                rel = _relativize(str(cur), str(base_path))
+                first = f"{rel}: {exc.strerror or exc}"
+            return
+        for sub in subdirs:
+            _walk(sub)
+
+    _walk(base_path)
+    return count, first
 
 # Directories every search skips. ``.agentica`` earns its place for a specific
 # reason: with ``settings.worktree.root`` pointing inside the repository
@@ -1567,8 +1613,11 @@ class BuiltinFileTool(Tool):
         # on behind the next call.
         found: List[str] = []
         stop = threading.Event()
+        unreadable_count = 0
+        unreadable_first = ""
 
         def _glob_sync():
+            nonlocal unreadable_count, unreadable_first
             effective_base = _glob_pattern_base(base_path, pattern)
             nested = _nested_checkouts(effective_base)
             for m in base_path.glob(pattern):
@@ -1576,6 +1625,10 @@ class BuiltinFileTool(Tool):
                     return
                 if not _in_noise_dir(m, effective_base, _NOISE_DIRS, nested):
                     found.append(str(m))
+            if Path.glob is _ORIG_PATH_GLOB and not stop.is_set() and base_path.is_dir():
+                unreadable_count, unreadable_first = _scan_unreadable_dirs(
+                    effective_base, _NOISE_DIRS, nested, stop=stop,
+                )
 
         try:
             await asyncio.wait_for(
@@ -1603,6 +1656,11 @@ class BuiltinFileTool(Tool):
         logger.debug(f"Glob found {len(filtered)} files matching pattern '{pattern}' in directory '{path}'")
         # Convert to formatted JSON string
         result = json.dumps(filtered, ensure_ascii=False, indent=2)
+        if unreadable_count > 0:
+            result = (
+                f"{result}\n[search incomplete: {unreadable_count} unreadable "
+                f"path(s), e.g. {unreadable_first}]"
+            )
         # Truncate if content exceeds the limit to avoid excessive output
         result = truncate_if_too_long(result)
         return str(result)
@@ -1704,6 +1762,9 @@ class BuiltinFileTool(Tool):
             result = output.rstrip("\n")
             if hit_cap:
                 result = _cap_output_lines(result, limit)
+            if err:
+                first_err = err.splitlines()[0].strip()[:240]
+                result = f"{result}\n[search incomplete: {first_err}]"
         result = truncate_if_too_long(result)
         logger.debug(f"Grep(rg) for '{pattern}': result length {len(result)} chars")
         return result
@@ -1740,10 +1801,17 @@ class BuiltinFileTool(Tool):
 
         if base_path.is_file():
             files = [base_path]
+            unreadable_count = 0
+            unreadable_first = ""
         else:
             files = list(base_path.glob("**/*"))
+            nested = _nested_checkouts(base_path)
+            unreadable_count, unreadable_first = _scan_unreadable_dirs(
+                base_path, _NOISE_DIRS, nested,
+            )
 
-        nested = _nested_checkouts(base_path)
+        if base_path.is_file():
+            nested = ()
         files = [
             f for f in files
             if f.is_file() and not _in_noise_dir(f, base_path, _NOISE_DIRS, nested)
@@ -1765,10 +1833,18 @@ class BuiltinFileTool(Tool):
                             n_emitted += 1
                             if n_emitted >= limit:
                                 break
-            except OSError:
+            except OSError as exc:
+                unreadable_count += 1
+                if not unreadable_first:
+                    unreadable_first = f"{_relativize(str(fp), self.work_dir)}: {exc.strerror or exc}"
                 continue
 
         result = "\n".join(results) if results else f"No matches found for '{pattern}'"
+        if unreadable_count > 0:
+            result = (
+                f"{result}\n[search incomplete: {unreadable_count} unreadable "
+                f"path(s), e.g. {unreadable_first}]"
+            )
         result = truncate_if_too_long(result)
         logger.debug(f"Grep(fallback) for '{pattern}': result length {len(result)} chars")
         return result

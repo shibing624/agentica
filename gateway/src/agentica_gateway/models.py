@@ -197,6 +197,18 @@ class McpServerRequest(BaseModel):
     env: Optional[dict] = None
     headers: Optional[dict] = None
     timeout: Optional[float] = None
+    defer_schema: Optional[bool] = None
+
+
+class McpServerUpdateRequest(BaseModel):
+    defer_schema: bool
+
+
+class McpImportRequest(BaseModel):
+    sources: Optional[List[str]] = None
+    names: Optional[List[str]] = None
+    overwrite: bool = False
+    defer_schema: bool = False
 
 
 class CronJobUpdateRequest(BaseModel):

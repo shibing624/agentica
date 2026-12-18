@@ -84,3 +84,21 @@ test("subagent usage stays separated from main-model rows and normalizes SSE/tra
   assert.equal(v.subagents[0].model, "gpt-4o-mini");
   assert.equal(v.subagents[0].summary, "42 calls · 3,064,809 tok · 61.5% · $1.25");
 });
+
+test("cacheCliff surfaces local divergence vs provider cache miss attribution", () => {
+  const L2 = {
+    ...L,
+    turnUsageCacheCliff: "Cache cliff",
+    turnUsageCacheDiverged: (idx) => `Prefix diverged at msg #${idx}`,
+    turnUsageCacheProviderMiss: "Provider cache expired/missed",
+  };
+  const v1 = turnUsageRows({
+    tokIn: 5000, tokOut: 100, cacheCliff: true, prefixIntact: false, prefixDivergedAt: 3, prefixReuseRatio: 0.12,
+  }, L2);
+  assert.equal(v1.rows.find((r) => r.label === "Cache cliff")?.value, "Prefix diverged at msg #3 (12%)");
+
+  const v2 = turnUsageRows({
+    tokIn: 5000, tokOut: 100, cacheCliff: true, prefixIntact: true, prefixReuseRatio: 0.05,
+  }, L2);
+  assert.equal(v2.rows.find((r) => r.label === "Cache cliff")?.value, "Provider cache expired/missed (5%)");
+});

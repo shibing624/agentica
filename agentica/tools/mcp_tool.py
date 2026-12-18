@@ -615,6 +615,7 @@ class McpTool(Tool):
         self.include_tools = include_tools
         self.exclude_tools = exclude_tools or []
         self.defer_schema = defer_schema
+        self._defer_schema_explicit = False
         self._tool_specs: Optional[list[dict]] = None
         self._cache_identity: Optional[dict] = None
         self._config_server_name: Optional[str] = server_name
@@ -1363,6 +1364,12 @@ class McpTool(Tool):
             f"{provider_name} initialized with {len(self.functions)} tools using {self._transport_type} transport"
         )
 
+    def mark_deferred(self) -> None:
+        """Mark every registered tool on this server as ``deferred=True``."""
+        self.defer_schema = True
+        for fn in self.functions.values():
+            fn.deferred = True
+
     def clone(self) -> "McpTool":
         """Return an isolated McpTool copy sharing config/specs without sharing live connections."""
         if self._external_session:
@@ -1384,6 +1391,7 @@ class McpTool(Tool):
             server_name=self._config_server_name,
             elicitation_callback=self._elicitation_callback,
         )
+        cloned._defer_schema_explicit = self._defer_schema_explicit
         cloned._cache_identity = self._cache_identity
         cloned._config_server_name = self._config_server_name
         cloned._config_path = self._config_path
@@ -1456,6 +1464,7 @@ class McpTool(Tool):
                     defer_schema=server.defer_schema,
                     server_name=name,
                 )
+                tool._defer_schema_explicit = server.defer_schema_explicit
                 logger.debug(f"Created {transport_type} tool for server '{name}' with URL: {server.url}")
                 resolved_cwd = None
             else:
@@ -1488,6 +1497,7 @@ class McpTool(Tool):
                     defer_schema=server.defer_schema,
                     server_name=name,
                 )
+                tool._defer_schema_explicit = server.defer_schema_explicit
                 logger.debug(
                     f"Created stdio tool for server '{name}' with command={server.command!r}, args={resolved_args!r}"
                 )

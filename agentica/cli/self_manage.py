@@ -291,6 +291,10 @@ def _coerce_profile_value(field: str, value: str) -> Any:
             return False
         raise ValueError(f"{field} must be true or false, got {value!r}.")
     if field in _NUMERIC_FIELDS:
+        if field == "compact_token_limit":
+            from agentica.compression.manager import is_compact_limit_disabled
+            if is_compact_limit_disabled(value):
+                return value.strip().lower()
         return int(value)
     if field in _FLOAT_FIELDS:
         return float(value)

@@ -834,10 +834,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             and self.tool_config.compression_manager.model is None
         ):
             self.tool_config.compression_manager.model = self.auxiliary_model
-        cap = self.tool_config.compact_token_limit
-        if cap is not None and cap <= 0:
-            cap = None
-            self.tool_config.compact_token_limit = None
+        from agentica.compression.manager import parse_compact_token_limit_setting
+        cap = parse_compact_token_limit_setting(self.tool_config.compact_token_limit)
+        self.tool_config.compact_token_limit = cap
         self.tool_config.compression_manager.compact_token_limit = cap
 
         # Tracing: check Langfuse config when enabled
@@ -1086,20 +1085,28 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             if not config.servers:
                 return
 
+            from agentica.mcp.config import AUTO_DEFER_MCP_TOOL_THRESHOLD
             mcp_tool = McpTool.from_config(config_path=config.config_path)
             # Tool lists come from the per-server cache when present (no
             # connection on the startup path) and are listed concurrently
             # otherwise; see agentica.tools.mcp_tool.prepare_mcp_servers.
             servers = mcp_tool.tools if isinstance(mcp_tool, CompositeMultiMcpTool) else [mcp_tool]
-            if any(server.defer_schema for server in servers):
-                from agentica.tools.use_capability_tool import UseCapabilityTool
-
-                if not any(isinstance(tool, UseCapabilityTool) for tool in self.tools or []):
-                    self.tools = [*(self.tools or []), UseCapabilityTool()]
             ready = prepare_mcp_servers(servers)
             if not ready:
                 logger.warning("Failed to auto-load MCP tools: no MCP server could be reached")
                 return
+            for server in ready:
+                if (
+                    not getattr(server, "_defer_schema_explicit", False)
+                    and not server.defer_schema
+                    and len(server.functions) > AUTO_DEFER_MCP_TOOL_THRESHOLD
+                ):
+                    server.mark_deferred()
+            if any(server.defer_schema for server in ready):
+                from agentica.tools.use_capability_tool import UseCapabilityTool
+
+                if not any(isinstance(tool, UseCapabilityTool) for tool in self.tools or []):
+                    self.tools = [*(self.tools or []), UseCapabilityTool()]
             if isinstance(mcp_tool, CompositeMultiMcpTool):
                 mcp_tool._adopt(ready)
 

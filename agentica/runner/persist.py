@@ -1059,6 +1059,19 @@ class PersistMixin:
         }
         slog = agent._session_log
         if slog is not None and prompt_actual > 0:
+            cur_model_id = getattr(getattr(agent, "model", None), "id", None)
+            if (
+                slog._last_request_model_id is not None
+                and cur_model_id
+                and cur_model_id != slog._last_request_model_id
+            ):
+                # First request after a /model switch cannot reuse the old
+                # model's KV cache; do not emit a false cache_cliff warning.
+                slog._last_request_prompt_tokens = 0
+                slog._last_request_digests = None
+            if cur_model_id:
+                slog._last_request_model_id = cur_model_id
+
             prev_prompt = slog._last_request_prompt_tokens
             if prev_prompt > 0:
                 reuse_ratio = round(cache_read / prev_prompt, 4)
@@ -1080,6 +1093,31 @@ class PersistMixin:
                 if diverged_at is not None:
                     req_payload["prefix_diverged_at"] = diverged_at
             slog._last_request_digests = digests
+
+            rr = getattr(agent, "run_response", None)
+            if rr is not None and getattr(agent, "_parent_run_id", None) is None:
+                if req_payload.get("cache_cliff"):
+                    rr.cache_cliff = True
+                    rr.prefix_reuse_ratio = req_payload.get("prefix_reuse_ratio")
+                    rr.prefix_intact = req_payload.get("prefix_intact")
+                    rr.prefix_diverged_at = req_payload.get("prefix_diverged_at")
+                elif not rr.cache_cliff and "prefix_reuse_ratio" in req_payload:
+                    rr.prefix_reuse_ratio = req_payload.get("prefix_reuse_ratio")
+                    if "prefix_intact" in req_payload:
+                        rr.prefix_intact = req_payload.get("prefix_intact")
+                        rr.prefix_diverged_at = req_payload.get("prefix_diverged_at")
+            if req_payload.get("cache_cliff") and getattr(agent, "_parent_run_id", None) is None:
+                cb = getattr(agent, "_event_callback", None)
+                if cb is not None:
+                    try:
+                        cb({
+                            "type": "cache.cliff",
+                            "prefix_reuse_ratio": req_payload.get("prefix_reuse_ratio"),
+                            "prefix_intact": req_payload.get("prefix_intact"),
+                            "prefix_diverged_at": req_payload.get("prefix_diverged_at"),
+                        })
+                    except Exception as exc:
+                        logger.debug(f"cache.cliff callback failed: {exc}")
         PersistMixin._trace_event(
             agent,
             "token_usage",

@@ -526,6 +526,21 @@ class TestBuiltinFileToolGlob:
         with pytest.raises(FileNotFoundError):
             asyncio.run(file_tool.glob("*", "/nonexistent_dir_xyz"))
 
+    def test_glob_reports_unreadable_subdirs(self, file_tool, tmp_dir):
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses chmod 000 permissions")
+        Path(tmp_dir, "ok.py").write_text("")
+        locked = Path(tmp_dir, "locked")
+        locked.mkdir()
+        Path(locked, "hidden.py").write_text("")
+        os.chmod(locked, 0o000)
+        try:
+            result = asyncio.run(file_tool.glob("**/*.py", tmp_dir))
+        finally:
+            os.chmod(locked, 0o755)
+        assert "ok.py" in result
+        assert "[search incomplete:" in result
+
 
 class TestBuiltinFileToolGrep:
     def test_grep_schema_omits_timeout_and_multiline(self):
@@ -949,6 +964,25 @@ class TestBuiltinFileToolGrep:
         with patch("agentica.tools.builtin.file_tool.shutil.which", return_value=None):
             result = asyncio.run(file_tool.grep("commit_pass", str(fp)))
         assert "commit_pass = True" in result
+
+    def test_grep_reports_incomplete_on_unreadable_subdir(self, file_tool, tmp_dir):
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses chmod 000 permissions")
+        Path(tmp_dir, "ok.py").write_text("needle_token = 1\n")
+        locked = Path(tmp_dir, "locked")
+        locked.mkdir()
+        Path(locked, "secret.py").write_text("needle_token = 2\n")
+        os.chmod(locked, 0o000)
+        try:
+            rg_result = asyncio.run(file_tool.grep("needle_token", tmp_dir))
+            with patch("agentica.tools.builtin.file_tool.shutil.which", return_value=None):
+                fb_result = asyncio.run(file_tool.grep("needle_token", tmp_dir))
+        finally:
+            os.chmod(locked, 0o755)
+        assert "ok.py" in rg_result
+        assert "[search incomplete:" in rg_result
+        assert "ok.py" in fb_result
+        assert "[search incomplete:" in fb_result
 
     def test_grep_manages_own_timeout(self, file_tool):
         """grep must self-limit so the outer 120s executor wrapper is skipped."""

@@ -162,3 +162,33 @@ class TestMcpCrud:
         c, _, _ = client
         resp = c.post("/api/mcp/servers", json={"name": "empty"})
         assert resp.status_code == 400
+
+    def test_defer_schema_toggle_and_import_routes(self, client, tmp_path, monkeypatch):
+        c, svc, home = client
+        fake_home = tmp_path / "ext_home"
+        fake_home.mkdir()
+        (fake_home / ".claude.json").write_text(json.dumps({
+            "mcpServers": {"cc-srv": {"command": "npx", "args": ["-y", "demo"], "env": {"SECRET": "val"}}}
+        }), encoding="utf-8")
+        monkeypatch.setenv("HOME", str(fake_home))
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        monkeypatch.delenv("CODEX_HOME", raising=False)
+
+        prev = c.get("/api/mcp/import/preview")
+        assert prev.status_code == 200
+        srvs = prev.json()["servers"]
+        assert len(srvs) == 1
+        assert srvs[0]["name"] == "cc-srv"
+        assert "config" not in srvs[0]
+        assert srvs[0]["env_keys"] == ["SECRET"]
+
+        imp = c.post("/api/mcp/import", json={"names": ["cc-srv"], "defer_schema": True})
+        assert imp.status_code == 200
+        assert imp.json()["imported"] == [{"name": "cc-srv", "source": "claude-code"}]
+        row = c.get("/api/mcp/servers").json()["servers"][0]
+        assert row["defer_schema"] is True
+
+        toggled = c.put("/api/mcp/servers/cc-srv", json={"defer_schema": False})
+        assert toggled.status_code == 200
+        assert toggled.json()["defer_schema"] is False
+        assert c.get("/api/mcp/servers").json()["servers"][0]["defer_schema"] is False

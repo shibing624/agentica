@@ -551,6 +551,7 @@ class SessionLog:
         # cliff over an unchanged prefix is the provider dropping its cache; a
         # cliff where these differ is the request itself having changed.
         self._last_request_digests: Optional[List[str]] = None
+        self._last_request_model_id: Optional[str] = None
 
     def begin_turn(self) -> None:
         """Open a turn for incremental writes (resets the per-turn bookkeeping).
@@ -703,6 +704,7 @@ class SessionLog:
         self._last_uuid = entry_uuid
         self._last_request_prompt_tokens = 0
         self._last_request_digests = None
+        self._last_request_model_id = None
         return entry_uuid
 
     def lineage_key(self, model: Optional[str] = None) -> str:

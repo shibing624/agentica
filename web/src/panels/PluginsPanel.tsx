@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import * as api from "../api";
 import { loadPlugins } from "../data";
 import { getStrings, useStrings, type Strings } from "../i18n";
@@ -92,6 +93,7 @@ async function saveMcp() {
     body.url = f.url.trim();
   }
   if (Object.keys(env).length) body.env = env;
+  if (f.deferSchema) body.defer_schema = true;
   const { ok, data } = await api.createMcpServerApi(body);
   if (!ok) { showToast((data as any)?.detail || S.plugins.addFailed, 3000); return; }
   setState({ mcpForm: null });
@@ -118,6 +120,54 @@ export function PluginsPanel() {
   const s = useAppState();
   const S = useStrings();
   const q = s.pluginsSearch.trim().toLowerCase();
+  const [importOpen, setImportOpen] = useState(false);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importPreview, setImportPreview] = useState<{ servers: any[]; errors: any[] } | null>(null);
+  const [importSelected, setImportSelected] = useState<string[]>([]);
+  const [importDefer, setImportDefer] = useState(false);
+
+  const openImportPreview = async () => {
+    setImportOpen(true);
+    setImportLoading(true);
+    const { ok, data } = await api.previewMcpImportApi();
+    setImportLoading(false);
+    if (!ok || !data) { showToast(S.plugins.mcpImportFailed, 2500); return; }
+    const srvs = data.servers || [];
+    setImportPreview({ servers: srvs, errors: data.errors || [] });
+    const fresh = srvs.filter((srv) => !srv.already_exists).map((srv) => srv.name);
+    setImportSelected(fresh);
+    setImportDefer(fresh.length >= 3);
+  };
+
+  useEffect(() => {
+    const onToggle = () => {
+      if (importOpen) setImportOpen(false);
+      else void openImportPreview();
+    };
+    window.addEventListener("ag:mcp-import-toggle", onToggle);
+    return () => window.removeEventListener("ag:mcp-import-toggle", onToggle);
+  }, [importOpen]);
+
+  const runImport = async () => {
+    if (!importSelected.length) return;
+    setImportLoading(true);
+    const { ok, data } = await api.importMcpServersApi({
+      names: importSelected,
+      defer_schema: importDefer,
+    });
+    setImportLoading(false);
+    if (!ok || !data) { showToast(S.plugins.mcpImportFailed, 2500); return; }
+    setImportOpen(false);
+    await loadPlugins();
+    showToast(S.plugins.mcpImportedCount((data.imported || []).length));
+  };
+
+  const toggleMcpDefer = async (name: string, next: boolean) => {
+    const { ok, data } = await api.updateMcpServerApi(name, { defer_schema: next });
+    if (!ok) { showToast((data as any)?.detail || S.common.saveFailed, 2500); return; }
+    await loadPlugins();
+    showToast(S.plugins.mcpDeferUpdated);
+  };
   const match = (t: any) =>
     !q || (t.name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
   const skills = (s.pluginsData.skills || []).filter(match);
@@ -197,18 +247,77 @@ export function PluginsPanel() {
         {s.pluginsTab === "mcp" && (
           <>
             {s.mcpForm && <McpFormView />}
+            {importOpen && (
+              <div className="settings-form mcp-import-box">
+                <h4>{S.plugins.importMcpTitle}</h4>
+                {importLoading && !importPreview && <div className="settings-empty">{S.common.loading}</div>}
+                {importPreview && (
+                  <>
+                    {importPreview.servers.length === 0 ? (
+                      <div className="settings-empty">{S.plugins.mcpImportEmpty}</div>
+                    ) : (
+                      <div className="plugin-list">
+                        {importPreview.servers.map((srv: any) => {
+                          const checked = importSelected.includes(srv.name);
+                          return (
+                            <label key={`${srv.source}:${srv.name}`} className="plugin-row mcp-import-row">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={srv.already_exists}
+                                onChange={(e) => setImportSelected((prev) =>
+                                  e.target.checked ? [...prev, srv.name] : prev.filter((x) => x !== srv.name),
+                                )}
+                              />
+                              <div className="plugin-row-main">
+                                <div className="plugin-row-title">
+                                  {srv.name}
+                                  <span className="plugin-loc">{srv.source}</span>
+                                  <span className="plugin-loc">{srv.type}</span>
+                                  {srv.already_exists && <span className="plugin-readonly">{S.plugins.mcpAlreadyExists}</span>}
+                                </div>
+                                <div className="plugin-row-desc">
+                                  {srv.command ? `${srv.command} ${(srv.args || []).join(" ")}` : srv.url}
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <label className="mcp-defer-check">
+                      <input type="checkbox" checked={importDefer} onChange={(e) => setImportDefer(e.target.checked)} />
+                      <span>{S.plugins.mcpDeferLabel}</span>
+                    </label>
+                    <div className="pf-actions">
+                      <button className="dp-btn" onClick={() => setImportOpen(false)}>{S.common.cancel}</button>
+                      <button className="dp-btn primary" disabled={importLoading || !importSelected.length} onClick={() => void runImport()}>
+                        {S.plugins.mcpImportRun(importSelected.length)}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             <div className="plugin-list">
               {!servers.length && <div className="settings-empty">{S.plugins.noServers}</div>}
               {servers.map((t: any) => (
                 <div key={t.name} className="plugin-row">
                   <div className="plugin-row-main">
-                    <div className="plugin-row-title">{t.name}<span className="plugin-loc">{t.type}</span></div>
+                    <div className="plugin-row-title">
+                      {t.name}
+                      <span className="plugin-loc">{t.type}</span>
+                      {t.defer_schema && <span className="plugin-loc ro">{S.plugins.mcpDeferBadge}</span>}
+                    </div>
                     <div className="plugin-row-desc">
                       {t.command ? `${t.command} ${(t.args || []).join(" ")}` : t.url}
                       {(t.env_keys || []).length ? ` · env: ${(t.env_keys || []).join(", ")}` : ""}
                     </div>
                   </div>
                   <div className="plugin-row-actions">
+                    <button className="cron-act" onClick={() => void toggleMcpDefer(t.name, !t.defer_schema)}>
+                      {t.defer_schema ? S.plugins.mcpSetEager : S.plugins.mcpSetDefer}
+                    </button>
                     <button className="cron-act danger" onClick={() => removeMcp(t.name)}>{S.common.remove}</button>
                   </div>
                 </div>
@@ -282,6 +391,10 @@ function McpFormView() {
         </div>
       ))}
       <button className="pf-add-env" onClick={() => patchMcp({ envRows: [...f.envRows, { key: "", value: "" }] })}>{S.common.addVar}</button>
+      <label className="mcp-defer-check">
+        <input type="checkbox" checked={f.deferSchema} onChange={(e) => patchMcp({ deferSchema: e.target.checked })} />
+        <span>{S.plugins.mcpDeferLabel}</span>
+      </label>
       <div className="pf-actions">
         <button className="dp-btn" onClick={() => setState({ mcpForm: null })}>{S.common.cancel}</button>
         <button className="dp-btn primary" onClick={() => void saveMcp()}>{S.common.add}</button>

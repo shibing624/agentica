@@ -288,6 +288,12 @@ export const polishPromptApi = (draft: string) => postJson<{ prompt: string; det
 export const fetchTools = () => request("/api/tools");
 export const fetchMcpServers = () => request("/api/mcp/servers");
 export const createMcpServerApi = (body: unknown) => postJson("/api/mcp/servers", body);
+export const updateMcpServerApi = (name: string, body: { defer_schema: boolean }) =>
+  putJson(`/api/mcp/servers/${encodeURIComponent(name)}`, body);
+export const previewMcpImportApi = () =>
+  request<{ target_path: string; sources: any[]; servers: any[]; errors: any[] }>("/api/mcp/import/preview");
+export const importMcpServersApi = (body: { sources?: string[]; names?: string[]; overwrite?: boolean; defer_schema?: boolean }) =>
+  postJson<{ imported: any[]; skipped: any[]; errors: any[] }>("/api/mcp/import", body);
 export const deleteMcpServerApi = (name: string) => request(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: "DELETE" });
 export const fetchSkills = () => request("/api/skills");
 export const fetchSkillDetail = (name: string) => request(`/api/skills/${encodeURIComponent(name)}`);
@@ -332,6 +338,10 @@ export type TraceRound = {
   };
   costUsd: number | null;
   subagentUsage?: SubagentTurnUsage[];
+  cacheCliff?: boolean;
+  prefixIntact?: boolean | null;
+  prefixDivergedAt?: number | null;
+  prefixReuseRatio?: number | null;
 };
 export const fetchTraceRounds = (sessionId: string) =>
   request<{ rounds: TraceRound[]; meta?: { model?: unknown } }>(`/api/sessions/${sessionId}/trace/analysis?lite=true&calls=false`);

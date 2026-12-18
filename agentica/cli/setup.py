@@ -409,8 +409,10 @@ def _validate_profile(data: dict) -> List[str]:
     if cw is not None and not (isinstance(cw, int) and cw > 0):
         errors.append("context_window must be a positive integer.")
     ctl = data.get("compact_token_limit")
-    if ctl is not None and not (isinstance(ctl, int) and ctl > 0):
-        errors.append("compact_token_limit must be a positive integer.")
+    if ctl is not None:
+        from agentica.compression.manager import is_compact_limit_disabled
+        if not is_compact_limit_disabled(ctl) and not (isinstance(ctl, int) and not isinstance(ctl, bool) and ctl > 0):
+            errors.append("compact_token_limit must be a positive integer or 'off'.")
     temp = data.get("temperature")
     if temp is not None and not (0.0 <= float(temp) <= 2.0):
         errors.append("temperature must be between 0.0 and 2.0.")

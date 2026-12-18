@@ -39,7 +39,10 @@ from agentica.cli import self_manage
 from agentica.config import AGENTICA_HOME
 from agentica.utils.log import logger
 from agentica.model.cost import get_model_supports_images, refresh_model_catalog_if_stale_in_background
-from agentica.compression.manager import parse_compact_token_limit
+from agentica.compression.manager import (
+    UNLIMITED_COMPACT_LIMIT,
+    parse_compact_token_limit_setting,
+)
 from ..models import (
     ModelSwitchRequest,
     ProfileSwitchRequest,
@@ -210,9 +213,9 @@ async def status(request: Request):
     config_path = self_manage.config_file_path()
     model_name = svc.model_name if svc else settings.model_name
     profile = get_profile(active_profile) or {}
-    compact_token_limit = parse_compact_token_limit(profile.get("compact_token_limit"))
+    compact_token_limit = parse_compact_token_limit_setting(profile.get("compact_token_limit"))
     if compact_token_limit is None:
-        compact_token_limit = parse_compact_token_limit(get_setting("compact_token_limit", None))
+        compact_token_limit = parse_compact_token_limit_setting(get_setting("compact_token_limit", None))
     return {
         "workspace": str(settings.workspace_path),
         "base_dir": str(_files_base(request)),
@@ -225,7 +228,9 @@ async def status(request: Request):
         "media_model": media_model_label(),
         "model_thinking": settings.model_thinking or "",
         "context_window": context_window,
-        "compact_token_limit": compact_token_limit or 0,
+        "compact_token_limit": (
+            "off" if compact_token_limit == UNLIMITED_COMPACT_LIMIT else (compact_token_limit or 0)
+        ),
         "version": __version__,
         "channels": deps.channel_manager.get_status() if deps.channel_manager else {},
         "scheduler": scheduler_status,

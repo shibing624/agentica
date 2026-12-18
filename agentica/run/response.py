@@ -167,6 +167,12 @@ class RunResponse(BaseModel):
     # in the transcript has something to attribute all three to. A Layer 1
     # prune keeps the window and needs no LLM call, and is not counted here.
     context_compactions: int = 0
+    # Prompt-cache observability from the last request in this run (populated by
+    # PersistMixin._trace_token_usage when a cache cliff occurs).
+    cache_cliff: bool = False
+    prefix_reuse_ratio: Optional[float] = None
+    prefix_intact: Optional[bool] = None
+    prefix_diverged_at: Optional[int] = None
     created_at: int = Field(default_factory=lambda: int(time()))
     # Cost tracking — populated by Runner after each model.response() call.
     # Excluded from serialisation (avoid heavy / circular dumps).

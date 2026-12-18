@@ -49,8 +49,12 @@ class TestWorkingBudgetIsOneSource(unittest.TestCase):
 
     def test_layer2_threshold_uses_the_cap_as_an_absolute_budget(self):
         """A cap is a working budget, not 95% of one: 512k fires at 512k."""
+        from agentica.compression.manager import DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT
+
         self.assertEqual(auto_compact_threshold(1_000_000, 512_000), 512_000)
-        self.assertEqual(auto_compact_threshold(1_000_000, None), 950_000)
+        self.assertEqual(auto_compact_threshold(1_000_000, None), DEFAULT_LARGE_CONTEXT_COMPACT_LIMIT)
+        self.assertEqual(auto_compact_threshold(1_000_000, "off"), 950_000)
+        self.assertEqual(auto_compact_threshold(200_000, None), 190_000)
 
     def test_limit_is_read_from_the_tool_config_field(self):
         self.assertEqual(compact_token_limit_of(ToolConfig(compact_token_limit=512_000)), 512_000)
