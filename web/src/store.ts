@@ -288,6 +288,7 @@ export type AppState = {
   pendingResume: string | null;
   inspectBackground:
     | { sessionId: string; pane: "subagents"; run: api.SubagentDetail }
+    | { sessionId: string; pane: "subagents"; agentId: string; runId: string; run?: never }
     | { sessionId: string; pane: "terminals"; jobId: string }
     | null;
   /** Composer is in /goal mode: type the objective; click the chip to set a token budget. */

@@ -2015,6 +2015,21 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 [data-theme="dark"] .wr-bg-pill.unknown{background:rgba(148,163,184,.18);color:#94a3b8}
 .wr-line{position:relative;display:flex;align-items:center;min-width:0}
 .wr-line .wr-head{flex:1}
+.wr-job-link{display:inline-flex;align-items:center;gap:4px;flex:none;max-width:100%;margin-left:8px;padding:2px 4px;border:0;border-radius:5px;background:none;color:var(--fg2);font:11px/18px var(--mono);cursor:pointer}
+.wr-job-link span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wr-job-link span+span{max-width:10ch}
+.wr-job-link svg{flex:none;width:11px;height:11px}
+.wr-job-link:hover,.wr-job-link:focus-visible{color:var(--accent);background:var(--bg3)}
+.wr-tool:has(.wr-job-link){container-type:inline-size}
+@container (max-width:620px){
+  .wr-line:has(.wr-job-link){flex-wrap:wrap}
+  .wr-line:has(.wr-job-link) .wr-head{flex-basis:100%}
+  .wr-job-link{margin-left:18px;max-width:calc(100% - 80px)}
+  .wr-job-link span+span{flex:none}
+  .wr-line:has(.wr-job-link) .wr-bg-pill{max-width:46%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wr-line:has(.wr-job-link) .wr-sum.has-result{grid-template-columns:minmax(0,auto) minmax(0,1fr)}
+  .wr-job-link+.wr-trace{margin-left:auto}
+}
 .wr-tool.awaiting-approval .wr-head{color:#b45309}
 .wr-diff{flex-shrink:0;margin-left:8px;font-family:var(--mono);font-size:11px}
 .wr-diff .add,.wr-diff .del{opacity:.75}
@@ -2083,6 +2098,7 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .task-ids{max-width:100%;font-size:11px}
 .task-ids summary{cursor:pointer}
 .task-run{font-family:var(--mono);font-size:11px;overflow-wrap:anywhere;user-select:text}
+button.task-run{max-width:100%;padding:0;border:0;background:none;text-align:left}
 .task-card .task-model{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;white-space:normal}
 .task-sec>summary{display:flex;align-items:center;gap:6px;min-height:28px;padding:2px 6px 2px 0;border-radius:6px;cursor:pointer;list-style:none;color:var(--fg2);font-size:12px;user-select:none}
 .task-sec>summary::-webkit-details-marker{display:none}

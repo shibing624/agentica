@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { IconAlert, IconChevronDown, IconListCheck, IconSpinner, IconTick } from "../icons";
+import { IconAlert, IconChevronDown, IconExternal, IconListCheck, IconSpinner, IconTick } from "../icons";
 import { CopyResultButton } from "./ToolResultCardView";
 import { fetchSubagentHistory, type SubagentDetail, type SubagentStep } from "../api";
 import { useStrings } from "../i18n";
 import { fmtDurationMs, fmtN } from "../lib/format";
 import { isLiveSubagent, subagentApproval } from "../lib/backgroundJobs";
-import { getState } from "../store";
+import { getState, setState } from "../store";
 import { useStickyBody } from "../lib/stickyBody";
 import { taskModelLabel, type TaskResult, type Todo } from "../lib/workActivity";
 
@@ -45,13 +45,31 @@ function TaskSteps({ steps, active, omitted }: { steps: SubagentStep[]; active: 
   );
 }
 
+export function SubagentRunLink({ sessionId, agentId, runId, detail, compact }: {
+  sessionId: string; agentId: string; runId: string; detail?: SubagentDetail; compact?: boolean;
+}) {
+  const S = useStrings();
+  const ids = `${agentId} · ${runId}`;
+  const title = `${S.chat.bgSubagents} · ${ids}`;
+  const inspect = () => {
+    const run = detail ?? getState().sessions[sessionId]?.subagents?.find(r => r.agent_id === agentId && r.run_id === runId);
+    setState({ inspectBackground: run ? { sessionId, pane: "subagents", run } : { sessionId, pane: "subagents", agentId, runId } });
+  };
+  return (
+    <button type="button" className={compact ? "wr-job-link" : "task-run subagent-ids"} title={title} aria-label={title} onClick={inspect}>
+      {compact ? <><span>{agentId}</span> · <span>{runId}</span></> : ids}<IconExternal />
+    </button>
+  );
+}
+
 /** A subagent run (`task` tool): status line, brief, the steps it took, its report.
  *  Chat rows and Trace entries render the same card. */
 export function TaskCard({
-  brief, subagentType, model: callModel, modelTier: callTier, result, running = false, elapsedMs, run, sessionId, inBackgroundPanel,
+  brief, subagentType, model: callModel, modelTier: callTier, result, running = false, elapsedMs, run, sessionId, inBackgroundPanel, linkRun,
 }: {
   brief: string;
   inBackgroundPanel?: boolean;
+  linkRun?: boolean;
   run?: SubagentDetail;
   sessionId?: string | null;
   subagentType?: string;
@@ -131,7 +149,9 @@ export function TaskCard({
         {timeout != null && <span>{S.chat.taskTimeout(timeout > 0 ? fmtDurationMs(timeout * 1000) : "")}</span>}
         {maxTurns != null && <span>{S.chat.taskTurns(maxTurns)}</span>}
         {!inBackgroundPanel && runId && <details className="task-ids"><summary>{S.chat.taskRunId}</summary>
-          <span className="task-run">{agentId} · {runId}</span>
+          {linkRun && sessionId && agentId
+            ? <SubagentRunLink sessionId={sessionId} agentId={agentId} runId={runId} detail={detail ?? undefined} />
+            : <span className="task-run">{agentId} · {runId}</span>}
         </details>}
         {result?.childSessionId && (
           <button type="button" className="task-link" title={result.childSessionId} onClick={() => copy(result.childSessionId!)}>

@@ -333,12 +333,29 @@ export function BackgroundJobs({
   const subRuns = sess?.subagents ?? [];
   const inspect = appState.inspectBackground;
   const selectedRow = useRef<HTMLButtonElement>(null);
+  // Only fetch a retired run on demand. A newer inspection or session switch supersedes it.
+  useEffect(() => {
+    if (inspect?.pane !== "subagents" || inspect.run || inspect.sessionId !== sessionId) return;
+    const { agentId, runId } = inspect;
+    const controller = new AbortController();
+    void api.fetchSubagentHistory(sessionId, agentId, runId, controller.signal).then(({ ok, data }) => {
+      if (controller.signal.aborted || getState().inspectBackground !== inspect) return;
+      if (ok && data?.agent_id === agentId && data.run_id === runId) {
+        setState({ inspectBackground: { sessionId, pane: "subagents", run: data } });
+      } else {
+        setState({ inspectBackground: null });
+        showToast(S.chat.bgRunUnavailable);
+      }
+    });
+    return () => controller.abort();
+  }, [inspect, sessionId, S.chat.bgRunUnavailable]);
   useLayoutEffect(() => {
     if (!inspect) return;
     if (inspect.sessionId !== sessionId) {
       setState({ inspectBackground: null });
       return;
     }
+    if (inspect.pane === "subagents" && !inspect.run) return;
     const selected = inspect.pane === "subagents" ? expandedSub === inspect.run : expanded === inspect.jobId;
     if (mode !== "pinned" || pane !== inspect.pane || !selected) {
       setPane(inspect.pane);

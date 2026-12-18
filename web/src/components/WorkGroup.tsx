@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { useNavigate } from "react-router";
 import { fmtDurationMs } from "../lib/format";
-import { isLiveJob, isLiveSubagent, jobDuration, parseBackgroundStart, subagentApproval, supervisionSnapshots } from "../lib/backgroundJobs";
+import { isLiveJob, isLiveSubagent, jobDuration, parseBackgroundStart, subagentApproval, supervisionSnapshots, terminalForReceipt } from "../lib/backgroundJobs";
 import { SupervisionCard } from "./SupervisionCard";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { workSummary, type MsgPart } from "../lib/msgParts";
@@ -19,7 +19,7 @@ import {
   IconBook, IconBrain, IconChevronDown, IconClock, IconCopy, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
   IconExternal, IconSpinner, IconTerminal, IconUser, IconSubagent,
 } from "../icons";
-import { getState, showToast, type ApprovalDecision, type ApprovalRequest } from "../store";
+import { getState, setState, showToast, type ApprovalDecision, type ApprovalRequest } from "../store";
 import { useStrings } from "../i18n";
 import { PreviewableImage } from "./ImageLightbox";
 import { parseSkillTurn } from "../lib/skillInvocation";
@@ -27,7 +27,7 @@ import type { ChatFileContext } from "./ChatFileLink";
 import type { InlineFileMentionResolver } from "../lib/messageFiles";
 import { SkillTurn } from "./MessageExtras";
 import { invocableSkills } from "./SlashMenu";
-import { TaskCard, TodoList } from "./TaskCard";
+import { SubagentRunLink, TaskCard, TodoList } from "./TaskCard";
 import { useStickyBody } from "../lib/stickyBody";
 
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
@@ -170,8 +170,11 @@ export function WorkGroup({
     return null;
   });
 
-  // A single delegation already has its own disclosure and live summary.
-  if (items.length === 1 && items[0].kind === "tool" && items[0].name === "task") return rows[0];
+  // Keep the background link visible without a second disclosure for a lone step.
+  if (items.length === 1 && items[0].kind === "tool") {
+    const { name, argsStr } = items[0];
+    if (toolCategory(name) === "subagents" || name === "wait" || (name === "execute" && parseToolArgs(argsStr).background === true)) return rows[0];
+  }
 
   // dsh standard mode: a live group is one folded line — the current step's
   // category plus its detail (tool argument or latest thought) — and opens
@@ -320,14 +323,19 @@ function ToolRow({
   const child = sessionId && (part.name === "task" || (part.name === "send_input" && (running || receipt?.delivery === "resumed")))
     ? taskRunFor(getState().sessions[sessionId]?.subagents, running ? part.toolCallId : undefined, receipt)
     : undefined;
+  const pendingRun = running && sessionId && (part.name === "get_task_result" || part.name === "stop_task")
+    ? getState().sessions[sessionId]?.subagents?.find(r => r.agent_id === args.agent_id && r.run_id === args.run_id)
+    : undefined;
+  const agentId = child?.agent_id ?? receipt?.agentId ?? pendingRun?.agent_id;
+  const runId = child?.run_id ?? receipt?.runId ?? pendingRun?.run_id;
   const childLive = child && isLiveSubagent(child);
   const childWaiting = child && sessionId && subagentApproval(child, getState().streams[sessionId]?.pendingApprovals);
   const cwd = sessionCwd();
   const isShell = part.name === "execute" || part.name === "bash" || part.name === "shell";
-  const bgStart = isShell && !isError ? parseBackgroundStart(resultText) : null;
-  const bgJob = bgStart && sessionId
-    ? getState().bgJobsBySession[sessionId]?.find((j) => j.id === bgStart.id)
-    : undefined;
+  const bgStart = isShell && args.background === true && !isError ? parseBackgroundStart(resultText) : null;
+  const jobs = sessionId ? getState().bgJobsBySession[sessionId] : undefined;
+  const bgJob = bgStart ? terminalForReceipt(jobs, bgStart.id, bgStart.num, bgStart.logPath) : undefined;
+  const terminal = part.name === "wait" && !isError ? jobs?.find(j => j.id === args.id) : bgJob;
   const bgRunning = bgJob ? isLiveJob(bgJob) : false;
   const shellParsed = isShell && !running && part.result != null ? parseShellOutput(resultText, isError, part.exitCode) : null;
   const tone = toolResultTone(isError, shellParsed?.exitCode ?? null);
@@ -340,19 +348,23 @@ function ToolRow({
   const hasExplicitDesc = isShell && Boolean(firstLine(String(args.description ?? "")));
   // A failed call keeps its own description; the failure is the neutral badge
   // after it (dsh `ExitCodeBadge`), and the error text lives in the detail.
-  const summary = toolSummary(part, S);
+  const action = agentId && runId && part.name !== "task" ? S.chat.subagentAction[part.name] : "";
+  const waited = part.name === "wait" && terminal;
+  const summary = action || (waited ? terminal.label || terminal.command || S.chat.bgTerminals : toolSummary(part, S));
   const failBadge = bgJob || running
     ? ""
     : shellExitFailed && shellParsed?.exitCode != null
       ? S.chat.bgExitCode(shellParsed.exitCode)
       : isError ? S.chat.toolFailed : "";
   const cmdPreview = hasExplicitDesc ? formatToolDisplay("execute", args, cwd).replace(/\s+/g, " ").trim() : "";
-  const summaryTip = hasExplicitDesc && cmdPreview ? `${summary}\n$ ${cmdPreview}` : summary;
+  const summaryTip = action || waited ? toolSummary(part, S) : hasExplicitDesc && cmdPreview ? `${summary}\n$ ${cmdPreview}` : summary;
   const showSummary = Boolean(summary) && (!open || !isShell || hasExplicitDesc);
   const resultPreview = !open && childWaiting ? childWaiting.name
     : !open && childLive && child.tool_name ? `${child.tool_name} ${child.info || ""}`
     : !open && !running && !rowFailed && part.name !== "supervise"
-    ? (card
+    ? (action && receipt ? S.chat.taskStatus(receipt.delivery || receipt.status)
+      : waited ? ""
+      : card
       ? cardPreview(card, S)
       : bgStart
       ? (bgRunning ? (bgJob?.progress || "") : "")
@@ -373,7 +385,7 @@ function ToolRow({
   const openablePath = !running && !rowFailed && onOpenFile && rawFilePath
     ? normalizeMentionedPath(rawFilePath, cwd || null)
     : null;
-  const title = part.name === "supervise" ? S.chat.bgSupervision : S.chat.toolTitle[cat] || part.name;
+  const title = part.name === "supervise" ? S.chat.bgSupervision : waited ? S.chat.bgWait : S.chat.toolTitle[cat] || part.name;
 
   return (
     <div
@@ -434,6 +446,15 @@ function ToolRow({
             <span className="wr-diff"><span className="add">+{stats.added}</span> <span className="del">-{stats.removed}</span></span>
           )}
         </button>
+        {sessionId && agentId && runId && (
+          <SubagentRunLink sessionId={sessionId} agentId={agentId} runId={runId} detail={child} compact />
+        )}
+        {sessionId && terminal && (
+          <button type="button" className="wr-job-link" title={`${S.chat.bgTerminals} · ${terminal.id}`}
+                  onClick={() => setState({ inspectBackground: { sessionId, pane: "terminals", jobId: terminal.id } })}>
+            <span>{terminal.id}</span><IconExternal />
+          </button>
+        )}
         {sessionId && part.toolCallId && !running && (
           <button type="button" className="wr-trace" title={S.chat.viewInTraceTip}
                   onClick={() => nav(`/traces?sessionId=${encodeURIComponent(sessionId)}&call=${encodeURIComponent(part.toolCallId!)}`)}>
@@ -520,7 +541,7 @@ function ToolDetail({
     return (
       <div className="wr-body">
         <TaskCard brief={String(args.prompt ?? args.message ?? args.description ?? "")} subagentType={String(args.subagent_type ?? "")}
-                  run={child} sessionId={getState().curSess}
+                  run={child} sessionId={getState().curSess} linkRun
                   model={args.model ? String(args.model) : undefined}
                   modelTier={args.model_tier ? String(args.model_tier) : undefined}
                   result={result} running={running} elapsedMs={duration} />

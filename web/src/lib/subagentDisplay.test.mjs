@@ -25,6 +25,65 @@ const { MemoryRouter } = await vite.ssrLoadModule("react-router");
 const { setState } = await vite.ssrLoadModule("/src/store.ts");
 after(() => vite.close());
 
+function workRows(items, props = {}) {
+  return renderToStaticMarkup(React.createElement(MemoryRouter, {}, React.createElement(WorkGroup, { items, ...props })));
+}
+
+test("the step links the exact run independently of its disclosure, including retired runs", () => {
+  const run = { agent_id: "sa_demo", run_id: "r_new", status: "running", parent_call_id: "spawn" };
+  setState({ lang: "zh", curSess: "demo", sessions: { demo: { msgs: [], subagents: [run] } } });
+  const task = { kind: "tool", name: "task", toolCallId: "spawn", argsStr: "{}" };
+  const live = workRows([task], { live: true });
+  assert.match(live, /aria-expanded="false".*<\/button><button[^>]*title="后台子智能体 · sa_demo · r_new"[^>]*>.*sa_demo/);
+  const receipt = { agent_id: "sa_demo", run_id: "r_old", status: "completed" };
+  const old = { ...task, result: JSON.stringify(receipt) };
+  const html = workRows([old], { pendingToolCallId: "spawn" });
+  assert.match(html, /class="task-ids".*<button[^>]*title="后台子智能体 · sa_demo · r_old"[^>]*>sa_demo · r_old/);
+  assert.doesNotMatch(html, /r_new/);
+  const trace = renderToStaticMarkup(React.createElement(TaskCard, { sessionId: "demo", brief: "", result: parseTaskResult(old.result) }));
+  assert.match(trace, /sa_demo · r_old/);
+  assert.doesNotMatch(trace, /后台子智能体/);
+});
+
+test("control steps use their own receipt, not the latest run of the agent", () => {
+  const run = { agent_id: "sa_demo", run_id: "r_new", status: "running" };
+  setState({ lang: "zh", curSess: "demo", sessions: { demo: { msgs: [], subagents: [run] } } });
+  const call = { kind: "tool", argsStr: '{"agent_id":"sa_demo"}' };
+  const items = ["send_input", "get_task_result", "stop_task"].map(name => ({ ...call, name, toolCallId: name,
+    result: JSON.stringify({ agent_id: "sa_demo", run_id: "r_old", ...(name === "send_input" ? { delivery: "queued" } : { status: "completed" }) }) }));
+  items.push({ ...call, name: "get_task_result", toolCallId: "missing", result: '{"found":false,"agent_id":"sa_demo"}' });
+  const html = workRows(items, { pendingToolCallId: "missing" });
+  assert.equal(html.split('title="后台子智能体 · sa_demo · r_old"').length - 1, 3);
+  assert.match(html, /查询结果.*已完成.*<span>sa_demo<\/span>.*<span>r_old<\/span>/);
+  assert.doesNotMatch(html.split('data-tool-call-id="missing"')[0], />[^<]*(agent_id|run_id)/);
+  assert.doesNotMatch(html, /r_new/);
+  const pending = { ...call, name: "get_task_result", argsStr: JSON.stringify({ agent_id: "sa_demo", run_id: "r_new", wait: true }) };
+  assert.match(workRows([pending], { live: true }), /title="后台子智能体 · sa_demo · r_new"/);
+  assert.doesNotMatch(workRows([{ ...pending, argsStr: call.argsStr }], { live: true }), /wr-job-link/);
+});
+
+test("a launch and wait each link their session terminal, not an unrelated command or reused id", () => {
+  const job = { id: "term_5", num: 5, status: "completed", log_path: "/tmp/job.log", started_at_ms: 1000, finished_at_ms: 2000 };
+  const launch = { kind: "tool", name: "execute", argsStr: '{"background":true,"command":"check"}', toolCallId: "start",
+    result: "Started background command #5 (PID 18, id: term_5).\nLog: /tmp/job.log" };
+  const wait = { kind: "tool", name: "wait", argsStr: '{"id":"term_5"}', toolCallId: "wait", result: "ok" };
+  const fg = { ...launch, toolCallId: "fg", argsStr: '{"command":"print receipt"}' };
+  setState({ lang: "zh", curSess: "demo", bgJobsBySession: { demo: [job] } });
+  for (const step of [launch, wait]) {
+    const single = workRows([step]);
+    assert.match(single, /aria-expanded="false".*title="后台终端 · term_5"/);
+    assert.doesNotMatch(single, /wg-head/);
+  }
+  assert.doesNotMatch(workRows([wait]), />id=&#x27;term_5/);
+  const html = workRows([launch, wait, fg], { pendingToolCallId: "fg" });
+  assert.equal(html.split('title="后台终端 · term_5"').length - 1, 2);
+  assert.match(html, /<\/button><button[^>]*title="后台终端 · term_5"[^>]*>.*term_5.*wr-trace/);
+  for (const jobs of [[], [{ ...job, num: 6 }], [{ ...job, log_path: "/tmp/other.log" }]]) {
+    setState({ bgJobsBySession: { demo: jobs, other: [job] } });
+    assert.doesNotMatch(workRows([launch], { pendingToolCallId: "start" }), /title="后台终端|wr-bg-pill/);
+  }
+});
+
 test("a lone task is a single disclosure with the live tool, not another folded group", () => {
   const run = { agent_id: "sa", run_id: "r", status: "running", tool_count: 1, tool_name: "glob", info: "*.py" };
   setState({ lang: "zh", curSess: "demo", sessions: { demo: { msgs: [], subagents: [run] } } });

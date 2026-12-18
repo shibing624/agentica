@@ -4,6 +4,7 @@ import { fetchSubagentHistory, type SubagentDetail } from "../api";
 import { IconChevronDown, IconClock, IconExternal, IconTerminal, IconSubagent } from "../icons";
 import { useStrings } from "../i18n";
 import { setState, useAppState } from "../store";
+import { terminalForReceipt } from "../lib/backgroundJobs";
 import { parseAutomatedReport, parseSubagentReport, type AutomatedJob, type SubagentNoticeReport } from "../lib/automatedReport";
 import { ToolResultBox } from "./ToolResultCardView";
 
@@ -36,8 +37,7 @@ function TerminalReportId({ job, sessionId, compact }: {
   const S = useStrings();
   const jobs = useAppState().bgJobsBySession[sessionId ?? ""];
   const label = compact ? job.id : `#${job.num} · ${job.id}`;
-  const linked = useMemo(() => jobs?.some(j => j.id === job.id && j.num === Number(job.num)
-    && (!job.log || j.log_path === job.log)), [jobs, job]);
+  const linked = useMemo(() => terminalForReceipt(jobs, job.id, Number(job.num), job.log), [jobs, job]);
   if (!sessionId || !linked) return <span className="auto-job-name">{label}</span>;
   return (
     <button type="button" className="auto-job-name" title={`${S.chat.bgTerminals} · ${job.id}`}

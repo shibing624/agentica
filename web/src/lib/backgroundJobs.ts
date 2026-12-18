@@ -151,6 +151,11 @@ export type ParsedBackgroundStart = {
   logPath: string;
 };
 
+/** A terminal id can be reused after a restart; match the original receipt too. */
+export function terminalForReceipt(jobs: BackgroundJob[] | undefined, id: string, num: number, logPath: string) {
+  return jobs?.find(job => job.id === id && job.num === num && (!logPath || job.log_path === logPath));
+}
+
 /** Parse `execute(..., background=True)` launch receipt from tool result text. */
 export function parseBackgroundStart(resultText: string): ParsedBackgroundStart | null {
   if (!resultText) return null;
