@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tests for Claude Code / Codex MCP importer and auto_defer threshold."""
+import importlib.util
 import json
 from types import SimpleNamespace
 
@@ -106,3 +107,14 @@ def test_auto_defer_threshold_marks_large_implicit_mcp_server(tmp_path, monkeypa
     assert "t_0" not in wire_names or any(
         fn.deferred for fn in agent.model.functions.values() if fn.origin and fn.origin.provider_name == "large_implicit"
     )
+
+
+def test_sdk_backed_names_keep_the_install_hint_without_the_extra():
+    """The package and its config/importer submodules import without the SDK;
+    only the SDK-backed classes (MCPClient, MCPServer*) raise the install hint."""
+    if importlib.util.find_spec("mcp") is not None:
+        pytest.skip("mcp SDK installed")
+    import agentica.mcp as mcp_pkg
+
+    with pytest.raises(ImportError, match=r"pip install agentica\[mcp\]"):
+        _ = mcp_pkg.MCPClient
