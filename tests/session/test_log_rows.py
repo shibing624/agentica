@@ -401,3 +401,61 @@ class TestEveryReaderAgrees:
             replayed = log.load()
             assert [m["role"] for m in replayed] == ["user", "assistant", "tool", "assistant"]
             assert replayed[2]["content"] == "only-copy"
+
+    def test_tool_call_extra_content_kept_for_same_model_and_stripped_for_other(self):
+        sig = {"google": {"thought_signature": "AY89a1/fake_sig=="}}
+        calls = [{
+            "id": "call_g1",
+            "type": "function",
+            "function": {"name": "read_file", "arguments": "{}"},
+            "extra_content": sig,
+        }]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = SessionLog("gemini-switch", base_dir=tmp)
+            log.append_event("session_meta", model="gemini-4-hydrogen")
+            log.append("user", "q1")
+            log.append("assistant", "", tool_calls=calls)
+            log.append("tool", "ok", tool_call_id="call_g1", tool_name="read_file")
+            log.append("assistant", "done", model="gemini-4-hydrogen")
+            log.append_event("model_switch", **{"from": {"model": "gemini-4-hydrogen"}, "to": {"model": "minimax-m4-external"}})
+            log.append("user", "q2")
+            log.append("assistant", "ok2", model="minimax-m4-external")
+
+            # No target model specified: keep log data untouched.
+            raw = log.load()
+            assert raw[1]["tool_calls"][0]["extra_content"] == sig
+
+            # Same model resume: keep signature and prefix cache intact.
+            same = log.load(model="gemini-4-hydrogen")
+            assert same[1]["tool_calls"][0]["extra_content"] == sig
+
+            # Different model resume: strip signature, keep tool call, do not mutate cache.
+            other = log.load(model="gemini-helium")
+            assert "extra_content" not in other[1]["tool_calls"][0]
+            assert other[1]["tool_calls"][0]["id"] == "call_g1"
+            assert log.load(model="gemini-4-hydrogen")[1]["tool_calls"][0]["extra_content"] == sig
+
+    def test_tool_call_extra_content_respects_compact_boundary_model(self):
+        sig = {"google": {"thought_signature": "AY89a1/post_boundary_sig=="}}
+        calls = [{
+            "id": "call_g2",
+            "type": "function",
+            "function": {"name": "read_file", "arguments": "{}"},
+            "extra_content": sig,
+        }]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = SessionLog("gemini-boundary", base_dir=tmp)
+            log.append_event("session_meta", model="gemini-4-hydrogen")
+            log.append("user", "q1")
+            log.append_compact_boundary("", trigger="auto", model="gemini-4-hydrogen")
+            log.append("user", f"{_window(1)}\n\n{CONT}\n\nq1", window_replay=True)
+            log.append("assistant", "", tool_calls=calls, window_replay=True)
+            log.append("tool", "ok", tool_call_id="call_g2", tool_name="read_file")
+            log.append("assistant", "done", model="gemini-4-hydrogen")
+
+            assert log.load(model="gemini-4-hydrogen")[1]["tool_calls"][0]["extra_content"] == sig
+            assert "extra_content" not in log.load(model="gemini-helium")[1]["tool_calls"][0]
+
+            # Exercise the large-file _load_large_file path explicitly.
+            assert log._load_large_file(model="gemini-4-hydrogen")[1]["tool_calls"][0]["extra_content"] == sig
+            assert "extra_content" not in log._load_large_file(model="gemini-helium")[1]["tool_calls"][0]

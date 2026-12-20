@@ -374,6 +374,39 @@ class TestModelSwitchPortableHistory(unittest.TestCase):
             self.assertIsNone(m.provider_checkpoint)
             self.assertIsNone(m.thinking)
 
+    def test_tool_call_extra_content_is_stripped_without_mutating_source(self):
+        """Gemini thought_signature in tool_calls[*].extra_content binds to the
+        issuing model; switching models strips it without mutating the source
+        history, and OpenAIChat supplies the foreign-call placeholder on wire."""
+        from agentica.agent.history_filter import carries_signed_thinking
+
+        sig = {"google": {"thought_signature": "AY89a1/fake_signature=="}}
+        source_call = {
+            "id": "call_sig_1",
+            "type": "function",
+            "function": {"name": "read_file", "arguments": '{"path":"a.py"}'},
+            "extra_content": sig,
+        }
+        history = [
+            Message(role="user", content="read a.py"),
+            Message(role="assistant", content="", tool_calls=[source_call]),
+            Message(role="tool", tool_call_id="call_sig_1", tool_name="read_file", content="ok"),
+        ]
+        self.assertTrue(carries_signed_thinking(history))
+
+        out = to_portable_history(history)
+        self.assertFalse(carries_signed_thinking(out))
+        self.assertEqual(set(out[1].tool_calls[0].keys()), {"id", "type", "function"})
+        # Original object stays untouched for same-model callers / logs.
+        self.assertEqual(source_call["extra_content"], sig)
+        self.assertEqual(history[1].tool_calls[0]["extra_content"], sig)
+
+        wire = OpenAIChat(api_key="fake_openai_key").format_messages(out)
+        self.assertEqual(
+            wire[1]["tool_calls"][0]["extra_content"],
+            {"google": {"thought_signature": "skip_thought_signature_validator"}},
+        )
+
     def test_conversion_is_idempotent(self):
         once = to_portable_history(_replayed_history())
         twice = to_portable_history(once)

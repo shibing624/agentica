@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Protocol, Tuple, Union, runtime_checkable
 from uuid import uuid4
 
-from agentica.agent.history_filter import _text_from_content_blocks
+from agentica.agent.history_filter import _text_from_content_blocks, strip_tool_call_provider_state
 from agentica.compression.tool_result_storage import get_project_dir, safe_user_segment
 from agentica.compression.token_budget import (
     CONTEXT_WINDOW_OPEN,
@@ -1575,9 +1575,9 @@ class SessionLog:
                 "canonical transcript instead of the stale summary",
                 self.session_id,
             )
-            return self._build_messages(entries, -1, None)
+            return self._build_messages(entries, -1, None, model=model)
 
-        return self._build_messages(entries, last_boundary_idx, last_boundary_summary)
+        return self._build_messages(entries, last_boundary_idx, last_boundary_summary, model=model)
 
     def _load_large_file(self, model: Optional[str] = None) -> List[Dict[str, Any]]:
         """Large file optimization: only parse lines after the last compact_boundary."""
@@ -1682,6 +1682,12 @@ class SessionLog:
         return self._build_messages(
             entries, -1, last_boundary_summary,
             has_boundary=last_boundary_offset >= 0,
+            model=model,
+            initial_model=(
+                last_boundary_entry.get("model")
+                if isinstance(last_boundary_entry, dict)
+                else None
+            ),
         )
 
     def _build_messages(
@@ -1691,6 +1697,8 @@ class SessionLog:
         last_boundary_summary: Optional[str],
         *,
         has_boundary: Optional[bool] = None,
+        model: Optional[str] = None,
+        initial_model: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Build message list from parsed entries."""
         messages: List[Dict[str, Any]] = []
@@ -1730,8 +1738,22 @@ class SessionLog:
         tool_name_by_id: Dict[str, str] = {}
         pre_boundary_model_by_round: Dict[tuple, str] = {}
         if last_boundary_idx > 0:
+            pre_active_model: Optional[str] = None
             for pre in entries[:last_boundary_idx]:
-                if pre.get("type") != "assistant" or not pre.get("tool_calls"):
+                pre_type = pre.get("type")
+                if pre_type == "event":
+                    pre_name = pre.get("name")
+                    if pre_name == "session_meta":
+                        pm = pre.get("model")
+                        if isinstance(pm, str) and pm:
+                            pre_active_model = pm
+                    elif pre_name == "model_switch":
+                        pto = pre.get("to")
+                        pm = pto.get("model") if isinstance(pto, dict) else None
+                        if isinstance(pm, str) and pm:
+                            pre_active_model = pm
+                    continue
+                if pre_type != "assistant" or not pre.get("tool_calls"):
                     continue
                 round_ids = tuple(
                     str(tc.get("id") or "")
@@ -1746,12 +1768,31 @@ class SessionLog:
                     if isinstance(pre_pdata, dict)
                     and isinstance(pre_pdata.get("anthropic_model"), str)
                     and pre_pdata.get("anthropic_model")
-                    else pre.get("model")
+                    else (pre.get("model") or pre_active_model)
                 )
                 if isinstance(origin, str) and origin:
                     pre_boundary_model_by_round[round_ids] = origin
+        active_model: Optional[str] = (
+            entries[last_boundary_idx].get("model")
+            if last_boundary_idx >= 0
+            and isinstance(entries[last_boundary_idx].get("model"), str)
+            and entries[last_boundary_idx].get("model")
+            else (initial_model if isinstance(initial_model, str) and initial_model else None)
+        )
         for entry in entries[start_from:]:
             entry_type = entry.get("type", "")
+            if entry_type == "event":
+                ev_name = entry.get("name")
+                if ev_name == "session_meta":
+                    ev_model = entry.get("model")
+                    if isinstance(ev_model, str) and ev_model:
+                        active_model = ev_model
+                elif ev_name == "model_switch":
+                    ev_to = entry.get("to")
+                    ev_model = ev_to.get("model") if isinstance(ev_to, dict) else None
+                    if isinstance(ev_model, str) and ev_model:
+                        active_model = ev_model
+                continue
             if entry_type == "user":
                 legacy_blocks = (
                     legacy_tool_result_blocks(entry)
@@ -1826,15 +1867,25 @@ class SessionLog:
                             if name:
                                 tool_name_by_id[tc_id] = str(name)
                     if tcs:
+                        round_ids = tuple(
+                            str(tc.get("id") or "")
+                            for tc in tcs
+                            if isinstance(tc, dict)
+                        )
+                        entry_model = entry.get("model")
+                        issuer_model = (
+                            entry_model
+                            if isinstance(entry_model, str) and entry_model
+                            else (pre_boundary_model_by_round.get(round_ids) or active_model)
+                        )
+                        if model and issuer_model != model:
+                            stripped = strip_tool_call_provider_state(tcs)
+                            if stripped is not tcs:
+                                msg["tool_calls"] = stripped
                         legacy_assistant = _legacy_anthropic_assistant_blocks(msg.get("content"))
                         if legacy_assistant:
                             msg["content"] = _text_from_content_blocks(legacy_assistant)
                             pdata = dict(msg.get("provider_data")) if isinstance(msg.get("provider_data"), dict) else {}
-                            round_ids = tuple(
-                                str(tc.get("id") or "")
-                                for tc in tcs
-                                if isinstance(tc, dict)
-                            )
                             origin_model = (
                                 pdata.get("anthropic_model")
                                 if isinstance(pdata.get("anthropic_model"), str)

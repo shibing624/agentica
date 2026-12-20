@@ -211,6 +211,39 @@ def strip_elided_notice(text: str) -> str:
     return _ELIDED_BLOCK_RE.sub("", text).strip()
 
 
+_PORTABLE_TOOL_CALL_KEYS = frozenset({"id", "type", "function"})
+
+
+def strip_tool_call_provider_state(tool_calls: Optional[List[dict]]) -> Optional[List[dict]]:
+    """Strip provider-bound fields (e.g. ``extra_content``) from OpenAI-shape tool calls.
+
+    Returns ``tool_calls`` untouched when every call holds only the portable
+    ``id`` / ``type`` / ``function`` keys; otherwise returns new dicts so
+    caller-owned history objects are never mutated.
+    """
+    if not tool_calls:
+        return tool_calls
+    if all(
+        not isinstance(tc, dict) or all(k in _PORTABLE_TOOL_CALL_KEYS for k in tc)
+        for tc in tool_calls
+    ):
+        return tool_calls
+    return [
+        {k: v for k, v in tc.items() if k in _PORTABLE_TOOL_CALL_KEYS}
+        if isinstance(tc, dict)
+        else tc
+        for tc in tool_calls
+    ]
+
+
+def _tool_calls_have_provider_state(tool_calls: Optional[List[dict]]) -> bool:
+    """True if any OpenAI-shape tool call carries non-portable replay fields."""
+    return any(
+        isinstance(tc, dict) and any(k not in _PORTABLE_TOOL_CALL_KEYS for k in tc)
+        for tc in tool_calls or ()
+    )
+
+
 def _tool_calls_from_blocks(content) -> List[dict]:
     """OpenAI-shape ``tool_calls`` for the ``tool_use`` blocks of a Claude turn."""
     return [
@@ -253,7 +286,7 @@ def _portable_history(
                 append(m, m)
             continue
         if m.role == "assistant":
-            tool_calls = m.tool_calls or _tool_calls_from_blocks(m.content) or None
+            tool_calls = strip_tool_call_provider_state(m.tool_calls) or _tool_calls_from_blocks(m.content) or None
             for tc in tool_calls or ():
                 tool_names[tc["id"]] = tc["function"]["name"]
             text = _text_from_content_blocks(m.content)
@@ -354,15 +387,18 @@ def make_history_portable(working_memory) -> None:
 
 
 def carries_signed_thinking(messages: List[Message]) -> bool:
-    """True if an assistant turn replays ``thinking`` / ``redacted_thinking`` blocks.
+    """True if an assistant turn replays signed thinking or tool-call provider state.
 
-    Their signature only verifies on the model that issued them.
+    ``thinking`` / ``redacted_thinking`` blocks and non-portable fields on
+    ``tool_calls`` (such as Gemini's ``extra_content.google.thought_signature``)
+    only verify on the model that issued them.
     """
     return any(
         m.role == "assistant"
         and (
             _content_has_block_type(m.content, "thinking")
             or _content_has_block_type(m.content, "redacted_thinking")
+            or _tool_calls_have_provider_state(m.tool_calls)
         )
         for m in messages
     )

@@ -1338,6 +1338,43 @@ class TestInvalidThinkingSignatureRecovery(unittest.TestCase):
                 assistant = next(m for m in seen_after_repair if m.role == "assistant")
                 self.assertEqual(assistant.tool_calls[0]["id"], "toolu_1")
 
+    def test_400_with_tool_call_extra_content_strips_signature_and_retries_once(self):
+        messages = [
+            Message(role="user", content="check file"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{
+                    "id": "call_g1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                    "extra_content": {"google": {"thought_signature": "AY89a1/stale=="}},
+                }],
+            ),
+            Message(role="tool", tool_call_id="call_g1", tool_name="read_file", content="ok"),
+            Message(role="user", content="continue"),
+        ]
+        calls = {"n": 0}
+        seen_after_repair = []
+
+        async def _respond(messages):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise _bad_request("Corrupted thought signature.")
+            seen_after_repair.extend(messages)
+            return ModelResponse(content="recovered", finish_reason="stop")
+
+        primary = _fake_model("gemini-helium")
+        primary.response = _respond
+        result = asyncio.run(
+            Runner._call_with_retry(primary, messages, LoopState(), _make_agent())
+        )
+        self.assertEqual(result.content, "recovered")
+        self.assertEqual(calls["n"], 2)
+        assistant = next(m for m in seen_after_repair if m.role == "assistant")
+        self.assertEqual(assistant.tool_calls[0]["id"], "call_g1")
+        self.assertNotIn("extra_content", assistant.tool_calls[0])
+
     def test_rejection_streamed_as_sse_error_event_also_recovers(self):
         """A rejection sent as an SSE ``error`` event after HTTP 200 has status 200."""
         body = {
