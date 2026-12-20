@@ -1469,15 +1469,44 @@ class Model(ABC):
                 if is_multimodal_tool_result(function_call_output):
                     envelope: Dict[str, Any] = function_call_output  # type: ignore[assignment]
                     envelope_images = envelope.get("images") or []
+                    preview_urls: List[str] = []
                     if envelope_images:
                         tool_display_meta = {
                             **(tool_display_meta or {}),
                             "images": list(envelope_images),
                         }
+                        _agent_for_frame = self._agent_ref() if self._agent_ref is not None else None
+                        _frame_sid = _agent_for_frame.session_id if _agent_for_frame is not None else None
+                        if _frame_sid:
+                            from agentica.model.media import (
+                                decode_image_item,
+                                save_session_frame,
+                                session_frame_url,
+                            )
+
+                            _frame_owner = self._spill_user_id(_agent_for_frame) or "default"
+                            for _img in envelope_images:
+                                _decoded = decode_image_item(_img)
+                                if _decoded is None:
+                                    continue
+                                _raw, _mime = _decoded
+                                try:
+                                    _fid, _ = save_session_frame(_frame_owner, _frame_sid, _raw, _mime)
+                                except OSError:
+                                    continue
+                                _url = session_frame_url(_frame_sid, _fid)
+                                if _url not in preview_urls:
+                                    preview_urls.append(_url)
+                    preview_hint = (
+                        "\nPreview URL (use ![caption](url) in final answer only when showing a key frame): "
+                        + ", ".join(preview_urls)
+                        if preview_urls
+                        else ""
+                    )
                     if self.supports_images:
                         media_message = Message(
                             role="user",
-                            content=envelope.get("text") or "",
+                            content=(envelope.get("text") or "") + preview_hint,
                             images=envelope_images,
                         )
                         # Marks it as media riding with this round's results, so
@@ -1491,6 +1520,8 @@ class Model(ABC):
                         media_message._runtime_notice = True
                         additional_messages_from_function_call.append(media_message)
                     function_call_output = multimodal_text_summary(envelope)
+                    if preview_hint and not self.supports_images:
+                        function_call_output = f"{function_call_output}{preview_hint}"
                 elif function_call_output is not None and not isinstance(function_call_output, str):
                     function_call_output = str(function_call_output)
 

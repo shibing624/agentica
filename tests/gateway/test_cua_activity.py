@@ -292,3 +292,49 @@ def test_cua_frames_outlive_memory_and_a_restart(tmp_path):
     restarted.clear_session("u", "s1")
     assert not (root / "u" / "s1").exists()
     assert restarted.get_frame("u", "s1", first["frame_id"]) is None
+
+
+def test_cua_disk_pruning_keeps_activity_and_enforces_ttl_and_cap(tmp_path):
+    import os
+    import time
+    from agentica.model.media import (
+        MAX_DISK_FRAMES_PER_SESSION,
+        prune_frames_root,
+        prune_session_frames_dir,
+        save_session_frame,
+    )
+
+    root = tmp_path / "cua-prune"
+    session_dir = root / "u" / "s1"
+    session_dir.mkdir(parents=True)
+    activity_file = session_dir / "activity.json"
+    activity_file.write_text('{"status":"idle"}', encoding="utf-8")
+
+    # Save more than MAX_DISK_FRAMES_PER_SESSION distinct frames.
+    ids = []
+    for i in range(MAX_DISK_FRAMES_PER_SESSION + 4):
+        fid, path = save_session_frame("u", "s1", f"frame-{i:04d}".encode(), "image/png", frames_root=root)
+        os.utime(path, (1000 + i, 1000 + i))
+        ids.append(fid)
+    prune_session_frames_dir(session_dir)
+    remaining = sorted(p.stem for p in session_dir.iterdir() if p.suffix == ".png")
+    assert len(remaining) == MAX_DISK_FRAMES_PER_SESSION
+    assert activity_file.is_file()
+    assert ids[-1] in remaining
+    assert ids[0] not in remaining
+
+    # Old frame expires by TTL, and stale empty session dir is cleaned up.
+    old_dir = root / "u" / "s-old"
+    _, old_path = save_session_frame("u", "s-old", b"old-frame", "image/png", frames_root=root)
+    old_ts = time.time() - 10 * 24 * 3600
+    os.utime(old_path, (old_ts, old_ts))
+    old_act = old_dir / "activity.json"
+    old_act.write_text('{"status":"idle"}', encoding="utf-8")
+    os.utime(old_act, (old_ts, old_ts))
+
+    # Current session's activity.json is fresh; keep it untouched.
+    now_ts = time.time()
+    os.utime(activity_file, (now_ts, now_ts))
+    prune_frames_root(root, max_total_bytes=1024 * 1024, max_age_seconds=7 * 24 * 3600, now=now_ts, force=True)
+    assert not old_dir.exists()
+    assert activity_file.is_file()

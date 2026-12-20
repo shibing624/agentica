@@ -4,8 +4,14 @@
 @description: Media classes 
 """
 
+import base64
+import binascii
+import hashlib
+import re
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Tuple, Union
+from urllib.parse import quote
 
 from pydantic import BaseModel, model_validator
 
@@ -26,6 +32,211 @@ from pydantic import BaseModel, model_validator
 # ---------------------------------------------------------------------------
 
 MULTIMODAL_KEY = "_multimodal"
+
+# Shared bounded disk store for session preview frames (CUA screenshots and
+# multimodal tool images). Both core tool execution and the gateway's
+# ``cua_activity`` side-channel write here using content-addressed frame ids
+# so the URL the model sees in a tool result matches the exact file the
+# gateway serves at ``/api/sessions/{session_id}/cua/frames/{frame_id}``.
+MAX_FRAME_BYTES = 12 * 1024 * 1024
+MAX_DISK_FRAMES_PER_SESSION = 16
+MAX_DISK_BYTES_PER_SESSION = 32 * 1024 * 1024
+MAX_DISK_TOTAL_BYTES = 256 * 1024 * 1024
+MAX_DISK_AGE_SECONDS = 7 * 24 * 3600
+_ROOT_PRUNE_INTERVAL_SECONDS = 60.0
+_last_root_prune_ts = 0.0
+
+EXT_BY_MIME: Dict[str, str] = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+}
+MIME_BY_EXT: Dict[str, str] = {ext: mime for mime, ext in EXT_BY_MIME.items()}
+DATA_URL_RE = re.compile(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL)
+
+
+def safe_frame_component(value: str) -> str:
+    """A path component that cannot escape its parent, whatever the input."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", value or "").strip("._")
+    return (cleaned or "default")[:64]
+
+
+def default_frames_root() -> Path:
+    from agentica.config import AGENTICA_CACHE_DIR
+
+    return Path(AGENTICA_CACHE_DIR) / "cua"
+
+
+def decode_image_item(img: Any) -> Optional[Tuple[bytes, str]]:
+    """Decode one inline image item (``{url: data:...}`` or ``{data, mime_type}``)."""
+    if not isinstance(img, dict):
+        return None
+    mime = ""
+    b64_payload = ""
+    url = img.get("url")
+    if isinstance(url, str):
+        m = DATA_URL_RE.match(url.strip())
+        if m:
+            mime = m.group(1).lower()
+            b64_payload = m.group(2).strip()
+    elif isinstance(img.get("data"), str):
+        raw_mime = str(img.get("mime_type") or img.get("mime") or "image/png").lower()
+        if raw_mime.startswith("image/"):
+            mime = raw_mime
+            b64_payload = img["data"].strip()
+    if not mime or not b64_payload:
+        return None
+    try:
+        raw = base64.b64decode(b64_payload, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not raw or len(raw) > MAX_FRAME_BYTES:
+        return None
+    return raw, mime
+
+
+def frame_id_for_bytes(data: bytes) -> str:
+    """Deterministic content-addressed id matching ``^[0-9a-f]{6,32}$``."""
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def session_frame_url(session_id: str, frame_id: str) -> str:
+    return f"/api/sessions/{quote(session_id, safe='')}/cua/frames/{quote(frame_id, safe='')}"
+
+
+def _is_frame_file(path: Path) -> bool:
+    return path.is_file() and path.suffix.lstrip(".").lower() in MIME_BY_EXT
+
+
+def prune_session_frames_dir(
+    directory: Path,
+    *,
+    max_frames: int = MAX_DISK_FRAMES_PER_SESSION,
+    max_bytes: int = MAX_DISK_BYTES_PER_SESSION,
+) -> None:
+    """Keep the newest image frames in one session dir without touching activity.json."""
+    try:
+        sized = [
+            (p.stat().st_mtime, p.stat().st_size, p)
+            for p in directory.iterdir()
+            if _is_frame_file(p)
+        ]
+    except OSError:
+        return
+    sized.sort(key=lambda item: item[0])
+    total = sum(size for _, size, _ in sized)
+    while sized and (len(sized) > max_frames or total > max_bytes):
+        _, size, victim = sized.pop(0)
+        try:
+            victim.unlink()
+            total -= size
+        except OSError:
+            break
+
+
+def prune_frames_root(
+    root: Path,
+    *,
+    max_total_bytes: int = MAX_DISK_TOTAL_BYTES,
+    max_age_seconds: float = MAX_DISK_AGE_SECONDS,
+    now: Optional[float] = None,
+    force: bool = False,
+) -> None:
+    """Enforce TTL and cross-session disk budget across ``<root>/<owner>/<session>/``."""
+    global _last_root_prune_ts
+    cur = time.time() if now is None else now
+    if not force and (cur - _last_root_prune_ts) < _ROOT_PRUNE_INTERVAL_SECONDS:
+        return
+    _last_root_prune_ts = cur
+    if not root.is_dir():
+        return
+    cutoff = cur - max_age_seconds
+    kept: list[Tuple[float, int, Path]] = []
+    session_dirs: list[Path] = []
+    try:
+        owners = [p for p in root.iterdir() if p.is_dir()]
+    except OSError:
+        return
+    for owner_dir in owners:
+        try:
+            sessions = [p for p in owner_dir.iterdir() if p.is_dir()]
+        except OSError:
+            continue
+        for session_dir in sessions:
+            session_dirs.append(session_dir)
+            try:
+                entries = list(session_dir.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not _is_frame_file(entry):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                if st.st_mtime < cutoff:
+                    try:
+                        entry.unlink()
+                    except OSError:
+                        pass
+                else:
+                    kept.append((st.st_mtime, st.st_size, entry))
+    kept.sort(key=lambda item: item[0])
+    total = sum(size for _, size, _ in kept)
+    while kept and total > max_total_bytes:
+        _, size, victim = kept.pop(0)
+        try:
+            victim.unlink()
+            total -= size
+        except OSError:
+            break
+    for session_dir in session_dirs:
+        try:
+            remaining = list(session_dir.iterdir())
+        except OSError:
+            continue
+        if not remaining:
+            try:
+                session_dir.rmdir()
+            except OSError:
+                pass
+            continue
+        if all(p.name == "activity.json" for p in remaining):
+            act = remaining[0]
+            try:
+                if act.stat().st_mtime < cutoff:
+                    act.unlink()
+                    session_dir.rmdir()
+            except OSError:
+                pass
+
+
+def save_session_frame(
+    owner: str,
+    session_id: str,
+    raw: bytes,
+    mime: str = "image/png",
+    *,
+    frames_root: Optional[Path] = None,
+    now: Optional[float] = None,
+) -> Tuple[str, Path]:
+    """Persist one frame content-addressed under ``$AGENTICA_CACHE_DIR/cua/``."""
+    root = Path(frames_root) if frames_root is not None else default_frames_root()
+    fid = frame_id_for_bytes(raw)
+    ext = EXT_BY_MIME.get((mime or "").lower(), "png")
+    directory = root / safe_frame_component(owner) / safe_frame_component(session_id)
+    path = directory / f"{fid}.{ext}"
+    directory.mkdir(parents=True, exist_ok=True)
+    if not path.is_file():
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(path)
+    prune_session_frames_dir(directory)
+    prune_frames_root(root, now=now)
+    return fid, path
 
 
 def multimodal_tool_result(

@@ -626,19 +626,6 @@ def _process_stream_response(
         )
         _set_phase("idle")
 
-        if getattr(current_agent.run_response, "cache_cliff", False):
-            ratio = getattr(current_agent.run_response, "prefix_reuse_ratio", None)
-            intact = getattr(current_agent.run_response, "prefix_intact", None)
-            diverged_at = getattr(current_agent.run_response, "prefix_diverged_at", None)
-            pct_str = f"{ratio * 100:.0f}% reuse" if isinstance(ratio, (int, float)) else "low reuse"
-            if intact is False:
-                loc = f" at msg #{diverged_at}" if diverged_at is not None else ""
-                con.print(f"[yellow]⚠ Cache cliff ({pct_str}): prefix diverged{loc}[/yellow]")
-            elif intact is True:
-                con.print(f"[dim]⚠ Cache cliff ({pct_str}): provider cache expired or re-routed[/dim]")
-            else:
-                con.print(f"[dim]⚠ Cache cliff ({pct_str})[/dim]")
-
         # Surface loop-break reasons (death spiral / max turns / cost budget).
         # These no longer ride inside the response content, so render a notice
         # here to keep the CLI user informed about a truncated run.

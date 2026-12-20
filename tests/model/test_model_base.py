@@ -294,6 +294,55 @@ class TestRunFunctionCalls:
         assert "tool_display_meta" not in results[0].to_model_dict()
 
     @pytest.mark.asyncio
+    async def test_multimodal_tool_result_in_session_persists_frame_and_surfaces_preview_url(
+        self, tmp_path, monkeypatch
+    ):
+        import base64
+        import weakref
+        from types import SimpleNamespace
+        from agentica.model import media
+        from agentica.model.media import frame_id_for_bytes, multimodal_tool_result
+
+        monkeypatch.setattr(media, "default_frames_root", lambda: tmp_path / "cua")
+        raw = b"\x89PNG\r\n\x1a\nfake-shot-bytes"
+        data_url = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+
+        class _Agent:
+            session_id = "sess-vis"
+            workspace = SimpleNamespace(user_id="alice")
+            tool_input_guardrails = []
+            tool_output_guardrails = []
+            _cancelled = False
+            approve = None
+            _session_log = None
+            _run_hooks = None
+            tool_config = None
+
+        agent = _Agent()
+
+        model = self._make_model_instance()
+        model._agent_ref = weakref.ref(agent)
+
+        def shot() -> dict:
+            """Return a screenshot for the model to view."""
+            return multimodal_tool_result(
+                text="look",
+                images=[{"url": data_url}],
+                text_summary="[image attached]",
+            )
+
+        fc = self._make_fc(shot, call_id="shot-1")
+        results = []
+        async for _ in model.run_function_calls([fc], results):
+            pass
+
+        expected_fid = frame_id_for_bytes(raw)
+        expected_url = f"/api/sessions/sess-vis/cua/frames/{expected_fid}"
+        assert (tmp_path / "cua" / "alice" / "sess-vis" / f"{expected_fid}.png").read_bytes() == raw
+        assert expected_url in results[1].content
+        assert results[0].content == "[image attached]"
+
+    @pytest.mark.asyncio
     async def test_parallel_execution_faster_than_serial(self):
         """N concurrency_safe tools each sleeping 0.1s should complete in ≈0.1s (parallel), not N*0.1s."""
         model = self._make_model_instance()

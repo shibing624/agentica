@@ -16,8 +16,6 @@ a session has no live state.
 """
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import re
 import shutil
@@ -27,36 +25,31 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
-from urllib.parse import quote
-from uuid import uuid4
 
 from agentica.config import AGENTICA_CACHE_DIR
+from agentica.model.media import (
+    EXT_BY_MIME as _EXT_BY_MIME,
+    MAX_DISK_AGE_SECONDS,
+    MAX_DISK_BYTES_PER_SESSION,
+    MAX_DISK_FRAMES_PER_SESSION,
+    MAX_DISK_TOTAL_BYTES,
+    MAX_FRAME_BYTES,
+    MIME_BY_EXT as _MIME_BY_EXT,
+    decode_image_item,
+    frame_id_for_bytes,
+    prune_frames_root,
+    prune_session_frames_dir,
+    safe_frame_component as _safe_component,
+    session_frame_url,
+)
 
 CUA_TOOL_NAMES = frozenset({"cua_run_code", "cua_get_api_reference", "cua_reset"})
 MAX_FRAMES_PER_SESSION = 32
 MAX_TOTAL_FRAMES = 256
-MAX_FRAME_BYTES = 12 * 1024 * 1024
 MAX_TOTAL_BYTES = 128 * 1024 * 1024
 MAX_TRACKED_SESSIONS = 64
-MAX_DISK_FRAMES_PER_SESSION = 64
-MAX_DISK_BYTES_PER_SESSION = 256 * 1024 * 1024
-
-_EXT_BY_MIME = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/jpg": "jpg",
-    "image/gif": "gif",
-    "image/webp": "webp",
-}
-_MIME_BY_EXT = {ext: mime for mime, ext in _EXT_BY_MIME.items()}
 _FRAME_ID_RE = re.compile(r"^[0-9a-f]{6,32}$")
 _ACTIVITY_FILE = "activity.json"
-
-
-def _safe_component(value: str) -> str:
-    """A path component that cannot escape its parent, whatever the input."""
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", value or "").strip("._")
-    return (cleaned or "default")[:64]
 
 _APP_CALL_RE = re.compile(
     r"""\b(?:[A-Za-z_]\w*\.)?(?:getApp|launchApp)\(\s*(["'])([^"'\r\n]+)\1""",
@@ -87,7 +80,6 @@ _BUNDLE_ID_APP_NAMES: Dict[str, str] = {
     "org.mozilla.firefox": "Firefox",
     "com.googlecode.iterm2": "iTerm2",
 }
-_DATA_URL_RE = re.compile(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL)
 
 
 def _canonical_cua_name(raw_name: str) -> Optional[str]:
@@ -193,34 +185,11 @@ def extract_app_from_result(result_text: str) -> str:
 
 def decode_cua_image(img: Any) -> Optional[tuple[bytes, str]]:
     """Decode one inline image item (``{url: data:...}`` or ``{data, mime_type}``)."""
-    if not isinstance(img, dict):
-        return None
-    mime = ""
-    b64_payload = ""
-    url = img.get("url")
-    if isinstance(url, str):
-        m = _DATA_URL_RE.match(url.strip())
-        if m:
-            mime = m.group(1).lower()
-            b64_payload = m.group(2).strip()
-    elif isinstance(img.get("data"), str):
-        raw_mime = str(img.get("mime_type") or img.get("mime") or "image/png").lower()
-        if raw_mime.startswith("image/"):
-            mime = raw_mime
-            b64_payload = img["data"].strip()
-    if not mime or not b64_payload:
-        return None
-    try:
-        raw = base64.b64decode(b64_payload, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    if not raw or len(raw) > MAX_FRAME_BYTES:
-        return None
-    return raw, mime
+    return decode_image_item(img)
 
 
 def frame_url_for(session_id: str, frame_id: str) -> str:
-    return f"/api/sessions/{quote(session_id, safe='')}/cua/frames/{quote(frame_id, safe='')}"
+    return session_frame_url(session_id, frame_id)
 
 
 @dataclass
@@ -318,9 +287,10 @@ class CuaSessionStore:
         try:
             path = self._frame_path(owner, session_id, frame.frame_id, frame.mime)
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_bytes(frame.data)
-            tmp.replace(path)
+            if not path.is_file():
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_bytes(frame.data)
+                tmp.replace(path)
             frame.path = path
         except OSError:
             return
@@ -328,26 +298,16 @@ class CuaSessionStore:
 
     def _prune_disk(self, owner: str, session_id: str) -> None:
         """Keep the newest frames; the cache dir must not grow without bound."""
-        directory = self._session_dir(owner, session_id)
-        try:
-            sized = [
-                (p.stat().st_mtime, p.stat().st_size, p)
-                for p in directory.iterdir()
-                if p.is_file() and p.suffix != ".tmp"
-            ]
-        except OSError:
-            return
-        sized.sort(key=lambda item: item[0])
-        total = sum(size for _, size, _ in sized)
-        while sized and (
-            len(sized) > MAX_DISK_FRAMES_PER_SESSION or total > MAX_DISK_BYTES_PER_SESSION
-        ):
-            _, size, victim = sized.pop(0)
-            try:
-                victim.unlink()
-                total -= size
-            except OSError:
-                break
+        prune_session_frames_dir(
+            self._session_dir(owner, session_id),
+            max_frames=MAX_DISK_FRAMES_PER_SESSION,
+            max_bytes=MAX_DISK_BYTES_PER_SESSION,
+        )
+        prune_frames_root(
+            self._frames_root,
+            max_total_bytes=MAX_DISK_TOTAL_BYTES,
+            max_age_seconds=MAX_DISK_AGE_SECONDS,
+        )
 
     def _persist_activity(self, owner: str, session_id: str, snapshot: Dict[str, Any]) -> None:
         try:
@@ -448,7 +408,11 @@ class CuaSessionStore:
         app_name: str,
         step: str,
     ) -> CuaFrame:
-        fid = uuid4().hex[:12]
+        fid = frame_id_for_bytes(raw)
+        existing = st.frames.pop(fid, None)
+        if existing is not None:
+            self._total_bytes = max(0, self._total_bytes - len(existing.data))
+            self._global_lru.pop((owner, session_id, fid), None)
         frame = CuaFrame(
             frame_id=fid,
             data=raw,
