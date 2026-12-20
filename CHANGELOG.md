@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Computer Use Skill v1.4 把 OCR 降为最后手段**：坐标定位先走
+  `getAccessibilityTree({details:true})` 的原生 `bounds`，再由模型直接看真实
+  截图；不要在每一步之间启动 Vision/Swift/shell OCR 找按钮。OCR 慢、中文
+  容易误读或重排，文字框也可能只是字形而不是可点击行，还会在 CUA 调用间
+  改变前台焦点。只有 AX 里没有控件且截图/已知布局也无法可靠定位时才用一次，
+  并基于原图坐标、回读状态。
+
+- **Computer Use Skill v1.3 修正第三方 MCP 前台的坐标与双击指引**：针对外部
+  Agent 经 `dsh_cua` 操作 Electron/Chromium 应用时把“后台 window click 被忽略”
+  误判为“MCP 不能点击/不能双击”的问题，明确 `clickCount: 2` 属于同一个
+  `click` API；重复 `dispatched: true` 而无状态变化时应先确认窗口是否前台。
+  任何 `execute`/OCR/等待后都必须重新确认前台与窗口尺寸；必须用
+  `getScreenshot()` 返回的真实像素（经 AX bounds 或 OCR）换算坐标，不能用
+  缩小后的预览估坐标。另补全 `getAccessibilityTree` 的 `details:true`、
+  `maxElements:2000`、`maxDepth:60` 起始读取方式，避免把 500 节点的窗口壳
+  当成完整控件树。
+
 - **Computer Use Skill v1.2 补齐动态 UI 的点击后复核**：对齐 DSH 0.3.0-rc.4 的
   `computer-use` 指引，写明 `dispatched` 只代表事件已派发；点击后必须重读
   `app.getWindows()` 并检查新增顶层窗口（例如企微侧栏“助理”会另开“大圆”窗口，

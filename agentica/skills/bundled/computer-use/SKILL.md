@@ -8,7 +8,7 @@ description: >-
   apps in a local interactive session. Skip for web pages (`browser` skill),
   CLI/API-solvable tasks, or unattended/remote/IM runs.
 metadata:
-  version: "1.2"
+  version: "1.4"
 ---
 
 # Computer use on the desktop
@@ -106,6 +106,58 @@ fewer platforms.
      actually required, and re-observe after activation. `mouseMove` can fail
      while a window is hidden — that does not imply the control is
      unclickable.
+   - **Background pointer clicks are not portable.** `win.click` /
+     `win.mouseMove` / `win.drag` default to window-directed events;
+     Electron/Chromium apps (media players are a common example) may ignore
+     them. `clickCount: 2` is supported by that same `click` API — a
+     double-click is not a separate driver feature. Once the window is truly
+     frontmost, `await win.click([x, y], { clickCount: 2 })` works. Repeated
+     `{ dispatched: true }` results with no UI or state change mean the input
+     route was ignored — not that the control is unclickable and not that
+     double-click is unsupported. Use accessibility `invoke` where an
+     `AXPress` action exists; otherwise bring the window to the foreground
+     and use window-directed `click`. `useSystemInput: true` is not a
+     background fallback: system pointer input requires an unobscured
+     foreground window.
+   - **Treat foreground as unknown after any non-CUA step.** A shell /
+     `execute` command, OCR subprocess, wait, or another Electron host window
+     can take focus between tool calls. Before a coordinate click, take a
+     fresh screenshot and confirm the target is active (colored macOS traffic
+     lights, or an equivalent foreground check). If it is inactive, call
+     `app.activate()`, re-observe, and click. `app.activate()` returning
+     `foregroundChanged: false` is not proof of frontness. When activation and
+     click must happen together, put them in one `cua_run_code` program:
+     `await app.activate(); await shortDelay; await win.getScreenshot();
+     await win.click([x, y], { clickCount: 2 })`.
+   - **Use the actual screenshot pixels, not a mental downscale.** The object
+     from `getScreenshot()` reports `width` and `height`; those are the
+     coordinate limits. A transcript preview may be scaled differently. Get
+     positions from AX `bounds` converted to pixels, and keep the conversion
+     explicit:
+     `x_px = (x_global - window.bounds.x) * shot.width / window.bounds.width`
+     (same for y). After `WINDOW_CHANGED`, or after `activate()` changes the
+     window bounds, discard old pixel coordinates and recompute from a fresh
+     `getWindows()` + `getScreenshot()`.
+   - **Read enough of the accessibility tree before falling back to pixels.**
+     A shallow `getAccessibilityTree({ maxElements: 500 })` read can return
+     only native window chrome and miss every web-content control. Start
+     with `getAccessibilityTree({ details: true, maxElements: 2000,
+     maxDepth: 60 })` (raise the limits if needed); filter it in memory for
+     `AXPress`, `AXButton`, `AXLink`, `AXTextField`, and text near the target.
+     Do not conclude from a truncated tree that the app has no accessible
+     controls.
+   - **OCR is a last-resort locator, not a routine coordinate oracle.** Use
+     AX `bounds` first, then inspect the actual screenshot yourself. Do not
+     spawn a Vision / Swift / shell OCR step every turn merely to find a
+     button: it is slow, OCR may misread or reflow CJK text, and its bounding
+     box can cover only the glyph rather than the clickable row. It can also
+     run between CUA calls and take focus away from the target app. Use OCR
+     only when the control is absent from the AX tree and its location cannot
+     be determined reliably from the screenshot or known layout. If used,
+     run it once on the original screenshot (not its preview), verify the
+     match, and still compute coordinates in that screenshot's pixel space.
+     Never treat OCR text as application state; read state from the AX tree
+     or a fresh screenshot after the action.
    - `WINDOW_OBSCURED` means another window or system surface covers the
      target point — do not repeat the same input; follow the alternative named
      in the error. `USER_ACTIVE` means the user was active and the input wait
@@ -114,11 +166,16 @@ fewer platforms.
      (`pbpaste` / `pbcopy`), always pass `env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" }`
      because CUA starts with an empty `process.env` and non-UTF-8 locales
      corrupt non-ASCII text.
-   - **Never write a screenshot you may need later to `/tmp`.** The OS prunes
-     that directory, so a picture the user wants to look at afterwards is gone.
-     Save under the Agentica cache instead — `$AGENTICA_CACHE_DIR/cua/<session>/`
-     (default `~/.agentica/cache/cua/`) — or keep it in the conversation with
-     `inspect(...)`, which is what the desktop preview panel already does.
+   - **One-shot debugging screenshots may go to `/tmp`.** Only screenshots you
+     intend to keep or show to the user belong under
+     `$AGENTICA_CACHE_DIR/cua/<session>/` (default `~/.agentica/cache/cua/`)
+     or kept via `inspect(...)`, which feeds the preview panel (bounded per
+     session and pruned automatically).
+   - **Show key screenshots inline only in the final summary.** When a tool
+     result includes a preview URL (`/api/sessions/.../cua/frames/...`), embed
+     `![caption](url)` in your final answer if showing the image helps the user
+     verify the outcome — do not paste images into every intermediate step or
+     expect the trace view to hang them continuously.
 5. Observe and act via `cua_run_code`. Keep actions scoped to the window the
    user asked about; if the task requires taking over foreground focus or shared
    keyboard/mouse input, explain what will happen and ask once first.

@@ -366,6 +366,26 @@ class TestBundledSkillContent(unittest.TestCase):
         self.assertIn("`isOnScreen: false` needs `show()`", body)
         self.assertIn("`app.activate()` returning", body)
 
+    def test_computer_use_explains_foreground_click_and_screenshot_pixels(self):
+        body = " ".join(self._body("computer-use").split())
+        self.assertIn("clickCount: 2", body)
+        self.assertIn("double-click is not a separate driver feature", body)
+        self.assertIn("Background pointer clicks are not portable", body)
+        self.assertIn("not a background fallback", body)
+        self.assertIn("Treat foreground as unknown after any non-CUA step", body)
+        self.assertIn("`foregroundChanged: false` is not proof", body)
+        self.assertIn("actual screenshot pixels, not a mental downscale", body)
+        self.assertIn("shot.width / window.bounds.width", body)
+        self.assertIn("getAccessibilityTree({ details: true, maxElements: 2000", body)
+        self.assertIn("maxDepth: 60", body)
+
+    def test_computer_use_keeps_ocr_as_a_last_resort(self):
+        body = " ".join(self._body("computer-use").split())
+        self.assertIn("OCR is a last-resort locator, not a routine coordinate oracle", body)
+        self.assertIn("Use AX `bounds` first", body)
+        self.assertIn("run it once on the original screenshot", body)
+        self.assertIn("Never treat OCR text as application state", body)
+
     def test_bundled_skill_descriptions_encode_clear_boundaries(self):
         def _desc(name: str) -> str:
             return Skill.from_skill_md(
