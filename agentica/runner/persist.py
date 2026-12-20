@@ -1023,7 +1023,11 @@ class PersistMixin:
         return digests
 
     @staticmethod
-    def _trace_token_usage(agent: "Agent", messages: List[Message]) -> None:
+    def _trace_token_usage(
+        agent: "Agent",
+        messages: List[Message],
+        active_model: Optional[Any] = None,
+    ) -> None:
         assistant = None
         for msg in reversed(messages):
             if msg.role == "assistant":
@@ -1059,7 +1063,8 @@ class PersistMixin:
         }
         slog = agent._session_log
         if slog is not None and prompt_actual > 0:
-            cur_model_id = getattr(getattr(agent, "model", None), "id", None)
+            model_obj = active_model if active_model is not None else getattr(agent, "model", None)
+            cur_model_id = getattr(model_obj, "id", None)
             if (
                 slog._last_request_model_id is not None
                 and cur_model_id
@@ -1077,8 +1082,10 @@ class PersistMixin:
                 # The reusable prefix can never be larger than this request's own
                 # prompt, so a prompt that shrank (trimmed tool results, a rewind)
                 # must not read as a lost cache: divide by the smaller of the two.
+                # Clamp to 1.0 because providers occasionally report cache_read a
+                # few tokens above the prior prompt size.
                 ref_prompt = min(prev_prompt, prompt_actual)
-                reuse_ratio = round(cache_read / ref_prompt, 4)
+                reuse_ratio = min(round(cache_read / ref_prompt, 4), 1.0)
                 req_payload["prev_prompt"] = prev_prompt
                 req_payload["prefix_reuse_ratio"] = reuse_ratio
                 if ref_prompt >= 1024 and reuse_ratio < 0.9:

@@ -447,20 +447,21 @@ def analyze_entries(
                 fresh_input = int(request.get("input") or 0)
             curr_prompt = fresh_input + cache_read + cache_write
             ratio_val = request.get("prefix_reuse_ratio")
-            if isinstance(ratio_val, (int, float)):
-                reuse_ratio: Optional[float] = float(ratio_val)
-                ref_prev = min(int(request.get("prev_prompt") or prev_window_prompt), curr_prompt)
-            elif prev_window_prompt > 0 and curr_prompt > 0:
-                # Same rule as the writer: a shrunken prompt cannot have lost its
-                # prefix, so the reusable ceiling is this request's own prompt.
-                ref_prev = min(prev_window_prompt, curr_prompt)
-                reuse_ratio = round(cache_read / ref_prev, 4)
+            ref_prev_raw = int(request.get("prev_prompt") or prev_window_prompt)
+            if ref_prev_raw > 0 and curr_prompt > 0:
+                # Recompute from the raw counts so historical logs written before
+                # the shrunken-prompt and >1.0-clamp fixes render truthfully too.
+                ref_prev = min(ref_prev_raw, curr_prompt)
+                reuse_ratio: Optional[float] = min(round(cache_read / ref_prev, 4), 1.0)
+                is_cliff = ref_prev >= 1024 and reuse_ratio < 0.9
+            elif isinstance(ratio_val, (int, float)):
+                reuse_ratio = min(float(ratio_val), 1.0)
+                ref_prev = 0
+                is_cliff = bool(request.get("cache_cliff"))
             else:
                 reuse_ratio = None
                 ref_prev = 0
-            is_cliff = bool(request.get("cache_cliff")) or (
-                reuse_ratio is not None and ref_prev >= 1024 and reuse_ratio < 0.9
-            )
+                is_cliff = bool(request.get("cache_cliff"))
             if reuse_ratio is not None:
                 prefix_reuse_steps += 1
                 if reuse_ratio >= 0.9:

@@ -272,5 +272,112 @@ class TestShrinkingPromptIsNotACliff:
         assert events == []
 
 
+class TestCacheCliffHiddenBugs:
+    def test_reuse_ratio_clamped_to_one_when_cache_read_exceeds_prev_prompt(self, tmp_path):
+        from agentica.runner.persist import PersistMixin
+        from agentica.run.response import RunResponse
+
+        log = SessionLog("s-clamp", base_dir=str(tmp_path))
+        rr = RunResponse()
+        agent = SimpleNamespace(
+            model=SimpleNamespace(id="m-a"),
+            _session_log=log,
+            run_response=rr,
+            _parent_run_id=None,
+            _event_callback=None,
+        )
+        PersistMixin._trace_token_usage(agent, [
+            Message(role="assistant", content="a1", metrics={"prompt_tokens": 148730, "output_tokens": 20}),
+        ])
+        PersistMixin._trace_token_usage(agent, [
+            Message(role="assistant", content="a2", metrics={
+                "prompt_tokens": 150199,
+                "output_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 148904},
+            }),
+        ])
+        assert rr.prefix_reuse_ratio == 1.0
+        assert rr.cache_cliff is False
+
+    def test_fallback_active_model_resets_baseline(self, tmp_path):
+        from agentica.runner.persist import PersistMixin
+        from agentica.run.response import RunResponse
+
+        log = SessionLog("s-fallback", base_dir=str(tmp_path))
+        events = []
+        rr = RunResponse()
+        primary = SimpleNamespace(id="m-primary")
+        fallback = SimpleNamespace(id="m-fallback")
+        agent = SimpleNamespace(
+            model=primary,
+            _session_log=log,
+            run_response=rr,
+            _parent_run_id=None,
+            _event_callback=events.append,
+        )
+        PersistMixin._trace_token_usage(agent, [
+            Message(role="assistant", content="a1", metrics={"prompt_tokens": 5000, "output_tokens": 20}),
+        ], active_model=primary)
+        PersistMixin._trace_token_usage(agent, [
+            Message(role="assistant", content="a2", metrics={
+                "prompt_tokens": 5200,
+                "output_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            }),
+        ], active_model=fallback)
+        assert rr.cache_cliff is False
+        assert events == []
+        assert log._last_request_model_id == "m-fallback"
+
+    def test_trace_recomputes_stale_shrunken_cliff_and_clamps_ratio(self, tmp_path):
+        from agentica.session.trace import analyze_entries
+
+        log = SessionLog("s-stale-trace", base_dir=str(tmp_path))
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 4000, "cache_read": 0, "cache_write": 0, "output": 20, "total": 4020,
+        })
+        log.append_event("request_end", status="completed")
+        # Legacy entry recorded before 7c1b3931: shrunken prompt flagged as cliff.
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 140, "cache_read": 2660, "cache_write": 0, "output": 20, "total": 2820,
+            "prev_prompt": 4000, "prefix_reuse_ratio": 0.665, "cache_cliff": True,
+        })
+        log.append_event("request_end", status="completed")
+        # Legacy entry with ratio > 1.0.
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 100, "cache_read": 2850, "cache_write": 0, "output": 20, "total": 2970,
+            "prev_prompt": 2800, "prefix_reuse_ratio": 1.0179,
+        })
+        log.append_event("request_end", status="completed")
+
+        analysis = analyze_entries(log.iter_raw_entries())
+        assert analysis["totals"]["cacheCliffs"] == 0
+        reqs = analysis["requests"]
+        assert reqs[1]["prefixReuseRatio"] == 0.95
+        assert not reqs[1].get("cacheCliff")
+        assert reqs[2]["prefixReuseRatio"] == 1.0
+
+    def test_read_active_prelude_skips_baseline_without_model_and_seeds_model_when_known(self, tmp_path):
+        log_no_model = SessionLog("s-no-model", base_dir=str(tmp_path))
+        log_no_model.append_event("token_usage", request={
+            "input": 5000, "cache_read": 0, "cache_write": 0, "output": 10, "total": 5010,
+        })
+        log_no_model.load_active_prelude(model="m-a")
+        assert log_no_model._last_request_prompt_tokens == 0
+        assert log_no_model._last_request_model_id is None
+
+        log_with_model = SessionLog("s-with-model", base_dir=str(tmp_path))
+        log_with_model.append_event("session_meta", model="m-a")
+        log_with_model.append_event("token_usage", request={
+            "input": 5000, "cache_read": 0, "cache_write": 0, "output": 10, "total": 5010,
+        })
+        log_with_model.load_active_prelude(model="m-a")
+        assert log_with_model._last_request_prompt_tokens == 5000
+        assert log_with_model._last_request_model_id == "m-a"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

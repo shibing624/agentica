@@ -1695,7 +1695,7 @@ class LoopMixin:
                                 )
                                 self._trace_request_segments(agent, messages_for_model, phase_ends)
                                 _trace_status = "completed"
-                                self._trace_token_usage(agent, messages_for_model)
+                                self._trace_token_usage(agent, messages_for_model, active_model=active_model)
                             finally:
                                 _req_end_extra: Dict[str, Any] = {}
                                 if (
@@ -1894,7 +1894,7 @@ class LoopMixin:
                             )
                             self._trace_request_segments(agent, messages_for_model)
                             _trace_status = "completed"
-                            self._trace_token_usage(agent, messages_for_model)
+                            self._trace_token_usage(agent, messages_for_model, active_model=active_model)
                         finally:
                             _req_end_extra_ns: Dict[str, Any] = {}
                             if (

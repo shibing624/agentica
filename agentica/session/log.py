@@ -1230,8 +1230,14 @@ class SessionLog:
             self._trace_runtime_key = _runtime_trace_key(active_runtime, active_digest)
         if self._trace_policy_key_str is None and active_policy_keys is not None:
             self._trace_policy_key_str = json.dumps(active_policy_keys, ensure_ascii=False)
-        if last_prompt_tokens > 0 and self._last_request_prompt_tokens == 0:
+        if (
+            active_model
+            and last_prompt_tokens > 0
+            and self._last_request_prompt_tokens == 0
+        ):
             self._last_request_prompt_tokens = last_prompt_tokens
+            if self._last_request_model_id is None:
+                self._last_request_model_id = active_model
 
         return ActivePrelude(
             active_prompt, active_tools, active_runtime, active_digest,
