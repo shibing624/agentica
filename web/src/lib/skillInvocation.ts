@@ -94,3 +94,27 @@ export function leadingSkillToken(
   const start = m[1]!.length;
   return { start, end: start + m[2]!.length, name: hit.name };
 }
+
+/**
+ * All whitespace-bounded `/trigger` tokens in a composer draft that match an
+ * installed skill, in document order. Keeps paths like `/usr/bin` and `a/foo`
+ * out while highlighting both leading and inline skill references.
+ */
+export function findSkillTokens(
+  text: string,
+  skills: Array<{ cmd: string; name: string }>,
+): SkillToken[] {
+  if (!text || !skills.length) return [];
+  const byCmd = new Map<string, string>();
+  for (const s of skills) byCmd.set(s.cmd.toLowerCase(), s.name);
+  const out: SkillToken[] = [];
+  const re = /(^|\s)(\/[^\s]+)(?=\s|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const name = byCmd.get(m[2]!.toLowerCase());
+    if (!name) continue;
+    const start = m.index + m[1]!.length;
+    out.push({ start, end: start + m[2]!.length, name });
+  }
+  return out;
+}

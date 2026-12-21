@@ -10,7 +10,7 @@ const vite = await createServer({
   logLevel: "silent",
   server: { middlewareMode: true },
 });
-const { parseSkillTurn, leadingSkillToken } = await vite.ssrLoadModule("/src/lib/skillInvocation.ts");
+const { parseSkillTurn, leadingSkillToken, findSkillTokens } = await vite.ssrLoadModule("/src/lib/skillInvocation.ts");
 const { fileEditsOf, patchEdits } = await vite.ssrLoadModule("/src/lib/fileEdits.ts");
 after(() => vite.close());
 
@@ -123,5 +123,20 @@ test("composer: only a leading installed trigger is a skill token", () => {
   assert.equal(leadingSkillToken("/reviewer x", skills), null);
   assert.equal(leadingSkillToken("please /review x", skills), null);
   assert.equal(leadingSkillToken("/unknown x", skills), null);
+});
+
+test("composer: findSkillTokens highlights both leading and inline installed skills without matching paths", () => {
+  const skills = [
+    { cmd: "/review", name: "code-review" },
+    { cmd: "/paper-analysis", name: "paper-analysis" },
+  ];
+  assert.deepEqual(
+    findSkillTokens("帮我分析这篇论文 /paper-analysis 顺便 /review 下代码", skills),
+    [
+      { start: 9, end: 24, name: "paper-analysis" },
+      { start: 28, end: 35, name: "code-review" },
+    ],
+  );
+  assert.deepEqual(findSkillTokens("检查 /usr/bin 和 a/review 以及 /review/foo", skills), []);
 });
 

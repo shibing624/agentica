@@ -15,8 +15,9 @@ import { ForkTimelineDivider, ModelSwitchDivider, TimelineSystemDivider } from "
 import { SteerChip, WorkGroup, ApprovalCard } from "../components/WorkGroup";
 import { QuestionComposer } from "../components/QuestionComposer";
 import { RenameInput } from "../components/SessionTree";
-import { CommandMenu, ComposerPicker, invocableSkills, slashQuery, type PickerGroup } from "../components/SlashMenu";
+import { CommandMenu, ComposerPicker, invocableSkills, type PickerGroup } from "../components/SlashMenu";
 import { flatItems, plusMenuGroups, slashMenuGroups, type MenuItem } from "../lib/composerCommands";
+import { detectSlashTrigger, insertSkillToken, spliceOutSpan, type SlashTriggerHit } from "../lib/slashTrigger";
 import { CollapsibleUserText, FeedbackDialog, SkillTurn } from "../components/MessageExtras";
 import { TurnUsagePanel } from "../components/TurnUsagePanel";
 import { normalizeSubagentUsage } from "../lib/turnUsage";
@@ -26,7 +27,7 @@ import { AutomatedNotice, ScheduledRunCard, SubagentReportCard } from "../compon
 import { parseSubagentReport } from "../lib/automatedReport";
 import { dockTodos, updateSubagentRuns } from "../lib/workActivity";
 import { approvalRowId } from "../lib/backgroundJobs";
-import { leadingSkillToken, parseSkillTurn } from "../lib/skillInvocation";
+import { findSkillTokens, parseSkillTurn } from "../lib/skillInvocation";
 import { getStrings, useStrings } from "../i18n";
 import {
   fmtDurationMs, fmtN, fmtRunDuration, formatErrorStamp, parseTokenBudget,
@@ -148,6 +149,9 @@ export function ChatPage() {
     setTailState({ id, count: resolved });
   };
   const [slashActive, setSlashActive] = useState(0);
+  const [caret, setCaret] = useState(0);
+  const [dismissedSlashStart, setDismissedSlashStart] = useState<number | null>(null);
+  const savedSelRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusActive, setPlusActive] = useState(0);
   const plusWrapRef = useRef<HTMLDivElement>(null);
@@ -169,7 +173,6 @@ export function ChatPage() {
   const ctxWrapRef = useRef<HTMLDivElement>(null);
   const detailsBtnRef = useRef<HTMLButtonElement>(null);
   const skillHlRef = useRef<HTMLDivElement>(null);
-  const skillMarkRef = useRef<HTMLElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -229,12 +232,35 @@ export function ChatPage() {
   // An open approval or question owns the composer until it is answered.
   const pendingReq = pendingApprovals[0];
   const composerLocked = !!pendingReq || !!pendingQuestion;
-  const q = slashQuery(s.inputText);
-  const slashGroups = q != null && !composerLocked ? slashMenuGroups(q, s.pluginsData.skills || [], S.chat) : [];
+  const effectiveCaret = Math.min(caret, s.inputText.length);
+  const rawSlashHit = !composerLocked ? detectSlashTrigger(s.inputText, effectiveCaret) : null;
+  const slashHit = rawSlashHit && rawSlashHit.start !== dismissedSlashStart ? rawSlashHit : null;
+  const slashGroups = slashHit ? slashMenuGroups("/" + slashHit.query, s.pluginsData.skills || [], S.chat, slashHit.position) : [];
   const slashItems = flatItems(slashGroups);
   const plusGroups = plusMenuGroups(S.chat);
   const plusItems = flatItems(plusGroups);
-  const slashOpen = q != null && !composerLocked;
+  const slashOpen = slashHit != null && (slashHit.position === "leading" || slashHit.query === "" || slashItems.length > 0);
+  const slashCursor = Math.min(slashActive, Math.max(0, slashItems.length - 1));
+  const applyComposerEdit = (nextText: string, nextCaret: number, focus = true) => {
+    savedSelRef.current = { start: nextCaret, end: nextCaret };
+    setCaret(nextCaret);
+    setDismissedSlashStart(null);
+    setState({ inputText: nextText });
+    if (focus) {
+      requestAnimationFrame(() => {
+        const ta = taRef.current;
+        if (!ta) return;
+        ta.focus();
+        ta.setSelectionRange(nextCaret, nextCaret);
+      });
+    }
+  };
+  const syncTextareaSel = (ta: HTMLTextAreaElement) => {
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    savedSelRef.current = { start, end };
+    setCaret(start);
+  };
   const pendingToolCallId = approvalRowId(pendingReq, cur?.subagents);
   const decidingApproval = !!(s.curSess && s.streams[s.curSess]?.decidingApproval);
   const goalBudgetText = s.goalCompose?.budgetText ?? "";
@@ -266,6 +292,18 @@ export function ChatPage() {
       setState({ approvalMenuOpen: false, composerPicker: null });
     }
   }, [slashOpen, pendingReq?.toolCallId]);
+  useEffect(() => {
+    if (!rawSlashHit || rawSlashHit.start !== dismissedSlashStart) setDismissedSlashStart(null);
+  }, [rawSlashHit?.start, dismissedSlashStart]);
+  useEffect(() => {
+    setSlashActive(0);
+  }, [slashHit?.start, slashHit?.query]);
+  useEffect(() => {
+    const len = getState().inputText.length;
+    savedSelRef.current = { start: len, end: len };
+    setCaret(len);
+    setDismissedSlashStart(null);
+  }, [s.curSess]);
   useEffect(() => {
     if (!s.modelDDOpen && !s.approvalMenuOpen && !ctxOpen && !plusOpen && !s.composerPicker) return;
     const onDown = (e: MouseEvent) => {
@@ -301,9 +339,9 @@ export function ChatPage() {
     setPlusActive(0);
     requestAnimationFrame(() => plusMenuRef.current?.focus());
   }, [plusOpen]);
-  const pick = (it: MenuItem) => {
+  const pick = (it: MenuItem, span: SlashTriggerHit | null = null) => {
     setPlusOpen(false);
-    runCommand(it, taRef);
+    runCommand(it, taRef, span, applyComposerEdit);
   };
   useEffect(() => {
     if (!pendingReq) return;
@@ -665,13 +703,17 @@ export function ChatPage() {
       ? (chatModel.supportsImages !== undefined ? chatModel.supportsImages : s.serverSupportsImages)
       : (modelPending ? true : s.serverSupportsImages);
   const modelSaving = s.curSess !== null && s.sessionModelSaving === s.curSess;
-  const skillToken = leadingSkillToken(s.inputText, invocableSkills(s.pluginsData.skills || []));
-  // The token is drawn in an overlay under the textarea; hit-test its boxes so
-  // a click on the name opens the skill while a click elsewhere just edits.
-  const overSkillToken = (x: number, y: number) => {
-    const mark = skillMarkRef.current;
-    if (!skillToken || !mark) return false;
-    return Array.from(mark.getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  const skillTokens = findSkillTokens(s.inputText, invocableSkills(s.pluginsData.skills || []));
+  // Tokens are drawn in an overlay under the textarea; hit-test their boxes so
+  // a click on any skill name opens the skill while a click elsewhere edits.
+  const hitSkillToken = (x: number, y: number): string | null => {
+    const hl = skillHlRef.current;
+    if (!skillTokens.length || !hl) return null;
+    for (const mark of Array.from(hl.querySelectorAll<HTMLElement>("mark.skill-ref-hl"))) {
+      const hit = Array.from(mark.getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+      if (hit) return mark.dataset.skill || null;
+    }
+    return null;
   };
 
   return (
@@ -1067,7 +1109,7 @@ export function ChatPage() {
                if (files.length) setState({ pendingFiles: [...getState().pendingFiles, ...files] });
              }}>
             {slashOpen && (
-              <CommandMenu groups={slashGroups} active={slashActive} onPick={pick} onHover={setSlashActive}
+              <CommandMenu groups={slashGroups} active={slashCursor} onPick={(it) => pick(it, slashHit)} onHover={setSlashActive}
                            className="slash-menu" emptyText={S.chat.slashEmpty} />
             )}
             {s.composerPicker && !slashOpen && !composerLocked && (
@@ -1094,7 +1136,13 @@ export function ChatPage() {
                   const kind = getState().composerPicker;
                   setState({ composerPicker: null });
                   if (kind === "model") void pickSessionModel(key);
-                  else if (kind === "skill") setState({ inputText: key + " " });
+                  else if (kind === "skill") {
+                    const text = getState().inputText;
+                    const sel = savedSelRef.current;
+                    const next = insertSkillToken(text, sel.start, sel.end, key);
+                    applyComposerEdit(next.text, next.caret);
+                    return;
+                  }
                   else setApprovalMode(key as "read-only" | "auto" | "allow-all");
                   requestAnimationFrame(() => taRef.current?.focus());
                 }}
@@ -1174,11 +1222,18 @@ export function ChatPage() {
               <div className="vision-note">{S.chat.visionFallback(s.serverMediaModel, s.serverConfigPath)}</div>
             )}
             <div className="input-ta-wrap">
-            {skillToken && (
+            {skillTokens.length > 0 && (
               <div className="input-ta-hl" ref={skillHlRef} aria-hidden>
-                {s.inputText.slice(0, skillToken.start)}
-                <mark ref={skillMarkRef} className="skill-ref-hl">{s.inputText.slice(skillToken.start, skillToken.end)}</mark>
-                {s.inputText.slice(skillToken.end)}{"\n"}
+                {skillTokens.map((tok, i) => {
+                  const prevEnd = i === 0 ? 0 : skillTokens[i - 1]!.end;
+                  return (
+                    <span key={`${tok.start}-${tok.name}`}>
+                      {s.inputText.slice(prevEnd, tok.start)}
+                      <mark className="skill-ref-hl" data-skill={tok.name}>{s.inputText.slice(tok.start, tok.end)}</mark>
+                    </span>
+                  );
+                })}
+                {s.inputText.slice(skillTokens[skillTokens.length - 1]!.end)}{"\n"}
               </div>
             )}
             <textarea
@@ -1188,40 +1243,55 @@ export function ChatPage() {
               disabled={composerLocked}
               placeholder={compacting ? S.chat.placeholderCompacting : s.goalCompose ? S.chat.placeholderGoal : pendingReq ? S.chat.placeholderApproval : busy ? S.chat.placeholderStreaming : S.chat.placeholder}
               value={s.inputText}
-              onChange={(e) => setState({ inputText: e.target.value })}
+              onChange={(e) => {
+                setState({ inputText: e.target.value });
+                syncTextareaSel(e.target);
+              }}
+              onSelect={(e) => syncTextareaSel(e.currentTarget)}
+              onKeyUp={(e) => syncTextareaSel(e.currentTarget)}
+              onBlur={(e) => {
+                const ta = e.currentTarget;
+                const start = ta.selectionStart ?? ta.value.length;
+                const end = ta.selectionEnd ?? start;
+                savedSelRef.current = { start, end };
+              }}
               onScroll={(e) => { if (skillHlRef.current) skillHlRef.current.scrollTop = e.currentTarget.scrollTop; }}
               onMouseMove={(e) => {
-                const over = overSkillToken(e.clientX, e.clientY);
+                const over = !!hitSkillToken(e.clientX, e.clientY);
                 e.currentTarget.style.cursor = over ? "pointer" : "";
                 e.currentTarget.title = over ? S.chat.skillChipTip : "";
               }}
               onClick={(e) => {
                 const ta = e.currentTarget;
-                if (!skillToken || e.detail !== 1 || ta.selectionStart !== ta.selectionEnd) return;
-                if (overSkillToken(e.clientX, e.clientY)) files.openSkill(skillToken.name);
+                syncTextareaSel(ta);
+                if (!skillTokens.length || e.detail !== 1 || ta.selectionStart !== ta.selectionEnd) return;
+                const hit = hitSkillToken(e.clientX, e.clientY);
+                if (hit) files.openSkill(hit);
               }}
               onKeyDown={(e) => {
                 if (isImeKey(e.nativeEvent)) return;
-                if (slashOpen && slashItems.length && !compacting) {
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setSlashActive((n) => (n + 1) % slashItems.length);
-                    return;
-                  }
-                  if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setSlashActive((n) => (n - 1 + slashItems.length) % slashItems.length);
-                    return;
-                  }
-                  if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-                    e.preventDefault();
-                    pick(slashItems[slashActive] || slashItems[0]);
-                    return;
-                  }
+                if (slashOpen && !compacting) {
                   if (e.key === "Escape") {
                     e.preventDefault();
-                    setState({ inputText: "" });
+                    if (slashHit) setDismissedSlashStart(slashHit.start);
                     return;
+                  }
+                  if (slashItems.length) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSlashActive((n) => (n + 1) % slashItems.length);
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSlashActive((n) => (n - 1 + slashItems.length) % slashItems.length);
+                      return;
+                    }
+                    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                      e.preventDefault();
+                      pick(slashItems[slashCursor] || slashItems[0], slashHit);
+                      return;
+                    }
                   }
                 }
                 if (e.key === "Escape" && busy && !compacting) {
@@ -1245,7 +1315,7 @@ export function ChatPage() {
             </div>
             <div className="input-foot">
               <div className="input-foot-l">
-                <input type="file" multiple accept="image/*,*/*" style={{ display: "none" }} id="fileInput" onChange={(e) => {
+                <input type="file" multiple style={{ display: "none" }} id="fileInput" onChange={(e) => {
                   const files = Array.from(e.target.files || []);
                   if (files.length) setState({ pendingFiles: [...getState().pendingFiles, ...files] });
                   e.currentTarget.value = "";
@@ -3009,32 +3079,46 @@ function parseWebCommand(text: string): { kind: "compact" | "goal" | "queue"; ar
   return null;
 }
 
-/** Run a `+` / `/` menu item. Built-ins act directly; a skill puts its slash
- *  command in the composer so the user can add arguments before sending. */
-function runCommand(it: MenuItem, taRef: { current: HTMLTextAreaElement | null }) {
+/** Run a `+` / `/` menu item. Built-ins act directly without discarding
+ *  surrounding draft text; a skill splices its `/trigger` at the active span. */
+function runCommand(
+  it: MenuItem,
+  taRef: { current: HTMLTextAreaElement | null },
+  span: SlashTriggerHit | null,
+  applyEdit: (nextText: string, nextCaret: number, focus?: boolean) => void,
+) {
   const focus = () => requestAnimationFrame(() => taRef.current?.focus());
+  const consumeSpan = (refocus = false) => {
+    if (!span) return;
+    const next = spliceOutSpan(getState().inputText, span.start, span.end);
+    applyEdit(next.text, next.caret, refocus);
+  };
   switch (it.id) {
     case "file":
       document.getElementById("fileInput")?.click();
       return;
-    case "goal":
-      setState({ inputText: "", goalCompose: { budgetText: "" } });
-      focus();
+    case "goal": {
+      if (span) {
+        const next = spliceOutSpan(getState().inputText, span.start, span.end);
+        setState({ goalCompose: { budgetText: "" } });
+        applyEdit(next.text, next.caret, true);
+      } else {
+        setState({ goalCompose: { budgetText: "" } });
+        focus();
+      }
       return;
+    }
     case "skill":
     case "permission":
     case "model":
       // The `/permission` text the user typed is not a message. Open on the
       // next tick: a pick fires on mousedown, and the document's outside-click
       // handler runs after it and would close a dropdown opened right now.
-      setState({ inputText: clearIfSlash() });
+      consumeSpan(false);
       setTimeout(() => setState({ composerPicker: it.id as "model" | "permission" | "skill", modelDDOpen: false, approvalMenuOpen: false }), 0);
       return;
-    case "worktree":
-      setState({ inputText: clearIfSlash(), worktreePanel: { ...getState().worktreePanel, open: true } });
-      return;
     case "export": {
-      setState({ inputText: clearIfSlash() });
+      consumeSpan(false);
       const id = getState().curSess;
       if (!id || !getState().sessions[id]?.msgs.length) {
         showToast(getStrings().chat.exportNothing);
@@ -3049,7 +3133,8 @@ function runCommand(it: MenuItem, taRef: { current: HTMLTextAreaElement | null }
         showToast(getStrings().chat.compactWait);
         return;
       }
-      setState({ inputText: "", goalCompose: null });
+      consumeSpan(false);
+      setState({ goalCompose: null });
       void (async () => {
         const stNow = getState();
         if (!stNow.curSess) {
@@ -3067,9 +3152,14 @@ function runCommand(it: MenuItem, taRef: { current: HTMLTextAreaElement | null }
       return;
     }
     default:
-      // `/queue` and skills: a prefix for what the user types next.
-      setState({ inputText: it.cmd + " " });
-      focus();
+      // `/queue` and skills: splice at the active `/` span (or end) without wiping draft text.
+      {
+        const text = getState().inputText;
+        const start = span ? span.start : text.length;
+        const end = span ? span.end : text.length;
+        const next = insertSkillToken(text, start, end, it.cmd);
+        applyEdit(next.text, next.caret, true);
+      }
   }
 }
 
@@ -3162,12 +3252,6 @@ async function exportSessionLog(sessId: string) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-/** The composer text, minus a lone `/command` the user was typing. */
-function clearIfSlash() {
-  const text = getState().inputText;
-  return slashQuery(text) != null ? "" : text;
 }
 
 function beginCommand(sessId: string, userText: string) {
