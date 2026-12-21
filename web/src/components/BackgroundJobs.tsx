@@ -62,6 +62,7 @@ function publishSessionJobs(sessionId: string, list: BackgroundJob[]) {
   const unchanged = sameLen && prev.every((p, i) => (
     p.id === list[i].id
     && p.status === list[i].status
+    && p.label === list[i].label
     && p.finished_at_ms === list[i].finished_at_ms
     && p.progress === list[i].progress
     && p.exit_code === list[i].exit_code

@@ -18,12 +18,12 @@ from agentica.tools.background_processes import (
 )
 
 
-def _ev(num=1, returncode=0, command="pytest -q", log_path=""):
+def _ev(num=1, returncode=0, command="pytest -q", log_path="", label=""):
     now = time.time()
     return BackgroundProcessCompleted(
         id=f"term_{num}", num=num, pid=4000 + num, command=command, cwd="/repo",
         log_path=log_path, started_at=now - 120, completed_at=now,
-        returncode=returncode, kind="command", label="", stop_requested=False,
+        returncode=returncode, kind="command", label=label, stop_requested=False,
     )
 
 
@@ -43,6 +43,16 @@ class TestSingleReport:
         assert "exit 1" in text
         assert "Command: pytest -q" in text
         assert "/tmp/a.log" in text
+
+    def test_description_is_included_when_distinct_from_command(self):
+        with_desc = render_batch_report([_ev(label="Run unit test suite")])
+        assert "Description: Run unit test suite\nCommand: pytest -q" in with_desc
+
+        same_as_cmd = render_batch_report([_ev(command="pytest -q", label="pytest   -q")])
+        assert "Description:" not in same_as_cmd
+
+        empty_desc = render_batch_report([_ev(label="")])
+        assert "Description:" not in empty_desc
 
 
 class TestBatchReport:
@@ -91,3 +101,12 @@ class TestBatchReport:
         assert "#2 (term_2) lost contact:" in text
         assert "1 clean, 1 not" in text
         assert "Output tail (#2, last 15 lines):\nheartbeat timed out" in text
+
+    def test_batch_carries_per_job_description_after_log(self):
+        text = render_batch_report([
+            _ev(1, command="pytest -q", log_path="/tmp/a.log", label="Run backend tests"),
+            _ev(2, command="npm test", log_path="/tmp/b.log", label=""),
+        ])
+
+        assert "  Log: /tmp/a.log\n  Description: Run backend tests" in text
+        assert "  Log: /tmp/b.log\n  Description:" not in text

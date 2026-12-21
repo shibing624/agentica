@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { fetchSubagentHistory, type SubagentDetail } from "../api";
+import { fetchSubagentHistory, type BackgroundJob, type SubagentDetail } from "../api";
 import { IconChevronDown, IconClock, IconExternal, IconTerminal, IconSubagent } from "../icons";
 import { useStrings } from "../i18n";
 import { setState, useAppState } from "../store";
@@ -31,13 +31,19 @@ function batchSummaryStatus(jobs: AutomatedJob[]): string {
   return nonOk ? nonOk.status : "finished";
 }
 
-function TerminalReportId({ job, sessionId, compact }: {
-  job: AutomatedJob; sessionId?: string | null; compact?: boolean;
+function resolveJobDescription(job: AutomatedJob, linked?: BackgroundJob): string {
+  const explicit = job.description.replace(/\s+/g, " ").trim();
+  if (explicit) return explicit;
+  const linkedLabel = (linked?.label ?? "").replace(/\s+/g, " ").trim();
+  if (linkedLabel) return linkedLabel;
+  return "";
+}
+
+function TerminalReportId({ job, sessionId, linked, compact }: {
+  job: AutomatedJob; sessionId?: string | null; linked?: BackgroundJob; compact?: boolean;
 }) {
   const S = useStrings();
-  const jobs = useAppState().bgJobsBySession[sessionId ?? ""];
   const label = compact ? job.id : `#${job.num} · ${job.id}`;
-  const linked = useMemo(() => terminalForReceipt(jobs, job.id, Number(job.num), job.log), [jobs, job]);
   if (!sessionId || !linked) return <span className="auto-job-name">{label}</span>;
   return (
     <button type="button" className="auto-job-name" title={`${S.chat.bgTerminals} · ${job.id}`}
@@ -59,6 +65,9 @@ export function AutomatedJobDetail({
   onOpenFile?: (path: string) => void;
 }) {
   const S = useStrings();
+  const bgJobs = useAppState().bgJobsBySession[sessionId ?? ""];
+  const linked = useMemo(() => terminalForReceipt(bgJobs, job.id, Number(job.num), job.log), [bgJobs, job]);
+  const description = resolveJobDescription(job, linked);
   return (
     <div className="auto-report-job">
       {showHeader && (
@@ -66,8 +75,9 @@ export function AutomatedJobDetail({
           <span className={`auto-job-status ${STATUS_TONE[job.status] ?? "warn"}`}>
             {S.chat.autoStatus[job.status] ?? job.status}
           </span>
-          <TerminalReportId job={job} sessionId={sessionId} />
+          <TerminalReportId job={job} sessionId={sessionId} linked={linked} />
           <span className="auto-job-detail">{job.detail} · {job.elapsed}</span>
+          {description && <span className="auto-job-desc">{description}</span>}
         </div>
       )}
       <div className="auto-report-grid">
@@ -197,16 +207,22 @@ export function AutomatedNotice({
   onOpenFile?: (path: string) => void;
 }) {
   const S = useStrings();
+  const bgJobs = useAppState().bgJobsBySession[sessionId ?? ""];
   const [open, setOpen] = useState(false);
   const report = useMemo(() => parseAutomatedReport(text), [text]);
   const subagent = useMemo(() => (report ? null : parseSubagentReport(text)), [report, text]);
   if (report) {
     const single = report.jobs.length === 1 ? report.jobs[0] : null;
     const headStatus = single ? single.status : batchSummaryStatus(report.jobs);
+    const linkedJobs = report.jobs.map((job) => terminalForReceipt(bgJobs, job.id, Number(job.num), job.log));
+    const descriptions = report.jobs.map((job, idx) => resolveJobDescription(job, linkedJobs[idx]));
+    const singleDesc = single ? descriptions[0] : "";
+    const hasBatchDesc = !single && descriptions.some(Boolean);
     return (
       <div className={"auto-report-card" + (open ? " open" : "")}>
         <div className="auto-report-head terminal-report-head">
           <button type="button" className="auto-report-title" aria-expanded={open}
+                  title={singleDesc || undefined}
                   onClick={() => setOpen((v) => !v)}>
             <span className="auto-report-icon"><IconTerminal /></span>
             <span>{S.chat.autoReportLabel}</span>
@@ -217,15 +233,27 @@ export function AutomatedNotice({
           </span>
           {single ? (
             <>
-              <TerminalReportId job={single} sessionId={sessionId} />
+              <TerminalReportId job={single} sessionId={sessionId} linked={linkedJobs[0]} />
               <span className="auto-job-detail">{single.detail} · {single.elapsed}</span>
             </>
           ) : (
             <span className="auto-job-detail">{S.chat.autoJobCount(report.jobs.length)}</span>
           )}
           <span className="auto-report-chev"><IconChevronDown /></span>
-          {!single && !open && <div className="terminal-report-ids">
-            {report.jobs.map(job => <TerminalReportId key={job.id} job={job} sessionId={sessionId} compact />)}
+          {single && singleDesc && (
+            <span className="auto-job-desc" title={singleDesc}>{singleDesc}</span>
+          )}
+          {!single && !open && <div className={"terminal-report-ids" + (hasBatchDesc ? " with-desc" : "")}>
+            {report.jobs.map((job, idx) => {
+              const desc = descriptions[idx];
+              const idEl = <TerminalReportId key={`${job.id}-${job.num}-${idx}`} job={job} sessionId={sessionId} linked={linkedJobs[idx]} compact />;
+              return hasBatchDesc ? (
+                <div className="terminal-report-item" key={`${job.id}-${job.num}-${idx}`}>
+                  {idEl}
+                  {desc && <span className="terminal-report-item-desc" title={desc}>{desc}</span>}
+                </div>
+              ) : idEl;
+            })}
           </div>}
         </div>
         {open && (

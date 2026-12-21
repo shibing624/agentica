@@ -106,12 +106,86 @@ test("a single report keeps its facts and drops the model guidance", () => {
     status: "finished",
     detail: "exit 0",
     elapsed: "6h3m19s",
+    description: "",
     command: "cd /repo && pytest -q",
     log: "/tmp/term_62.log",
     note: "",
     tail: "30 passed in 1.2s",
   });
   assert.equal(JSON.stringify(report).includes("No reply is needed"), false);
+});
+
+test("single and batch reports parse Description without colliding with multi-line commands", () => {
+  const singleText = [
+    "[Background terminal #12 (term_12) finished: exit 0 after 18s]",
+    "Description: Run regression test suite",
+    "Command: python3 - <<'EOF'",
+    "Description: inside heredoc should stay in command",
+    "EOF",
+    "Log: /tmp/term_12.log",
+    "",
+    GUIDANCE,
+  ].join("\n");
+  const single = parseAutomatedReport(singleText).jobs[0];
+  assert.equal(single.description, "Run regression test suite");
+  assert.equal(single.command, "python3 - <<'EOF'\nDescription: inside heredoc should stay in command\nEOF");
+
+  const batchText = [
+    "[2 background terminals finished]",
+    "- #1 (term_1) finished: exit 0 after 2m — pytest -q",
+    "  Log: /tmp/term_1.log",
+    "  Description: Run backend tests",
+    "- #2 (term_2) failed: exit 1 after 5s — npm test",
+    "",
+    "  Output tail (#2, last 15 lines):",
+    "  Description: inside output tail",
+    "  Log: /tmp/term_2.log",
+    "  Description: Run web tests",
+  ].join("\n");
+  const batch = parseAutomatedReport(batchText).jobs;
+  assert.equal(batch[0].description, "Run backend tests");
+  assert.equal(batch[1].description, "Run web tests");
+  assert.equal(batch[1].tail, "Description: inside output tail");
+});
+
+test("AutomatedNotice displays description from report text or linked background job record", () => {
+  // Historical report without Description: falls back to linked top-right panel label.
+  setState({
+    lang: "zh",
+    bgJobsBySession: {
+      demo: [{ id: "term_62", num: 62, log_path: "/tmp/term_62.log", label: "跑全量回归测试" }],
+    },
+  });
+  const linkedHtml = renderToStaticMarkup(React.createElement(AutomatedNotice, { sessionId: "demo", text: SINGLE }));
+  assert.match(linkedHtml, /class="auto-job-desc"[^>]*>跑全量回归测试<\/span>/);
+  assert.match(linkedHtml, /title="后台终端 · term_62"/);
+
+  // New report with Description: displays even without a linked record in bgJobsBySession.
+  const withDescText = [
+    "[Background terminal #63 (term_63) finished: exit 0 after 12s]",
+    "Description: 检查前端构建产物",
+    "Command: npm run build",
+    "Log: /tmp/term_63.log",
+  ].join("\n");
+  const unlinkedHtml = renderToStaticMarkup(React.createElement(AutomatedNotice, { sessionId: "missing", text: withDescText }));
+  assert.match(unlinkedHtml, /class="auto-job-desc"[^>]*>检查前端构建产物<\/span>/);
+
+  // Batch report shows per-job description in collapsed header and expanded job detail.
+  const jobs = parseAutomatedReport(BATCH).jobs;
+  setState({
+    lang: "zh",
+    bgJobsBySession: {
+      demo: jobs.map((j, i) => ({ id: j.id, num: Number(j.num), log_path: j.log, label: `任务描述 ${i + 1}` })),
+    },
+  });
+  const batchHeader = renderToStaticMarkup(React.createElement(AutomatedNotice, { sessionId: "demo", text: BATCH }));
+  assert.match(batchHeader, /terminal-report-ids with-desc/);
+  assert.match(batchHeader, /terminal-report-item-desc[^>]*>任务描述 1<\/span>/);
+  assert.match(batchHeader, /terminal-report-item-desc[^>]*>任务描述 4<\/span>/);
+
+  const detailHtml = renderToStaticMarkup(React.createElement(AutomatedJobDetail, { sessionId: "demo", job: jobs[0], showHeader: true }));
+  assert.match(detailHtml, /class="auto-job-desc">任务描述 1<\/span>/);
+  setState({ bgJobsBySession: {} });
 });
 
 test("a watch note between the log and the tail is kept", () => {

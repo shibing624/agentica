@@ -13,6 +13,7 @@ export type AutomatedJob = {
   status: string;
   detail: string;
   elapsed: string;
+  description: string;
   command: string;
   log: string;
   note: string;
@@ -35,10 +36,11 @@ const BATCH_JOB = /^- #(\d+) \(([^)]+)\) (.+?): (.+?) after (.+?) — (.*)$/;
 const TAIL = /^Output tail(?: \(last \d+ lines\))?:$/;
 const BATCH_TAIL = /^ {2}Output tail \(#(\d+)(?:, last \d+ lines)?\):$/;
 const BATCH_LOG = /^ {2}Log: (.*)$/;
+const BATCH_DESC = /^ {2}Description: (.*)$/;
 const SUBAGENT = /^\[Subagent ([^,\]]+), run ([^:\]]+): ([^.\]]+)\.[^\]\n]*\]$/;
 
 function emptyJob(): AutomatedJob {
-  return { num: "", id: "", status: "", detail: "", elapsed: "", command: "", log: "", note: "", tail: "" };
+  return { num: "", id: "", status: "", detail: "", elapsed: "", description: "", command: "", log: "", note: "", tail: "" };
 }
 
 function parseSingle(lines: string[]): AutomatedJob | null {
@@ -63,6 +65,10 @@ function parseSingle(lines: string[]): AutomatedJob | null {
     }
     if (section === "tail") {
       tail.push(raw);
+      continue;
+    }
+    if (section === "before" && raw.startsWith("Description: ")) {
+      job.description = raw.slice("Description: ".length).trim();
       continue;
     }
     if (raw.startsWith("Command: ")) {
@@ -130,6 +136,13 @@ function parseBatch(lines: string[]): AutomatedJob[] | null {
       inCommand = false;
       inTail = false;
       continue;
+    }
+    if (!inCommand && !inTail) {
+      const desc = BATCH_DESC.exec(raw);
+      if (desc) {
+        current.description = desc[1].trim();
+        continue;
+      }
     }
     if (inCommand) {
       current.command += "\n" + raw;

@@ -2279,6 +2279,11 @@ button.task-run{max-width:100%;padding:0;border:0;background:none;text-align:lef
 .terminal-report-head .auto-report-title::after{content:"";position:absolute;inset:0}
 .terminal-report-head .auto-report-chev{pointer-events:none}
 .terminal-report-ids{display:flex;flex:0 0 100%;flex-wrap:wrap;gap:4px 14px}
+.terminal-report-ids.with-desc{flex-direction:column;gap:3px}
+.terminal-report-item{display:flex;align-items:center;gap:8px;min-width:0}
+.terminal-report-item-desc{flex:1;min-width:0;font-size:12px;line-height:1.45;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.auto-job-desc{flex:0 0 100%;min-width:0;font-size:12.5px;line-height:1.45;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.auto-report-card.open .auto-job-desc{white-space:normal;word-break:break-word}
 button.auto-job-name{position:relative;display:inline-flex;align-items:center;gap:4px;border:0;background:none;padding:0;min-height:20px;cursor:pointer}
 button.auto-job-name svg{width:11px;height:11px}
 button.auto-job-name:hover,button.auto-job-name:focus-visible{color:var(--accent);text-decoration:underline}

@@ -1159,6 +1159,14 @@ _AUTOMATIC_REPORT_OPEN = "<automatic_report>"
 _AUTOMATIC_REPORT_CLOSE = "</automatic_report>"
 
 
+def _clean_report_description(label: str, command: str) -> str:
+    """Return a single-line human description when it adds information beyond the command."""
+    desc = " ".join((label or "").split())
+    if not desc or desc == " ".join((command or "").split()):
+        return ""
+    return desc
+
+
 def background_result_for_agent(event: BackgroundProcessCompleted) -> str:
     """Render a finished background command as a report for the agent."""
     status = exit_status(event.returncode)
@@ -1168,12 +1176,14 @@ def background_result_for_agent(event: BackgroundProcessCompleted) -> str:
     header_status = status
     if outcome is not None:
         _, header_status, watch_note = outcome
+    desc = _clean_report_description(event.label, event.command)
     lines = [
         f"[Background terminal #{event.num} ({event.id}) {header_status}: "
         f"{exit_detail(event.returncode)} after {event.elapsed}]",
-        f"Command: {event.command}",
-        f"Log: {event.log_path}",
     ]
+    if desc:
+        lines.append(f"Description: {desc}")
+    lines.extend([f"Command: {event.command}", f"Log: {event.log_path}"])
     if watch_note:
         lines.extend(["", watch_note])
     if tail:
@@ -1228,6 +1238,9 @@ def render_batch_report(events: Sequence[BackgroundProcessCompleted]) -> str:
             if tail:
                 lines.extend(["", f"  Output tail (#{event.num}, last {_BATCH_TAIL_LINES} lines):", tail])
         lines.append(f"  Log: {event.log_path}")
+        desc = _clean_report_description(event.label, event.command)
+        if desc:
+            lines.append(f"  Description: {desc}")
     failures = [s for s in statuses if s != "finished"]
     lines.extend(
         [
@@ -1893,15 +1906,23 @@ def _orphan_report(rec: Dict[str, Any]) -> str:
     to stop — a job that ends with nobody told.
     """
     tail = read_log_tail(str(rec.get("log_path") or ""), max_lines=20, max_chars=4000)
+    command = str(rec.get("command") or "")
+    desc = _clean_report_description(str(rec.get("label") or ""), command)
     lines = [
         f"[Background terminal #{rec.get('num')} ({rec.get('id')}) ended while nobody was watching]",
-        f"Command: {rec.get('command') or ''}",
-        f"Log: {rec.get('log_path') or ''}",
-        "",
-        "The process that started this job is gone, so its exit code was never "
-        "recorded and it is no longer running. Read the output before deciding "
-        "whether it succeeded.",
     ]
+    if desc:
+        lines.append(f"Description: {desc}")
+    lines.extend(
+        [
+            f"Command: {command}",
+            f"Log: {rec.get('log_path') or ''}",
+            "",
+            "The process that started this job is gone, so its exit code was never "
+            "recorded and it is no longer running. Read the output before deciding "
+            "whether it succeeded.",
+        ]
+    )
     if tail:
         lines.extend(["", "Output tail:", tail])
     return "\n".join(lines)
