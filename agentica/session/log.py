@@ -1175,6 +1175,7 @@ class SessionLog:
         active_digest: Optional[str] = None
         active_policy_keys: Optional[List[str]] = None
         last_prompt_tokens = 0
+        last_prompt_model: Optional[str] = None
 
         for entry in entries[start_idx:]:
             if entry.get("type") != "event":
@@ -1210,12 +1211,29 @@ class SessionLog:
                 content = entry.get("content")
                 if isinstance(content, str) and content:
                     active_prompt = content
+            elif name == "model_switch":
+                ev_to = entry.get("to")
+                sw_model = ev_to.get("model") if isinstance(ev_to, dict) else None
+                if isinstance(sw_model, str) and sw_model:
+                    active_model = sw_model
+                    last_prompt_tokens = 0
+                    last_prompt_model = None
             elif name == "token_usage":
                 req = entry.get("request")
                 if isinstance(req, dict):
                     p = int(req.get("input") or 0) + int(req.get("cache_read") or 0) + int(req.get("cache_write") or 0)
                     if p > 0:
                         last_prompt_tokens = p
+                        req_model = req.get("model")
+                        last_prompt_model = (
+                            str(req_model).strip()
+                            if isinstance(req_model, str) and req_model.strip()
+                            else active_model
+                        )
+            elif name == "request_end":
+                end_model = entry.get("model")
+                if isinstance(end_model, str) and end_model.strip() and last_prompt_tokens > 0:
+                    last_prompt_model = end_model.strip()
 
         if model and active_model and active_model != model:
             return ActivePrelude(None, [], None, None, [])
@@ -1230,14 +1248,15 @@ class SessionLog:
             self._trace_runtime_key = _runtime_trace_key(active_runtime, active_digest)
         if self._trace_policy_key_str is None and active_policy_keys is not None:
             self._trace_policy_key_str = json.dumps(active_policy_keys, ensure_ascii=False)
+        seed_model = last_prompt_model or active_model
         if (
-            active_model
+            seed_model
             and last_prompt_tokens > 0
             and self._last_request_prompt_tokens == 0
         ):
             self._last_request_prompt_tokens = last_prompt_tokens
             if self._last_request_model_id is None:
-                self._last_request_model_id = active_model
+                self._last_request_model_id = seed_model
 
         return ActivePrelude(
             active_prompt, active_tools, active_runtime, active_digest,

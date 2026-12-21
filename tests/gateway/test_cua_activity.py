@@ -338,3 +338,38 @@ def test_cua_disk_pruning_keeps_activity_and_enforces_ttl_and_cap(tmp_path):
     prune_frames_root(root, max_total_bytes=1024 * 1024, max_age_seconds=7 * 24 * 3600, now=now_ts, force=True)
     assert not old_dir.exists()
     assert activity_file.is_file()
+
+
+def test_prune_frames_root_throttles_per_root_and_atomic_writes_have_no_tmp_race(tmp_path):
+    import os
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from agentica.model.media import (
+        atomic_write_bytes,
+        prune_frames_root,
+        save_session_frame,
+    )
+
+    root_a = tmp_path / "root-a"
+    root_b = tmp_path / "root-b"
+    _, old_a = save_session_frame("u", "sa", b"old-a", "image/png", frames_root=root_a)
+    _, old_b = save_session_frame("u", "sb", b"old-b", "image/png", frames_root=root_b)
+    now_ts = time.time() + 1000.0
+    old_ts = now_ts - 10 * 24 * 3600
+    os.utime(old_a, (old_ts, old_ts))
+    os.utime(old_b, (old_ts, old_ts))
+
+    prune_frames_root(root_a, max_age_seconds=7 * 24 * 3600, now=now_ts)
+    # Pruning root_a must not throttle an immediate prune on distinct root_b.
+    prune_frames_root(root_b, max_age_seconds=7 * 24 * 3600, now=now_ts)
+    assert not old_a.exists()
+    assert not old_b.exists()
+
+    target = tmp_path / "concurrent.png"
+    payload = b"\x89PNG\r\n\x1a\nconcurrent"
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [pool.submit(atomic_write_bytes, target, payload) for _ in range(32)]
+        for fut in futs:
+            fut.result()
+    assert target.read_bytes() == payload
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []

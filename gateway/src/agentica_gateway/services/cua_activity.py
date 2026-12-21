@@ -35,6 +35,7 @@ from agentica.model.media import (
     MAX_DISK_TOTAL_BYTES,
     MAX_FRAME_BYTES,
     MIME_BY_EXT as _MIME_BY_EXT,
+    atomic_write_bytes,
     decode_image_item,
     frame_id_for_bytes,
     prune_frames_root,
@@ -288,9 +289,7 @@ class CuaSessionStore:
             path = self._frame_path(owner, session_id, frame.frame_id, frame.mime)
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.is_file():
-                tmp = path.with_name(path.name + ".tmp")
-                tmp.write_bytes(frame.data)
-                tmp.replace(path)
+                atomic_write_bytes(path, frame.data)
             frame.path = path
         except OSError:
             return
@@ -314,9 +313,7 @@ class CuaSessionStore:
             directory = self._session_dir(owner, session_id)
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / _ACTIVITY_FILE
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(path)
+            atomic_write_bytes(path, json.dumps(snapshot, ensure_ascii=False).encode("utf-8"))
         except OSError:
             pass
 

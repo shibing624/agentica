@@ -1076,6 +1076,7 @@ class PersistMixin:
                 slog._last_request_digests = None
             if cur_model_id:
                 slog._last_request_model_id = cur_model_id
+                req_payload["model"] = cur_model_id
 
             prev_prompt = slog._last_request_prompt_tokens
             if prev_prompt > 0:

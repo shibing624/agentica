@@ -343,6 +343,53 @@ class TestRunFunctionCalls:
         assert results[0].content == "[image attached]"
 
     @pytest.mark.asyncio
+    async def test_multimodal_tool_result_prefers_model_user_id_over_shared_workspace(
+        self, tmp_path, monkeypatch
+    ):
+        import base64
+        import weakref
+        from types import SimpleNamespace
+        from agentica.model import media
+        from agentica.model.media import frame_id_for_bytes, multimodal_tool_result
+
+        monkeypatch.setattr(media, "default_frames_root", lambda: tmp_path / "cua")
+        raw = b"\x89PNG\r\n\x1a\nowner-check"
+        data_url = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+
+        class _Agent:
+            session_id = "sess-owner"
+            workspace = SimpleNamespace(user_id="stale-other-user")
+            tool_input_guardrails = []
+            tool_output_guardrails = []
+            _cancelled = False
+            approve = None
+            _session_log = None
+            _run_hooks = None
+            tool_config = None
+
+        agent = _Agent()
+        model = self._make_model_instance()
+        model.user_id = "bob"
+        model._agent_ref = weakref.ref(agent)
+
+        def shot() -> dict:
+            """Return a screenshot."""
+            return multimodal_tool_result(
+                text="ok",
+                images=[{"url": data_url}],
+                text_summary="[image attached]",
+            )
+
+        fc = self._make_fc(shot, call_id="shot-owner")
+        results = []
+        async for _ in model.run_function_calls([fc], results):
+            pass
+
+        expected_fid = frame_id_for_bytes(raw)
+        assert (tmp_path / "cua" / "bob" / "sess-owner" / f"{expected_fid}.png").read_bytes() == raw
+        assert not (tmp_path / "cua" / "stale-other-user" / "sess-owner").exists()
+
+    @pytest.mark.asyncio
     async def test_parallel_execution_faster_than_serial(self):
         """N concurrency_safe tools each sleeping 0.1s should complete in ≈0.1s (parallel), not N*0.1s."""
         model = self._make_model_instance()

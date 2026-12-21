@@ -378,6 +378,88 @@ class TestCacheCliffHiddenBugs:
         assert log_with_model._last_request_prompt_tokens == 5000
         assert log_with_model._last_request_model_id == "m-a"
 
+    def test_trace_does_not_flag_cliff_after_model_switch_or_fallback(self, tmp_path):
+        from agentica.session.trace import analyze_entries
+
+        log = SessionLog("s-switch-cliff", base_dir=str(tmp_path))
+        log.append_event("session_meta", model="m-a")
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 5000, "cache_read": 0, "cache_write": 0, "output": 20, "total": 5020,
+            "model": "m-a",
+        })
+        log.append_event("request_end", status="completed")
+
+        # Explicit /model switch to m-b: persist omits prev_prompt; trace must not
+        # compare against m-a's prev_window_prompt.
+        log.append_event("model_switch", **{"from": {"model": "m-a"}, "to": {"model": "m-b"}})
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 5200, "cache_read": 0, "cache_write": 0, "output": 20, "total": 5220,
+            "model": "m-b",
+        })
+        log.append_event("request_end", status="completed")
+
+        # In-turn fallback (new format with request.model): m-b -> m-c without model_switch.
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 5300, "cache_read": 0, "cache_write": 0, "output": 20, "total": 5320,
+            "model": "m-c",
+        })
+        log.append_event("request_end", status="completed", model="m-c")
+
+        # Legacy fallback log: token_usage has no model, only request_end records m-d.
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 5400, "cache_read": 0, "cache_write": 0, "output": 20, "total": 5420,
+        })
+        log.append_event("request_end", status="completed", model="m-d")
+
+        # Real cache cliff on the same model (m-d -> m-d) is still detected.
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 5500, "cache_read": 0, "cache_write": 0, "output": 20, "total": 5520,
+            "model": "m-d",
+        })
+        log.append_event("request_end", status="completed", model="m-d")
+
+        analysis = analyze_entries(log.iter_raw_entries())
+        reqs = analysis["requests"]
+        assert len(reqs) == 5
+        assert not reqs[1].get("cacheCliff")
+        assert "prefixReuseRatio" not in reqs[1]
+        assert not reqs[2].get("cacheCliff")
+        assert "prefixReuseRatio" not in reqs[2]
+        assert not reqs[3].get("cacheCliff")
+        assert "prefixReuseRatio" not in reqs[3]
+        assert reqs[4].get("cacheCliff") is True
+        assert analysis["totals"]["cacheCliffs"] == 1
+
+    def test_active_prelude_tracks_fallback_and_model_switch_baseline_model(self, tmp_path):
+        log = SessionLog("s-prelude-fallback", base_dir=str(tmp_path))
+        log.append_event("session_meta", model="m-primary")
+        log.append_event("request_begin")
+        log.append_event("token_usage", request={
+            "input": 4000, "cache_read": 0, "cache_write": 0, "output": 10, "total": 4010,
+        })
+        log.append_event("request_end", status="completed", model="m-fallback")
+
+        # Resuming on m-primary should seed _last_request_model_id with m-fallback
+        # so the first request back on m-primary resets the baseline cleanly.
+        log.load_active_prelude(model="m-primary")
+        assert log._last_request_prompt_tokens == 4000
+        assert log._last_request_model_id == "m-fallback"
+
+        log2 = SessionLog("s-prelude-switch", base_dir=str(tmp_path))
+        log2.append_event("session_meta", model="m-a")
+        log2.append_event("token_usage", request={
+            "input": 4000, "cache_read": 0, "cache_write": 0, "output": 10, "total": 4010,
+        })
+        log2.append_event("model_switch", **{"from": {"model": "m-a"}, "to": {"model": "m-b"}})
+        log2.load_active_prelude(model="m-b")
+        assert log2._last_request_prompt_tokens == 0
+        assert log2._last_request_model_id is None
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

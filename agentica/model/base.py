@@ -1484,7 +1484,7 @@ class Model(ABC):
                                 session_frame_url,
                             )
 
-                            _frame_owner = self._spill_user_id(_agent_for_frame) or "default"
+                            _frame_owner = self.user_id or self._spill_user_id(_agent_for_frame) or "default"
                             for _img in envelope_images:
                                 _decoded = decode_image_item(_img)
                                 if _decoded is None:

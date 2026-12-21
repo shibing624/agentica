@@ -7,11 +7,13 @@
 import base64
 import binascii
 import hashlib
+import os
 import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
 from urllib.parse import quote
+from uuid import uuid4
 
 from pydantic import BaseModel, model_validator
 
@@ -44,7 +46,7 @@ MAX_DISK_BYTES_PER_SESSION = 32 * 1024 * 1024
 MAX_DISK_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_DISK_AGE_SECONDS = 7 * 24 * 3600
 _ROOT_PRUNE_INTERVAL_SECONDS = 60.0
-_last_root_prune_ts = 0.0
+_last_root_prune_ts: Dict[str, float] = {}
 
 EXT_BY_MIME: Dict[str, str] = {
     "image/png": "png",
@@ -136,6 +138,20 @@ def prune_session_frames_dir(
             break
 
 
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` via a unique sibling temp file and atomic rename."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def prune_frames_root(
     root: Path,
     *,
@@ -145,11 +161,12 @@ def prune_frames_root(
     force: bool = False,
 ) -> None:
     """Enforce TTL and cross-session disk budget across ``<root>/<owner>/<session>/``."""
-    global _last_root_prune_ts
     cur = time.time() if now is None else now
-    if not force and (cur - _last_root_prune_ts) < _ROOT_PRUNE_INTERVAL_SECONDS:
+    root_key = str(root)
+    last_ts = _last_root_prune_ts.get(root_key, 0.0)
+    if not force and (cur - last_ts) < _ROOT_PRUNE_INTERVAL_SECONDS:
         return
-    _last_root_prune_ts = cur
+    _last_root_prune_ts[root_key] = cur
     if not root.is_dir():
         return
     cutoff = cur - max_age_seconds
@@ -231,9 +248,7 @@ def save_session_frame(
     path = directory / f"{fid}.{ext}"
     directory.mkdir(parents=True, exist_ok=True)
     if not path.is_file():
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(raw)
-        tmp.replace(path)
+        atomic_write_bytes(path, raw)
     prune_session_frames_dir(directory)
     prune_frames_root(root, now=now)
     return fid, path

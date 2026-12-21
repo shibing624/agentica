@@ -165,6 +165,7 @@ def analyze_entries(
     seed_meta: Optional[Dict[str, Any]] = None,
     initial_model: Optional[str] = None,
     initial_provider: Optional[str] = None,
+    initial_prev_window_model: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Scan a session log once and return the Trace analysis payload.
 
@@ -216,6 +217,8 @@ def analyze_entries(
     prefix_reuse_hits = 0
     cache_cliff_count = 0
     prev_window_prompt = initial_prev_window_prompt
+    prev_window_model: Optional[str] = initial_prev_window_model or initial_model
+    open_request_inferred: Optional[Dict[str, Any]] = None
     usage_trend: List[Dict[str, Any]] = []
     # Seconds to the first streamed token, one per answered request.
     ttfts: List[float] = []
@@ -275,6 +278,9 @@ def analyze_entries(
             if sw_to["model"]:
                 current_model = sw_to["model"]
                 current_provider = sw_to["provider"] or None
+                if prev_window_model != current_model:
+                    prev_window_prompt = 0
+                    prev_window_model = current_model
                 if meta["model"] is None:
                     meta["model"] = current_model
                     if current_provider:
@@ -329,6 +335,7 @@ def analyze_entries(
         if entry_type == "compact_boundary":
             compaction_count += 1
             prev_window_prompt = 0
+            open_request_inferred = None
             if continuation and task_index >= 0 and entry.get("trigger") != "manual":
                 # Cut between two requests of one turn (the last one issued a
                 # tool call): a step of that turn, not a round of its own.
@@ -350,6 +357,7 @@ def analyze_entries(
             if not continuation:
                 task_index += 1
             saw_tool_call_this_request = False
+            open_request_inferred = None
             req_model = str(entry.get("model") or "").strip() or current_model
             req_provider = (
                 str(entry.get("provider") or "").strip()
@@ -408,8 +416,25 @@ def analyze_entries(
             if open_request is not None:
                 open_request["endTs"] = ts
                 if entry.get("model"):
-                    open_request["model"] = str(entry["model"]).strip()
+                    end_model = str(entry["model"]).strip()
+                    open_request["model"] = end_model
                     open_request["modelExplicit"] = True
+                    # Legacy fallback logs omitted `model` on token_usage and
+                    # only recorded it on request_end. Undo any cliff inferred
+                    # against the previous model's prompt window.
+                    if (
+                        open_request_inferred is not None
+                        and open_request_inferred["prev_model"]
+                        and open_request_inferred["prev_model"] != end_model
+                    ):
+                        prefix_reuse_steps = max(0, prefix_reuse_steps - 1)
+                        if open_request_inferred["was_hit"]:
+                            prefix_reuse_hits = max(0, prefix_reuse_hits - 1)
+                        if open_request_inferred["was_cliff"]:
+                            cache_cliff_count = max(0, cache_cliff_count - 1)
+                        open_request.pop("prefixReuseRatio", None)
+                        open_request.pop("cacheCliff", None)
+                    prev_window_model = end_model
                 if entry.get("provider"):
                     open_request["provider"] = str(entry["provider"]).strip()
                 dur = _ms_between(open_request["beginTs"], ts)
@@ -424,6 +449,7 @@ def analyze_entries(
                         open_request["activeMs"]
                     )
                 open_request = None
+            open_request_inferred = None
             continue
 
         if event_name == "token_usage":
@@ -447,7 +473,22 @@ def analyze_entries(
                 fresh_input = int(request.get("input") or 0)
             curr_prompt = fresh_input + cache_read + cache_write
             ratio_val = request.get("prefix_reuse_ratio")
-            ref_prev_raw = int(request.get("prev_prompt") or prev_window_prompt)
+            req_model = (
+                str(request.get("model") or "").strip()
+                or (open_request.get("model") if open_request is not None else None)
+                or current_model
+            )
+            prev_model_before = prev_window_model
+            model_changed = bool(req_model and prev_model_before and req_model != prev_model_before)
+            explicit_prev = int(request.get("prev_prompt") or 0)
+            inferred_from_window = False
+            if explicit_prev > 0:
+                ref_prev_raw = explicit_prev
+            elif not model_changed and prev_window_prompt > 0:
+                ref_prev_raw = prev_window_prompt
+                inferred_from_window = True
+            else:
+                ref_prev_raw = 0
             if ref_prev_raw > 0 and curr_prompt > 0:
                 # Recompute from the raw counts so historical logs written before
                 # the shrunken-prompt and >1.0-clamp fixes render truthfully too.
@@ -462,6 +503,14 @@ def analyze_entries(
                 reuse_ratio = None
                 ref_prev = 0
                 is_cliff = bool(request.get("cache_cliff"))
+            if open_request is not None and inferred_from_window and reuse_ratio is not None:
+                open_request_inferred = {
+                    "prev_model": prev_model_before,
+                    "was_hit": reuse_ratio >= 0.9,
+                    "was_cliff": is_cliff,
+                }
+            else:
+                open_request_inferred = None
             if reuse_ratio is not None:
                 prefix_reuse_steps += 1
                 if reuse_ratio >= 0.9:
@@ -470,6 +519,8 @@ def analyze_entries(
                 cache_cliff_count += 1
             if curr_prompt > 0:
                 prev_window_prompt = curr_prompt
+                if req_model:
+                    prev_window_model = req_model
             if open_request is not None:
                 open_request["tokens"] = {
                     "input": fresh_input, "cacheRead": cache_read,
@@ -661,16 +712,19 @@ def analyze_entries_incremental(
     prev_requests = prev_analysis.get("requests") or []
     prefix_requests = [dict(r) for r in prev_requests if r.get("taskIndex", -1) < split_ti]
     init_prev_prompt = 0
+    init_prev_model = None
     for req in reversed(prefix_requests):
         toks = req.get("tokens")
         if isinstance(toks, dict):
             p = int(toks.get("input") or 0) + int(toks.get("cacheRead") or 0) + int(toks.get("cacheWrite") or 0)
             if p > 0:
                 init_prev_prompt = p
+                init_prev_model = req.get("model")
                 break
     last_req_task = prefix_requests[-1]["taskIndex"] if prefix_requests else -1
     if any(t.get("compaction") and t.get("taskIndex", -1) > last_req_task for t in prev_tasks[:split_ti]):
         init_prev_prompt = 0
+        init_prev_model = None
 
     init_model = None
     init_provider = None
@@ -689,6 +743,7 @@ def analyze_entries_incremental(
         seed_meta=prev_analysis.get("meta"),
         initial_model=init_model,
         initial_provider=init_provider,
+        initial_prev_window_model=init_prev_model or init_model,
     )
 
     prefix_tasks = [dict(t) for t in prev_tasks[:split_ti]]
