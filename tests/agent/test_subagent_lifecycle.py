@@ -314,6 +314,14 @@ async def test_parallel_worker_approvals_use_owner_loop_and_unique_ids(tmp_path,
                 assert result["status"] == "cancelled"
             else:
                 assert result["result"] == decision, result
+        # ``stop_task`` cancels the worker on the background loop; the parked card
+        # is released back on this loop by the cancellation callback. The result
+        # snapshot can arrive before that callback has run, so let the owner loop
+        # drain before checking that nothing is left parked.
+        for _ in range(100):
+            if not pending.list():
+                break
+            await asyncio.sleep(0)
         assert not pending.list()
     finally:
         pending.deny_all()
