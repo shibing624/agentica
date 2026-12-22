@@ -269,3 +269,18 @@ def test_public_hands_out_the_typed_text_and_image_names_not_markers():
     turn = live_turn.start("s_img", owner="default", user_message="看图" + image_marker([name]) + "\n\n[图片内容]\n猫")
     pub = turn.public()
     assert (pub["user_message"], pub["user_images"]) == ("看图", [name])
+
+
+def test_public_hands_out_voice_audio_and_transcript_without_placeholder():
+    from agentica.session.rows import audio_marker
+
+    name = "b" * 64 + ".wav"
+    turn = live_turn.start(
+        "s_aud",
+        owner="default",
+        user_message="请听这条语音。" + audio_marker([name]) + "\n\n[语音转写]\n检查一下构建",
+    )
+    pub = turn.public()
+    assert pub["user_message"] == ""
+    assert pub["user_audios"] == [name]
+    assert pub["user_transcripts"] == ["检查一下构建"]

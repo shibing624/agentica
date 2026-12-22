@@ -93,6 +93,8 @@ export type ChatMsg = {
   /** Per-model subagent usage kept separate from main model stats. */
   subagentUsage?: SubagentTurnUsage[];
   previews?: string[];
+  audios?: string[];
+  voiceTranscripts?: string[];
   aborted?: boolean;
   /** True when this assistant turn was sealed by ``seal_incomplete_turn``. */
   interrupted?: boolean;

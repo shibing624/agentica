@@ -22,6 +22,7 @@ from agentica.run.display import RunDisplayEventKind, classify_run_response
 from agentica.run.response import AgentCancelledError
 from agentica.utils.log import logger
 from agentica.utils.string import replace_invalid_utf8
+from agentica.session.rows import audio_marker
 
 from .types import (
     ChatResult,
@@ -119,7 +120,11 @@ class AgentExecutionMixin:
             media,
             base_model_id=agent.model.id or "",
             base_supports_images=bool(agent.model.supports_images),
+            base_model=agent.model,
+            save_media=True,
         )
+        if plan.saved_audios:
+            message = message + audio_marker(plan.saved_audios)
         if plan.text_parts:
             message = message + "\n\n" + "\n\n".join(plan.text_parts)
         return message, (plan.images or None), plan.audio, plan.notes
@@ -378,6 +383,10 @@ class AgentExecutionMixin:
         message, run_images, run_audio, media_notes = await self._prepare_run_media(
             agent, message, media,
         )
+        if media and not automated:
+            active_turn = _pkg().live_turn.active(session_id, owner=resolved_owner)
+            if active_turn is not None:
+                active_turn.user_message = message
 
         try:
             if self._workspace:

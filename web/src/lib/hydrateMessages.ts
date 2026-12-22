@@ -112,6 +112,8 @@ export function eventsToChatMsgs(events: unknown[]): ChatMsg[] {
       }
       closeAssistant();
       const previews = row.images.map(imageUrl);
+      const audios = (row.audios || []).map(audioUrl);
+      const voiceTranscripts = (row.transcripts || []).filter(Boolean);
       const skill = parseSkillTurn(content);
       turnStartTs = explicitTs;
       turnEndTs = explicitTs;
@@ -123,6 +125,8 @@ export function eventsToChatMsgs(events: unknown[]): ChatMsg[] {
         ...(skill ? { skill } : {}),
         ...(row.turn != null ? { turn: row.turn } : {}),
         ...(previews.length ? { previews } : {}),
+        ...(audios.length ? { audios } : {}),
+        ...(voiceTranscripts.length ? { voiceTranscripts } : {}),
       });
       continue;
     }
@@ -227,6 +231,10 @@ export type RowView = {
   text: string;
   /** Stored picture names sent with the turn. */
   images: string[];
+  /** Stored voice recording names sent with the turn. */
+  audios?: string[];
+  /** Voice-to-text transcripts attached to the turn. */
+  transcripts?: string[];
   window: { notes: string; notes_path: string } | null;
   /** 1-based turn number from the start of the log, on rows a person's turn starts at. */
   turn?: number;
@@ -236,6 +244,7 @@ export type RowView = {
 export type ToolRowView = { error: boolean; text: string; steers: string[]; exit_code?: number | null };
 
 export const imageUrl = (name: string) => `/api/chat-images/${name}`;
+export const audioUrl = (name: string) => `/api/chat-audio/${name}`;
 
 function serverRow<T>(e: Record<string, unknown>): T {
   const row = e.row as T | undefined;
@@ -776,8 +785,8 @@ export function reconcileLiveTurnMsgs(
         ...(run.cron_job ? { cronJob: run.cron_job } : {}),
       });
     }
-  } else if (run.user_message) {
-    const promptText = run.user_message.trim();
+  } else if (run.user_message || run.user_images?.length || run.user_audios?.length || run.user_transcripts?.length) {
+    const promptText = (run.user_message || "").trim();
     let lastUser: ChatMsg | undefined;
     for (let i = msgs.length - 1; i >= 0; i--) {
       if (msgs[i].role === "user" && !msgs[i].automated && !msgs[i].steer) {
@@ -785,13 +794,24 @@ export function reconcileLiveTurnMsgs(
         break;
       }
     }
-    if (promptText && (!lastUser || lastUser.content.trim() !== promptText)) {
+    const audios = (run.user_audios || []).map(audioUrl);
+    const voiceTranscripts = (run.user_transcripts || []).filter(Boolean);
+    const previews = (run.user_images || []).map(imageUrl);
+    const sameUser = Boolean(
+      lastUser
+      && lastUser.content.trim() === promptText
+      && (lastUser.audios?.length || 0) === audios.length
+      && (lastUser.voiceTranscripts?.length || 0) === voiceTranscripts.length,
+    );
+    if (!sameUser) {
       msgs.push({
         role: "user",
-        content: run.user_message,
+        content: run.user_message || "",
         ts: startedAt || Date.now(),
         files: [],
-        previews: (run.user_images || []).map(imageUrl),
+        previews,
+        ...(audios.length ? { audios } : {}),
+        ...(voiceTranscripts.length ? { voiceTranscripts } : {}),
       });
     }
   }

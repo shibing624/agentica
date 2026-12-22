@@ -10,10 +10,12 @@ import tempfile
 from agentica.session.rows import (
     RELAYED_MARKER,
     STEER_GUIDANCE_PREFIX,
+    audio_marker,
     classify_user,
     image_marker,
     row_payload,
     split_image_markers,
+    split_media_markers,
     strip_image_markers,
     tool_error_of,
     split_window_preamble,
@@ -158,6 +160,7 @@ class TestWire:
 
 
 IMG = "a" * 64 + ".png"
+AUD = "c" * 64 + ".wav"
 
 
 class TestImagesAndTools:
@@ -170,6 +173,36 @@ class TestImagesAndTools:
     def test_user_payload_carries_images_not_markers(self):
         payload = row_payload(_row("hi" + image_marker([IMG])))
         assert (payload["text"], payload["images"]) == ("hi", [IMG])
+
+    def test_voice_markers_and_transcript_replace_placeholder_in_payload(self):
+        content = "请听这条语音。" + audio_marker([AUD]) + "\n\n[语音转写]\n帮我选定三个论文方向"
+        assert split_media_markers(content) == ("", [], [AUD], ["帮我选定三个论文方向"])
+        assert strip_image_markers(content) == "帮我选定三个论文方向"
+        payload = row_payload(_row(content))
+        assert payload["text"] == ""
+        assert payload["audios"] == [AUD]
+        assert payload["transcripts"] == ["帮我选定三个论文方向"]
+
+    def test_voice_only_transcript_without_saved_audio_drops_placeholder(self):
+        content = "请听这条语音。\n\n[语音转写]\n今天跑一下回归测试"
+        payload = row_payload(_row(content))
+        assert payload["text"] == ""
+        assert "audios" not in payload
+        assert payload["transcripts"] == ["今天跑一下回归测试"]
+
+    def test_typed_text_with_voice_keeps_both(self):
+        content = "参考需求" + audio_marker([AUD]) + "\n\n[语音转写]\n顺便加上单测"
+        payload = row_payload(_row(content))
+        assert payload["text"] == "参考需求"
+        assert payload["audios"] == [AUD]
+        assert payload["transcripts"] == ["顺便加上单测"]
+        assert strip_image_markers(content) == "参考需求\n顺便加上单测"
+
+    def test_im_image_placeholder_dropped_when_thumbnail_present(self):
+        content = "请看这条图片。" + image_marker([IMG])
+        payload = row_payload(_row(content))
+        assert payload["text"] == ""
+        assert payload["images"] == [IMG]
 
     def test_automated_rows_are_shown_as_logged(self):
         content = "report" + image_marker([IMG])

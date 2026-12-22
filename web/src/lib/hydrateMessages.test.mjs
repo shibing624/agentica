@@ -11,6 +11,7 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const {
+  audioUrl,
   consumeMatchingPendingSteer,
   eventsToChatMsgs: hydrate, reconcileLiveTurnMsgs,
   shouldAppendPendingSteer,
@@ -93,6 +94,47 @@ test("a turn's pictures come from row.images; the text is the server's", () => {
   assert.equal(msgs[3].previews, undefined);
 });
 
+test("voice rows hydrate audio URLs and transcripts without placeholder text", () => {
+  const wav = "c".repeat(64) + ".wav";
+  const msgs = eventsToChatMsgs([
+    {
+      type: "user",
+      content: "raw",
+      row: {
+        automated: false,
+        steer: false,
+        text: "",
+        images: [],
+        audios: [wav],
+        transcripts: ["帮我看看日志"],
+        window: null,
+      },
+    },
+    { type: "assistant", content: "好的" },
+  ]);
+  assert.equal(msgs[0].content, "");
+  assert.deepEqual(msgs[0].audios, [audioUrl(wav)]);
+  assert.deepEqual(msgs[0].voiceTranscripts, ["帮我看看日志"]);
+});
+
+test("reconcileLiveTurnMsgs renders live IM voice turn even when placeholder prose is empty", () => {
+  const wav = "d".repeat(64) + ".wav";
+  const msgs = [];
+  reconcileLiveTurnMsgs("s1", msgs, {
+    run_id: "r1",
+    session_id: "s1",
+    status: "running",
+    kind: "chat",
+    seq: 1,
+    user_message: "",
+    user_audios: [wav],
+    user_transcripts: ["正在执行的语音指令"],
+  });
+  assert.equal(msgs[0].role, "user");
+  assert.equal(msgs[0].content, "");
+  assert.deepEqual(msgs[0].audios, [`/api/chat-audio/${wav}`]);
+  assert.deepEqual(msgs[0].voiceTranscripts, ["正在执行的语音指令"]);
+});
 test("a tool row's error flag and folded steers come from the server row", () => {
   const msgs = eventsToChatMsgs([
     { type: "user", content: "run it" },

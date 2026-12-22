@@ -28,7 +28,7 @@ from ..models import (
     SessionApprovalModeRequest,
 )
 from ..services.agent_service import AgentService
-from ..services import chat_images, live_turn
+from ..services import chat_audio, chat_images, live_turn
 from ..services.cua_activity import cua_store
 from ..services.media_understanding import is_gemini
 from ..services.uploads import save_upload
@@ -241,6 +241,19 @@ async def chat_image(name: str):
     return FileResponse(
         path,
         media_type=chat_images.MEDIA_TYPE_BY_EXT[path.suffix.lstrip(".")],
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+@router.get("/api/chat-audio/{name}")
+async def chat_audio_file(name: str):
+    """A voice recording attached to a chat turn (content-addressed, so cacheable forever)."""
+    path = chat_audio.resolve(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="audio not found")
+    return FileResponse(
+        path,
+        media_type=chat_audio.MEDIA_TYPE_BY_EXT[path.suffix.lstrip(".")],
         headers={"Cache-Control": "private, max-age=31536000, immutable"},
     )
 

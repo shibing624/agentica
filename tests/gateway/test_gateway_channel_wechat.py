@@ -377,7 +377,7 @@ def test_extract_media_typed_kinds_and_skips_video_thumb():
                 "aeskey": "ab" * 16,
                 "media": {"encrypt_query_param": "e1"},
             }},
-            {"type": 3, "voice_item": {"media": {"encrypt_query_param": "e2"}}},
+            {"type": 3, "voice_item": {"media": {"encrypt_query_param": "e2"}, "text": "语音识别文本"}},
             {"type": 5, "video_item": {
                 "media": {"encrypt_query_param": "e3"},
                 "thumb_media": {"encrypt_query_param": "t3"},
@@ -396,6 +396,7 @@ def test_extract_media_typed_kinds_and_skips_video_thumb():
     # ImageItem.aeskey (bare hex) must ride on the CDNMedia dict — dropping
     # it is the other half of the inbound decrypt failure.
     assert typed[0][1]["aes_key"] == "ab" * 16
+    assert typed[1][1]["_transcript"] == "语音识别文本"
 
 
 @pytest.mark.asyncio

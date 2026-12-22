@@ -24,6 +24,7 @@ first via ``pilk`` (installed with the ``wechat`` extra).
 Videos larger than ``MAX_INLINE_VIDEO_BYTES`` are skipped (Gemini inline
 payloads cap at ~20MB).
 """
+import asyncio
 import base64
 import io
 import os
@@ -34,10 +35,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agentica.model.cost import get_model_supports_modality
 from agentica.config.profiles import get_setting
+from agentica.model.base import Model
 from agentica.model.message import Message
 from agentica.utils.log import logger
 
 from ..channels.base import InboundMedia
+from . import chat_audio
 
 # Gemini inline payloads cap at ~20MB; stay well under it.
 MAX_INLINE_VIDEO_BYTES = 15 * 1024 * 1024
@@ -66,11 +69,14 @@ class MediaPlan:
     ``text_parts`` are media-model descriptions/transcriptions to append
     to the user text; ``notes`` are user-facing one-liners about non-base
     models used or media that had to be skipped.
+    ``saved_audios`` holds content-addressed filenames written under
+    ``chat_audio`` so Desktop/Web can replay the original voice recording.
     """
     images: List[Any] = field(default_factory=list)
     audio: Optional[dict] = None
     text_parts: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+    saved_audios: List[str] = field(default_factory=list)
 
 
 def is_gemini(model_id: str) -> bool:
@@ -234,12 +240,21 @@ class MediaUnderstandingService:
         *,
         base_model_id: str,
         base_supports_images: bool,
+        base_model: Any = None,
+        save_media: bool = False,
     ) -> MediaPlan:
         """Decide how each media item reaches the agent (see module docstring)."""
         plan = MediaPlan()
         for item in media:
             try:
-                await self._route(item, plan, base_model_id, base_supports_images)
+                await self._route(
+                    item,
+                    plan,
+                    base_model_id,
+                    base_supports_images,
+                    base_model=base_model,
+                    save_media=save_media,
+                )
             except Exception as e:  # external I/O boundary: CDN/LLM calls
                 label = _MODALITY_LABELS.get(_KIND_TO_MODALITY.get(item.kind, ""), item.kind)
                 logger.warning(f"Media understanding failed for {item.kind}: {e}")
@@ -252,11 +267,20 @@ class MediaUnderstandingService:
         plan: MediaPlan,
         base_model_id: str,
         base_supports_images: bool,
+        *,
+        base_model: Any = None,
+        save_media: bool = False,
     ) -> None:
         if item.kind == "image":
             await self._route_image(item, plan, base_model_id, base_supports_images)
         elif item.kind == "voice":
-            await self._route_voice(item, plan, base_model_id)
+            await self._route_voice(
+                item,
+                plan,
+                base_model_id,
+                base_model=base_model,
+                save_media=save_media,
+            )
         elif item.kind == "video":
             await self._route_video(item, plan, base_model_id)
         else:
@@ -302,24 +326,79 @@ class MediaUnderstandingService:
         plan.text_parts.append(f"[图片内容]\n{text}")
         plan.notes.append(f"🖼 图片由 {spec['model_name']} 识别（底模不支持读图）")
 
-    async def _route_voice(self, item: InboundMedia, plan: MediaPlan, base_model_id: str) -> None:
+    async def _transcribe_voice_best_effort(
+        self,
+        audio_b64: str,
+        fmt: str,
+        base_model: Any,
+    ) -> str:
+        """Best-effort transcription so native-audio turns still record readable text."""
+        spec = resolve_media_model()
+        if spec is not None:
+            try:
+                return await asyncio.wait_for(
+                    self._describe(
+                        spec,
+                        [
+                            {"type": "text", "text": _VOICE_PROMPT},
+                            {"type": "audio_url", "audio_url": {"url": f"data:audio/{fmt};base64,{audio_b64}"}},
+                        ],
+                    ),
+                    timeout=20.0,
+                )
+            except Exception as e:
+                logger.warning(f"Media understanding: best-effort voice transcription via media_model failed: {e}")
+        if isinstance(base_model, Model):
+            try:
+                resp = await asyncio.wait_for(
+                    base_model.response([Message(role="user", content=_VOICE_PROMPT, audio={"data": audio_b64, "format": fmt})]),
+                    timeout=20.0,
+                )
+                return (resp.content or "").strip()
+            except Exception as e:
+                logger.warning(f"Media understanding: best-effort voice transcription via base_model failed: {e}")
+        return ""
+
+    async def _route_voice(
+        self,
+        item: InboundMedia,
+        plan: MediaPlan,
+        base_model_id: str,
+        *,
+        base_model: Any = None,
+        save_media: bool = False,
+    ) -> None:
         decoded = decode_voice(item.data)
         if decoded is None:
             logger.warning("Media understanding: voice decode failed (pilk installed?)")
+            if item.transcript:
+                plan.text_parts.append(f"[语音转写]\n{item.transcript}")
+                return
             plan.notes.append(
                 "⚠️ 语音解码失败：请安装 silk 解码库 pilk"
                 "（pip install pilk 或 pip install 'agentica[wechat]'）"
             )
             return
         payload, fmt = decoded
+        if save_media:
+            try:
+                plan.saved_audios.append(chat_audio.save(payload, fmt))
+            except Exception as e:
+                logger.warning(f"Media understanding: saving chat audio failed: {e}")
+        audio_b64 = base64.b64encode(payload).decode()
         if plan.audio is None and base_supports_modality(base_model_id, "audio"):
-            plan.audio = {"data": base64.b64encode(payload).decode(), "format": fmt}
+            plan.audio = {"data": audio_b64, "format": fmt}
+            transcript = item.transcript or await self._transcribe_voice_best_effort(audio_b64, fmt, base_model)
+            if transcript:
+                plan.text_parts.append(f"[语音转写]\n{transcript}")
+            return
+        if item.transcript:
+            plan.text_parts.append(f"[语音转写]\n{item.transcript}")
             return
         spec = resolve_media_model()
         if spec is None:
             self._note_unconfigured(plan, "audio")
             return
-        audio_b64 = base64.b64encode(payload).decode()
         # Gemini's OpenAI-compatible endpoint takes audio_url data URLs and
         # rejects OpenAI's native input_audio block.
         text = await self._describe(spec, [

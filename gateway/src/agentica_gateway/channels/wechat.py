@@ -616,6 +616,8 @@ class WxBotClient:
                 # media.aes_key when present (same rule as the official Node plugin).
                 if sub.get("aeskey"):
                     media["aes_key"] = sub["aeskey"]
+                if key == "voice_item" and isinstance(sub.get("text"), str) and sub["text"].strip():
+                    media["_transcript"] = sub["text"].strip()
                 out.append((kind, media))
         return out
 
@@ -930,7 +932,8 @@ class WeChatChannel(Channel):
             except Exception as e:
                 logger.warning(f"WeChat: media download failed ({kind}): {e}")
                 continue
-            out.append(InboundMedia(kind=kind, data=data))
+            transcript = str(cdn_media.get("_transcript") or "").strip() if isinstance(cdn_media, dict) else ""
+            out.append(InboundMedia(kind=kind, data=data, transcript=transcript))
         return out
 
     def _on_native_message(self, bot: WxBotClient, msg: dict) -> None:

@@ -43,6 +43,15 @@ STEER_GUIDANCE_PREFIX = "[User guidance received while you were working]"
 IMAGE_MARK_PREFIX = "[图片: "
 _IMAGE_MARK = re.compile(r"(?:^|\n\n)\[图片: ([0-9a-f]{64}\.(?:png|jpg|gif|webp))\]")
 _IMAGE_CUT = re.compile(r"(?:^|\n\n)\[图片: [0-9a-f]")
+AUDIO_MARK_PREFIX = "[语音: "
+_AUDIO_MARK = re.compile(r"(?:^|\n\n)\[语音: ([0-9a-f]{64}\.(?:wav|mp3|ogg|m4a))\]")
+_AUDIO_CUT = re.compile(r"(?:^|\n\n)\[语音: [0-9a-f]")
+_VOICE_TRANSCRIPT_CUT = re.compile(r"(?:^|\n\n)\[语音转写\]\n")
+_VOICE_TRANSCRIPT_RE = re.compile(
+    r"(?:^|\n\n)\[语音转写\]\n([\s\S]*?)(?=\n\n\[(?:图片|语音|视频|图片内容|语音转写|视频内容)|$)"
+)
+_VOICE_PLACEHOLDER_TEXTS = frozenset({"请听这条语音。", "请听这条语音"})
+_IMAGE_PLACEHOLDER_TEXTS = frozenset({"请看这条图片。", "请看这条图片"})
 # A steer that arrived while a tool ran is folded into that tool's result.
 _FOLDED_STEER = re.compile(
     r"(?:^|\n\n)\[User guidance received while you were working\]\n([\s\S]*?)"
@@ -193,6 +202,11 @@ def image_marker(names: Iterable[str]) -> str:
     return "".join(f"\n\n{IMAGE_MARK_PREFIX}{n}]" for n in names)
 
 
+def audio_marker(names: Iterable[str]) -> str:
+    """The text appended to a turn for the voice recordings stored under ``names``."""
+    return "".join(f"\n\n{AUDIO_MARK_PREFIX}{n}]" for n in names)
+
+
 def split_image_markers(text: str) -> Tuple[str, List[str]]:
     """``(what the person typed, stored image names)``.
 
@@ -205,8 +219,41 @@ def split_image_markers(text: str) -> Tuple[str, List[str]]:
     return (text[:cut.start()] if cut else text), names
 
 
+def split_media_markers(text: str) -> Tuple[str, List[str], List[str], List[str]]:
+    """``(prose, image_names, audio_names, voice_transcripts)``.
+
+    Separates stored image/voice markers and ``[语音转写]`` blocks from what the
+    person typed. Boilerplate IM placeholders (``请听这条语音。`` / ``请看这条图片。``)
+    are dropped once the actual audio/transcript or image thumbnail is present.
+    """
+    text = text or ""
+    images = _IMAGE_MARK.findall(text)
+    audios = _AUDIO_MARK.findall(text)
+    transcripts = [m.group(1).strip() for m in _VOICE_TRANSCRIPT_RE.finditer(text) if m.group(1).strip()]
+    cuts: List[int] = []
+    for pattern in (_IMAGE_CUT, _AUDIO_CUT):
+        m = pattern.search(text)
+        if m is not None:
+            cuts.append(m.start())
+    if transcripts:
+        m = _VOICE_TRANSCRIPT_CUT.search(text)
+        if m is not None:
+            cuts.append(m.start())
+    prose = text[: min(cuts)] if cuts else text
+    stripped = prose.strip()
+    if (audios or transcripts) and stripped in _VOICE_PLACEHOLDER_TEXTS:
+        prose = ""
+    elif images and not (audios or transcripts) and stripped in _IMAGE_PLACEHOLDER_TEXTS:
+        prose = ""
+    return prose, images, audios, transcripts
+
+
 def strip_image_markers(text: str) -> str:
-    return split_image_markers(text)[0]
+    prose, _images, _audios, transcripts = split_media_markers(text)
+    if transcripts:
+        joined = "\n".join(transcripts)
+        return f"{prose}\n{joined}" if prose.strip() else joined
+    return prose
 
 
 def tool_error_of(entry: Mapping[str, Any]) -> bool:
@@ -489,8 +536,11 @@ def row_payload(entry: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     if kind != "user":
         return None
     view = classify_user(entry)
-    text, images = (view.text, []) if view.automated else split_image_markers(view.text)
-    return {
+    if view.automated:
+        text, images, audios, transcripts = view.text, [], [], []
+    else:
+        text, images, audios, transcripts = split_media_markers(view.text)
+    payload: Dict[str, Any] = {
         "automated": view.automated,
         "steer": view.steer,
         "text": text,
@@ -500,3 +550,8 @@ def row_payload(entry: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
             "notes_path": view.window.notes_path,
         },
     }
+    if audios:
+        payload["audios"] = audios
+    if transcripts:
+        payload["transcripts"] = transcripts
+    return payload

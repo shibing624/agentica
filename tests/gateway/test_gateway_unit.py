@@ -275,8 +275,9 @@ class TestAgentServiceChatMedia:
 
     def test_fallback_voice_transcript_appended_and_noted(self, tmp_path, monkeypatch):
         from agentica_gateway.channels.base import InboundMedia
-        from agentica_gateway.services import media_understanding as mu
+        from agentica_gateway.services import chat_audio, media_understanding as mu
 
+        monkeypatch.setattr(chat_audio, "AGENTICA_HOME", str(tmp_path))
         class _FakeModel:
             async def response(self, messages):
                 return SimpleNamespace(content="你好，世界")
@@ -303,6 +304,7 @@ class TestAgentServiceChatMedia:
         ))
 
         sent_message = agent.run.call_args.args[0]
+        assert "[语音: " in sent_message
         assert "[语音转写]\n你好，世界" in sent_message
         assert agent.run.call_args.kwargs["audio"] is None
         assert result.media_notes

@@ -49,6 +49,7 @@ from agentica.session.rows import (
     legacy_tool_result_blocks,
     mark_window_replays,
     split_image_markers,
+    split_media_markers,
     strip_image_markers,
     tool_error_of,
 )
@@ -2962,8 +2963,17 @@ class SessionLog:
                     view = classify_user(entry)
                     if view.is_pure_window or view.steer or not view.opens_round:
                         continue
-                    prose, images = (view.text, []) if view.automated else split_image_markers(view.text)
+                    if view.automated:
+                        prose, images, audios, transcripts = view.text, [], [], []
+                    else:
+                        prose, images, audios, transcripts = split_media_markers(view.text)
                     user_text = (invocation_label(prose) or prose).strip()
+                    if transcripts:
+                        spoken = " ".join(transcripts)
+                        user_text = f"{user_text} {spoken}".strip() if user_text else spoken
+                    elif audios:
+                        audio_tag = "[语音]" if len(audios) == 1 else f"[语音×{len(audios)}]"
+                        user_text = f"{user_text} {audio_tag}".strip() if user_text else audio_tag
                     if images:
                         img_tag = "[图片]" if len(images) == 1 else f"[图片×{len(images)}]"
                         user_text = f"{user_text} {img_tag}".strip() if user_text else img_tag

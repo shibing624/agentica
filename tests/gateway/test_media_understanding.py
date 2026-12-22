@@ -226,6 +226,40 @@ class TestPrepareVoice:
         assert plan.notes == []
 
     @pytest.mark.asyncio
+    async def test_base_audio_capable_saves_audio_and_transcribes_with_media_model(self, tmp_path, monkeypatch):
+        from agentica_gateway.services import chat_audio
+
+        monkeypatch.setattr(chat_audio, "AGENTICA_HOME", str(tmp_path))
+        fake = _FakeModel("帮我整理今天实验进度")
+        _patch_media_model(monkeypatch, _media_model())
+        svc = _svc(create_model_fn=lambda *a, **kw: fake)
+        plan = await svc.prepare(
+            [InboundMedia(kind="voice", data=_wav_bytes())],
+            base_model_id="gemini-2.5-flash",
+            base_supports_images=True,
+            save_media=True,
+        )
+        assert plan.audio is not None
+        assert len(plan.saved_audios) == 1
+        assert chat_audio.resolve(plan.saved_audios[0]).read_bytes() == _wav_bytes()
+        assert plan.text_parts == ["[语音转写]\n帮我整理今天实验进度"]
+        assert plan.notes == []
+
+    @pytest.mark.asyncio
+    async def test_channel_transcript_used_without_extra_model_call(self, monkeypatch):
+        fake = _FakeModel("should not be called")
+        _patch_media_model(monkeypatch, _media_model())
+        svc = _svc(create_model_fn=lambda *a, **kw: fake)
+        plan = await svc.prepare(
+            [InboundMedia(kind="voice", data=_wav_bytes(), transcript="微信自带转写")],
+            base_model_id="deepseek-v4-flash",
+            base_supports_images=False,
+        )
+        assert plan.text_parts == ["[语音转写]\n微信自带转写"]
+        assert fake.calls == []
+        assert plan.notes == []
+
+    @pytest.mark.asyncio
     async def test_media_model_transcribes_and_notifies(self, monkeypatch):
         fake = _FakeModel("你好，世界")
         _patch_media_model(monkeypatch, _media_model())

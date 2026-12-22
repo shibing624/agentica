@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from agentica.agent.approvals import ApprovalDecision, ApprovalRegistry, PendingApproval
-from agentica.session.rows import split_image_markers
+from agentica.session.rows import split_media_markers
 
 if TYPE_CHECKING:
     from .agent_service import AgentService
@@ -299,10 +299,14 @@ class LiveTurn:
             "started_at_ms": int(self.started_wall * 1000),
         }
         if self.user_message:
-            text, images = split_image_markers(self.user_message)
+            text, images, audios, transcripts = split_media_markers(self.user_message)
             out["user_message"] = text
             if images:
                 out["user_images"] = images
+            if audios:
+                out["user_audios"] = audios
+            if transcripts:
+                out["user_transcripts"] = transcripts
         if self.cron_job:
             out["cron_job"] = self.cron_job
         if self.automated_message:

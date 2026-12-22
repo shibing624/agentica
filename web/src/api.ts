@@ -489,6 +489,10 @@ export type ActiveRunInfo = {
   user_message?: string;
   /** Stored picture names sent with the turn. */
   user_images?: string[];
+  /** Stored voice recording names sent with the turn. */
+  user_audios?: string[];
+  /** Voice-to-text transcripts attached to the turn. */
+  user_transcripts?: string[];
   cron_job?: { id: string; name: string };
   automated_message?: string;
 };

@@ -1837,7 +1837,7 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
   // plus any visible run error.
   const copyText = m.role === "assistant"
     ? assistantCopyText(m, { errorText, foldedReplies, effectiveProcessOpen, finalAnswer })
-    : m.content;
+    : [m.content, ...(m.voiceTranscripts || [])].filter(Boolean).join("\n\n");
   return (
     <div id={"msg-" + idx} data-turn={turn} data-role={m.role}
          className={"m " + (m.role === "user" ? "m-u" : "m-a") + (live ? " streaming" : "") + (searchFocused ? " search-focus" : "")}>
@@ -1899,18 +1899,37 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
             </div>
           );
         }) : (
-          (m.content || m.previews?.length || !m.error) && (
+          (m.content || m.previews?.length || m.audios?.length || m.voiceTranscripts?.length || !m.error) && (
             <div className="bub">
               {!!m.previews?.length && (
                 <div className="msg-previews">
                   {m.previews.map((src, i) => <PreviewableImage key={i} src={src} alt="" />)}
                 </div>
               )}
-              {skill
-                ? <SkillTurn name={skill.name} args={skill.args} source={m.content} onOpen={onOpenSkill} />
-                : m.role === "user"
-                  ? <CollapsibleUserText forceOpen={searchFocused}>{m.content}</CollapsibleUserText>
-                  : m.content}
+              {!!m.audios?.length && (
+                <div className="msg-audios">
+                  {m.audios.map((src, i) => (
+                    <VoiceAudioPlayer key={i} src={src} />
+                  ))}
+                </div>
+              )}
+              {m.content && (
+                skill
+                  ? <SkillTurn name={skill.name} args={skill.args} source={m.content} onOpen={onOpenSkill} />
+                  : m.role === "user"
+                    ? <CollapsibleUserText forceOpen={searchFocused}>{m.content}</CollapsibleUserText>
+                    : m.content
+              )}
+              {!!m.voiceTranscripts?.length && (
+                <div className="msg-transcripts">
+                  {m.voiceTranscripts.map((t, i) => (
+                    <div key={i} className="msg-transcript">
+                      {!m.audios?.length && <span className="msg-transcript-tag">{S.chat.voiceTranscript}</span>}
+                      <CollapsibleUserText forceOpen={searchFocused}>{t}</CollapsibleUserText>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )
         )}
@@ -1939,6 +1958,86 @@ function useLiveClock(active: boolean): number {
     return () => window.clearInterval(id);
   }, [active]);
   return now;
+}
+
+function fmtAudioTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const whole = Math.floor(sec);
+  const m = Math.floor(whole / 60);
+  const s = whole % 60;
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
+}
+
+function VoiceAudioPlayer({ src }: { src: string }) {
+  const S = useStrings();
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const [current, setCurrent] = useState(0);
+
+  const toggle = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  };
+
+  const seek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = audioRef.current;
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    el.currentTime = ratio * el.duration;
+    setCurrent(el.currentTime);
+  };
+
+  const pct = duration > 0 ? Math.min(100, (current / duration) * 100) : 0;
+
+  return (
+    <div className="msg-audio-player">
+      <audio
+        ref={audioRef}
+        className="msg-audio"
+        preload="metadata"
+        src={src}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+        onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
+        onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime || 0)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrent(0);
+        }}
+      />
+      <button
+        type="button"
+        className="msg-audio-btn"
+        onClick={toggle}
+        aria-label={playing ? S.chat.pauseVoice : S.chat.playVoice}
+      >
+        {playing ? (
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+            <rect x="2" y="1.5" width="3" height="9" rx="1" />
+            <rect x="7" y="1.5" width="3" height="9" rx="1" />
+          </svg>
+        ) : (
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+            <path d="M3 1.8a.6.6 0 0 1 .9-.52l6.6 4.2a.6.6 0 0 1 0 1.04l-6.6 4.2A.6.6 0 0 1 3 10.2V1.8z" />
+          </svg>
+        )}
+      </button>
+      <div className="msg-audio-track" onClick={seek} role="slider" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(current)}>
+        <div className="msg-audio-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <span className="msg-audio-time">
+        {playing || current > 0 ? `${fmtAudioTime(current)} / ${fmtAudioTime(duration)}` : fmtAudioTime(duration)}
+      </span>
+    </div>
+  );
 }
 
 function MessageFooter({ m, live, sessionId, idx, copyText }: {

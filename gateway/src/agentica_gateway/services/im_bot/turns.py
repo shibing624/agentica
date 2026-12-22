@@ -19,6 +19,9 @@ from agentica.utils.log import logger
 
 from ...channels.base import Channel, ChannelType, Message
 from .. import live_turn
+from .. import chat_images
+from ..media_understanding import sniff_image_mime
+from agentica.session.rows import image_marker
 from ..agent_service import ChatResult
 from ..channel_manager import ChannelManager
 from ..im_files import collect_auto_push_files, format_file_size
@@ -89,6 +92,14 @@ class ImTurnsMixin:
                 "voice": "请听这条语音。",
                 "video": "请看这条视频。",
             }.get(kind, "请查看这条媒体。")
+
+        img_names = [
+            chat_images.save(m.data, m.mime or sniff_image_mime(m.data))
+            for m in fetched_media
+            if m.kind == "image"
+        ]
+        if img_names:
+            text = text + image_marker(img_names)
 
         peer = self.find_live_cli_peer(target_session_id) if not fetched_media else None
         if peer is not None:

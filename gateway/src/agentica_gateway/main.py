@@ -45,8 +45,10 @@ from .card_page import (
     words_page,
 )
 from agentica.version import __version__
+from agentica.session.rows import image_marker
 from .config import settings
-from .services import live_turn
+from .services import chat_images, live_turn
+from .services.media_understanding import sniff_image_mime
 from .services.agent_service import AgentService
 from .services.scheduler_service import GatewayCronRunner, GatewayScheduler
 from .services.channel_manager import ChannelManager
@@ -941,6 +943,13 @@ async def _process_channel_batch(messages: list, session_id: str) -> None:
                 "voice": "请听这条语音。",
                 "video": "请看这条视频。",
             }.get(kind, "请查看这条媒体。")
+        img_names = [
+            chat_images.save(m.data, m.mime or sniff_image_mime(m.data))
+            for m in media
+            if m.kind == "image"
+        ]
+        if img_names:
+            text = text + image_marker(img_names)
 
         result = await deps.agent_service.chat(
             message=text,

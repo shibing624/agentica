@@ -54,6 +54,7 @@ class InboundMedia:
     kind: str          # "image" | "voice" | "video" | "file"
     data: bytes
     mime: str = ""     # best-effort MIME hint (may be empty)
+    transcript: str = ""  # channel-supplied ASR text for voice when present
 
 
 class Channel(ABC):
