@@ -95,9 +95,9 @@ class TestBuiltinFileToolReadFile:
             asyncio.run(file_tool.read_file(str(existing / "usage_tracking.py")))
 
         msg = str(exc.value)
-        assert "File not found:" in msg
-        assert "Resolved path:" in msg
-        assert f"Nearest existing parent: {existing}" in msg
+        assert msg == f"File not found: {existing / 'usage_tracking.py'}"
+        assert "Resolved path:" not in msg
+        assert "Nearest existing parent:" not in msg
         assert "Candidate paths:" not in msg
         assert str(candidate) not in msg
         assert "Next step:" not in msg
@@ -204,9 +204,9 @@ class TestMissingPathErrors:
             asyncio.run(file_tool.grep("class .*Config", path="missing-dir/config.py"))
 
         msg = str(exc.value)
-        assert "Path not found:" in msg
-        assert "Resolved path:" in msg
-        assert "Nearest existing parent:" in msg
+        assert msg == "Path not found: missing-dir/config.py"
+        assert "Resolved path:" not in msg
+        assert "Nearest existing parent:" not in msg
         assert "Did you mean:" not in msg
         assert "src/config.py" not in msg
         assert "Next step:" not in msg
@@ -1103,8 +1103,8 @@ class TestFileToolRegistrationGuard:
         assert "work_dir" in by_name["read_file"]
         assert "work_dir" in by_name["write_file"]
         assert "work_dir" in by_name["apply_patch"]
-        assert "work_dir" not in by_name["glob"]
-        assert "work_dir" not in by_name["grep"]
+        assert "work_dir" in by_name["glob"]
+        assert "work_dir" in by_name["grep"]
         assert "path" in by_name["glob"]
         assert "path" in by_name["grep"]
 
@@ -1274,7 +1274,9 @@ class TestPerCallWorkDir:
         with pytest.raises(FileNotFoundError) as err:
             asyncio.run(tool.read_file(".worktrees/feat/docs/a.md", work_dir=".worktrees/feat"))
         message = str(err.value)
-        assert f"Resolved path: {tree / '.worktrees' / 'feat' / 'docs' / 'a.md'}" in message
+        assert "File not found: .worktrees/feat/docs/a.md" in message
+        assert "Resolved path:" not in message
+        assert "Nearest existing parent:" not in message
         assert f"exists: {tree / 'docs' / 'a.md'}" in message
 
     def test_sandbox_keeps_the_platform_temp_dirs_writable(self, tmp_dir):
@@ -1296,6 +1298,21 @@ class TestPerCallWorkDir:
     def test_missing_work_dir_names_the_directory(self, tmp_dir, tmp_path):
         gone = tmp_path / "gone"
         tool = BuiltinFileTool(work_dir=str(tmp_dir))
-        with pytest.raises(FileNotFoundError, match="work_dir is not a directory"):
+        with pytest.raises(FileNotFoundError) as err:
             asyncio.run(tool.read_file("a.txt", work_dir=str(gone)))
+        assert str(err.value) == f"work_dir is not a directory: {gone}"
+
+    def test_grep_and_glob_accept_work_dir(self, tmp_dir):
+        session = Path(tmp_dir)
+        wt = session / ".worktrees" / "sub"
+        (wt / "pkg").mkdir(parents=True)
+        (wt / "pkg" / "mod.py").write_text("NEEDLE = 42\n")
+        tool = BuiltinFileTool(work_dir=str(session))
+
+        glob_out = asyncio.run(tool.glob("**/*.py", path="pkg", work_dir=str(wt)))
+        assert "mod.py" in glob_out
+
+        grep_out = asyncio.run(tool.grep("NEEDLE", path="pkg", work_dir=str(wt)))
+        assert "pkg/mod.py:1:" in grep_out
+        assert "NEEDLE = 42" in grep_out
 

@@ -350,6 +350,51 @@ class TestParsePatchEnvelope(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Update/Add/Delete File"):
             parse_patch_envelope("```\n@@\n-a\n+b\n```")
 
+    def test_merges_duplicate_update_file_sections_for_same_path(self):
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: app.py\n"
+            "@@\n"
+            "-a = 1\n"
+            "+a = 2\n"
+            "*** Update File: app.py\n"
+            "@@\n"
+            "-b = 1\n"
+            "+b = 2\n"
+            "*** End Patch"
+        )
+        operations = parse_patch_envelope(patch)
+        self.assertEqual(len(operations), 1)
+        self.assertEqual((operations[0].action, operations[0].path), ("update", "app.py"))
+        result = apply_diff("a = 1\nmid = 0\nb = 1\n", operations[0].diff, mode="default")
+        self.assertEqual(result, "a = 2\nmid = 0\nb = 2\n")
+
+    def test_create_mode_ignores_leading_hunk_header(self):
+        self.assertEqual(apply_diff("", "@@\n+line1\n+line2", mode="create"), "line1\nline2\n")
+        self.assertEqual(
+            apply_diff("", "@@ -0,0 +1,2 @@\n+line1\n+line2", mode="create"),
+            "line1\nline2\n",
+        )
+
+    def test_indented_begin_patch_in_hunk_is_not_nested_marker(self):
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: doc.py\n"
+            "@@\n"
+            "     \"\"\"Example:\n"
+            "     *** Begin Patch\n"
+            "-    old\n"
+            "+    new\n"
+            "*** End Patch"
+        )
+        operations = parse_patch_envelope(patch)
+        self.assertEqual(len(operations), 1)
+        original = '    """Example:\n    *** Begin Patch\n    old\n'
+        self.assertEqual(
+            apply_diff(original, operations[0].diff, mode="default"),
+            '    """Example:\n    *** Begin Patch\n    new\n',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

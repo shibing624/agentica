@@ -231,6 +231,7 @@ def parse_patch_envelope(patch: str) -> List[FilePatch]:
 
     operations: List[FilePatch] = []
     seen_paths = set()
+    update_index_by_path: dict[str, int] = {}
     index = 1
     while index < len(lines) - 1:
         while index < len(lines) - 1 and not lines[index].strip():
@@ -245,9 +246,6 @@ def parse_patch_envelope(patch: str) -> List[FilePatch]:
         path = marker.group(2).strip()
         if not path:
             raise ValueError(f"Missing file path on patch line {index + 1}.")
-        if path in seen_paths:
-            raise ValueError(f"Duplicate file operation for {path!r}.")
-        seen_paths.add(path)
 
         index += 1
         move_path = None
@@ -260,12 +258,11 @@ def parse_patch_envelope(patch: str) -> List[FilePatch]:
                 raise ValueError(f"Missing file path on patch line {index + 1}.")
             if move_path in seen_paths:
                 raise ValueError(f"Duplicate file operation for {move_path!r}.")
-            seen_paths.add(move_path)
             index += 1
 
         body_start = index
         while index < len(lines) - 1 and _file_marker(lines[index]) is None:
-            if _BEGIN_RE.fullmatch(lines[index].strip()):
+            if _BEGIN_RE.fullmatch(lines[index].rstrip()):
                 raise ValueError(f"Unexpected nested patch marker on line {index + 1}.")
             if _move_marker(lines[index]) is not None:
                 raise ValueError(
@@ -281,6 +278,32 @@ def parse_patch_envelope(patch: str) -> List[FilePatch]:
         elif not body and not move_path:
             raise ValueError(f"{action.title()} File {path!r} requires a diff body.")
 
+        if path in seen_paths:
+            existing_idx = update_index_by_path.get(path)
+            if (
+                action == "update"
+                and existing_idx is not None
+                and operations[existing_idx].move_path is None
+                and move_path is None
+            ):
+                existing = operations[existing_idx]
+                first_non_empty = next((ln for ln in body.split("\n") if ln.strip()), "")
+                sep = "\n" if first_non_empty.startswith("@@") else "\n@@\n"
+                merged_diff = f"{existing.diff}{sep}{body}" if existing.diff else body
+                operations[existing_idx] = FilePatch(
+                    action="update",
+                    path=path,
+                    diff=merged_diff,
+                    move_path=None,
+                )
+                continue
+            raise ValueError(f"Duplicate file operation for {path!r}.")
+
+        seen_paths.add(path)
+        if move_path is not None:
+            seen_paths.add(move_path)
+        if action == "update":
+            update_index_by_path[path] = len(operations)
         operations.append(FilePatch(action=action, path=path, diff=body, move_path=move_path))
 
     if not operations:
@@ -353,6 +376,11 @@ def _parse_create_diff(lines: List[str]) -> str:
             break
         line = parser.lines[parser.index]
         parser.index += 1
+        # Models occasionally emit a leading hunk header (e.g. "@@" or
+        # "@@ -0,0 +1,5 @@") right after "*** Add File:"; ignore it before
+        # content lines begin.
+        if not output and line.startswith("@@"):
+            continue
         if not line.startswith("+"):
             raise ValueError(f"Invalid Add File Line: {line}")
         output.append(line[1:])

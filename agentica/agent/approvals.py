@@ -879,9 +879,10 @@ def make_approve(
         # card never covered; the model gets the tool's own error and fixes it.
         bad_root = missing_call_work_dir(fc, work_dir=work_dir)
         if bad_root is not None:
+            raw_wd = (fc.arguments or {}).get("work_dir")
+            detail = "" if str(bad_root) == str(raw_wd or "").strip() else f" (checked {bad_root})"
             fc.denied_result = (
-                f"work_dir is not a directory: {(fc.arguments or {}).get('work_dir')}\n"
-                f"Resolved path: {bad_root}"
+                f"work_dir is not a directory: {raw_wd}{detail}"
             )
             fc.approval_trace = {
                 "tool": fc.function.name,

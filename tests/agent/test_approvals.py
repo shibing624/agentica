@@ -108,7 +108,7 @@ class TestMissingCallWorkDir:
 
         assert decision == "deny"
         assert registry.size == 0
-        assert fc.denied_result == f"work_dir is not a directory: {missing}\nResolved path: {missing}"
+        assert fc.denied_result == f"work_dir is not a directory: {missing}"
         assert fc.approval_trace["reason"] == "bad_work_dir"
         assert fc.approval_trace["wait_s"] == 0
 

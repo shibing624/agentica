@@ -722,8 +722,9 @@ class BuiltinFileTool(Tool):
             root = self.work_dir / root
         root = Path(os.path.abspath(root))
         if not root.is_dir():
+            detail = "" if str(root) == raw else f" (checked {root})"
             raise FileNotFoundError(
-                f"work_dir is not a directory: {work_dir}\nResolved path: {root}"
+                f"work_dir is not a directory: {work_dir}{detail}"
             )
         return root
 
@@ -776,37 +777,17 @@ class BuiltinFileTool(Tool):
         """Return an absolute path without requiring the target to exist."""
         return Path(os.path.abspath(path.expanduser()))
 
-    def _nearest_existing_parent(self, path: Path) -> Optional[Path]:
-        """Find the nearest existing parent for a possibly missing path."""
-        current = self._lexical_abs_path(path)
-        if current.exists():
-            return current if current.is_dir() else current.parent
-        for parent in current.parents:
-            if parent.exists():
-                return parent
-        return None
-
     def _missing_path_error(
         self, kind: str, raw_path: str, path: Path, *, root: Optional[Path] = None
     ) -> str:
-        """Build a missing-path error that exposes real path state.
+        """Build a concise missing-path error.
 
         With a per-call ``work_dir``, a relative path is resolved against that
         directory only. When the same path does exist from the session
         directory — typically the worktree prefix repeated in both ``work_dir``
         and ``file_path`` — say so, and let the model fix the call.
         """
-        resolved = self._lexical_abs_path(path)
-        nearest_parent = self._nearest_existing_parent(path)
-
-        lines = [
-            f"{kind} not found: {raw_path}",
-            f"Resolved path: {resolved}",
-        ]
-        if nearest_parent is not None:
-            lines.append(f"Nearest existing parent: {nearest_parent}")
-        else:
-            lines.append("Nearest existing parent: <none>")
+        lines = [f"{kind} not found: {raw_path}"]
         raw = Path(raw_path)
         if root is not None and root != self.work_dir and not raw.is_absolute() and not raw_path.startswith("~"):
             from_session = self._lexical_abs_path(self.work_dir / raw)
@@ -816,6 +797,8 @@ class BuiltinFileTool(Tool):
                     f"the session directory exists: {from_session} — pass it as an absolute "
                     "path, or make file_path relative to work_dir."
                 )
+            else:
+                lines.append(f"(searched under work_dir: {root})")
         return "\n".join(lines)
 
     def _result_path(self, raw_path: str, *, root: Optional[Path] = None) -> str:
@@ -1272,13 +1255,11 @@ class BuiltinFileTool(Tool):
     async def apply_patch(self, patch: str, work_dir: str = "") -> str:
         """Create, update, or delete UTF-8 text files in one atomic patch.
 
-        Prefer this over separate edits when a change spans multiple files or
-        separated regions. Each site in a file is one ``@@`` under the same
-        Update File, not another call. One Update File per path. The same
-        substitution in several files is one patch with several Update
-        File hunks, not a shell rewriter.
-        Related edits: parallel read_file, then one patch — not
-        read-then-patch one file at a time.
+        Put multiple edits to the same file as separate ``@@`` hunks under one
+        ``*** Update File:`` header. Small tightly-coupled edits (1-4 files)
+        fit well in one patch; for larger cross-module changes, split into
+        small batches (1-3 files per call) so a single context mismatch does
+        not reject the entire change.
         Use ``*** Add File: <path>`` (``+`` lines) to create a file alongside
         related updates, ``*** Delete File: <path>`` to remove a file, or
         ``*** Move to: <path>`` right under an ``*** Update File:`` header to
@@ -1310,15 +1291,10 @@ class BuiltinFileTool(Tool):
 
         Context is matched as written first; a block that differs only in
         trailing whitespace or in typographic quotes and dashes still applies.
-        Indentation must match. Parallel ``read_file`` the files you will
-        edit, then one patch covering all of them; do not reconstruct context
-        from memory.
+        Indentation must match; always ``read_file`` the target lines first
+        rather than reconstructing context from memory.
         The whole patch is preflight-checked (syntax, hunk matching, paths)
-        before any file is modified, so a rejected patch changes nothing. A
-        markdown fence, heredoc, or omitted Begin/End around a File header is
-        accepted. A keep line that forgot its leading space is recovered when
-        it uniquely matches the current file; other hunk lines still need
-        ' ', '-', or '+'.
+        before any file is modified, so a rejected patch changes nothing.
 
         Args:
             patch: Patch text: start with *** Begin Patch and end with *** End Patch. Use *** Add File: path with + lines; *** Update File: path with an optional *** Move to: new_path line followed by @@ hunks (space-prefixed context, - removed, + added, optional *** End of File anchor); *** Delete File: path to delete. Relative paths resolve against work_dir or the session directory.
@@ -1585,7 +1561,7 @@ class BuiltinFileTool(Tool):
                 removed += 1
         return added, removed
 
-    async def glob(self, pattern: str, path: str = ".") -> str:
+    async def glob(self, pattern: str, path: str = ".", *, work_dir: str = "") -> str:
         """Find files by name pattern, anywhere in a tree.
 
         `*` matches within one directory only; `**` recurses through every level,
@@ -1596,16 +1572,18 @@ class BuiltinFileTool(Tool):
 
         Args:
             pattern: Glob pattern to match paths against (e.g. "*.py" in one directory, "**/*.py" or "src/**/*.ts" recursively). May be absolute or relative to `path`.
-            path: Directory to search in. Defaults to "." (the session directory).
+            path: Directory to search in. Defaults to "." (the working directory).
+            work_dir: Working directory used to resolve a relative `path` (e.g. a worktree path). Omit to use the session directory.
 
         Returns:
             JSON list of sorted absolute file paths, empty when nothing matches.
         """
-        self._validate_path(path)
-        base_path = self._resolve_path(path)
+        root = self._call_root(work_dir)
+        self._validate_path(path, root=root)
+        base_path = self._resolve_path(path, root=root)
 
         if not base_path.exists():
-            raise FileNotFoundError(self._missing_path_error("Directory", path, base_path))
+            raise FileNotFoundError(self._missing_path_error("Directory", path, base_path, root=root))
 
         # The walk runs in a thread and fills `found` as it goes: a timeout on
         # a slow (network) mount then still reports what it reached, and
@@ -1671,6 +1649,7 @@ class BuiltinFileTool(Tool):
             path: str = ".",
             *,
             limit: int = 100,
+            work_dir: str = "",
     ) -> str:
         """Search file contents for a regex pattern.
 
@@ -1682,20 +1661,22 @@ class BuiltinFileTool(Tool):
 
         Args:
             pattern: Regular expression to search for (ripgrep syntax).
-            path: File or directory to search. Defaults to "." (the session directory); pass a narrower directory or file path to scope results.
+            path: File or directory to search. Defaults to "." (the working directory); pass a narrower directory or file path to scope results.
             limit: Maximum number of matching lines to return (default 100).
+            work_dir: Working directory used to resolve a relative `path` (e.g. a worktree path). Omit to use the session directory.
 
         Returns:
             Search results as formatted string
         """
-        self._validate_path(path)
-        base_path = self._resolve_path(path)
+        root = self._call_root(work_dir)
+        self._validate_path(path, root=root)
+        base_path = self._resolve_path(path, root=root)
         if not base_path.exists():
-            raise FileNotFoundError(self._missing_path_error("Path", path, base_path))
+            raise FileNotFoundError(self._missing_path_error("Path", path, base_path, root=root))
 
         rg_path = shutil.which("rg")
         if rg_path is None:
-            return await self._run_grep_fallback(pattern, path, limit)
+            return await self._run_grep_fallback(pattern, path, limit, root=root)
 
         # --with-filename: rg omits the path when given a single file, which
         # made the output `line:col:content` — the parser then read the line
@@ -1727,7 +1708,7 @@ class BuiltinFileTool(Tool):
             stdout, stderr, hit_cap = await asyncio.wait_for(
                 _collect_rg_output(
                     proc, max_lines, pattern=pattern, with_column=True,
-                    root=self.work_dir, sink=found,
+                    root=root, sink=found,
                 ),
                 timeout=_GREP_TIMEOUT,
             )
@@ -1774,12 +1755,14 @@ class BuiltinFileTool(Tool):
             pattern: str,
             path: str,
             limit: int,
+            *,
+            root: Optional[Path] = None,
     ) -> str:
         timeout = _GREP_TIMEOUT
         stop = threading.Event()
         try:
             return await asyncio.wait_for(
-                run_in_tool_pool(self._grep_fallback, pattern, path, limit, stop),
+                run_in_tool_pool(self._grep_fallback, pattern, path, limit, stop, root),
                 timeout=timeout,
             )
         except asyncio.TimeoutError:
@@ -1795,8 +1778,10 @@ class BuiltinFileTool(Tool):
             path: str,
             limit: int,
             stop: Optional[threading.Event] = None,
+            root: Optional[Path] = None,
     ) -> str:
-        base_path = self._resolve_path(path)
+        effective_root = root if root is not None else self.work_dir
+        base_path = self._resolve_path(path, root=effective_root)
         try:
             regex_pattern = re.compile(pattern)
         except re.error as e:
@@ -1827,7 +1812,7 @@ class BuiltinFileTool(Tool):
                 break
             try:
                 with open(fp, "r", encoding="utf-8", errors="ignore") as handle:
-                    rel = _relativize(str(fp), self.work_dir)
+                    rel = _relativize(str(fp), effective_root)
                     for line_num, line in enumerate(handle, 1):
                         if regex_pattern.search(line):
                             results.append(
@@ -1839,7 +1824,7 @@ class BuiltinFileTool(Tool):
             except OSError as exc:
                 unreadable_count += 1
                 if not unreadable_first:
-                    unreadable_first = f"{_relativize(str(fp), self.work_dir)}: {exc.strerror or exc}"
+                    unreadable_first = f"{_relativize(str(fp), effective_root)}: {exc.strerror or exc}"
                 continue
 
         result = "\n".join(results) if results else f"No matches found for '{pattern}'"
