@@ -1,4 +1,4 @@
-"""Tests for McpTool.defer_schema: optional MCP tools stay executable but do
+"""Tests for McpTool.defer_loading: optional MCP tools stay executable but do
 not expand into the top-level provider schema, so MCP inventory churn no longer
 cold-starts the prompt cache (Reasonix use_capability 移植的 MCP 侧)。
 
@@ -44,14 +44,14 @@ class _FakeSession:
         return _FakeToolsResult(self._tools)
 
 
-class TestMcpToolDeferSchema(unittest.IsolatedAsyncioTestCase):
-    async def test_defer_schema_marks_functions_deferred(self):
+class TestMcpToolDeferLoading(unittest.IsolatedAsyncioTestCase):
+    async def test_defer_loading_marks_functions_deferred(self):
         from agentica.tools.mcp_tool import McpTool
         from agentica.tools.use_capability_tool import UseCapabilityTool
         from agentica.agent import Agent
         from agentica.model.openai import OpenAIChat
 
-        mcp = McpTool(session=_FakeSession([_FakeTool("search"), _FakeTool("echo")]), defer_schema=True)
+        mcp = McpTool(session=_FakeSession([_FakeTool("search"), _FakeTool("echo")]), defer_loading=True)
         await mcp.initialize()
         self.assertIn("search", mcp.functions)
         self.assertTrue(mcp.functions["search"].deferred)
@@ -64,6 +64,9 @@ class TestMcpToolDeferSchema(unittest.IsolatedAsyncioTestCase):
         agent.update_model()
         listed = await cap.use_capability(agent, action="list")
         self.assertIn("Long optional instructions", listed)
+        searched = await cap.use_capability(agent, action="search", query="search")
+        self.assertIn("search", searched)
+        self.assertIn("Long optional instructions", searched)
         inspected = json.loads(await cap.use_capability(agent, action="inspect", name="search"))
         self.assertEqual(inspected.get("server_instructions"), "Long optional instructions")
 
@@ -84,7 +87,7 @@ def test_config_opt_in_keeps_optional_mcp_catalog_out_of_wire_schema(tmp_path, m
     config = tmp_path / "mcp.json"
     config.write_text(json.dumps({"mcpServers": {
         "always": {"command": "test-always"},
-        "optional": {"command": "test-optional", "defer_schema": True},
+        "optional": {"command": "test-optional", "defer_loading": True},
     }}))
     monkeypatch.chdir(tmp_path)
     catalog = ["one", "two"]

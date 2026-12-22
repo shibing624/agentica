@@ -29,7 +29,7 @@ Agentica 自己的跨会话记忆写在 `MEMORY.md` 和 `memory/*.md` 里，常�
 }
 ```
 
-已经有地址的服务写成 `"url": "http://127.0.0.1:8081/sse"`，不必再写 `command`。`"enable": false` 会跳过这一项，文件留着但不会加载。工具很多、不想每次都把完整 schema 放进上下文时，给这一项加 `"defer_schema": true`：模型先通过 `use_capability` 查看和调用，真正执行时仍走原来的审批。
+已经有地址的服务写成 `"url": "http://127.0.0.1:8081/sse"`，不必再写 `command`。`"enable": false` 会跳过这一项，文件留着但不会加载。工具很多、不想每次都把完整 schema 放进上下文时，给这一项加 `"defer_loading": true`：模型先通过 `use_capability` 搜索、查看和调用，真正执行时仍走原来的审批。
 
 项目目录里如果有 `mcp.json`（或旧的 `mcp_config.json` / `.yaml` / `.yml`），优先用项目这份，而不是家目录那份。
 

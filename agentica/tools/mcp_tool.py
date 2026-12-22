@@ -513,7 +513,7 @@ class McpTool(Tool):
             sse_timeout: float = DEFAULT_CONNECT_TIMEOUT_S,
             sse_read_timeout: float = DEFAULT_READ_TIMEOUT_S,
             terminate_on_close: bool = True,
-            defer_schema: bool = False,
+            defer_loading: bool = False,
             server_name: Optional[str] = None,
             elicitation_callback: Optional[Callable[..., Any]] = None,
     ):
@@ -614,8 +614,8 @@ class McpTool(Tool):
 
         self.include_tools = include_tools
         self.exclude_tools = exclude_tools or []
-        self.defer_schema = defer_schema
-        self._defer_schema_explicit = False
+        self.defer_loading: bool = bool(defer_loading)
+        self._defer_loading_explicit: bool = False
         self._tool_specs: Optional[list[dict]] = None
         self._cache_identity: Optional[dict] = None
         self._config_server_name: Optional[str] = server_name
@@ -638,6 +638,13 @@ class McpTool(Tool):
     def _server_label(self) -> str:
         return self._config_server_name or self.name
 
+    def estimated_schema_chars(self) -> int:
+        """Deterministic size estimate (in chars) of this server's eager tool schemas + instructions."""
+        total = len(self._server_instructions or "")
+        for fn in self.functions.values():
+            total += len(json.dumps(fn.to_dict(), ensure_ascii=False, sort_keys=True))
+        return total
+
     def set_ask_callback_provider(
         self, provider: Optional[Callable[[], Optional[Callable[..., Any]]]]
     ) -> None:
@@ -646,7 +653,7 @@ class McpTool(Tool):
 
     def get_system_prompt(self) -> Optional[str]:
         """Return server-supplied MCP instructions when provided during initialize."""
-        if self.defer_schema or not self._server_instructions:
+        if self.defer_loading or not self._server_instructions:
             return None
         return f"## MCP Server `{self._server_label()}`\n{self._server_instructions}"
 
@@ -1346,7 +1353,7 @@ class McpTool(Tool):
                     parameters=tool_params,
                     entrypoint=entrypoint,
                     skip_entrypoint_processing=True,
-                    deferred=self.defer_schema,
+                    deferred=self.defer_loading,
                     timeout=fn_timeout,
                     manages_own_timeout=True,
                     origin=ToolOrigin(
@@ -1366,7 +1373,7 @@ class McpTool(Tool):
 
     def mark_deferred(self) -> None:
         """Mark every registered tool on this server as ``deferred=True``."""
-        self.defer_schema = True
+        self.defer_loading = True
         for fn in self.functions.values():
             fn.deferred = True
 
@@ -1387,11 +1394,11 @@ class McpTool(Tool):
             timeout=self._timeout,
             read_timeout=self._read_timeout,
             terminate_on_close=self._terminate_on_close,
-            defer_schema=self.defer_schema,
+            defer_loading=self.defer_loading,
             server_name=self._config_server_name,
             elicitation_callback=self._elicitation_callback,
         )
-        cloned._defer_schema_explicit = self._defer_schema_explicit
+        cloned._defer_loading_explicit = self._defer_loading_explicit
         cloned._cache_identity = self._cache_identity
         cloned._config_server_name = self._config_server_name
         cloned._config_path = self._config_path
@@ -1461,10 +1468,10 @@ class McpTool(Tool):
                     terminate_on_close=True if is_streamable_http else False,
                     include_tools=server.include_tools,
                     exclude_tools=server.exclude_tools,
-                    defer_schema=server.defer_schema,
+                    defer_loading=server.defer_loading,
                     server_name=name,
                 )
-                tool._defer_schema_explicit = server.defer_schema_explicit
+                tool._defer_loading_explicit = server.defer_loading_explicit
                 logger.debug(f"Created {transport_type} tool for server '{name}' with URL: {server.url}")
                 resolved_cwd = None
             else:
@@ -1494,10 +1501,10 @@ class McpTool(Tool):
                     read_timeout=server.read_timeout,
                     include_tools=server.include_tools,
                     exclude_tools=server.exclude_tools,
-                    defer_schema=server.defer_schema,
+                    defer_loading=server.defer_loading,
                     server_name=name,
                 )
-                tool._defer_schema_explicit = server.defer_schema_explicit
+                tool._defer_loading_explicit = server.defer_loading_explicit
                 logger.debug(
                     f"Created stdio tool for server '{name}' with command={server.command!r}, args={resolved_args!r}"
                 )

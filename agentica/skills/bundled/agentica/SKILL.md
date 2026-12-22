@@ -54,7 +54,7 @@ Everything agentica keeps is under `~/.agentica` (or `$AGENTICA_HOME`):
 |---|---|
 | `config.yaml` | named profiles + `active_profile`; the file is hand-editable and comments survive writes |
 | `.env` | hand-maintained keys, loaded in addition to `config.yaml` |
-| `mcp.json` | MCP server definitions auto-loaded on agent construction (supports `defer_schema: true`) |
+| `mcp.json` | MCP server definitions auto-loaded on agent construction (supports `defer_loading: true`) |
 | `logs/` | one log per CLI process; often the fastest way to see what another session actually did |
 | `workspace/` | long-term memory; standing rules in `users/<id>/AGENTS.md` (see below) |
 | `skills/` | user-installed skills, one directory per skill with a `SKILL.md` |

@@ -281,10 +281,9 @@ class Function(BaseModel):
     # "block"  = tool must complete before honoring cancellation (e.g. agent delegation).
     # Mirrors CC's interruptBehavior() declaration.
     interrupt_behavior: str = "cancel"  # "cancel" | "block"
-    # If True, tool description is NOT sent to LLM by default.
-    # The tool can be discovered via a tool_search mechanism and loaded on demand.
+    # If True, tool schema is omitted from the top-level provider tool list.
+    # The tool stays executable and is discovered/invoked via `use_capability`.
     # Reduces per-call token cost when many tools are registered.
-    # Mirrors CC's shouldDefer / isDeferredTool pattern.
     deferred: bool = False
     # Optional availability check. If set, called before including this tool
     # in the LLM schema. Return True = available, False = skip.
@@ -883,7 +882,13 @@ def get_function_call(
             target_args = function_call.arguments.get("arguments")
             target = functions.get(target_name) if isinstance(target_name, str) else None
             if target is not None and target.deferred and target.name != name and target.is_available():
-                return get_function_call(target_name, json.dumps(target_args), call_id, functions)
+                if target_args is None:
+                    serialized_args = "{}"
+                elif isinstance(target_args, str):
+                    serialized_args = target_args
+                else:
+                    serialized_args = json.dumps(target_args)
+                return get_function_call(target_name, serialized_args, call_id, functions)
     return function_call
 
 

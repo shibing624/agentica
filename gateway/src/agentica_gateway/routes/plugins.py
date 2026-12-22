@@ -26,7 +26,10 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 
 from agentica.config import AGENTICA_HOME, AGENTICA_SKILL_DIR
-from agentica.mcp.config import AUTO_DEFER_MCP_TOOL_THRESHOLD
+from agentica.mcp.config import (
+    AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD,
+    AUTO_DEFER_MCP_TOOL_THRESHOLD,
+)
 from agentica.mcp.importer import SUPPORTED_SOURCES, discover_external_mcp_servers, import_mcp_servers
 from agentica.skills.skill_loader import SkillLoader
 from agentica.tools.builtin import get_builtin_tools
@@ -116,14 +119,15 @@ async def list_mcp_servers():
             "args": cfg.get("args") or [],
             "url": cfg.get("url", ""),
             "env_keys": list((cfg.get("env") or {}).keys()),
-            "defer_schema": cfg.get("defer_schema") is True,
-            "defer_schema_explicit": "defer_schema" in cfg,
+            "defer_loading": cfg.get("defer_loading") is True,
+            "defer_loading_explicit": "defer_loading" in cfg,
         })
     out.sort(key=lambda x: x["name"])
     return {
         "servers": out,
         "total": len(out),
         "auto_defer_threshold": AUTO_DEFER_MCP_TOOL_THRESHOLD,
+        "auto_defer_schema_chars_threshold": AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD,
     }
 
 
@@ -152,8 +156,8 @@ async def create_mcp_server(
         entry["headers"] = body.headers
     if body.timeout:
         entry["timeout"] = body.timeout
-    if body.defer_schema is not None:
-        entry["defer_schema"] = bool(body.defer_schema)
+    if body.defer_loading is not None:
+        entry["defer_loading"] = bool(body.defer_loading)
     servers[name] = entry
     _save_mcp_servers(servers)
     # New tool must be visible to the agent(s) already backing this web session,
@@ -173,11 +177,11 @@ async def update_mcp_server(
     if name not in servers:
         raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found")
     entry = dict(servers[name])
-    entry["defer_schema"] = bool(body.defer_schema)
+    entry["defer_loading"] = bool(body.defer_loading)
     servers[name] = entry
     _save_mcp_servers(servers)
     await svc._invalidate_cache()
-    return {"status": "updated", "name": name, "defer_schema": entry["defer_schema"]}
+    return {"status": "updated", "name": name, "defer_loading": entry["defer_loading"]}
 
 
 @router.get("/mcp/import/preview")
@@ -206,7 +210,7 @@ async def run_mcp_import(
         sources,
         names=body.names,
         overwrite=body.overwrite,
-        defer_schema=body.defer_schema,
+        defer_loading=body.defer_loading,
     )
     if result["imported"]:
         await svc._invalidate_cache()

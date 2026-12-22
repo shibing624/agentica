@@ -163,7 +163,7 @@ class TestMcpCrud:
         resp = c.post("/api/mcp/servers", json={"name": "empty"})
         assert resp.status_code == 400
 
-    def test_defer_schema_toggle_and_import_routes(self, client, tmp_path, monkeypatch):
+    def test_defer_loading_toggle_and_import_routes(self, client, tmp_path, monkeypatch):
         c, svc, home = client
         fake_home = tmp_path / "ext_home"
         fake_home.mkdir()
@@ -182,13 +182,16 @@ class TestMcpCrud:
         assert "config" not in srvs[0]
         assert srvs[0]["env_keys"] == ["SECRET"]
 
-        imp = c.post("/api/mcp/import", json={"names": ["cc-srv"], "defer_schema": True})
+        imp = c.post("/api/mcp/import", json={"names": ["cc-srv"], "defer_loading": True})
         assert imp.status_code == 200
         assert imp.json()["imported"] == [{"name": "cc-srv", "source": "claude-code"}]
         row = c.get("/api/mcp/servers").json()["servers"][0]
-        assert row["defer_schema"] is True
+        assert row["defer_loading"] is True
 
-        toggled = c.put("/api/mcp/servers/cc-srv", json={"defer_schema": False})
+        toggled = c.put("/api/mcp/servers/cc-srv", json={"defer_loading": False})
         assert toggled.status_code == 200
-        assert toggled.json()["defer_schema"] is False
-        assert c.get("/api/mcp/servers").json()["servers"][0]["defer_schema"] is False
+        assert toggled.json()["defer_loading"] is False
+        row2 = c.get("/api/mcp/servers").json()["servers"][0]
+        assert row2["defer_loading"] is False
+        stored = json.loads((home / "mcp.json").read_text(encoding="utf-8"))
+        assert stored["mcpServers"]["cc-srv"]["defer_loading"] is False

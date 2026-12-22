@@ -229,7 +229,7 @@ def import_mcp_servers(
     *,
     names: Optional[Iterable[str]] = None,
     overwrite: bool = False,
-    defer_schema: bool = False,
+    defer_loading: bool = False,
     dry_run: bool = False,
     target_path: Optional[Path] = None,
     home_dir: Optional[Path] = None,
@@ -254,8 +254,8 @@ def import_mcp_servers(
             skipped.append({"name": name, "source": item["source"], "reason": "already_exists"})
             continue
         cfg = dict(item["config"])
-        if defer_schema:
-            cfg["defer_schema"] = True
+        if defer_loading:
+            cfg["defer_loading"] = True
         target_servers[name] = cfg
         imported.append({"name": name, "source": item["source"]})
 
@@ -285,7 +285,12 @@ def mcp_main(argv: Optional[List[str]] = None) -> int:
         help="Source tool to import from (default: all)",
     )
     p_import.add_argument("--overwrite", action="store_true", help="Overwrite existing servers with the same name")
-    p_import.add_argument("--defer-schema", action="store_true", help="Mark imported servers with defer_schema=true")
+    p_import.add_argument(
+        "--defer-loading",
+        dest="defer_loading",
+        action="store_true",
+        help="Mark imported servers with defer_loading=true",
+    )
     p_import.add_argument("--dry-run", action="store_true", help="Preview changes without modifying mcp.json")
 
     sub.add_parser("list", help="List configured Agentica MCP servers")
@@ -301,7 +306,7 @@ def mcp_main(argv: Optional[List[str]] = None) -> int:
         for name in sorted(servers):
             cfg = servers[name]
             kind = "sse" if cfg.get("url") else "stdio"
-            defer = " [defer_schema]" if cfg.get("defer_schema") else ""
+            defer = " [defer_loading]" if cfg.get("defer_loading") is True else ""
             target = cfg.get("url") or f"{cfg.get('command', '')} {' '.join(cfg.get('args') or [])}".strip()
             print(f"  - {name} ({kind}{defer}): {target}")
         return 0
@@ -311,7 +316,7 @@ def mcp_main(argv: Optional[List[str]] = None) -> int:
         res = import_mcp_servers(
             sources,
             overwrite=bool(args.overwrite),
-            defer_schema=bool(args.defer_schema),
+            defer_loading=bool(args.defer_loading),
             dry_run=bool(args.dry_run),
         )
         prefix = "[dry-run] " if res["dry_run"] else ""

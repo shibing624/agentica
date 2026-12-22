@@ -93,7 +93,7 @@ async function saveMcp() {
     body.url = f.url.trim();
   }
   if (Object.keys(env).length) body.env = env;
-  if (f.deferSchema) body.defer_schema = true;
+  if (f.deferLoading) body.defer_loading = true;
   const { ok, data } = await api.createMcpServerApi(body);
   if (!ok) { showToast((data as any)?.detail || S.plugins.addFailed, 3000); return; }
   setState({ mcpForm: null });
@@ -172,7 +172,7 @@ export function PluginsPanel() {
       const { ok, data } = await api.importMcpServersApi({
         sources: [src],
         names,
-        defer_schema: importDefer,
+        defer_loading: importDefer,
       });
       if (!ok || !data) {
         setImportLoading(false);
@@ -188,7 +188,7 @@ export function PluginsPanel() {
   };
 
   const toggleMcpDefer = async (name: string, next: boolean) => {
-    const { ok, data } = await api.updateMcpServerApi(name, { defer_schema: next });
+    const { ok, data } = await api.updateMcpServerApi(name, { defer_loading: next });
     if (!ok) { showToast((data as any)?.detail || S.common.saveFailed, 2500); return; }
     await loadPlugins();
     showToast(S.plugins.mcpDeferUpdated);
@@ -346,7 +346,7 @@ export function PluginsPanel() {
                     <div className="plugin-row-title">
                       {t.name}
                       <span className="plugin-loc">{t.type}</span>
-                      {t.defer_schema && <span className="plugin-loc ro">{S.plugins.mcpDeferBadge}</span>}
+                      {t.defer_loading && <span className="plugin-loc ro">{S.plugins.mcpDeferBadge}</span>}
                     </div>
                     <div className="plugin-row-desc">
                       {t.command ? `${t.command} ${(t.args || []).join(" ")}` : t.url}
@@ -354,8 +354,8 @@ export function PluginsPanel() {
                     </div>
                   </div>
                   <div className="plugin-row-actions">
-                    <button className="cron-act" onClick={() => void toggleMcpDefer(t.name, !t.defer_schema)}>
-                      {t.defer_schema ? S.plugins.mcpSetEager : S.plugins.mcpSetDefer}
+                    <button className="cron-act" onClick={() => void toggleMcpDefer(t.name, !t.defer_loading)}>
+                      {t.defer_loading ? S.plugins.mcpSetEager : S.plugins.mcpSetDefer}
                     </button>
                     <button className="cron-act danger" onClick={() => removeMcp(t.name)}>{S.common.remove}</button>
                   </div>
@@ -431,7 +431,7 @@ function McpFormView() {
       ))}
       <button className="pf-add-env" onClick={() => patchMcp({ envRows: [...f.envRows, { key: "", value: "" }] })}>{S.common.addVar}</button>
       <label className="mcp-defer-check">
-        <input type="checkbox" checked={f.deferSchema} onChange={(e) => patchMcp({ deferSchema: e.target.checked })} />
+        <input type="checkbox" checked={f.deferLoading} onChange={(e) => patchMcp({ deferLoading: e.target.checked })} />
         <span>{S.plugins.mcpDeferLabel}</span>
       </label>
       <div className="pf-actions">

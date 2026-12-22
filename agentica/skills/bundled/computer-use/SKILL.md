@@ -31,7 +31,7 @@ fewer platforms.
 
 1. **`dsh_cua` MCP (preferred when present)**: look for `cua_get_api_reference`,
    `cua_run_code`, and `cua_reset` in your tool list (or check `use_capability`
-   if `dsh_cua` uses `defer_schema`). Use it first when available — it runs in
+   if `dsh_cua` uses `defer_loading`). Use it first when available — it runs in
    process with typed `cua` calls, structured accessibility inspection, and
    in-band screenshot return.
 2. **OpenAI Codex `cua_repl` MCP (next)**: look for `js` and `js_reset` in your

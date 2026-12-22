@@ -6,7 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentica.mcp.config import AUTO_DEFER_MCP_TOOL_THRESHOLD, MCPConfig
+from agentica.mcp.config import (
+    AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD,
+    AUTO_DEFER_MCP_TOOL_THRESHOLD,
+    AUTO_DEFER_MCP_TOTAL_SCHEMA_CHARS_THRESHOLD,
+    MCPConfig,
+)
 from agentica.mcp.importer import discover_external_mcp_servers, import_mcp_servers
 
 
@@ -44,14 +49,14 @@ def test_discover_and_import_claude_code_and_codex(tmp_path):
         home_dir=home,
         env={},
         target_path=target,
-        defer_schema=True,
+        defer_loading=True,
         overwrite=False,
     )
     assert res["imported"] == [{"name": "cx-files", "source": "codex"}]
     assert res["skipped"] == [{"name": "cc-docs", "source": "claude-code", "reason": "already_exists"}]
 
     written = json.loads(target.read_text(encoding="utf-8"))
-    assert written["mcpServers"]["cx-files"]["defer_schema"] is True
+    assert written["mcpServers"]["cx-files"]["defer_loading"] is True
     assert written["mcpServers"]["cx-files"]["env"]["API_TOKEN"] == "secret"
     assert written["mcpServers"]["cc-docs"]["url"] == "https://existing.local"
 
@@ -78,7 +83,7 @@ def test_auto_defer_threshold_marks_large_implicit_mcp_server(tmp_path, monkeypa
     cfg_path.write_text(json.dumps({
         "mcpServers": {
             "large_implicit": {"command": "test-large"},
-            "large_eager": {"command": "test-eager", "defer_schema": False},
+            "large_eager": {"command": "test-eager", "defer_loading": False},
         }
     }), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
@@ -93,8 +98,8 @@ def test_auto_defer_threshold_marks_large_implicit_mcp_server(tmp_path, monkeypa
     monkeypatch.setattr(mcp_tool, "prepare_mcp_servers", discover)
 
     cfg = MCPConfig(config_path=str(cfg_path))
-    assert cfg.servers["large_implicit"].defer_schema_explicit is False
-    assert cfg.servers["large_eager"].defer_schema_explicit is True
+    assert cfg.servers["large_implicit"].defer_loading_explicit is False
+    assert cfg.servers["large_eager"].defer_loading_explicit is True
 
     agent = Agent(
         model=OpenAIChat(id="gpt-4o-mini", api_key="fake"),
@@ -102,11 +107,70 @@ def test_auto_defer_threshold_marks_large_implicit_mcp_server(tmp_path, monkeypa
     )
     agent.update_model()
     wire_names = {t.get("function", {}).get("name") or t.get("name") for t in (agent.model.tools or [])}
-    # large_implicit (> threshold, no explicit defer_schema) was auto-deferred -> UseCapabilityTool added
+    # large_implicit (> threshold, no explicit defer_loading) was auto-deferred -> UseCapabilityTool added
     assert "use_capability" in wire_names
     assert "t_0" not in wire_names or any(
         fn.deferred for fn in agent.model.functions.values() if fn.origin and fn.origin.provider_name == "large_implicit"
     )
+
+
+def test_auto_defer_triggers_by_schema_size_and_aggregate_budget(tmp_path, monkeypatch):
+    pytest.importorskip("mcp", reason="MCP tests require the mcp extra")
+    from agentica.agent import Agent
+    from agentica.agent.config import ToolConfig
+    from agentica.model.openai import OpenAIChat
+    from agentica.tools import mcp_tool
+
+    cfg_path = tmp_path / "mcp.json"
+    cfg_path.write_text(json.dumps({
+        "mcpServers": {
+            "heavy_few_tools": {"command": "test-heavy"},
+            "medium_a": {"command": "test-med-a"},
+            "medium_b": {"command": "test-med-b"},
+            "medium_c": {"command": "test-med-c"},
+            "explicit_eager": {"command": "test-explicit", "defer_loading": False},
+        }
+    }), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    heavy_desc = "X" * (AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD // 2 + 200)
+    med_desc = "M" * (AUTO_DEFER_MCP_TOTAL_SCHEMA_CHARS_THRESHOLD // 3)
+
+    def discover(servers):
+        for s in servers:
+            label = s._config_server_name
+            if label == "heavy_few_tools":
+                # Only 2 tools (<= 8) but schema exceeds per-server char budget.
+                s._register_tool_specs([
+                    {"name": "heavy_1", "description": heavy_desc},
+                    {"name": "heavy_2", "description": heavy_desc},
+                ])
+            elif label == "explicit_eager":
+                s._register_tool_specs([{"name": "eager_tool", "description": med_desc}])
+            else:
+                s._register_tool_specs([{"name": f"{label}_tool", "description": med_desc}])
+        return servers
+
+    monkeypatch.setattr(mcp_tool, "prepare_mcp_servers", discover)
+
+    agent = Agent(
+        model=OpenAIChat(id="gpt-4o-mini", api_key="fake"),
+        tool_config=ToolConfig(auto_load_mcp=True),
+    )
+    agent.update_model()
+
+    # heavy_few_tools exceeded per-server schema budget despite having only 2 tools.
+    assert agent.model.functions["heavy_1"].deferred is True
+    assert agent.model.functions["heavy_2"].deferred is True
+    # explicit defer_loading=False stays eager even under aggregate budget pressure.
+    assert agent.model.functions["eager_tool"].deferred is False
+    # Aggregate budget deferred at least one implicit medium server so total eager stays bounded.
+    medium_deferred = [
+        agent.model.functions[f"{name}_tool"].deferred
+        for name in ("medium_a", "medium_b", "medium_c")
+    ]
+    assert any(medium_deferred)
+    assert not all(medium_deferred)
 
 
 def test_sdk_backed_names_keep_the_install_hint_without_the_extra():

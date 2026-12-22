@@ -47,7 +47,7 @@ async def test_worker_delegation_scope(tmp_path, monkeypatch, background):
     from agentica.tools.skill_tool import SkillTool
     from agentica.tools.use_capability_tool import UseCapabilityTool
 
-    mcp = McpTool(command="unused", defer_schema=True, elicitation_callback=lambda *_: None)
+    mcp = McpTool(command="unused", defer_loading=True, elicitation_callback=lambda *_: None)
     mcp._register_tool_specs([{"name": n} for n in ("lookup", "disabled", "cronjob", "worktree", "memory_add")])
     parent = Agent(model=OpenAIChat(api_key="fake"), work_dir=str(tmp_path), enable_session_log=False,
                    tools=[BuiltinFileTool(str(tmp_path)), BuiltinExecuteTool(), BuiltinTodoTool(), BuiltinTaskTool(),

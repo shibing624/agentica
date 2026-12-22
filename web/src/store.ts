@@ -263,7 +263,7 @@ export type McpForm = {
   command: string;
   args: string;
   url: string;
-  deferSchema: boolean;
+  deferLoading: boolean;
   envRows: { key: string; value: string }[];
 };
 
@@ -443,7 +443,7 @@ export function emptySkillForm(): SkillForm {
 }
 
 export function emptyMcpForm(): McpForm {
-  return { name: "", kind: "stdio", command: "", args: "", url: "", deferSchema: false, envRows: [] };
+  return { name: "", kind: "stdio", command: "", args: "", url: "", deferLoading: false, envRows: [] };
 }
 
 export const SIDEBAR_MIN = 220;

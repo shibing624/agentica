@@ -354,11 +354,11 @@ export const polishPromptApi = (draft: string) => postJson<{ prompt: string; det
 export const fetchTools = () => request("/api/tools");
 export const fetchMcpServers = () => request("/api/mcp/servers");
 export const createMcpServerApi = (body: unknown) => postJson("/api/mcp/servers", body);
-export const updateMcpServerApi = (name: string, body: { defer_schema: boolean }) =>
+export const updateMcpServerApi = (name: string, body: { defer_loading: boolean }) =>
   putJson(`/api/mcp/servers/${encodeURIComponent(name)}`, body);
 export const previewMcpImportApi = () =>
   request<{ target_path: string; sources: any[]; servers: any[]; errors: any[] }>("/api/mcp/import/preview");
-export const importMcpServersApi = (body: { sources?: string[]; names?: string[]; overwrite?: boolean; defer_schema?: boolean }) =>
+export const importMcpServersApi = (body: { sources?: string[]; names?: string[]; overwrite?: boolean; defer_loading?: boolean }) =>
   postJson<{ imported: any[]; skipped: any[]; errors: any[] }>("/api/mcp/import", body);
 export const deleteMcpServerApi = (name: string) => request(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: "DELETE" });
 export const fetchSkills = () => request("/api/skills");

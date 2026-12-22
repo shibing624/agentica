@@ -6,12 +6,14 @@
 import json
 import os
 import yaml
-from typing import Dict, Any, Optional
+from typing import Dict, Optional
 from dataclasses import dataclass
 from agentica.config import AGENTICA_HOME
 from agentica.utils.log import logger
 
 AUTO_DEFER_MCP_TOOL_THRESHOLD = 8
+AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD = 6000
+AUTO_DEFER_MCP_TOTAL_SCHEMA_CHARS_THRESHOLD = 12000
 
 
 @dataclass
@@ -27,8 +29,8 @@ class MCPServerConfig:
     timeout: float = 15.0
     read_timeout: float = 300.0
     enable: bool = True  # Whether to load this MCP server
-    defer_schema: bool = False
-    defer_schema_explicit: bool = False
+    defer_loading: bool = False
+    defer_loading_explicit: bool = False
     include_tools: Optional[list[str]] = None
     exclude_tools: Optional[list[str]] = None
 
@@ -130,8 +132,8 @@ class MCPConfig:
                     timeout=timeout_val,
                     read_timeout=read_timeout_val,
                     enable=enable,
-                    defer_schema=server_config.get('defer_schema') is True,
-                    defer_schema_explicit=('defer_schema' in server_config),
+                    defer_loading=server_config.get('defer_loading') is True,
+                    defer_loading_explicit=('defer_loading' in server_config),
                     include_tools=server_config.get('include_tools'),
                     exclude_tools=server_config.get('exclude_tools'),
                 )

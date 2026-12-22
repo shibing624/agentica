@@ -1009,7 +1009,7 @@ const en = {
     mcpDeferBadge: "deferred",
     mcpSetDefer: "Defer",
     mcpSetEager: "Eager",
-    mcpDeferUpdated: "MCP defer_schema updated — takes effect next turn",
+    mcpDeferUpdated: "MCP defer_loading updated — takes effect next turn",
     mcpName: "name",
     mcpNameRequired: "Name is required",
     mcpStdio: "stdio (local command)",

@@ -1078,14 +1078,18 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
     def _load_mcp_tools(self):
         """Auto-load MCP tools from mcp.json (or legacy mcp_config.json/yaml) if available."""
         try:
-            from agentica.mcp.config import MCPConfig
+            from agentica.mcp.config import (
+                AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD,
+                AUTO_DEFER_MCP_TOOL_THRESHOLD,
+                AUTO_DEFER_MCP_TOTAL_SCHEMA_CHARS_THRESHOLD,
+                MCPConfig,
+            )
             from agentica.tools.mcp_tool import CompositeMultiMcpTool, McpTool, prepare_mcp_servers
 
             config = MCPConfig()
             if not config.servers:
                 return
 
-            from agentica.mcp.config import AUTO_DEFER_MCP_TOOL_THRESHOLD
             mcp_tool = McpTool.from_config(config_path=config.config_path)
             # Tool lists come from the per-server cache when present (no
             # connection on the startup path) and are listed concurrently
@@ -1095,14 +1099,31 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             if not ready:
                 logger.warning("Failed to auto-load MCP tools: no MCP server could be reached")
                 return
+            schema_sizes = {id(server): server.estimated_schema_chars() for server in ready}
             for server in ready:
                 if (
-                    not getattr(server, "_defer_schema_explicit", False)
-                    and not server.defer_schema
-                    and len(server.functions) > AUTO_DEFER_MCP_TOOL_THRESHOLD
+                    not server._defer_loading_explicit
+                    and not server.defer_loading
+                    and (
+                        len(server.functions) > AUTO_DEFER_MCP_TOOL_THRESHOLD
+                        or schema_sizes[id(server)] > AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD
+                    )
                 ):
                     server.mark_deferred()
-            if any(server.defer_schema for server in ready):
+            # Enforce an aggregate eager-MCP schema budget across implicit servers
+            # (explicit defer_loading=False servers stay eager as configured).
+            eager_total = sum(schema_sizes[id(s)] for s in ready if not s.defer_loading)
+            if eager_total > AUTO_DEFER_MCP_TOTAL_SCHEMA_CHARS_THRESHOLD:
+                implicit_eager = sorted(
+                    (s for s in ready if not s.defer_loading and not s._defer_loading_explicit),
+                    key=lambda s: (-schema_sizes[id(s)], s._server_label()),
+                )
+                for server in implicit_eager:
+                    if eager_total <= AUTO_DEFER_MCP_TOTAL_SCHEMA_CHARS_THRESHOLD:
+                        break
+                    server.mark_deferred()
+                    eager_total -= schema_sizes[id(server)]
+            if any(server.defer_loading for server in ready):
                 from agentica.tools.use_capability_tool import UseCapabilityTool
 
                 if not any(isinstance(tool, UseCapabilityTool) for tool in self.tools or []):

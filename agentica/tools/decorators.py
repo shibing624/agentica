@@ -114,8 +114,8 @@ def tool(
         is_read_only: If True, the tool only reads data and never modifies state.
         is_destructive: If True, the tool performs irreversible operations
             (delete, overwrite, send, execute).
-        deferred: If True, tool description is not sent to LLM by default.
-            The tool can be discovered via tool_search and loaded on demand.
+        deferred: If True, tool schema is omitted from the top-level tool list
+            and discovered/invoked on demand via ``use_capability``.
         interrupt_behavior: "cancel" (tool can be terminated mid-execution)
             or "block" (tool must complete before honoring cancellation).
         available_when: Optional callback that returns True when the tool
