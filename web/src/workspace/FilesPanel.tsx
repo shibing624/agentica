@@ -8,6 +8,7 @@ import { isAbsOrHomePath, toWorkspaceRelative } from "../lib/filePath";
 import { FileContextMenu, panelFileResource } from "../components/FileContextMenu";
 import { browserTabLabel, inDesktopShell } from "../lib/browserUrl";
 import { baseName, closeTabShortcut, isCloseTabKey, tabsToClose, type PanelTab } from "../lib/panelTabs";
+import { previewScrollKey } from "../lib/previewScroll";
 import { BrowserView } from "./BrowserView";
 import { DiffView } from "./DiffView";
 import { SkillPane } from "./SkillPane";
@@ -376,6 +377,7 @@ export function FilesPanel({
                       allowNativeOpen={panel.canTerminal}
                       active={shown && active}
                       revision={`${panel.previewRevision ?? panel.revision ?? ""}:${panel.tabReloads?.[tab.key] ?? 0}`}
+                      scrollScope={panel.sessionKey}
                       showFileMenu
                       endAction={panel.scope ? (
                         <button
@@ -397,10 +399,12 @@ export function FilesPanel({
                 )}
                 {tab.kind === "review" && (panel.scope?.root || root) && (
                   <DiffView root={panel.scope?.root ?? root} scope={panel.scope ?? undefined} turn={tab.turn} files={tab.files} path={tab.path}
+                            active={shown && active}
+                            scrollKey={previewScrollKey(panel.sessionKey, tab.key, tab.path)}
                             onSelect={(path) => panel.selectReviewFile(tab.key, path)} onOpenFile={panel.browsePath}
                             onInsertReview={onInsertReview} onSendReview={onSendReview} />
                 )}
-                {tab.kind === "skill" && <SkillPane name={tab.name} />}
+                {tab.kind === "skill" && <SkillPane name={tab.name} active={shown && active} scrollScope={panel.sessionKey} />}
                 {tab.kind === "browser" && (
                   <BrowserView url={tab.url} pendingUrl={tab.pendingUrl || ""} visible={shown && active}
                                onChange={(patch) => panel.updateBrowser(tab.key, patch)}

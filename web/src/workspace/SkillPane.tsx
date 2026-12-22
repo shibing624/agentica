@@ -3,11 +3,12 @@
  * reference in the composer or a user bubble. Same toolbar and views as a
  * Markdown file in the workspace browser.
  */
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { CodeFrame } from "../components/CodeFrame";
 import { useStrings } from "../i18n";
 import { HIGHLIGHT_LIMIT } from "../lib/highlight";
+import { previewScrollKey, useRememberScroll } from "../lib/previewScroll";
 import { PlainText, PreviewActions, type ViewMode } from "./PreviewActions";
 
 const ChatMarkdown = lazy(() => import("../components/ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
@@ -24,13 +25,21 @@ type SkillDoc = {
 
 const MODES: ViewMode[] = ["markdown", "code", "text"];
 
-export function SkillPane({ name }: { name: string }) {
+export function SkillPane({ name, active = true, scrollScope = "" }: { name: string; active?: boolean; scrollScope?: string }) {
   const S = useStrings();
   const [doc, setDoc] = useState<SkillDoc | null>(null);
   const [failed, setFailed] = useState(false);
   const [mode, setMode] = useState<ViewMode>("markdown");
   const [wrap, setWrap] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useRememberScroll(bodyRef, {
+    scrollKey: previewScrollKey(scrollScope, `skill:${name}`, "markdown"),
+    active,
+    ready: !!doc && mode === "markdown",
+    contentToken: doc ? `${doc.content.length}:${mode}` : "",
+  });
 
   const load = useCallback(async () => {
     const { ok, data } = await api.fetchSkillDetail(name);
@@ -93,7 +102,7 @@ export function SkillPane({ name }: { name: string }) {
           absPath={file || undefined}
         />
       </div>
-      <div className={"ws-preview-body" + ((mode === "code" || mode === "text") && doc ? " source" : "")}>
+      <div ref={bodyRef} className={"ws-preview-body" + ((mode === "code" || mode === "text") && doc ? " source" : "")}>
         {failed && <p className="ws-muted">{S.chat.skillLoadFailed}</p>}
         {!doc && !failed && <p className="ws-muted">{S.common.loading}</p>}
         {doc && mode === "markdown" && (
@@ -121,9 +130,18 @@ export function SkillPane({ name }: { name: string }) {
             lineNumbers
             wrap={wrap}
             pane
+            active={active}
+            scrollKey={previewScrollKey(scrollScope, `skill:${name}`, "code")}
           />
         )}
-        {doc && mode === "text" && <PlainText text={doc.content} wrap={wrap} />}
+        {doc && mode === "text" && (
+          <PlainText
+            text={doc.content}
+            wrap={wrap}
+            active={active}
+            scrollKey={previewScrollKey(scrollScope, `skill:${name}`, "text")}
+          />
+        )}
       </div>
     </div>
   );

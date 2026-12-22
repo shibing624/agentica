@@ -3,6 +3,7 @@ import {
   type CSSProperties, type MouseEvent, type ReactNode,
 } from "react";
 import { HIGHLIGHT_LIMIT, highlightToHtml, splitHighlightedHtmlLines } from "../lib/highlight";
+import { useRememberScroll, writePreviewScroll } from "../lib/previewScroll";
 import { CopyIconButton } from "./CopyButton";
 
 type Bars = {
@@ -17,7 +18,7 @@ type Bars = {
 const MIN_THUMB = 24;
 
 function CodeScroll({
-  html, wrap, lineNumbers = false, revealLine, revealEndLine, revealNonce = 0, active = true,
+  html, wrap, lineNumbers = false, revealLine, revealEndLine, revealNonce = 0, active = true, scrollKey,
 }: {
   html: string;
   wrap: boolean;
@@ -26,6 +27,7 @@ function CodeScroll({
   revealEndLine?: number;
   revealNonce?: number;
   active?: boolean;
+  scrollKey?: string;
 }) {
   const scroller = useRef<HTMLPreElement>(null);
   const [bars, setBars] = useState<Bars>({ v: false, h: false, top: 0, height: 0, left: 0, width: 0 });
@@ -33,6 +35,19 @@ function CodeScroll({
   // innerHTML on every render, and each scroll-bar update is a render.
   const markup = useMemo(() => ({ __html: html }), [html]);
   const lastRevealedKey = useRef("");
+  const revealTargetKey =
+    lineNumbers && revealLine && revealLine >= 1
+      ? `${html.length}:${revealLine}:${revealEndLine && revealEndLine > revealLine ? revealEndLine : revealLine}:${revealNonce}`
+      : "";
+  const hasPendingReveal = !!revealTargetKey && lastRevealedKey.current !== revealTargetKey;
+
+  useRememberScroll(scroller, {
+    scrollKey,
+    active,
+    ready: html.length > 0,
+    suspendRestore: hasPendingReveal,
+    contentToken: html.length,
+  });
 
   const sync = useCallback(() => {
     const el = scroller.current;
@@ -96,6 +111,7 @@ function CodeScroll({
       const elRect = el.getBoundingClientRect();
       const rowRect = target.getBoundingClientRect();
       el.scrollTop = Math.max(0, el.scrollTop + (rowRect.top - elRect.top) - (el.clientHeight - rowRect.height) / 2);
+      if (scrollKey) writePreviewScroll(scrollKey, el.scrollTop);
       return true;
     };
     if (scrollToTarget()) return;
@@ -104,7 +120,7 @@ function CodeScroll({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [html, lineNumbers, revealLine, revealEndLine, revealNonce, active]);
+  }, [html, lineNumbers, revealLine, revealEndLine, revealNonce, active, scrollKey]);
 
   const jump = (axis: "x" | "y", e: MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest(".sb-thumb")) return;
@@ -180,6 +196,7 @@ export function CodeFrame({
   revealEndLine,
   revealNonce,
   active = true,
+  scrollKey,
 }: {
   code: string;
   language?: string;
@@ -192,6 +209,7 @@ export function CodeFrame({
   revealEndLine?: number;
   revealNonce?: number;
   active?: boolean;
+  scrollKey?: string;
 }) {
   const trimmed = lineNumbers && code.endsWith("\n") ? code.slice(0, -1) : code;
   const { html, lineCount } = useMemo(() => {
@@ -228,6 +246,7 @@ export function CodeFrame({
         revealEndLine={revealEndLine}
         revealNonce={revealNonce}
         active={active}
+        scrollKey={scrollKey}
       />
     </div>
   );

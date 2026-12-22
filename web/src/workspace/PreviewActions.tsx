@@ -11,6 +11,7 @@ import {
   IconChevronDown, IconCopy, IconDownload, IconEditorApp, IconExternal, IconFinder,
   IconNowrap, IconRefresh, IconTick, IconWrap,
 } from "../icons";
+import { useRememberScroll, writePreviewScroll } from "../lib/previewScroll";
 import { showToast } from "../store";
 
 export type ViewMode = "markdown" | "web" | "table" | "code" | "text";
@@ -149,23 +150,39 @@ export function PreviewActions({
 
 /** Plain text in the sidebar preview (dsh `TextBody`: flush on pane background, controllable wrap). */
 export function PlainText({
-  text, wrap = true, revealLine, revealNonce = 0, active = true,
+  text, wrap = true, revealLine, revealNonce = 0, active = true, scrollKey,
 }: {
   text: string;
   wrap?: boolean;
   revealLine?: number;
   revealNonce?: number;
   active?: boolean;
+  scrollKey?: string;
 }) {
   const preRef = useRef<HTMLPreElement>(null);
+  const lastRevealedKey = useRef("");
+  const revealTargetKey = revealLine && revealLine >= 1 ? `${text.length}:${revealLine}:${revealNonce}` : "";
+  const hasPendingReveal = !!revealTargetKey && lastRevealedKey.current !== revealTargetKey;
+
+  useRememberScroll(preRef, {
+    scrollKey,
+    active,
+    ready: text.length > 0,
+    suspendRestore: hasPendingReveal,
+    contentToken: text.length,
+  });
+
   useLayoutEffect(() => {
     const el = preRef.current;
     if (!el || !revealLine || revealLine < 1) return;
     const scrollToTarget = () => {
       if (!active || el.clientHeight <= 0) return false;
+      if (lastRevealedKey.current === revealTargetKey) return true;
+      lastRevealedKey.current = revealTargetKey;
       const total = text.split("\n").length;
       const ratio = Math.min(revealLine - 1, Math.max(0, total - 1)) / Math.max(1, total);
       el.scrollTop = Math.max(0, ratio * el.scrollHeight - el.clientHeight / 2);
+      if (scrollKey) writePreviewScroll(scrollKey, el.scrollTop);
       return true;
     };
     if (scrollToTarget()) return;
@@ -174,7 +191,7 @@ export function PlainText({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [text, revealLine, revealNonce, active]);
+  }, [text, revealLine, revealNonce, revealTargetKey, active, scrollKey]);
   return (
     <div className={"pv-plain" + (wrap ? " wrap" : "")} data-code-wrap={wrap}>
       <CopyIconButton className="pv-plain-copy" text={text} />

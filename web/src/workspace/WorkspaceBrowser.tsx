@@ -17,6 +17,7 @@ import { classifyPreviewTarget, expandHomePath, formatFilePathPosition, joinWork
 import { GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
 import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
 import { expandWorkspaceAncestors, toggleWorkspaceDirectory } from "../lib/panelTabs";
+import { previewScrollKey, useRememberScroll } from "../lib/previewScroll";
 import { MarkdownLink } from "../components/ChatMarkdown";
 import { FileContextMenu } from "../components/FileContextMenu";
 import { askConfirm, getState, showToast } from "../store";
@@ -134,7 +135,7 @@ const MarkdownDoc = memo(function MarkdownDoc({
 const BASE_MD_REHYPE = [rehypeRaw];
 
 export function FilePreview({
-  root, scope, path: filePath, line, endLine, revealNonce = 0, onOpenFile, onNavigateFolder, allowNativeOpen = true, showFileMenu = false, active = true, revision = "", endAction,
+  root, scope, path: filePath, line, endLine, revealNonce = 0, onOpenFile, onNavigateFolder, allowNativeOpen = true, showFileMenu = false, active = true, revision = "", scrollScope = "", endAction,
 }: {
   root: string;
   scope?: api.WorkspaceScope;
@@ -148,6 +149,7 @@ export function FilePreview({
   showFileMenu?: boolean;
   active?: boolean;
   revision?: string;
+  scrollScope?: string;
   endAction?: ReactNode;
 }) {
   const S = useStrings();
@@ -161,6 +163,7 @@ export function FilePreview({
   const seq = useRef(0);
   const loadedTargetRef = useRef("");
   const loadedRevisionRef = useRef("");
+  const previewBodyRef = useRef<HTMLDivElement>(null);
   const parsedPos = splitFilePathPosition(filePath);
   const cleanFilePath = parsedPos.path;
   const targetLine = line ?? parsedPos.line;
@@ -267,6 +270,30 @@ export function FilePreview({
     void load(action === "reload");
   }, [active, targetKey, revision, load]);
 
+  const resolvedModes: ViewMode[] = !preview ? []
+    : preview.kind === "md" ? ["markdown", "code", "text"]
+    : preview.kind === "html" ? ["web", "code", "text"]
+    : preview.kind === "table" ? ["table", "code", "text"]
+    : preview.kind === "code" ? ["code", "text"]
+    : preview.kind === "text" ? ["text", "code"]
+    : [];
+  const resolvedView: ViewMode | null = resolvedModes.includes(mode) ? mode : (resolvedModes[0] ?? null);
+  const bodyScrollsDirectly =
+    !!preview
+    && resolvedView !== "code"
+    && resolvedView !== "text"
+    && resolvedView !== "web"
+    && resolvedView !== "table"
+    && preview.kind !== "pdf"
+    && preview.kind !== "workbook";
+
+  useRememberScroll(previewBodyRef, {
+    scrollKey: previewScrollKey(scrollScope, targetKey, resolvedView ?? preview?.kind ?? "body"),
+    active,
+    ready: bodyScrollsDirectly,
+    contentToken: preview ? `${preview.version}:${resolvedView ?? preview.kind}` : "",
+  });
+
   const cleanWorkspaceRoot = (scope?.root ?? root).replace(/[\\/]+$/, "");
   const workspaceName = cleanWorkspaceRoot.split(/[\\/]/).at(-1) || cleanWorkspaceRoot || "Workspace";
 
@@ -300,13 +327,8 @@ export function FilePreview({
   const dl = api.workspaceContentUrl(target, effectiveRel, true);
   const absPath = expandHomePath(isExternal ? preview.path : effectiveAbsPath, getState().serverHome);
   const hasText = preview.content !== undefined;
-  const modes: ViewMode[] = preview.kind === "md" ? ["markdown", "code", "text"]
-    : preview.kind === "html" ? ["web", "code", "text"]
-    : preview.kind === "table" ? ["table", "code", "text"]
-    : preview.kind === "code" ? ["code", "text"]
-    : preview.kind === "text" ? ["text", "code"]
-    : [];
-  const view: ViewMode | null = modes.includes(mode) ? mode : (modes[0] ?? null);
+  const modes = resolvedModes;
+  const view = resolvedView;
   const supportsWrap = view === "code" || view === "text";
   const refresh = () => {
     setRefreshing(true);
@@ -351,7 +373,7 @@ export function FilePreview({
           endAction={endAction}
         />
       </div>
-      <div className={"ws-preview-body" + (view === "code" || view === "text" ? " source" : "")
+      <div ref={previewBodyRef} className={"ws-preview-body" + (view === "code" || view === "text" ? " source" : "")
         + (view === "table" || preview.kind === "workbook" ? " sheet" : "")
         + (view === "web" || preview.kind === "pdf" ? " frame" : "")}>
         {preview.kind === "image" && <PreviewableImage className="ws-preview-img" src={src} alt={preview.name} />}
@@ -378,9 +400,19 @@ export function FilePreview({
             revealEndLine={targetEndLine}
             revealNonce={revealNonce}
             active={active}
+            scrollKey={previewScrollKey(scrollScope, targetKey, "code")}
           />
         )}
-        {view === "text" && <PlainText text={preview.content || ""} wrap={wrap} revealLine={targetLine} revealNonce={revealNonce} active={active} />}
+        {view === "text" && (
+          <PlainText
+            text={preview.content || ""}
+            wrap={wrap}
+            revealLine={targetLine}
+            revealNonce={revealNonce}
+            active={active}
+            scrollKey={previewScrollKey(scrollScope, targetKey, "text")}
+          />
+        )}
         {preview.truncated && view && <p className="ws-trunc">{S.files.previewTruncated}</p>}
         {preview.kind === "unsupported" && <p className="ws-muted">{S.files.previewUnsupported}</p>}
         {preview.kind === "missing" && <p className="ws-muted">{S.files.previewNotFound(preview.path)}</p>}
@@ -683,7 +715,9 @@ export function WorkspaceBrowser({
                           onClick={() => { clearSearch(); searchInput.current?.focus(); }}><IconClose /></button>}
       </div>
       <div className="ws-list" ref={scroll} onScroll={(e) => {
-        if (!query.trim()) try { localStorage.setItem(`${storageKey}:scroll`, String(e.currentTarget.scrollTop)); } catch { /* session remains usable */ }
+        if (active && e.currentTarget.clientHeight > 0 && !query.trim()) {
+          try { localStorage.setItem(`${storageKey}:scroll`, String(e.currentTarget.scrollTop)); } catch { /* session remains usable */ }
+        }
       }}>
         <div ref={content} hidden={!!query.trim()}>
           <DirectoryChildren scope={scope} path="" active={active && !query.trim()} expanded={expanded} selected={path}

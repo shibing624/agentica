@@ -24,6 +24,7 @@ import {
   type FileEdits, type GapExpansion,
 } from "../lib/fileDiff";
 import { resolveHostPath, splitExternalTarget } from "../lib/filePath";
+import { useRememberScroll } from "../lib/previewScroll";
 import { getState, showToast } from "../store";
 
 const SPLIT_KEY = "ag_diff_split";
@@ -505,13 +506,15 @@ function FileSelect({
 }
 
 export function DiffView({
-  root, scope, turn, files, path, onSelect, onOpenFile, onInsertReview, onSendReview,
+  root, scope, turn, files, path, active = true, scrollKey = "", onSelect, onOpenFile, onInsertReview, onSendReview,
 }: {
   root: string;
   scope?: api.WorkspaceScope;
   turn: number;
   files: FileEdits[];
   path: string;
+  active?: boolean;
+  scrollKey?: string;
   onSelect: (path: string) => void;
   onOpenFile: (path: string) => void;
   onInsertReview?: (text: string) => void;
@@ -521,6 +524,7 @@ export function DiffView({
   const D = S.files;
   const [split, toggleSplit] = useStoredFlag(SPLIT_KEY);
   const [wrap, toggleWrap] = useStoredFlag(WRAP_KEY);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   const storageBase = `ag_diff_review:${root}:${turn}`;
   const commentsKey = `${storageBase}:comments`;
@@ -544,6 +548,13 @@ export function DiffView({
   const currentFile = files.find((f) => f.path === path) ?? files[0];
   const targetPath = currentFile?.path ?? path;
   const edits = currentFile?.edits ?? [];
+
+  useRememberScroll(bodyRef, {
+    scrollKey,
+    active,
+    ready: edits.length > 0,
+    contentToken: `${targetPath}:${split}:${wrap}:${fileLines?.length ?? 0}`,
+  });
 
   // Load current file lines once per selected file to support expanding unchanged lines.
   useEffect(() => {
@@ -804,7 +815,7 @@ export function DiffView({
           </div>
         </div>
       )}
-      <div className={"fd-body" + (wrap ? " wrap" : "")} data-view={split ? "split" : "unified"}>
+      <div ref={bodyRef} className={"fd-body" + (wrap ? " wrap" : "")} data-view={split ? "split" : "unified"}>
         {shown.truncated && <p className="fd-note">{D.diffTruncated(MAX_RENDERED_LINES)}</p>}
         {shown.edits.map((hunks, e) => {
           const gapMap = editGaps[e];
