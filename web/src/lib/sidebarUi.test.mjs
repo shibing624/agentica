@@ -227,6 +227,13 @@ test("sidebar uses compact borderless new-chat button, dedicated Pinned group, a
   assert.equal(actionButtons.length, 2);
 });
 
+test("sidebar header height matches the 76px chat topbar so New Chat aligns right below the Chat/Trace divider", async () => {
+  const css = await read("web/src/style.css");
+  assert.match(css, /\.topbar\.chat-topbar\{[^}]*height:76px/);
+  assert.match(css, /\.side-head\{[^}]*height:76px/);
+  assert.match(css, /html\[data-desktop="mac"\] \.side-head\{[^}]*height:76px/);
+});
+
 test("resolveSessionHoverStatus aligns with dsh and T3 Code statuses", () => {
   const labels = {
     waitingApproval: "等待审批",

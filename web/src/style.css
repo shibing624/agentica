@@ -82,10 +82,11 @@ html[data-desktop="mac"] .main{background:var(--bg);border-left:var(--hair) soli
 html[data-desktop="mac"] .trace-main{background:var(--bg);border-left:var(--hair) solid var(--border)}
 html[data-desktop="mac"][data-sidebar-collapsed] :is(.main,.trace-main){border-left:none}
 /* Top strip: the collapse button sits level with the traffic lights, the brand
-   gets its own row below. DOM order is brand, button; `order` flips them. */
-html[data-desktop="mac"] .side-head{flex-wrap:wrap;align-content:flex-start;padding:0 12px 4px 16px;min-height:96px}
-html[data-desktop="mac"] .side-head .ib{order:-1;margin:12px 0 0 auto;transform:translateX(2px)}
-html[data-desktop="mac"] .side-head .brand{order:1;flex:0 0 100%;height:40px;margin-top:2px}
+   gets its own row below, keeping the 76px total height flush with `.topbar.chat-topbar`.
+   DOM order is brand, button; `order` flips them. */
+html[data-desktop="mac"] .side-head{flex-wrap:wrap;align-content:flex-start;padding:0 10px 4px 14px;height:76px;min-height:76px;box-sizing:border-box}
+html[data-desktop="mac"] .side-head .ib{order:-1;margin:10px 0 0 auto;transform:translateX(2px)}
+html[data-desktop="mac"] .side-head .brand{order:1;flex:0 0 100%;height:34px;margin-top:0}
 html[data-desktop="mac"] .side-head,html[data-desktop="mac"] .topbar,html[data-desktop="mac"] .login-wrap{-webkit-app-region:drag}
 html[data-desktop="mac"] :is(button,a,input,select,textarea,label,[role="button"],.tb-chat-title,.login-card){-webkit-app-region:no-drag}
 html[data-desktop="mac"] .topbar{padding-left:24px}
@@ -111,7 +112,7 @@ html[data-sidebar-collapsed] .trace-back{margin-left:var(--seat-clear)}
    the seat starts at the window edge like the web. */
 html[data-desktop="mac"][data-fullscreen]{--seat-left:12px}
 html[data-desktop="mac"][data-fullscreen][data-sidebar-collapsed]{--seat-clear:72px}
-html[data-desktop="mac"][data-fullscreen] .side-head{flex-wrap:nowrap;min-height:0;padding:12px 12px 8px 12px}
+html[data-desktop="mac"][data-fullscreen] .side-head{flex-wrap:nowrap;height:76px;min-height:76px;padding:0 10px 0 12px;align-items:center}
 html[data-desktop="mac"][data-fullscreen] .side-head .ib{order:-1;margin:0 6px 0 0;transform:none}
 html[data-desktop="mac"][data-fullscreen] .side-head .brand{flex:1 1 auto;height:auto;margin-top:0}
 html[data-desktop="mac"][data-fullscreen] .files-panel.fullscreen .files-panel-head{padding-left:12px}
@@ -131,17 +132,17 @@ html[data-desktop="mac"][data-fullscreen] .files-panel.fullscreen .files-panel-h
    overflow clip: the hidden 280px head would stay a drag strip over the seat
    and the chat title, swallowing their clicks. */
 html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-drag}
-.side-head{padding:12px 10px 6px 14px;display:flex;align-items:center;justify-content:space-between}
+.side-head{height:76px;min-height:76px;box-sizing:border-box;padding:0 10px 0 14px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
 .brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px;letter-spacing:.005em}
 .brand-logo{width:22px;height:22px;flex-shrink:0;object-fit:contain}
-.side-new{margin:4px 8px 2px;height:30px;padding:0 9px;border:none;border-radius:8px;background:transparent;color:var(--fg2);display:flex;align-items:center;justify-content:flex-start;gap:8px;font-size:13px;font-weight:450;cursor:pointer;transition:background 120ms ease,color 120ms ease}
+.side-new{margin:4px 8px 1px;height:30px;padding:0 9px;border:none;border-radius:8px;background:transparent;color:var(--fg2);display:flex;align-items:center;justify-content:flex-start;gap:8px;font-size:13px;font-weight:450;cursor:pointer;transition:background 120ms ease,color 120ms ease}
 .side-new:hover{background:var(--hover);color:var(--fg)}
 .side-new-icon{width:15px;height:15px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--fg3)}
 .side-new-icon svg{width:15px;height:15px;flex-shrink:0}
 .side-new:hover .side-new-icon{color:var(--fg2)}
 .side-new-kbd{margin-left:auto;padding:1px 4px;border-radius:4px;font:500 10.5px/1 var(--sans);letter-spacing:.01em;color:var(--fg3);opacity:0;transition:opacity 120ms ease;flex-shrink:0;pointer-events:none}
 .side-new:hover .side-new-kbd,.side-new:focus-visible .side-new-kbd{opacity:.82}
-.side-nav{display:flex;flex-direction:column;gap:1px;padding:2px 8px 6px}
+.side-nav{display:flex;flex-direction:column;gap:1px;padding:0 8px 6px}
 .side-nav-item{width:100%;height:30px;min-height:30px;border:none;border-radius:8px;background:transparent;color:var(--fg2);display:flex;align-items:center;gap:8px;padding:0 9px;font-size:13px;font-weight:450;line-height:1;cursor:pointer;transition:background 120ms ease,color 120ms ease}
 .side-nav-item:hover,.side-nav-item.active{background:var(--hover);color:var(--fg)}
 .nav-icon{width:15px;height:15px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--fg3)}
