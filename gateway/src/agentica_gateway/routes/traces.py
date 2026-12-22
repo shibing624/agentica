@@ -47,6 +47,20 @@ async def trace_events(
     }
 
 
+@router.get("/api/sessions/{session_id}/trace/outline")
+async def trace_outline(
+    session_id: str,
+    request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    """Global outline of all user turns (turn number + bounded query/answer previews)."""
+    log = svc.session_log_for(session_id, owner=request.state.principal.user_id)
+    if not log.path.exists():
+        raise HTTPException(status_code=404, detail="Session not found")
+    turns = await asyncio.to_thread(log.chat_turn_outline)
+    return {"session_id": session_id, "turns": turns}
+
+
 @router.get("/api/sessions/{session_id}/trace/analysis")
 async def trace_analysis(
     session_id: str,

@@ -288,3 +288,38 @@ def test_trace_events_turn_window_pages_backwards_and_keeps_compact_boundary(cli
         ("user", "q1"),
         ("assistant", "a1"),
     ]
+
+
+def test_trace_outline_endpoint_returns_global_turns(client_and_svc, tmp_path):
+    client, _ = client_and_svc
+    assert client.get("/api/sessions/missing/trace/outline").status_code == 404
+
+    log = SessionLog(session_id="outlined", base_dir=str(tmp_path))
+    for i in range(1, 11):
+        log.append("user", f"Question {i}")
+        log.append("assistant", f"Answer {i}")
+
+    # Paginated tail only returns the last 2 turns, while /trace/outline exposes all 10.
+    tail = client.get("/api/sessions/outlined/trace/events?turns=2&projected=true").json()
+    assert tail["has_more"] is True
+    assert tail["older_turns"] == 8
+
+    resp = client.get("/api/sessions/outlined/trace/outline")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["session_id"] == "outlined"
+    assert body["turns"] == [
+        {"turn": i, "query": f"Question {i}", "answer": f"Answer {i}"}
+        for i in range(1, 11)
+    ]
+
+    # Jumping to an unloaded outline turn via include_turn brings it into the page.
+    jumped = client.get(
+        f"/api/sessions/outlined/trace/events?turns=2&before={tail['next_before']}&include_turn=3&projected=true",
+    ).json()
+    loaded_turns = [
+        e["row"]["turn"]
+        for e in jumped["events"]
+        if e.get("type") == "user" and isinstance(e.get("row"), dict) and "turn" in e["row"]
+    ]
+    assert 3 in loaded_turns

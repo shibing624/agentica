@@ -35,7 +35,7 @@ import {
 } from "../lib/format";
 import { primeSettings } from "../lib/settingsModal";
 import { applyPendingModel, cachedSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
-import { chatApprovalMode, createSession, forkAt, hydrateSession, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats } from "../sessions";
+import { chatApprovalMode, createSession, ensureTurnLoaded, forkAt, hydrateSession, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats } from "../sessions";
 import { titleForFirstMessage } from "../lib/sessionTitle";
 import { loadCronJobs } from "../data";
 import {
@@ -428,6 +428,16 @@ export function ChatPage() {
     const sess = id ? getState().sessions[id] : undefined;
     if (!el || !id || !sess || !sess.msgs.length) return;
     if (sess.msgs.length > visibleTail && el.scrollTop <= OLDER_PREFETCH_PX) {
+      if (!followRef.current.stick && !pagingAnchorRef.current) {
+        const first = el.querySelector<HTMLElement>(".m");
+        if (first) {
+          pagingAnchorRef.current = {
+            node: first,
+            top: first.getBoundingClientRect().top - el.getBoundingClientRect().top,
+            head: visibleMsgs[0],
+          };
+        }
+      }
       setVisibleTailFor(id, (n) => Math.max(n, Math.min(sess.msgs.length, n + MSG_WINDOW_STEP)));
       return;
     }
@@ -442,7 +452,7 @@ export function ChatPage() {
         pagingAnchorRef.current = {
           node: first,
           top: first.getBoundingClientRect().top - el.getBoundingClientRect().top,
-          head: sess.msgs[0],
+          head: visibleMsgs[0],
         };
       }
     }
@@ -504,7 +514,7 @@ export function ChatPage() {
     }
 
     const anchor = pagingAnchorRef.current;
-    if (anchor && el && el.contains(anchor.node) && cur?.msgs[0] !== anchor.head) {
+    if (anchor && el && el.contains(anchor.node) && visibleMsgs[0] !== anchor.head) {
       pagingAnchorRef.current = null;
       const nowTop = anchor.node.getBoundingClientRect().top - el.getBoundingClientRect().top;
       el.scrollTop += nowTop - anchor.top;
@@ -988,13 +998,25 @@ export function ChatPage() {
             </div>
           </div>
           <ChatNav
+            sessionId={s.curSess}
             msgs={cur?.msgs || []}
+            olderTurns={cur?.olderTurns || 0}
+            hasOlder={!!cur?.hasOlder}
+            outline={cur?.turnOutline}
             areaRef={msgsRef}
-            onLeaveFollow={() => { restoreTargetRef.current = null; programmaticScrollRef.current = null; followRef.current.leave(); saveCurrentSessionScroll(); }}
+            onLeaveFollow={() => {
+              pagingAnchorRef.current = null;
+              pagingHoldRef.current = null;
+              restoreTargetRef.current = null;
+              programmaticScrollRef.current = null;
+              followRef.current.leave();
+              saveCurrentSessionScroll();
+            }}
             onRevealIdx={(idx) => {
               const need = totalMsgs - idx;
               if (need > visibleTail) setVisibleTailFor(s.curSess, need);
             }}
+            onLoadTurn={(turn) => (s.curSess ? ensureTurnLoaded(s.curSess, turn) : Promise.resolve(false))}
           />
           {showJump && (
             <button type="button" className="scroll-bottom-btn visible has-hint hint-end" data-hint={S.chat.jumpLatest} aria-label={S.chat.jumpLatest}

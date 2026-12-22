@@ -434,6 +434,15 @@ export const fetchTraceTurnPage = (sessionId: string, turns: number, before?: nu
     `/api/sessions/${sessionId}/trace/events?turns=${turns}&projected=true${before != null ? `&before=${before}` : ""}`
       + (includeTurn != null ? `&include_turn=${includeTurn}` : ""),
   );
+export type TurnOutlineItem = {
+  turn: number;
+  query: string;
+  answer: string;
+};
+export const fetchTraceOutline = (sessionId: string) =>
+  request<{ session_id: string; turns: TurnOutlineItem[] }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/trace/outline`,
+  );
 
 export type WorkspaceScope = { root: string; session_id: string; binding: string };
 export type WorkspaceTarget = string | WorkspaceScope;

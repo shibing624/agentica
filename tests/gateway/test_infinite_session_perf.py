@@ -129,3 +129,30 @@ def test_raw_entries_cache_respects_cap_and_detects_in_place_rewrite(tmp_path):
         rows = log._load_raw_entries_incremental()
         assert len(rows) == 4
         assert str(log.path) not in _raw_entries_cache
+
+
+def test_cold_turn_outline_uses_index_cache_and_invalidates_on_append(tmp_path):
+    _analysis_cache.clear()
+    _raw_entries_cache.clear()
+    log = SessionLog("s-idx-outline", base_dir=str(tmp_path))
+    for t in range(1, 12):
+        _append_round(log, t, payload="k" * 1024)
+
+    with patch("agentica.session.log._TURN_INDEX_MIN_BYTES", 1024):
+        warm_outline = log.chat_turn_outline()
+        assert len(warm_outline) == 11
+        assert [item["turn"] for item in warm_outline] == list(range(1, 12))
+        assert log._turn_index_path().is_file()
+
+        # Cold start must read the outline directly from .idx.json without scanning the JSONL.
+        _raw_entries_cache.clear()
+        with patch.object(log, "_load_raw_entries_incremental", side_effect=AssertionError("should hit idx cache")):
+            cold_outline = log.chat_turn_outline()
+        assert cold_outline == warm_outline
+
+        # Appending a new round invalidates both in-memory and disk outline caches.
+        _append_round(log, 12, payload="k" * 1024)
+        updated = log.chat_turn_outline()
+        assert len(updated) == 12
+        assert updated[-1]["turn"] == 12
+        assert updated[-1]["query"].startswith("Turn 12 question:")

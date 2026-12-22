@@ -31,6 +31,8 @@ const hydrateGenerations: Record<string, number> = {};
 const hydrateFlights = new Map<string, { turns: number; allowResuming: boolean; promise: Promise<void> }>();
 const prefetchedTurnPages = new Map<string, { turns: number; promise: ReturnType<typeof api.fetchTraceTurnPage> }>();
 const roundStatsFlights = new Map<string, Promise<void>>();
+const outlineFlights = new Map<string, Promise<void>>();
+const olderLoadFlights = new Map<string, Promise<boolean>>();
 /** Names the user typed that the server has not confirmed yet: a catalog
  *  response already in flight would otherwise put the old title back. */
 const pendingNames: Record<string, string> = {};
@@ -137,6 +139,8 @@ export function loadSessions(
         olderCursor: mem?.olderCursor,
         olderTurns: mem?.olderTurns,
         loadingOlder: mem?.loadingOlder,
+        turnOutline: mem?.turnOutline,
+        outlineSize: mem?.outlineSize,
       };
       merged[id] = mem ? Object.assign(mem, next) : next;
     }
@@ -421,7 +425,12 @@ export function awaitSessionHydration(id: string | null | undefined): Promise<vo
 export async function hydrateSession(id: string, force = false, allowResuming = false) {
   if (sessionIsLive(id, allowResuming)) return;
   const existing = getState().sessions[id];
-  if (!force && existing?.msgs.length && existing.hydratedSize === existing.sizeBytes) return;
+  if (!force && existing?.msgs.length && existing.hydratedSize === existing.sizeBytes) {
+    if (existing.hasOlder && (!existing.turnOutline || existing.outlineSize !== existing.sizeBytes)) {
+      void syncSessionTurnOutline(id);
+    }
+    return;
+  }
   const turns = existing && existing.hasOlder === false
     ? 200
     : Math.max(CHAT_PAGE_TURNS, countUserTurns(existing?.msgs || []));
@@ -432,6 +441,11 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
   }
   if (existing?.msgs.length) {
     rememberSteersFromMsgs(id, existing.msgs, existing.olderTurns || 0);
+  }
+  // Kick off the lightweight global outline in parallel when the catalog already
+  // tells us this session has more turns than the initial page.
+  if (existing?.sizeBytes && (existing.userCount || 0) > turns) {
+    void syncSessionTurnOutline(id, force);
   }
   const generation = (hydrateGenerations[id] || 0) + 1;
   hydrateGenerations[id] = generation;
@@ -466,10 +480,17 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
       sess.olderTurns = olderTurns;
       sess.loadingOlder = false;
       sess.hydratedSize = sess.sizeBytes;
+      if (!sess.hasOlder) {
+        sess.turnOutline = undefined;
+        sess.outlineSize = undefined;
+      }
       sess.interrupted = !sess.running && Boolean(data.interrupted ?? msgs.at(-1)?.interrupted);
       sess.lastTs = lastQueryTs(sess);
       saveSessions();
       bump();
+      if (sess.hasOlder) {
+        void syncSessionTurnOutline(id, force);
+      }
       if (sess.msgs.length) {
         void syncSessionRoundStats(id);
         void syncFeedback(id);
@@ -484,6 +505,30 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
     });
   hydrateFlights.set(id, flight);
   return flight.promise;
+}
+
+/** Fetch the lightweight global turn outline so the navigator rail shows every
+ *  turn of a paginated session without loading full history upfront. */
+export async function syncSessionTurnOutline(id: string, force = false): Promise<void> {
+  const inflight = outlineFlights.get(id);
+  if (inflight) return inflight;
+  const existing = getState().sessions[id];
+  if (!existing || !existing.sizeBytes) return;
+  if (!force && existing.turnOutline && existing.outlineSize === existing.sizeBytes) return;
+  const targetSize = existing.sizeBytes;
+  const promise = (async () => {
+    const { ok, data } = await api.fetchTraceOutline(id);
+    if (!ok || !Array.isArray(data?.turns)) return;
+    const sess = getState().sessions[id];
+    if (!sess) return;
+    sess.turnOutline = data.turns;
+    sess.outlineSize = targetSize;
+    bump();
+  })().finally(() => {
+    if (outlineFlights.get(id) === promise) outlineFlights.delete(id);
+  });
+  outlineFlights.set(id, promise);
+  return promise;
 }
 
 /** Prepend one older page of turns above the currently loaded window.
@@ -501,33 +546,61 @@ export async function loadOlderMessages(id: string, includeTurn?: number): Promi
   const generation = hydrateGenerations[id] || 0;
   sess.loadingOlder = true;
   bump();
-  const { ok, data } = await api.fetchTraceTurnPage(id, CHAT_PAGE_TURNS, before, includeTurn);
-  const cur = getState().sessions[id];
-  if (!cur) return false;
-  cur.loadingOlder = false;
-  // A re-read of the tail replaced the window meanwhile; this page was cut
-  // against the old cursor, so drop it rather than splice it in twice.
-  if ((hydrateGenerations[id] || 0) !== generation) {
+  const promise = (async () => {
+    const { ok, data } = await api.fetchTraceTurnPage(id, CHAT_PAGE_TURNS, before, includeTurn);
+    const cur = getState().sessions[id];
+    if (!cur) return false;
+    cur.loadingOlder = false;
+    // A re-read of the tail replaced the window meanwhile; this page was cut
+    // against the old cursor, so drop it rather than splice it in twice.
+    if ((hydrateGenerations[id] || 0) !== generation) {
+      bump();
+      return false;
+    }
+    if (!ok || !data?.events) {
+      bump();
+      return false;
+    }
+    const older = eventsToChatMsgs(data.events);
+    prepareFileMentions(older, cur, id);
+    const olderTurns = data.older_turns ?? 0;
+    cur.msgs = mergeClientSteers(id, [...older, ...cur.msgs], olderTurns);
+    cur.hasOlder = !!data.has_more;
+    cur.olderCursor = data.next_before ?? 0;
+    cur.olderTurns = olderTurns;
+    if (!cur.hasOlder) {
+      cur.turnOutline = undefined;
+      cur.outlineSize = undefined;
+    }
     bump();
-    return false;
+    if (older.length) {
+      void syncSessionRoundStats(id);
+      void syncFeedback(id);
+    }
+    return older.length > 0;
+  })().finally(() => {
+    if (olderLoadFlights.get(id) === promise) olderLoadFlights.delete(id);
+  });
+  olderLoadFlights.set(id, promise);
+  return promise;
+}
+
+/** Ensure global 1-based `turn` is loaded into `sess.msgs` (paging in one shot
+ *  via `include_turn`, or stepping back against an older gateway). */
+export async function ensureTurnLoaded(id: string, turn: number): Promise<boolean> {
+  await awaitSessionHydration(id);
+  let guard = 0;
+  while (guard++ < 35) {
+    const inflight = olderLoadFlights.get(id);
+    if (inflight) await inflight;
+    const sess = getState().sessions[id];
+    if (!sess) return false;
+    if ((sess.olderTurns || 0) < turn || !sess.hasOlder) return true;
+    const loaded = await loadOlderMessages(id, turn);
+    if (!loaded) return false;
   }
-  if (!ok || !data?.events) {
-    bump();
-    return false;
-  }
-  const older = eventsToChatMsgs(data.events);
-  prepareFileMentions(older, cur, id);
-  const olderTurns = data.older_turns ?? 0;
-  cur.msgs = mergeClientSteers(id, [...older, ...cur.msgs], olderTurns);
-  cur.hasOlder = !!data.has_more;
-  cur.olderCursor = data.next_before ?? 0;
-  cur.olderTurns = olderTurns;
-  bump();
-  if (older.length) {
-    void syncSessionRoundStats(id);
-    void syncFeedback(id);
-  }
-  return older.length > 0;
+  const sess = getState().sessions[id];
+  return !!sess && ((sess.olderTurns || 0) < turn || !sess.hasOlder);
 }
 
 /** Stamp thumbs up/down (kept in the session sidecar) onto the replies. */
@@ -1012,15 +1085,7 @@ export async function openSessionAtTurn(
 ) {
   switchTo(id);
   await hydrateSession(id);
-  let guard = 0;
-  while (guard++ < 35) {
-    const sess = getState().sessions[id];
-    if (!sess || (sess.olderTurns || 0) < turn || !sess.hasOlder) break;
-    // One read that reaches the turn; the loop only repeats against a gateway
-    // too old to honour it, which pages back six turns at a time.
-    const loaded = await loadOlderMessages(id, turn);
-    if (!loaded) break;
-  }
+  await ensureTurnLoaded(id, turn);
   setState({
     chatSearchTarget: { sessionId: id, query, turn, role, seq: Date.now() },
   });

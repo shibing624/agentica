@@ -2007,6 +2007,7 @@ class SessionLog:
                                 cached["mtime_ns"] = stat.st_mtime_ns
                                 cached["scanned_offset"] = new_off
                                 cached["prefix_hash"] = _raw_prefix_digest(f, new_off)
+                                cached.pop("outline", None)
                                 _raw_entries_cache.move_to_end(path_str)
                                 while len(_raw_entries_cache) > 1 and (
                                     len(_raw_entries_cache) > _RAW_ENTRIES_CACHE_MAX
@@ -2056,7 +2057,7 @@ class SessionLog:
 
     def _write_turn_index(self) -> None:
         """Persist a sparse byte-offset index of user turns for fast cold-start tail reads."""
-        from agentica.session.trace import _collapse_model_switches
+        from agentica.session.trace import _collapse_model_switches, chat_turn_outline as _trace_chat_turn_outline
 
         if not self.path.exists():
             return
@@ -2110,11 +2111,13 @@ class SessionLog:
 
         idx_path = self._turn_index_path()
         payload = json.dumps({
-            "v": 1,
+            "v": 2,
             "size_bytes": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
             "scanned_offset": scanned_off,
             "total_chat": len(filtered),
             "turns": turns_idx,
+            "outline": _trace_chat_turn_outline(raw_entries),
         }, ensure_ascii=False)
         try:
             fd, tmp = tempfile.mkstemp(dir=str(idx_path.parent), prefix=".idx-", suffix=".tmp")
@@ -2153,8 +2156,9 @@ class SessionLog:
                     idx_turns = idx_data.get("turns") or []
                     idx_off = int(idx_data.get("scanned_offset") or 0)
                     if (
-                        idx_data.get("v") == 1
+                        idx_data.get("v") in (1, 2)
                         and idx_data.get("size_bytes") == stat.st_size
+                        and (idx_data.get("mtime_ns") is None or idx_data.get("mtime_ns") == stat.st_mtime_ns)
                         and 0 < idx_off <= stat.st_size
                         and len(idx_turns) > turns + 2
                     ):
@@ -2205,7 +2209,12 @@ class SessionLog:
                     stale = not idx_path.is_file()
                     if not stale:
                         try:
-                            stale = json.loads(idx_path.read_text(encoding="utf-8")).get("size_bytes") != st.st_size
+                            meta = json.loads(idx_path.read_text(encoding="utf-8"))
+                            stale = (
+                                meta.get("v") != 2
+                                or meta.get("size_bytes") != st.st_size
+                                or (meta.get("mtime_ns") is not None and meta.get("mtime_ns") != st.st_mtime_ns)
+                            )
                         except Exception:
                             stale = True
                     if stale:
@@ -2213,6 +2222,79 @@ class SessionLog:
             except OSError:
                 pass
         return _trace_chat_turn_page(entries, turns, before, include_turn, projected=projected)
+
+    def chat_turn_outline(self) -> List[Dict[str, Any]]:
+        """Global outline of all user turns, independent of chat pagination."""
+        from agentica.session.trace import chat_turn_outline as _trace_chat_turn_outline
+
+        if not self.path.exists():
+            return []
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return _trace_chat_turn_outline(self._iter_entries())
+
+        path_str = str(self.path)
+        with _raw_entries_lock:
+            cached = _raw_entries_cache.get(path_str)
+            if (
+                cached is not None
+                and cached["size_bytes"] == stat.st_size
+                and cached["mtime_ns"] == stat.st_mtime_ns
+                and cached.get("ino") == stat.st_ino
+                and isinstance(cached.get("outline"), list)
+            ):
+                _raw_entries_cache.move_to_end(path_str)
+                return [dict(item) for item in cached["outline"]]
+            warm = cached is not None
+
+        if not warm and stat.st_size >= _TURN_INDEX_MIN_BYTES:
+            idx_path = self._turn_index_path()
+            if idx_path.is_file():
+                try:
+                    idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+                    idx_off = int(idx_data.get("scanned_offset") or 0)
+                    idx_outline = idx_data.get("outline")
+                    if (
+                        idx_data.get("v") == 2
+                        and idx_data.get("size_bytes") == stat.st_size
+                        and (idx_data.get("mtime_ns") is None or idx_data.get("mtime_ns") == stat.st_mtime_ns)
+                        and 0 < idx_off <= stat.st_size
+                        and isinstance(idx_outline, list)
+                    ):
+                        with open(self.path, "rb") as f:
+                            if _read_cache.line_boundary_intact(f, idx_off):
+                                return [dict(item) for item in idx_outline if isinstance(item, dict)]
+                except Exception:
+                    pass
+
+        entries = self._load_raw_entries_incremental()
+        outline = _trace_chat_turn_outline(entries)
+        with _raw_entries_lock:
+            cached = _raw_entries_cache.get(path_str)
+            if (
+                cached is not None
+                and cached["size_bytes"] == stat.st_size
+                and cached["mtime_ns"] == stat.st_mtime_ns
+                and cached.get("ino") == stat.st_ino
+            ):
+                cached["outline"] = outline
+        if stat.st_size >= _TURN_INDEX_MIN_BYTES:
+            idx_path = self._turn_index_path()
+            stale = not idx_path.is_file()
+            if not stale:
+                try:
+                    meta = json.loads(idx_path.read_text(encoding="utf-8"))
+                    stale = (
+                        meta.get("v") != 2
+                        or meta.get("size_bytes") != stat.st_size
+                        or (meta.get("mtime_ns") is not None and meta.get("mtime_ns") != stat.st_mtime_ns)
+                    )
+                except Exception:
+                    stale = True
+            if stale:
+                self._write_turn_index()
+        return [dict(item) for item in outline]
     def has_entry(self, entry_uuid: str) -> bool:
         """Whether a row with this ``uuid`` is in the log."""
         return bool(entry_uuid) and any(e.get("uuid") == entry_uuid for e in self._iter_entries())

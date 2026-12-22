@@ -1470,3 +1470,49 @@ def test_trace_round_models_support_pre_event_logs_and_cost_attribution():
     out = analyze_entries(switched)
     assert [r["model"] for r in out["rounds"]] == ["gpt-4o", "gpt-4o-mini"]
     assert out["rounds"][0]["costUsd"] > out["rounds"][1]["costUsd"]
+
+
+def test_chat_turn_outline_covers_all_turns_and_aligns_with_page():
+    from agentica.session.trace import chat_turn_outline, chat_turn_page
+
+    preamble = "<context_window>\n<session_notes>summary</session_notes>\n</context_window>\n"
+    entries = [
+        _e("2026-01-01T00:00:00Z", type="user", content="## 第一轮\n\n**提问** `code`", uuid="u1"),
+        _e("2026-01-01T00:00:01Z", type="assistant", content="中间说明", tool_calls=[{"id": "c1", "function": {"name": "read_file", "arguments": "{}"}}], uuid="a1a"),
+        _e("2026-01-01T00:00:02Z", type="tool", tool_call_id="c1", content="ok", uuid="t1"),
+        _e("2026-01-01T00:00:03Z", type="user", content="中途插话", steer=True, uuid="s1"),
+        _e("2026-01-01T00:00:04Z", type="assistant", content="最终回答\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n结论在此", uuid="a1b"),
+        _e("2026-01-01T00:00:05Z", type="user", content="[Background job done]", automated=True, uuid="auto1"),
+        _e("2026-01-01T00:00:06Z", type="assistant", content="后台任务已完成", uuid="a1c"),
+        # Unanswered question shadowed by an auto compact boundary: should appear once
+        # under the post-boundary turn number.
+        _e("2026-01-01T00:01:00Z", type="user", content="第二轮问题", uuid="u2a"),
+        _e("2026-01-01T00:01:01Z", type="compact_boundary", trigger="auto", uuid="cb1"),
+        _e("2026-01-01T00:01:02Z", type="user", content=preamble + "第二轮问题", uuid="u2b"),
+        _e("2026-01-01T00:01:03Z", type="assistant", content="第二轮回答", uuid="a2"),
+        # Interrupted turn keeps partial_content, never the internal marker in content.
+        _e("2026-01-01T00:02:00Z", type="user", content="第三轮" + "字" * 80, uuid="u3"),
+        _e("2026-01-01T00:02:01Z", type="assistant", content="[interrupted]", partial_content="说到一半的内容", finish_reason="interrupted", uuid="a3"),
+    ]
+
+    outline = chat_turn_outline(entries)
+    assert len(outline) == 3
+    assert outline[0]["turn"] == 1
+    assert outline[0]["query"] == "第一轮 提问 code"
+    assert outline[0]["answer"] == "后台任务已完成"
+    # u2a was turn 2 and shadowed by u2b (turn 3); u3 is turn 4.
+    assert outline[1] == {"turn": 3, "query": "第二轮问题", "answer": "第二轮回答"}
+    assert outline[2]["turn"] == 4
+    assert len(outline[2]["query"]) == 50
+    assert outline[2]["query"].endswith("…")
+    assert outline[2]["answer"] == "说到一半的内容"
+
+    # Every outline turn number aligns with chat_turn_page's row.turn & include_turn.
+    full_page = chat_turn_page(entries, turns=20, projected=True)
+    page_turns = {
+        e["row"]["turn"]
+        for e in full_page["events"]
+        if e.get("type") == "user" and isinstance(e.get("row"), dict) and "turn" in e["row"]
+    }
+    for item in outline:
+        assert item["turn"] in page_turns

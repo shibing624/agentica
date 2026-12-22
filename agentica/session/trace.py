@@ -9,6 +9,7 @@ do not get a guessed timeline.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -28,6 +29,202 @@ from agentica.utils.tokens import count_text_tokens
 
 
 _CHAT_ENTRY_TYPES = frozenset({"user", "assistant", "tool", "tool_audit", "compact_boundary"})
+
+PROMPT_PREVIEW_LIMIT = 50
+ANSWER_PREVIEW_LIMIT = 120
+
+_FENCE_RE = re.compile(r"^(?:```|~~~)")
+_TABLE_RULE_RE = re.compile(r"^\|?[\s:-]*-{3,}[\s:|-]*$")
+_HR_RE = re.compile(r"^([-*_])\1{2,}$")
+_HEADING_RE = re.compile(r"^#{1,6}\s+")
+_QUOTE_RE = re.compile(r"^\s*>\s?")
+_IMG_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_INLINE_MD_RE = re.compile(r"[*_`~]+")
+_WS_RE = re.compile(r"\s+")
+
+
+def _preview_text(text: str, limit: int = PROMPT_PREVIEW_LIMIT) -> str:
+    """Collapse Markdown noise and cap at ``limit`` chars (mirrors web/src/lib/chatNav.ts)."""
+    if not text:
+        return ""
+    kept: List[str] = []
+    in_fence = False
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if line.startswith("|") or _TABLE_RULE_RE.match(line):
+            continue
+        if _HR_RE.match(line):
+            continue
+        line = _QUOTE_RE.sub("", _HEADING_RE.sub("", line))
+        kept.append(line)
+    normalized = _WS_RE.sub(
+        " ",
+        _INLINE_MD_RE.sub(
+            "",
+            _LINK_RE.sub(r"\1", _IMG_RE.sub(r"\1", " ".join(kept))),
+        ),
+    ).strip()
+    if len(normalized) > limit - 1:
+        return normalized[: limit - 1].rstrip() + "…"
+    return normalized
+
+
+def _assistant_visible_text(entry: Dict[str, Any]) -> str:
+    """User-visible text of an assistant row (mirrors web/src/lib/hydrateMessages.ts)."""
+    fr = entry.get("finish_reason")
+    sealed = fr == "interrupted"
+    ended = sealed or fr in ("cancelled", "error")
+    has_partial = ended and (sealed or isinstance(entry.get("partial_content"), str))
+    if has_partial:
+        partial = entry.get("partial_content")
+        return partial if isinstance(partial, str) else ""
+    content = entry.get("content")
+    return content if isinstance(content, str) else ""
+
+
+def _assistant_has_work(entry: Dict[str, Any]) -> bool:
+    content = entry.get("content")
+    if isinstance(content, str) and content:
+        return True
+    for key in ("reasoning_content", "thinking"):
+        val = entry.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    return bool(entry.get("tool_calls"))
+
+
+def _prepare_chat_entries(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return _collapse_model_switches([
+        e for e in mark_window_replays([
+            e for e in entries
+            if _is_chat_log_entry(e)
+        ])
+        # A replayed assistant/tool row is a copy of one above the boundary;
+        # the replayed user row stays: it carries the new window's preamble.
+        if e.get("type") == "user" or not is_window_replay(e)
+    ])
+
+
+def chat_turn_outline(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Lightweight global outline of every user turn in the session.
+
+    Turn numbers are 1-based and match ``with_row_views`` / ``chat_turn_page``
+    (including ``include_turn``), so the chat rail can show every turn upfront
+    and jump straight to any unloaded turn without mixing pagination into the
+    navigator UI.
+    """
+    chat_entries = _prepare_chat_entries(entries)
+    ticks: List[Dict[str, Any]] = []
+    turn = 0
+    assistant_open = False
+    assistant_terminal = False
+    in_turn_compact = False
+    saw_boundary_since_last_tick = False
+
+    for e in chat_entries:
+        etype = e.get("type")
+        if etype == "user":
+            view = classify_user(e)
+            if view.starts_turn:
+                turn += 1
+            if view.automated:
+                if view.steer and e.get("source") == "subagent" and (assistant_open or (ticks and not ticks[-1]["has_activity"])):
+                    assistant_open = True
+                    if ticks:
+                        ticks[-1]["has_activity"] = True
+                else:
+                    assistant_open = False
+                    assistant_terminal = False
+                continue
+            if view.window is not None and in_turn_compact:
+                in_turn_compact = False
+                continue
+            if view.window is not None:
+                assistant_open = False
+                assistant_terminal = False
+                payload = row_payload(e)
+                text = payload["text"] if payload else ""
+                if not text.strip():
+                    continue
+                if (
+                    ticks
+                    and saw_boundary_since_last_tick
+                    and not ticks[-1]["has_activity"]
+                    and ticks[-1]["raw_query"].strip() == text.strip()
+                ):
+                    ticks[-1]["turn"] = turn
+                    saw_boundary_since_last_tick = False
+                    continue
+                saw_boundary_since_last_tick = False
+                ticks.append({
+                    "turn": turn,
+                    "raw_query": text,
+                    "query": _preview_text(text, PROMPT_PREVIEW_LIMIT),
+                    "answer": "",
+                    "has_activity": False,
+                })
+                continue
+            if view.steer:
+                assistant_open = True
+                assistant_terminal = False
+                if ticks:
+                    ticks[-1]["has_activity"] = True
+                continue
+            assistant_open = False
+            assistant_terminal = False
+            saw_boundary_since_last_tick = False
+            payload = row_payload(e)
+            text = payload["text"] if payload else ""
+            ticks.append({
+                "turn": turn,
+                "raw_query": text,
+                "query": _preview_text(text, PROMPT_PREVIEW_LIMIT),
+                "answer": "",
+                "has_activity": False,
+            })
+            continue
+        if etype == "assistant":
+            if not _assistant_has_work(e):
+                continue
+            assistant_open = True
+            has_tools = bool(e.get("tool_calls"))
+            fr = e.get("finish_reason") or ""
+            assistant_terminal = (not has_tools) and fr not in ("tool_calls", "tool_use")
+            if ticks:
+                ticks[-1]["has_activity"] = True
+                visible = _assistant_visible_text(e)
+                if visible.strip():
+                    ticks[-1]["answer"] = _preview_text(visible, ANSWER_PREVIEW_LIMIT)
+            continue
+        if etype in ("tool", "tool_audit"):
+            assistant_open = True
+            assistant_terminal = False
+            if ticks:
+                ticks[-1]["has_activity"] = True
+            continue
+        if etype == "compact_boundary":
+            trigger = e.get("trigger") or ""
+            if assistant_open and not assistant_terminal and trigger != "manual":
+                in_turn_compact = True
+                continue
+            assistant_open = False
+            assistant_terminal = False
+            saw_boundary_since_last_tick = True
+            continue
+        if _is_model_switch_event(e):
+            assistant_open = False
+            assistant_terminal = False
+
+    return [
+        {"turn": t["turn"], "query": t["query"], "answer": t["answer"]}
+        for t in ticks
+    ]
 
 
 def _is_model_switch_event(entry: Any) -> bool:
@@ -1053,15 +1250,7 @@ def chat_turn_page(
     jumping to an old turn (a search hit) gets it in one read instead of paging
     back ``turns`` at a time, each page costing a scan of the whole file.
     """
-    chat_entries = _collapse_model_switches([
-        e for e in mark_window_replays([
-            e for e in entries
-            if _is_chat_log_entry(e)
-        ])
-        # A replayed assistant/tool row is a copy of one above the boundary;
-        # the replayed user row stays: it carries the new window's preamble.
-        if e.get("type") == "user" or not is_window_replay(e)
-    ])
+    chat_entries = _prepare_chat_entries(entries)
     total = len(chat_entries)
     end = min(total, max(0, before)) if before is not None else total
     turn_starts = [

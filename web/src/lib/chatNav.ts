@@ -1,4 +1,5 @@
 import { finalAnswerOf } from "./msgParts";
+import type { TurnOutlineItem } from "../api";
 import type { ChatMsg } from "../store";
 
 /** Show the rail once there are at least two user turns to jump between. */
@@ -14,10 +15,19 @@ export const PROMPT_PREVIEW_LIMIT = 50;
 export const ANSWER_PREVIEW_LIMIT = 120;
 
 export type ChatNavTick = {
-  idx: number;
+  /** 1-based global turn number in the session. */
+  turn: number;
+  /** Index in loaded `msgs`, or `null` when the turn is still unloaded on the server. */
+  idx: number | null;
   query: string;
   /** The turn's final answer, already bounded for the popover. */
   answer: string;
+};
+
+export type BuildChatNavTicksOptions = {
+  olderTurns?: number;
+  hasOlder?: boolean;
+  outline?: readonly TurnOutlineItem[];
 };
 
 /**
@@ -68,14 +78,29 @@ export function previewText(text: string, n = PROMPT_PREVIEW_LIMIT): string {
   return normalized;
 }
 
-/** One tick per real user query (steer chips are mid-run interrupts, and
- *  automated reports are not something the user asked). */
-export function buildChatNavTicks(msgs: ChatMsg[]): ChatNavTick[] {
-  const ticks: ChatNavTick[] = [];
+/** One tick per real user query across the whole session.
+ *
+ *  Loaded `msgs` supply live previews and DOM anchors (`idx`); when earlier
+ *  pages are still on the server (`hasOlder`), `outline` fills in the unloaded
+ *  prefix so the rail always represents the entire session instead of only the
+ *  currently paged window.
+ */
+export function buildChatNavTicks(
+  msgs: ChatMsg[],
+  opts?: BuildChatNavTicksOptions,
+): ChatNavTick[] {
+  const baseTurn = Math.max(0, opts?.olderTurns || 0);
+  const local: ChatNavTick[] = [];
+  let lastTurn = baseTurn;
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i];
-    if (m.role !== "user" || m.steer || m.automated) continue;
-    ticks.push({
+    if (m.role !== "user" || m.steer || m.automated || m.command) continue;
+    const turn = typeof m.turn === "number" && Number.isSafeInteger(m.turn) && m.turn >= 1
+      ? m.turn
+      : lastTurn + 1;
+    lastTurn = Math.max(lastTurn, turn);
+    local.push({
+      turn,
       idx: i,
       query: previewText(m.content || ""),
       answer: "",
@@ -84,19 +109,49 @@ export function buildChatNavTicks(msgs: ChatMsg[]): ChatNavTick[] {
   // The answer of a turn is the last thing the model said in it: scan back
   // from the next question so a turn that ended with tool output still shows
   // the reply the reader remembers.
-  for (let t = 0; t < ticks.length; t++) {
-    const start = ticks[t].idx + 1;
-    const end = t + 1 < ticks.length ? ticks[t + 1].idx : msgs.length;
+  for (let t = 0; t < local.length; t++) {
+    const start = local[t].idx! + 1;
+    const end = t + 1 < local.length ? local[t + 1].idx! : msgs.length;
     for (let i = end - 1; i >= start; i--) {
       const m = msgs[i];
       if (m.role !== "assistant" || m.compact || m.modelSwitch) continue;
       const text = finalAnswerOf(m) || m.content || "";
       if (!text.trim()) continue;
-      ticks[t].answer = previewText(text, ANSWER_PREVIEW_LIMIT);
+      local[t].answer = previewText(text, ANSWER_PREVIEW_LIMIT);
       break;
     }
   }
-  return ticks;
+
+  const outline = opts?.outline;
+  if (!opts?.hasOlder || !outline?.length) return local;
+
+  const outlineByTurn = new Map<number, TurnOutlineItem>();
+  for (const raw of outline) {
+    if (!raw || typeof raw.turn !== "number" || !Number.isSafeInteger(raw.turn) || raw.turn < 1) continue;
+    outlineByTurn.set(raw.turn, raw);
+  }
+  const minLoadedTurn = local.length ? Math.min(...local.map((t) => t.turn)) : Infinity;
+  const merged: ChatNavTick[] = [];
+  for (const item of outlineByTurn.values()) {
+    if (item.turn >= minLoadedTurn) continue;
+    merged.push({
+      turn: item.turn,
+      idx: null,
+      query: typeof item.query === "string" ? item.query : "",
+      answer: typeof item.answer === "string" ? item.answer : "",
+    });
+  }
+  for (const t of local) {
+    const fallback = outlineByTurn.get(t.turn);
+    merged.push({
+      turn: t.turn,
+      idx: t.idx,
+      query: t.query || (typeof fallback?.query === "string" ? fallback.query : ""),
+      answer: t.answer || (typeof fallback?.answer === "string" ? fallback.answer : ""),
+    });
+  }
+  merged.sort((a, b) => a.turn - b.turn);
+  return merged;
 }
 
 export function offsetIn(el: HTMLElement, container: HTMLElement): number {
@@ -107,7 +162,10 @@ export function scrollChatToMessage(area: HTMLElement, idx: number): boolean {
   const el = area.querySelector("#msg-" + idx) ?? document.getElementById("msg-" + idx);
   if (!(el instanceof HTMLElement)) return false;
   try {
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    // Smooth only for a short hop; across a long transcript layout shifts from
+    // freshly mounted Markdown/images can cancel smooth scrolling mid-flight.
+    const far = Math.abs(el.getBoundingClientRect().top - area.getBoundingClientRect().top) > area.clientHeight * 3;
+    el.scrollIntoView({ behavior: far ? "auto" : "smooth", block: "start" });
   } catch {
     area.scrollTop = Math.max(0, offsetIn(el, area) - 12);
   }
@@ -123,23 +181,30 @@ export function flashUserTurn(el: HTMLElement) {
   el.addEventListener("animationend", done, { once: true });
 }
 
-export function activeTickIdx(ticks: ChatNavTick[], area: HTMLElement): number | null {
+export function activeTickTurn(ticks: ChatNavTick[], area: HTMLElement): number | null {
   if (!ticks.length) return null;
-  let active = ticks[0].idx;
+  let firstDom: number | null = null;
+  let active: number | null = null;
   for (const t of ticks) {
+    if (t.idx == null) continue;
     const el = area.querySelector("#msg-" + t.idx) ?? document.getElementById("msg-" + t.idx);
     if (!(el instanceof HTMLElement)) continue;
-    if (offsetIn(el, area) <= area.scrollTop + 64) active = t.idx;
+    if (firstDom == null) firstDom = t.turn;
+    if (offsetIn(el, area) <= area.scrollTop + 64) active = t.turn;
     else break;
   }
-  return active;
+  return active ?? firstDom;
 }
 
-export function ensureRailTickVisible(list: HTMLElement, idx: number) {
-  const n = list.querySelector(`[data-idx="${idx}"]`);
+export function ensureRailTickVisible(list: HTMLElement, turn: number) {
+  const n = list.querySelector(`[data-turn="${turn}"]`);
   if (!(n instanceof HTMLElement)) return;
-  if (n.offsetTop < list.scrollTop) list.scrollTop = n.offsetTop;
-  else if (n.offsetTop + n.offsetHeight > list.scrollTop + list.clientHeight) {
-    list.scrollTop = n.offsetTop + n.offsetHeight - list.clientHeight + 1;
+  const lr = list.getBoundingClientRect();
+  const nr = n.getBoundingClientRect();
+  const top = nr.top - lr.top + list.scrollTop;
+  const bottom = top + nr.height;
+  if (top < list.scrollTop) list.scrollTop = top;
+  else if (bottom > list.scrollTop + list.clientHeight) {
+    list.scrollTop = bottom - list.clientHeight + 1;
   }
 }

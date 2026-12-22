@@ -11,7 +11,7 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const {
-  buildChatNavTicks, previewText, CHAT_NAV_MIN_TICKS, PROMPT_PREVIEW_LIMIT, ANSWER_PREVIEW_LIMIT,
+  buildChatNavTicks, activeTickTurn, previewText, CHAT_NAV_MIN_TICKS, PROMPT_PREVIEW_LIMIT, ANSWER_PREVIEW_LIMIT,
 } = await vite.ssrLoadModule("/src/lib/chatNav.ts");
 after(() => vite.close());
 
@@ -131,4 +131,73 @@ test("automated reports get no minimap tick", () => {
     { role: "user", content: "second question" },
   ]);
   assert.deepEqual(ticks.map((t) => t.idx), [0, 4]);
+});
+
+test("merges global outline with paginated window and live turns without duplication", () => {
+  const outline = [
+    { turn: 1, query: "q1", answer: "a1" },
+    { turn: 2, query: "q2", answer: "a2" },
+    { turn: 3, query: "q3", answer: "a3" },
+    { turn: 4, query: "q4", answer: "a4" },
+    { turn: 5, query: "q5", answer: "old-a5" },
+  ];
+  // Window only has turns 4..5 loaded, plus a live turn 6 streaming in.
+  const msgs = [
+    { role: "user", content: "q4", turn: 4 },
+    { role: "assistant", content: "a4" },
+    { role: "user", content: "/compact", command: true },
+    { role: "assistant", content: "", compact: { notes: "summary" } },
+    { role: "user", content: "q5", turn: 5 },
+    { role: "assistant", content: "fresh-a5" },
+    { role: "user", content: "q6 live" },
+    { role: "assistant", content: "streaming answer" },
+  ];
+  const ticks = buildChatNavTicks(msgs, { olderTurns: 3, hasOlder: true, outline });
+  assert.deepEqual(ticks, [
+    { turn: 1, idx: null, query: "q1", answer: "a1" },
+    { turn: 2, idx: null, query: "q2", answer: "a2" },
+    { turn: 3, idx: null, query: "q3", answer: "a3" },
+    { turn: 4, idx: 0, query: "q4", answer: "a4" },
+    { turn: 5, idx: 4, query: "q5", answer: "fresh-a5" },
+    { turn: 6, idx: 6, query: "q6 live", answer: "streaming answer" },
+  ]);
+
+  // Once the full session is loaded (hasOlder=false), local msgs are authoritative.
+  const full = buildChatNavTicks(msgs, { olderTurns: 0, hasOlder: false, outline });
+  assert.deepEqual(full.map((t) => t.turn), [4, 5, 6]);
+  assert.ok(full.every((t) => t.idx != null));
+});
+
+test("activeTickTurn ignores unloaded ticks and anchors on loaded DOM messages", () => {
+  const ticks = [
+    { turn: 1, idx: null, query: "q1", answer: "a1" },
+    { turn: 2, idx: null, query: "q2", answer: "a2" },
+    { turn: 3, idx: 0, query: "q3", answer: "a3" },
+    { turn: 4, idx: 2, query: "q4", answer: "a4" },
+  ];
+  class FakeElement {
+    constructor(offsetTop, container) { this._offsetTop = offsetTop; this._container = container; }
+    getBoundingClientRect() { return { top: this._offsetTop - this._container.scrollTop }; }
+  }
+  globalThis.HTMLElement = FakeElement;
+  try {
+    const area = {
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelector: () => null,
+    };
+    const byId = new Map([
+      ["#msg-0", new FakeElement(120, area)],
+      ["#msg-2", new FakeElement(400, area)],
+    ]);
+    area.querySelector = (sel) => byId.get(sel) ?? null;
+    // Even when scrollTop is above msg-0, active falls back to turn 3 (first loaded),
+    // never unloaded turn 1.
+    assert.equal(activeTickTurn(ticks, area), 3);
+
+    area.scrollTop = 360;
+    assert.equal(activeTickTurn(ticks, area), 4);
+  } finally {
+    delete globalThis.HTMLElement;
+  }
 });

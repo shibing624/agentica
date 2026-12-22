@@ -200,6 +200,10 @@ export type Session = {
   olderTurns?: number;
   /** True while an older page request is in flight. */
   loadingOlder?: boolean;
+  /** Global outline of all user turns in the session (independent of loaded page). */
+  turnOutline?: api.TurnOutlineItem[];
+  /** Session file size (bytes) when `turnOutline` was fetched. */
+  outlineSize?: number;
 };
 
 export type QueuedMessage = { id: string; sessionId: string; text: string; files: File[]; ts: number };
