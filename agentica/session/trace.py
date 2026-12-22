@@ -19,6 +19,7 @@ from agentica.session.rows import (
     is_window_replay,
     mark_window_replays,
     row_payload,
+    split_media_markers,
     strip_image_markers,
     tool_error_of,
 )
@@ -41,7 +42,13 @@ _QUOTE_RE = re.compile(r"^\s*>\s?")
 _IMG_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _INLINE_MD_RE = re.compile(r"[*_`~]+")
-_WS_RE = re.compile(r"\s+")
+_INLINE_MD_CHARS = frozenset("*_`~")
+
+
+def _user_prose_text(raw_text: str) -> str:
+    if "[图片:" in raw_text or "[语音" in raw_text:
+        return split_media_markers(raw_text)[0]
+    return raw_text
 
 
 def _preview_text(text: str, limit: int = PROMPT_PREVIEW_LIMIT) -> str:
@@ -49,9 +56,13 @@ def _preview_text(text: str, limit: int = PROMPT_PREVIEW_LIMIT) -> str:
     if not text:
         return ""
     kept: List[str] = []
+    kept_len = 0
     in_fence = False
+    line_cap = limit * 4
     for raw in text.split("\n"):
         line = raw.strip()
+        if not line:
+            continue
         if _FENCE_RE.match(line):
             in_fence = not in_fence
             continue
@@ -61,15 +72,24 @@ def _preview_text(text: str, limit: int = PROMPT_PREVIEW_LIMIT) -> str:
             continue
         if _HR_RE.match(line):
             continue
-        line = _QUOTE_RE.sub("", _HEADING_RE.sub("", line))
-        kept.append(line)
-    normalized = _WS_RE.sub(
-        " ",
-        _INLINE_MD_RE.sub(
-            "",
-            _LINK_RE.sub(r"\1", _IMG_RE.sub(r"\1", " ".join(kept))),
-        ),
-    ).strip()
+        if line[0] in "#>":
+            line = _QUOTE_RE.sub("", _HEADING_RE.sub("", line))
+        if "](" in line:
+            if "![" in line:
+                line = _IMG_RE.sub(r"\1", line)
+            line = _LINK_RE.sub(r"\1", line)
+        elif len(line) > line_cap:
+            line = line[:line_cap]
+        if not _INLINE_MD_CHARS.isdisjoint(line):
+            line = _INLINE_MD_RE.sub("", line)
+        cleaned = " ".join(line.split())
+        if not cleaned:
+            continue
+        kept.append(cleaned)
+        kept_len += len(cleaned) + (1 if len(kept) > 1 else 0)
+        if kept_len >= limit:
+            break
+    normalized = " ".join(kept)
     if len(normalized) > limit - 1:
         return normalized[: limit - 1].rstrip() + "…"
     return normalized
@@ -141,6 +161,8 @@ def chat_turn_outline(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
                 else:
                     assistant_open = False
                     assistant_terminal = False
+                    if ticks:
+                        ticks[-1]["has_activity"] = True
                 continue
             if view.window is not None and in_turn_compact:
                 in_turn_compact = False
@@ -148,8 +170,7 @@ def chat_turn_outline(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
             if view.window is not None:
                 assistant_open = False
                 assistant_terminal = False
-                payload = row_payload(e)
-                text = payload["text"] if payload else ""
+                text = _user_prose_text(view.text)
                 if not text.strip():
                     continue
                 if (
@@ -179,8 +200,7 @@ def chat_turn_outline(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
             assistant_open = False
             assistant_terminal = False
             saw_boundary_since_last_tick = False
-            payload = row_payload(e)
-            text = payload["text"] if payload else ""
+            text = _user_prose_text(view.text)
             ticks.append({
                 "turn": turn,
                 "raw_query": text,

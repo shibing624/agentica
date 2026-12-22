@@ -299,6 +299,7 @@ class AgentSessionsMixin:
                 f"{session_id}.notes.history.json",
                 f"{session_id}.notes.history.jsonl",
                 f"{session_id}.idx.json",
+                f"{session_id}.outline.json",
             ):
                 sidecar = log.base_dir / sidecar_name
                 if sidecar.exists():

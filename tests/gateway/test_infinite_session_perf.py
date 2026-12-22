@@ -142,13 +142,21 @@ def test_cold_turn_outline_uses_index_cache_and_invalidates_on_append(tmp_path):
         warm_outline = log.chat_turn_outline()
         assert len(warm_outline) == 11
         assert [item["turn"] for item in warm_outline] == list(range(1, 12))
-        assert log._turn_index_path().is_file()
+        assert log._outline_cache_path().is_file()
+        # Outline cache is decoupled from .idx.json so chat_turn_page stays lightweight.
+        assert not log._turn_index_path().is_file()
 
-        # Cold start must read the outline directly from .idx.json without scanning the JSONL.
+        # Cold start must read the outline directly from .outline.json without scanning the JSONL.
         _raw_entries_cache.clear()
         with patch.object(log, "_load_raw_entries_incremental", side_effect=AssertionError("should hit idx cache")):
             cold_outline = log.chat_turn_outline()
         assert cold_outline == warm_outline
+
+        # chat_turn_page builds only the lightweight byte-offset .idx.json (no outline payload).
+        log.chat_turn_page(4, projected=True)
+        idx_meta = json.loads(log._turn_index_path().read_text(encoding="utf-8"))
+        assert idx_meta.get("v") == 1
+        assert "outline" not in idx_meta
 
         # Appending a new round invalidates both in-memory and disk outline caches.
         _append_round(log, 12, payload="k" * 1024)

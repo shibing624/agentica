@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { TurnOutlineItem } from "../api";
 import { useStrings } from "../i18n";
 import {
@@ -44,8 +44,17 @@ export function ChatNav({
   onLoadTurn?: (turn: number) => Promise<boolean>;
 }) {
   const S = useStrings();
-  const ticks = buildChatNavTicks(msgs, { olderTurns, hasOlder, outline });
-  const tickKey = ticks.map((t) => `${t.turn}:${t.idx ?? ""}`).join(",");
+  const lastMsg = msgs.length ? msgs[msgs.length - 1] : undefined;
+  const lastParts = lastMsg?.parts;
+  const lastPart = lastParts?.length ? lastParts[lastParts.length - 1] : undefined;
+  const lastTailSig = lastPart && "text" in lastPart ? lastPart.text.length : 0;
+  const { ticks, tickKey } = useMemo(() => {
+    const built = buildChatNavTicks(msgs, { olderTurns, hasOlder, outline });
+    return {
+      ticks: built,
+      tickKey: built.map((t) => `${t.turn}:${t.idx ?? ""}`).join(","),
+    };
+  }, [msgs, msgs.length, lastMsg?.content, lastParts?.length, lastTailSig, olderTurns, hasOlder, outline]);
   const ticksRef = useRef<ChatNavTick[]>(ticks);
   ticksRef.current = ticks;
   const leaveRef = useRef(onLeaveFollow);
@@ -99,8 +108,13 @@ export function ChatNav({
     void onLoadTurn(tick.turn).then((ok) => {
       if (jumpSeqRef.current !== seq) return;
       if (!ok) {
-        pendingJumpRef.current = null;
-        setLoadingTurn(null);
+        // Only abandon if the target turn really failed to arrive; a concurrent
+        // load may already have anchored it while this call returned false.
+        const current = ticksRef.current.find((t) => t.turn === tick.turn);
+        if (!current || current.idx == null) {
+          pendingJumpRef.current = null;
+          setLoadingTurn(null);
+        }
       }
     });
   };

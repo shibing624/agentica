@@ -1516,3 +1516,20 @@ def test_chat_turn_outline_covers_all_turns_and_aligns_with_page():
     }
     for item in outline:
         assert item["turn"] in page_turns
+
+
+def test_chat_turn_outline_does_not_collapse_question_separated_by_automated_row():
+    from agentica.session.trace import chat_turn_outline
+
+    preamble = "<context_window>\n<session_notes>summary</session_notes>\n</context_window>\n"
+    entries = [
+        _e("2026-01-01T00:00:00Z", type="user", content="重复问题", uuid="u1"),
+        _e("2026-01-01T00:00:01Z", type="user", content="[Background job done]", automated=True, uuid="auto1"),
+        _e("2026-01-01T00:00:02Z", type="compact_boundary", trigger="auto", uuid="cb1"),
+        _e("2026-01-01T00:00:03Z", type="user", content=preamble + "重复问题", uuid="u2"),
+        _e("2026-01-01T00:00:04Z", type="assistant", content="回答", uuid="a2"),
+    ]
+    # Mirrors hydrateMessages.ts dropShadowedQuestion: the automated notice sits
+    # immediately before the compact card, so u1 is not collapsed into u2.
+    outline = chat_turn_outline(entries)
+    assert [item["turn"] for item in outline] == [1, 2]

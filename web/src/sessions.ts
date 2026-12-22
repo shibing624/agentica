@@ -31,7 +31,8 @@ const hydrateGenerations: Record<string, number> = {};
 const hydrateFlights = new Map<string, { turns: number; allowResuming: boolean; promise: Promise<void> }>();
 const prefetchedTurnPages = new Map<string, { turns: number; promise: ReturnType<typeof api.fetchTraceTurnPage> }>();
 const roundStatsFlights = new Map<string, Promise<void>>();
-const outlineFlights = new Map<string, Promise<void>>();
+const outlineGenerations: Record<string, number> = {};
+const outlineFlights = new Map<string, { sizeBytes: number; promise: Promise<void> }>();
 const olderLoadFlights = new Map<string, Promise<boolean>>();
 /** Names the user typed that the server has not confirmed yet: a catalog
  *  response already in flight would otherwise put the old title back. */
@@ -510,24 +511,26 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
 /** Fetch the lightweight global turn outline so the navigator rail shows every
  *  turn of a paginated session without loading full history upfront. */
 export async function syncSessionTurnOutline(id: string, force = false): Promise<void> {
-  const inflight = outlineFlights.get(id);
-  if (inflight) return inflight;
   const existing = getState().sessions[id];
   if (!existing || !existing.sizeBytes) return;
-  if (!force && existing.turnOutline && existing.outlineSize === existing.sizeBytes) return;
   const targetSize = existing.sizeBytes;
+  const inflight = outlineFlights.get(id);
+  if (inflight && !force && inflight.sizeBytes === targetSize) return inflight.promise;
+  if (!force && existing.turnOutline && existing.outlineSize === targetSize) return;
+  const generation = (outlineGenerations[id] || 0) + 1;
+  outlineGenerations[id] = generation;
   const promise = (async () => {
     const { ok, data } = await api.fetchTraceOutline(id);
-    if (!ok || !Array.isArray(data?.turns)) return;
+    if (!ok || !Array.isArray(data?.turns) || outlineGenerations[id] !== generation) return;
     const sess = getState().sessions[id];
     if (!sess) return;
     sess.turnOutline = data.turns;
     sess.outlineSize = targetSize;
     bump();
   })().finally(() => {
-    if (outlineFlights.get(id) === promise) outlineFlights.delete(id);
+    if (outlineFlights.get(id)?.promise === promise) outlineFlights.delete(id);
   });
-  outlineFlights.set(id, promise);
+  outlineFlights.set(id, { sizeBytes: targetSize, promise });
   return promise;
 }
 
