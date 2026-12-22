@@ -319,6 +319,17 @@ class TestBuiltinTaskTool:
         brief = BuiltinTaskTool._format_tool_brief("execute", {"command": "ls -la /tmp"})
         assert "ls -la" in brief
 
+    def test_format_tool_brief_execute_prefers_description(self):
+        brief = BuiltinTaskTool._format_tool_brief(
+            "execute",
+            {"command": "ls -la /tmp/idc_exec_locked.sh", "description": "Check IDC locked wrapper script"},
+        )
+        assert brief == "Check IDC locked wrapper script"
+
+    def test_format_tool_brief_edit_file(self):
+        brief = BuiltinTaskTool._format_tool_brief("edit_file", {"file_path": "/repo/src/app.py"})
+        assert brief == "app.py"
+
     def test_format_tool_brief_default(self):
         brief = BuiltinTaskTool._format_tool_brief("unknown_tool", {"key": "value"})
         assert "key=" in brief

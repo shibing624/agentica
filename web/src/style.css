@@ -2208,6 +2208,12 @@ button.task-run{max-width:100%;padding:0;border:0;background:none;text-align:lef
 .sa-trace-tool-head{width:100%;display:flex;align-items:center;gap:8px;padding:8px 10px;border:none;background:transparent;color:var(--fg);font:12px/1.4 var(--mono);cursor:pointer;text-align:left}
 .sa-trace-tool-head:hover{background:var(--hover)}
 .sa-trace-tool-head .task-num{margin-left:auto}
+.sa-trace-tool-sum{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--sans);font-size:12px;color:var(--fg2)}
+.sa-tool-rich{display:flex;flex-direction:column;gap:6px;min-width:0}
+.sa-tool-meta{font:11.5px/1.4 var(--mono);color:var(--fg3);overflow-wrap:anywhere}
+.sa-tool-meta code{padding:2px 6px;border-radius:5px;background:var(--bg2);border:var(--hair) solid var(--border);color:var(--fg2)}
+.sa-tool-note{font:12px/1.5 var(--sans);color:var(--fg3);white-space:pre-wrap}
+.sa-tool-note.err{color:#dc2626}
 .sa-trace-chev{display:inline-grid;place-items:center;color:var(--fg3)}
 .sa-trace-chev svg{width:13px;height:13px}
 .sa-trace-tool-body{padding:0 10px 10px;display:flex;flex-direction:column;gap:8px}

@@ -40,7 +40,7 @@ export function formatToolDisplay(name: string, args: Record<string, unknown>, c
     const limit = args.limit == null ? 500 : Number(args.limit) || 500;
     return `${shortenPath(filePath, cwd)} (${lineRange(offset, limit)})`;
   }
-  if (name === "write_file") {
+  if (name === "write_file" || name === "edit_file") {
     return shortenPath(String(args.file_path ?? ""), cwd);
   }
   if (name === "apply_patch") {
@@ -175,4 +175,97 @@ export function toolImageSource(name: string, args: Record<string, unknown>): st
   if (name !== "analyze_image") return null;
   const source = args.image_path_or_url;
   return typeof source === "string" && source.trim() ? source.trim() : null;
+}
+
+/** Human-readable one-line summary for a subagent tool call (matches outer chat tools). */
+export function formatSubagentToolSummary(
+  name: string,
+  args: Record<string, unknown>,
+  fallbackInfo = "",
+  cwd = "",
+): string {
+  if (name === "execute" || name === "bash" || name === "shell") {
+    const desc = typeof args.description === "string" ? args.description.trim() : "";
+    if (desc) return desc;
+    const cmd = typeof args.command === "string" ? args.command.trim() : "";
+    if (cmd) return shortenPathsInCommand(cmd, cwd).replace(/\s+/g, " ");
+    return fallbackInfo;
+  }
+  const formatted = formatToolDisplay(name, args, cwd).replace(/\s+/g, " ").trim();
+  return formatted || fallbackInfo;
+}
+
+/** Clean up a trace row's tool summary when it contains raw JSON (preferring `execute.description`). */
+export function formatTraceToolSummary(toolName: string, rawSummary: string): string {
+  const name = toolName || "";
+  const stripped = name && rawSummary.startsWith(name + " ")
+    ? rawSummary.slice(name.length + 1)
+    : rawSummary;
+  if (!stripped.startsWith("{")) return stripped;
+  const args = parseToolArgs(stripped);
+  if (!Object.keys(args).length) return stripped;
+  if (name === "execute" || name === "bash" || name === "shell") {
+    const desc = typeof args.description === "string" ? args.description.trim() : "";
+    if (desc) return desc;
+    const cmd = typeof args.command === "string" ? args.command.trim() : "";
+    if (cmd) return cmd.replace(/\s+/g, " ");
+  }
+  return stripped;
+}
+
+/** Synthesize a unified diff for `edit_file` / `apply_patch` when the log has no precomputed diff. */
+export function synthesizeToolDiff(name: string, args: Record<string, unknown>): string | null {
+  if (name === "edit_file") {
+    const path = typeof args.file_path === "string" ? args.file_path.trim() : "";
+    const oldStr = typeof args.old_string === "string" ? args.old_string : null;
+    const newStr = typeof args.new_string === "string" ? args.new_string : null;
+    if (!path || (oldStr === null && newStr === null)) return null;
+    const oldLines = oldStr ? oldStr.split("\n") : [];
+    const newLines = newStr ? newStr.split("\n") : [];
+    const body = [
+      ...oldLines.map((l) => `-${l}`),
+      ...newLines.map((l) => `+${l}`),
+    ].join("\n");
+    return `diff -- ${path}\n@@ -1,${oldLines.length} +1,${newLines.length} @@\n${body}`;
+  }
+  if (name === "apply_patch") {
+    const patch = typeof args.patch === "string" ? args.patch : "";
+    if (!patch.trim()) return null;
+    const out: string[] = [];
+    const lines = patch.split("\n");
+    let curPath = "";
+    let curHunk: string[] = [];
+    const flushHunk = () => {
+      if (!curPath || !curHunk.length) return;
+      let oldCount = 0;
+      let newCount = 0;
+      for (const l of curHunk) {
+        if (l.startsWith("-")) oldCount++;
+        else if (l.startsWith("+")) newCount++;
+        else { oldCount++; newCount++; }
+      }
+      out.push(`@@ -1,${oldCount} +1,${newCount} @@`, ...curHunk);
+      curHunk = [];
+    };
+    for (const raw of lines) {
+      const hdr = /^\*\*\* (Add|Update|Delete) File:\s*(.+?)\s*$/.exec(raw);
+      if (hdr) {
+        flushHunk();
+        curPath = hdr[2].trim();
+        out.push(`diff -- ${curPath}`);
+        continue;
+      }
+      if (raw.startsWith("*** ")) continue;
+      if (raw.startsWith("@@")) {
+        flushHunk();
+        continue;
+      }
+      if (curPath && (raw.startsWith("+") || raw.startsWith("-") || raw.startsWith(" "))) {
+        curHunk.push(raw);
+      }
+    }
+    flushHunk();
+    return out.length ? out.join("\n") : null;
+  }
+  return null;
 }

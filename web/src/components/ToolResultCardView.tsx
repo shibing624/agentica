@@ -2,7 +2,10 @@ import { memo, useState, type ReactNode } from "react";
 import { CopyIconButton } from "./CopyButton";
 import { useStrings } from "../i18n";
 import { hunkRows, MAX_RENDERED_LINES, parseFileDiffs, renderedEdits } from "../lib/fileDiff";
-import { CARD_MAX_ROWS, type ToolResultCard } from "../lib/toolResultCards";
+import { normalizeMentionedPath } from "../lib/filePath";
+import { formatToolDisplay, parseToolArgs, synthesizeToolDiff } from "../lib/toolDisplay";
+import { CARD_MAX_ROWS, parseToolResultCard, type ToolResultCard } from "../lib/toolResultCards";
+import { parseShellOutput, toolResultTone } from "../lib/workActivity";
 
 export function CopyResultButton({ text }: { text: string }) {
   return (
@@ -180,5 +183,210 @@ export function ToolResultCardView({ card, labels, onOpenFile }: {
       {card.kind === "grep" && card.truncated > 0 && <div className="trc-note">{labels.truncated(card.truncated)}</div>}
       {card.kind === "fetch" && card.savePath && <div className="trc-note">{labels.savedTo(card.savePath)}</div>}
     </div>
+  );
+}
+
+function promptCwdLabel(cwd: string): string {
+  const trimmed = cwd.replace(/[/\\]+$/, "");
+  const seg = trimmed.split(/[/\\]/).pop();
+  return seg || "$";
+}
+
+/** deepseek-harness `TerminalBlock` style card for `execute` / `bash` tool calls. */
+export function TerminalCard({
+  command, workDir, resultText, running, isError, recordedExitCode, bgLogPath, onOpenFile,
+}: {
+  command: string;
+  workDir: string;
+  resultText: string;
+  running: boolean;
+  isError: boolean;
+  recordedExitCode?: number | null;
+  bgLogPath?: string;
+  onOpenFile?: (path: string) => void;
+}) {
+  const S = useStrings();
+  const { output, exitCode } = parseShellOutput(resultText, isError, recordedExitCode);
+  const tone = toolResultTone(isError, exitCode);
+  const stateLabel = S.chat.taskStatus(running ? "running" : isError ? "error" : "completed");
+  const cwdLabel = promptCwdLabel(workDir);
+  const cmdBody = command.endsWith("\n") ? command.slice(0, -1) : command;
+  const cmdLines = (cmdBody || "").split("\n");
+  const empty = !output.trim();
+  const showBody = !running || !empty;
+  const openableBgLog = bgLogPath && onOpenFile
+    ? normalizeMentionedPath(bgLogPath, workDir || null)
+    : null;
+  return (
+    <div className={"term-card" + (running ? " running" : "") + (tone !== "neutral" ? ` ${tone}` : "") + (showBody ? " has-body" : "")}>
+      <div className="term-card-head">
+        <div className="term-prompt">
+          <span className="term-sr-state">{stateLabel}</span>
+          {cmdLines.map((line, i) => (
+            <div key={i} className="term-prompt-line">
+              {i === 0 && (
+                <span className={"term-state-dot " + (running ? "running" : tone === "neutral" ? "done" : tone)} aria-hidden />
+              )}
+              <span className="term-cwd">{i === 0 ? cwdLabel : "$"}</span>
+              <span className="term-cmd">{line}</span>
+            </div>
+          ))}
+        </div>
+        {!running && exitCode !== null && exitCode !== 0 && (
+          <span className="term-exit" data-tone={tone}><span className="wr-exit-dot" aria-hidden />{S.chat.bgExitCode(exitCode)}</span>
+        )}
+        {openableBgLog && onOpenFile && (
+          <button type="button" className="term-copy" title={S.chat.bgOpenLogTip} onClick={() => onOpenFile(openableBgLog)}>
+            {S.chat.bgOpenLog}
+          </button>
+        )}
+        {empty && command && <CopyResultButton text={command} />}
+      </div>
+      {showBody && (
+        empty ? (
+          <div className="term-empty">(no output)</div>
+        ) : (
+          <ToolResultBox text={output}>
+            <pre className={"term-output" + (isError ? " err" : "")}>{output}</pre>
+          </ToolResultBox>
+        )
+      )}
+    </div>
+  );
+}
+
+/** Rich tool call detail renderer for subagent steps (mirrors outer WorkGroup styling). */
+export function SubagentToolDetailView({
+  name,
+  argsStr,
+  result,
+  diff,
+  isError = false,
+  running = false,
+  exitCode,
+  headerSummary = "",
+}: {
+  name: string;
+  argsStr: string;
+  result: string | null;
+  diff?: string | null;
+  isError?: boolean;
+  running?: boolean;
+  exitCode?: number | null;
+  headerSummary?: string;
+}) {
+  const S = useStrings();
+  const args = parseToolArgs(argsStr);
+  const resultText = result ?? "";
+
+  if (name === "execute" || name === "bash" || name === "shell") {
+    return (
+      <TerminalCard
+        command={String(args.command ?? argsStr)}
+        workDir={String(args.work_dir ?? "")}
+        resultText={resultText}
+        running={running}
+        isError={isError}
+        recordedExitCode={exitCode}
+      />
+    );
+  }
+
+  const card = !running && !isError && resultText ? parseToolResultCard(name, resultText) : null;
+  if (card) {
+    const query = formatToolDisplay(name, args);
+    return (
+      <div className="sa-tool-rich">
+        {query && query !== headerSummary && <div className="sa-tool-meta"><code>{query}</code></div>}
+        <ToolResultBox text={resultText}>
+          <ToolResultCardView
+            card={card}
+            labels={{
+              showAll: S.chat.cardShowAll,
+              showHidden: S.chat.cardShowHidden,
+              collapse: S.chat.cardCollapse,
+              noMatches: S.chat.cardNoMatches,
+              truncated: S.chat.cardTruncated,
+              questionsTitle: S.chat.cardQuestionsTitle,
+              savedTo: S.chat.cardSavedTo,
+            }}
+          />
+        </ToolResultBox>
+      </div>
+    );
+  }
+
+  if (name === "edit_file" || name === "apply_patch") {
+    const resolvedDiff = (!isError && (diff || synthesizeToolDiff(name, args))) || "";
+    const targetLabel = formatToolDisplay(name, args);
+    return (
+      <div className="sa-tool-rich">
+        {targetLabel && targetLabel !== headerSummary && <div className="sa-tool-meta"><code>{targetLabel}</code></div>}
+        {resolvedDiff ? (
+          <ToolResultBox text={resolvedDiff}>
+            <ToolDiff diff={resolvedDiff} />
+          </ToolResultBox>
+        ) : argsStr ? (
+          <div className="task-step-block">
+            <div className="task-step-block-head">
+              <span>{S.chat.taskStepArgs}</span>
+              <CopyResultButton text={argsStr} />
+            </div>
+            <pre className="task-step-pre">{argsStr}</pre>
+          </div>
+        ) : null}
+        {resultText && (isError || !resolvedDiff) && (
+          <ToolResultBox text={resultText}>
+            <pre className={"step-pre out" + (isError ? " err" : "")}>{resultText}</pre>
+          </ToolResultBox>
+        )}
+      </div>
+    );
+  }
+
+  if (name === "write_file") {
+    const filePath = typeof args.file_path === "string" ? args.file_path : "";
+    const content = typeof args.content === "string" ? args.content : "";
+    const resolvedDiff = !isError && diff ? diff : "";
+    return (
+      <div className="sa-tool-rich">
+        {filePath && filePath !== headerSummary && <div className="sa-tool-meta"><code>{filePath}</code></div>}
+        {resolvedDiff ? (
+          <ToolResultBox text={resolvedDiff}>
+            <ToolDiff diff={resolvedDiff} />
+          </ToolResultBox>
+        ) : content ? (
+          <ToolResultBox text={content}>
+            <pre className="task-step-pre">{content}</pre>
+          </ToolResultBox>
+        ) : null}
+        {resultText && (
+          <div className={"sa-tool-note" + (isError ? " err" : "")}>{resultText}</div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {argsStr && (
+        <div className="task-step-block">
+          <div className="task-step-block-head">
+            <span>{S.chat.taskStepArgs}</span>
+            <CopyResultButton text={argsStr} />
+          </div>
+          <pre className="task-step-pre">{argsStr}</pre>
+        </div>
+      )}
+      {result !== null && (
+        <div className="task-step-block">
+          <div className="task-step-block-head">
+            <span>{S.chat.taskStepOutput}</span>
+            <CopyResultButton text={result} />
+          </div>
+          <pre className={"task-step-pre" + (isError ? " is-error" : "")}>{result}</pre>
+        </div>
+      )}
+    </>
   );
 }

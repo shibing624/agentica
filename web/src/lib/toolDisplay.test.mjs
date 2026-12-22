@@ -10,7 +10,14 @@ const vite = await createServer({
   logLevel: "silent",
   server: { middlewareMode: true },
 });
-const { formatToolDisplay, layoutToolDisplay, toolImageSource } = await vite.ssrLoadModule("/src/lib/toolDisplay.ts");
+const {
+  formatSubagentToolSummary,
+  formatToolDisplay,
+  formatTraceToolSummary,
+  layoutToolDisplay,
+  synthesizeToolDiff,
+  toolImageSource,
+} = await vite.ssrLoadModule("/src/lib/toolDisplay.ts");
 after(() => vite.close());
 
 test("execute keeps the complete command in the expanded call body", () => {
@@ -56,4 +63,32 @@ test("an image analysis call names the image it looks at", () => {
   assert.equal(toolImageSource("analyze_image", { image_path_or_url: "  " }), null);
   assert.equal(toolImageSource("analyze_image", {}), null);
   assert.equal(toolImageSource("read_file", { image_path_or_url: "/tmp/a.png" }), null);
+});
+
+test("subagent and trace execute summaries prefer description over raw command/JSON", () => {
+  assert.equal(
+    formatSubagentToolSummary("execute", { command: "ls -la /tmp", description: "Check wrapper script" }, "ls -la /tmp"),
+    "Check wrapper script",
+  );
+  assert.equal(
+    formatSubagentToolSummary("execute", { command: "ls -la /tmp" }, "fallback"),
+    "ls -la /tmp",
+  );
+  assert.equal(
+    formatTraceToolSummary("execute", 'execute {"command":"sleep 90","description":"Wait 90s then check tmux"}'),
+    "Wait 90s then check tmux",
+  );
+  assert.equal(
+    formatTraceToolSummary("execute", "execute Already summarized description"),
+    "Already summarized description",
+  );
+});
+
+test("synthesizeToolDiff produces unified diffs for edit_file and apply_patch", () => {
+  const editDiff = synthesizeToolDiff("edit_file", { file_path: "src/a.ts", old_string: "a = 1", new_string: "a = 2" });
+  assert.match(editDiff, /diff -- src\/a\.ts\n@@ -1,1 \+1,1 @@\n-a = 1\n\+a = 2/);
+  const patchDiff = synthesizeToolDiff("apply_patch", {
+    patch: "*** Begin Patch\n*** Update File: src/b.ts\n@@\n keep\n-old\n+new\n*** End Patch",
+  });
+  assert.match(patchDiff, /diff -- src\/b\.ts\n@@ -1,2 \+1,2 @@\n keep\n-old\n\+new/);
 });

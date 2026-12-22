@@ -489,9 +489,12 @@ class BuiltinTaskTool(Tool):
             pattern = tool_args.get("pattern", "")
             return f"pattern: {pattern}"
         elif tool_name == "execute":
-            cmd = tool_args.get("command", "")
+            desc = str(tool_args.get("description") or "").strip()
+            if desc:
+                return desc[:120] + ("..." if len(desc) > 120 else "")
+            cmd = str(tool_args.get("command") or "")
             return cmd[:80] + ("..." if len(cmd) > 80 else "")
-        elif tool_name == "write_file":
+        elif tool_name in ("write_file", "edit_file"):
             fp = tool_args.get("file_path", "")
             return fp.rsplit("/", 1)[-1] if "/" in fp else fp
         elif tool_name == "apply_patch":

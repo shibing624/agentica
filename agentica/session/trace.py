@@ -1231,6 +1231,25 @@ _SUBAGENT_LINKS = {
 }
 
 
+def _tool_call_summary(tool_name: str, raw_args: str) -> str:
+    """Readable one-line summary for a trace tool_call row.
+
+    ``execute`` / shell calls prefer their human-readable ``description`` over
+    raw JSON brackets (falling back to ``command``), matching the chat view.
+    Full JSON arguments stay intact in ``row["detail"]``.
+    """
+    if tool_name in ("execute", "bash", "shell") and raw_args:
+        try:
+            parsed = json.loads(raw_args)
+        except (json.JSONDecodeError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            desc = str(parsed.get("description") or "").strip()
+            if desc:
+                return f"{tool_name} {_clip(desc, SUMMARY_CHAR_CAP)}"
+    return f"{tool_name} {_clip(raw_args, SUMMARY_CHAR_CAP)}".strip()
+
+
 def _task_call_fields(raw_args: Any) -> Optional[Dict[str, Any]]:
     """``task`` arguments the Trace page shows as a header, not as JSON."""
     from agentica.tools.builtin_task_tool import DEFAULT_TASK_ROLE
@@ -1471,7 +1490,7 @@ def _entry_row(
             row["toolCallId"] = call_id
             if isinstance(entry.get("model"), str) and entry["model"].strip():
                 row["toolModel"] = entry["model"].strip()
-            row["summary"] = f"{row['toolName']} {_clip(raw_args, SUMMARY_CHAR_CAP)}".strip()
+            row["summary"] = _tool_call_summary(row["toolName"], raw_args)
             row["detail"] = _detail(_pretty_json(raw_args)) if raw_args else ""
             if row["toolName"] == "task":
                 task = _task_call_fields(raw_args)

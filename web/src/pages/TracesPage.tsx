@@ -13,6 +13,7 @@ import { SessionActionMenu } from "../components/SessionActionMenu";
 import { RenameInput } from "../components/SessionTree";
 import { TaskCard } from "../components/TaskCard";
 import { isDraftSession } from "../lib/sessionDrafts";
+import { formatTraceToolSummary } from "../lib/toolDisplay";
 import { taskModelLabel, type TaskResult } from "../lib/workActivity";
 import {
   bucketLaneSpans,
@@ -917,9 +918,7 @@ function RoundHead({ r, label, collapsed, longest }: { r: Round; label: string; 
 }
 
 function toolArgsSummary(c: Call) {
-  const name = c.toolName || "";
-  const summary = c.summary || "";
-  return name && summary.startsWith(name + " ") ? summary.slice(name.length + 1) : summary;
+  return formatTraceToolSummary(c.toolName || "", c.summary || "");
 }
 
 /**
@@ -1140,10 +1139,7 @@ function AssistantOverview({ body, modelTools, onOpenCall }: {
       {modelTools.length > 0 && (
         <ul className="tr-assistant-tools">
           {modelTools.map((tc) => {
-            const summary = tc.summary || "";
-            const args = tc.toolName && summary.startsWith(tc.toolName + " ")
-              ? summary.slice(tc.toolName.length + 1)
-              : summary;
+            const args = formatTraceToolSummary(tc.toolName || "", tc.summary || "");
             const modelBadge = formatToolModelBadge(tc.toolModel, tc.toolModelTier);
             return (
               <li key={tc.toolCallId || tc.index}>

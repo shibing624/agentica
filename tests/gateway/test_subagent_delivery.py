@@ -450,6 +450,16 @@ async def test_subagent_trace_returns_full_redacted_tool_args_and_outputs(svc, t
         }],
     )
     log.append("tool", "created ok", tool_call_id="call_1", tool_name="execute", exit_code=0, elapsed_ms=1090)
+    log.append(
+        "assistant",
+        "",
+        tool_calls=[{
+            "id": "call_2",
+            "type": "function",
+            "function": {"name": "edit_file", "arguments": json.dumps({"file_path": "a.py", "old_string": "x=1", "new_string": "x=2"})},
+        }],
+    )
+    log.append("tool", "ok", tool_call_id="call_2", tool_name="edit_file", diff="--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,1 @@\n-x=1\n+x=2")
     run.status, run.ended_at, run.result = "completed", datetime.now(), "done"
     run.finish_log(log)
 
@@ -458,13 +468,23 @@ async def test_subagent_trace_returns_full_redacted_tool_args_and_outputs(svc, t
     trace = svc.subagent_trace("chat", "alice", aid, "r_1")
     assert trace is not None
     assert trace["child_session_id"] == child
-    assert [i["kind"] for i in trace["items"]] == ["thinking", "assistant", "tool"]
+    assert [i["kind"] for i in trace["items"]] == ["thinking", "assistant", "tool", "tool"]
     tool_item = trace["items"][2]
     assert tool_item["name"] == "execute"
     assert "/very/long/path/source && ls -la" in tool_item["args"]
     assert tool_item["result"] == "created ok"
     assert tool_item["elapsed_ms"] == 1090
     assert tool_item["status"] == "completed"
+    assert trace["items"][3]["diff"].startswith("--- a/a.py")
+
+
+def test_trace_tool_call_summary_prefers_execute_description():
+    from agentica.session.trace import _tool_call_summary
+
+    raw = json.dumps({"command": "sleep 90 && tmux ls", "description": "Wait 90s then check tmux"})
+    assert _tool_call_summary("execute", raw) == "execute Wait 90s then check tmux"
+    raw_no_desc = json.dumps({"command": "git status -s"})
+    assert _tool_call_summary("execute", raw_no_desc) == f"execute {raw_no_desc}"
 
 
 @pytest.mark.asyncio

@@ -585,6 +585,7 @@ class AgentSessionsMixin:
                             "status": "running",
                             "result": None,
                             "result_truncated": False,
+                            "diff": None,
                             "is_error": False,
                             "exit_code": None,
                             "elapsed_ms": None,
@@ -605,6 +606,8 @@ class AgentSessionsMixin:
                 raw_res = row.get("content")
                 res_str = raw_res if isinstance(raw_res, str) else ("" if raw_res is None else str(raw_res))
                 red_res = redact_sensitive_text(res_str)
+                raw_diff = row.get("diff")
+                diff_str = redact_sensitive_text(raw_diff)[:_RESULT_LIMIT] if isinstance(raw_diff, str) and raw_diff.strip() else None
                 is_err = tool_error_of(row)
                 if target is None:
                     target = {
@@ -616,6 +619,7 @@ class AgentSessionsMixin:
                         "status": "error" if is_err else "completed",
                         "result": red_res[:_RESULT_LIMIT],
                         "result_truncated": len(red_res) > _RESULT_LIMIT,
+                        "diff": diff_str,
                         "is_error": is_err,
                         "exit_code": row.get("exit_code"),
                         "elapsed_ms": row.get("elapsed_ms"),
@@ -624,6 +628,8 @@ class AgentSessionsMixin:
                 else:
                     target["result"] = red_res[:_RESULT_LIMIT]
                     target["result_truncated"] = len(red_res) > _RESULT_LIMIT
+                    if diff_str:
+                        target["diff"] = diff_str
                     target["is_error"] = is_err
                     target["status"] = "error" if is_err else "completed"
                     if "exit_code" in row:

@@ -4,7 +4,7 @@ import {
   IconAlert, IconChevronDown, IconChevronRight, IconClose, IconCopy,
   IconExternal, IconFoldVertical, IconListCheck, IconSpinner, IconTick, IconUnfoldVertical,
 } from "../icons";
-import { CopyResultButton } from "./ToolResultCardView";
+import { CopyResultButton, SubagentToolDetailView } from "./ToolResultCardView";
 import {
   fetchSubagentHistory, fetchSubagentTrace,
   type SubagentDetail, type SubagentStep, type SubagentTrace, type SubagentTraceItem,
@@ -14,6 +14,7 @@ import { fmtDurationMs, fmtN } from "../lib/format";
 import { isLiveSubagent, subagentApproval } from "../lib/backgroundJobs";
 import { getState, setState, showToast } from "../store";
 import { useStickyBody } from "../lib/stickyBody";
+import { formatSubagentToolSummary, parseToolArgs } from "../lib/toolDisplay";
 import { taskModelLabel, type TaskResult, type Todo } from "../lib/workActivity";
 
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
@@ -158,12 +159,15 @@ function SubagentTraceModal({
                 }
                 const isOpen = expanded[idx] !== false;
                 const st = item.is_error ? "error" : item.status;
+                const parsedArgs = parseToolArgs(item.args);
+                const itemSummary = formatSubagentToolSummary(item.name, parsedArgs, "");
                 return (
                   <div key={idx} className="sa-trace-tool" data-state={st}>
                     <button
                       type="button"
                       className="sa-trace-tool-head"
                       aria-expanded={isOpen}
+                      title={itemSummary ? `${item.name} ${itemSummary}` : item.name}
                       onClick={() => setExpanded((prev) => ({ ...prev, [idx]: !isOpen }))}
                     >
                       <span className="sa-trace-chev">{isOpen ? <IconChevronDown /> : <IconChevronRight />}</span>
@@ -171,6 +175,7 @@ function SubagentTraceModal({
                         {st === "running" ? <IconSpinner /> : st === "error" ? <IconAlert /> : <IconTick />}
                       </span>
                       <span className="task-step-name">{item.name}</span>
+                      {itemSummary && <span className="sa-trace-tool-sum">{itemSummary}</span>}
                       {item.exit_code != null && item.exit_code !== 0 && (
                         <span className="task-tag">exit {item.exit_code}</span>
                       )}
@@ -178,24 +183,16 @@ function SubagentTraceModal({
                     </button>
                     {isOpen && (
                       <div className="sa-trace-tool-body">
-                        {item.args && (
-                          <div className="task-step-block">
-                            <div className="task-step-block-head">
-                              <span>{S.chat.taskStepArgs}</span>
-                              <CopyResultButton text={item.args} />
-                            </div>
-                            <pre className="sa-trace-pre">{item.args}</pre>
-                          </div>
-                        )}
-                        {item.result !== null && (
-                          <div className="task-step-block">
-                            <div className="task-step-block-head">
-                              <span>{S.chat.taskStepOutput}</span>
-                              <CopyResultButton text={item.result} />
-                            </div>
-                            <pre className={"sa-trace-pre" + (item.is_error ? " is-error" : "")}>{item.result}</pre>
-                          </div>
-                        )}
+                        <SubagentToolDetailView
+                          name={item.name}
+                          argsStr={item.args}
+                          result={item.result}
+                          diff={item.diff}
+                          isError={item.is_error}
+                          running={st === "running"}
+                          exitCode={item.exit_code}
+                          headerSummary={itemSummary}
+                        />
                       </div>
                     )}
                   </div>
@@ -291,6 +288,9 @@ function TaskSteps({
             if (isTool) toolIdx += 1;
             const matched = isTool ? matchTraceTool(trace, step, toolIdx) : null;
             const isExpanded = isTool && !!expandedSeqs[step.seq];
+            const displayInfo = matched && step.name
+              ? formatSubagentToolSummary(step.name, parseToolArgs(matched.args), step.info)
+              : step.info;
             return (
               <div className={"task-step" + (isExpanded ? " expanded" : "")} data-state={state} data-kind={step.kind} key={step.seq}>
                 <div className="task-step-row">
@@ -303,11 +303,11 @@ function TaskSteps({
                       type="button"
                       className="task-step-btn"
                       aria-expanded={isExpanded}
-                      title={step.info}
+                      title={displayInfo}
                       onClick={() => toggleStep(step.seq)}
                     >
                       <span className="task-step-name">{title}</span>
-                      <span className="task-step-info">{step.info}</span>
+                      <span className="task-step-info">{displayInfo}</span>
                     </button>
                   ) : (
                     <div className="task-step-body">
@@ -322,26 +322,16 @@ function TaskSteps({
                     {traceLoading && !matched ? (
                       <div className="task-step-detail-muted">{S.common.loading}</div>
                     ) : matched ? (
-                      <>
-                        {matched.args && (
-                          <div className="task-step-block">
-                            <div className="task-step-block-head">
-                              <span>{S.chat.taskStepArgs}</span>
-                              <CopyResultButton text={matched.args} />
-                            </div>
-                            <pre className="task-step-pre">{matched.args}</pre>
-                          </div>
-                        )}
-                        {matched.result !== null && (
-                          <div className="task-step-block">
-                            <div className="task-step-block-head">
-                              <span>{S.chat.taskStepOutput}</span>
-                              <CopyResultButton text={matched.result} />
-                            </div>
-                            <pre className={"task-step-pre" + (matched.is_error ? " is-error" : "")}>{matched.result}</pre>
-                          </div>
-                        )}
-                      </>
+                      <SubagentToolDetailView
+                        name={matched.name}
+                        argsStr={matched.args}
+                        result={matched.result}
+                        diff={matched.diff}
+                        isError={matched.is_error}
+                        running={state === "running"}
+                        exitCode={matched.exit_code}
+                        headerSummary={displayInfo}
+                      />
                     ) : (
                       <div className="task-step-block">
                         <div className="task-step-block-head">
