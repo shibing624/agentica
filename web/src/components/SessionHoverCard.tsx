@@ -1,17 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStrings } from "../i18n";
-import {
-  IconArchive, IconClock, IconCopyOutline, IconFolder, IconFolderOpen, IconGitBranch, IconTick,
-} from "../icons";
+import { IconArchive, IconClock, IconFolder, IconFolderOpen, IconGitBranch } from "../icons";
 import { agoStr, lastQueryTs } from "../lib/format";
-import { abbreviateHomePath, computeHoverCardPos, formatHoverTimestamp, middleTruncate } from "../lib/workspaceUi";
+import {
+  abbreviateHomePath, computeHoverCardPos, formatHoverTimestamp, middleTruncate,
+  type HoverStatusInfo,
+} from "../lib/workspaceUi";
 import type { Session } from "../store";
 
-export type HoverStatusInfo = {
-  kind: "busy" | "attention" | "unread" | "bg";
-  text: string;
-};
+export type { HoverStatusInfo };
 
 /**
  * Shared singleton hover card for sidebar session rows, styled after T3 Code's
@@ -26,8 +24,6 @@ export function SessionHoverCard({
   sourceLabel,
   lang,
   nowMs,
-  onPointerEnter,
-  onPointerLeave,
 }: {
   session: Session;
   workspaceName: string;
@@ -36,19 +32,12 @@ export function SessionHoverCard({
   sourceLabel: string | null;
   lang: "zh" | "en";
   nowMs: number;
-  onPointerEnter: () => void;
-  onPointerLeave: () => void;
 }) {
   const S = useStrings();
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; side: "right" | "left" }>(() =>
     computeHoverCardPos(anchor, 288, 132, window.innerWidth, window.innerHeight),
   );
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    setCopied(false);
-  }, [session.title, anchor.top, anchor.left]);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -74,41 +63,14 @@ export function SessionHoverCard({
     : "";
   const hasFooter = !!(status || sourceLabel || session.archived);
 
-  const handleCopyTitle = () => {
-    const text = session.title.trim();
-    if (!text) return;
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    });
-  };
-
   return createPortal(
     <div
       ref={ref}
       className={"s-hover-card side-" + pos.side}
       role="tooltip"
       style={{ left: pos.left, top: pos.top }}
-      onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
     >
-      <div className="s-hover-head">
-        <div className="s-hover-title">{session.title}</div>
-        {session.title.trim() && (
-          <button
-            type="button"
-            className={"s-hover-copy" + (copied ? " copied" : "")}
-            title={copied ? S.chat.copiedTitle : S.chat.copyTitle}
-            aria-label={copied ? S.chat.copiedTitle : S.chat.copyTitle}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleCopyTitle();
-            }}
-          >
-            {copied ? <IconTick /> : <IconCopyOutline />}
-          </button>
-        )}
-      </div>
+      <div className="s-hover-title">{session.title}</div>
 
       <div className="s-hover-meta">
         {workspaceName && (

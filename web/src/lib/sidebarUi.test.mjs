@@ -25,6 +25,7 @@ const {
   computeHoverCardPos,
   formatHoverTimestamp,
   middleTruncate,
+  resolveSessionHoverStatus,
   sortWorkspaceGroups,
 } = await vite.ssrLoadModule("/src/lib/workspaceUi.ts");
 after(() => vite.close());
@@ -212,15 +213,72 @@ test("sidebar uses compact borderless new-chat button, dedicated Pinned group, a
   ]);
   assert.match(shell, /<IconNewChat \/>/);
   assert.match(shell, /className="side-new-kbd"/);
-  assert.match(css, /\.side-new\{[^}]*border:none[^}]*justify-content:flex-start/);
+  assert.match(css, /\.side-new\{[^}]*border:none[^}]*background:transparent[^}]*justify-content:flex-start/);
   assert.match(tree, /p-group-pinned/);
   assert.match(tree, /<SessionHoverCard/);
   assert.match(card, /IconGitBranch/);
   assert.match(card, /abbreviateHomePath/);
   assert.match(card, /formatHoverTimestamp/);
+  assert.doesNotMatch(card, /s-hover-copy/);
   // Streamlined hover actions: pin + more only (no 4-button clutter).
   const actionsMatch = tree.match(/<div className="s-actions">([\s\S]*?)<\/div>/);
   assert.ok(actionsMatch, "expected .s-actions block");
   const actionButtons = actionsMatch[1].match(/<button\b/g) ?? [];
   assert.equal(actionButtons.length, 2);
+});
+
+test("resolveSessionHoverStatus aligns with dsh and T3 Code statuses", () => {
+  const labels = {
+    waitingApproval: "等待审批",
+    waitingAnswer: "等待回答",
+    running: "进行中",
+    bgCount: (n) => `${n} 个后台任务`,
+    unread: "未读",
+    snoozed: "稍后处理",
+    settled: "已搞定",
+    idle: "空闲",
+  };
+  const base = {
+    triageState: "active",
+    running: false,
+    hasApproval: false,
+    hasQuestion: false,
+    backgroundJobs: 0,
+    unread: false,
+    archived: false,
+    labels,
+  };
+  assert.deepEqual(resolveSessionHoverStatus({ ...base, hasApproval: true, running: true }), {
+    kind: "attention",
+    text: "等待审批",
+  });
+  assert.deepEqual(resolveSessionHoverStatus({ ...base, hasQuestion: true }), {
+    kind: "attention",
+    text: "等待回答",
+  });
+  assert.deepEqual(resolveSessionHoverStatus({ ...base, running: true, triageState: "working" }), {
+    kind: "busy",
+    text: "进行中",
+  });
+  assert.deepEqual(resolveSessionHoverStatus({ ...base, backgroundJobs: 2, triageState: "working" }), {
+    kind: "bg",
+    text: "2 个后台任务",
+  });
+  assert.deepEqual(resolveSessionHoverStatus({ ...base, unread: true }), {
+    kind: "unread",
+    text: "未读",
+  });
+  assert.deepEqual(resolveSessionHoverStatus({ ...base, triageState: "snoozed" }), {
+    kind: "snoozed",
+    text: "稍后处理",
+  });
+  assert.deepEqual(resolveSessionHoverStatus({ ...base, triageState: "settled" }), {
+    kind: "settled",
+    text: "已搞定",
+  });
+  assert.deepEqual(resolveSessionHoverStatus(base), {
+    kind: "idle",
+    text: "空闲",
+  });
+  assert.equal(resolveSessionHoverStatus({ ...base, archived: true, unread: true }), null);
 });

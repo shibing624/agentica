@@ -23,7 +23,7 @@ import {
 import { pinWorkspace, removeWorkspace, renameWorkspace } from "../workspaces";
 import { isImeKey } from "../lib/ime";
 import { isDraftSession } from "../lib/sessionDrafts";
-import { computeFixedMenuPos, sortWorkspaceGroups } from "../lib/workspaceUi";
+import { computeFixedMenuPos, resolveSessionHoverStatus, sortWorkspaceGroups } from "../lib/workspaceUi";
 import { SessionActionMenu } from "./SessionActionMenu";
 import { SessionHoverCard, type HoverStatusInfo } from "./SessionHoverCard";
 
@@ -356,13 +356,6 @@ export function SessionTree() {
     }, HOVER_CLOSE_DELAY_MS);
   };
 
-  const cancelHoverClose = () => {
-    if (hoverCloseTimerRef.current !== null) {
-      window.clearTimeout(hoverCloseTimerRef.current);
-      hoverCloseTimerRef.current = null;
-    }
-  };
-
   useEffect(() => {
     if (rowMenu || workspaceMenu || editingSession || renaming) {
       hideHoverCard();
@@ -568,15 +561,30 @@ export function SessionTree() {
   const hoverSession = hoverCard ? s.sessions[hoverCard.id] : null;
   const hoverStatus: HoverStatusInfo | null = (() => {
     if (!hoverCard || !hoverSession) return null;
-    const running = !!(hoverSession.running || s.streams[hoverCard.id] || s.goalRuns[hoverCard.id] || s.commandRuns[hoverCard.id]);
-    const state = resolveTriageState({ ...hoverSession, running }, s.streams[hoverCard.id], liveNowMs);
-    if (state === "needs_you") return { kind: "attention", text: S.chat.triageNeedsYou };
-    if (running) return { kind: "busy", text: S.chat.sessionBusy };
-    if ((hoverSession.backgroundJobs || 0) > 0) {
-      return { kind: "bg", text: S.chat.bgRunningCount(hoverSession.backgroundJobs!) };
-    }
-    if (hoverSession.unread && hoverCard.id !== s.curSess) return { kind: "unread", text: S.chat.sessionUnread };
-    return null;
+    const live = s.streams[hoverCard.id];
+    const running = !!(hoverSession.running || live || s.goalRuns[hoverCard.id] || s.commandRuns[hoverCard.id]);
+    const triageState = resolveTriageState({ ...hoverSession, running }, live, liveNowMs);
+    const hasApproval = !!(live?.pendingApprovals?.length || hoverSession.pendingApproval);
+    const hasQuestion = !!(live?.pendingQuestions?.length || hoverSession.pendingQuestion);
+    return resolveSessionHoverStatus({
+      triageState,
+      running,
+      hasApproval,
+      hasQuestion,
+      backgroundJobs: hoverSession.backgroundJobs || 0,
+      unread: !!(hoverSession.unread && hoverCard.id !== s.curSess),
+      archived: !!hoverSession.archived,
+      labels: {
+        waitingApproval: S.chat.statusWaitingApproval,
+        waitingAnswer: S.chat.statusWaitingAnswer,
+        running: S.chat.statusRunning,
+        bgCount: S.chat.bgRunningCount,
+        unread: S.chat.statusUnread,
+        snoozed: S.chat.triageSnoozed,
+        settled: S.chat.triageSettled,
+        idle: S.chat.statusIdle,
+      },
+    });
   })();
   const hoverSourceLabel = hoverSession
     ? (() => {
@@ -890,8 +898,6 @@ export function SessionTree() {
           sourceLabel={hoverSourceLabel}
           lang={s.lang}
           nowMs={liveNowMs}
-          onPointerEnter={cancelHoverClose}
-          onPointerLeave={scheduleHoverClose}
         />
       )}
     </div>

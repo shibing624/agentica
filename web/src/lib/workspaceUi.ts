@@ -161,3 +161,45 @@ export function computeHoverCardPos(
   const top = Math.min(Math.max(margin, desiredTop), maxTop);
   return { left, top, side };
 }
+
+export type HoverStatusKind = "attention" | "busy" | "bg" | "unread" | "snoozed" | "settled" | "idle";
+
+export type HoverStatusInfo = {
+  kind: HoverStatusKind;
+  text: string;
+};
+
+/**
+ * Resolve the hover-card status badge aligned with dsh (`进行中` / `等待审批` /
+ * `等待回答` / `未读` / `空闲`) and T3 Code triage states (`稍后处理` / `已搞定`).
+ * Archived rows suppress idle and unread reminders, matching dsh.
+ */
+export function resolveSessionHoverStatus(opts: {
+  triageState: "needs_you" | "working" | "active" | "snoozed" | "settled";
+  running: boolean;
+  hasApproval: boolean;
+  hasQuestion: boolean;
+  backgroundJobs: number;
+  unread: boolean;
+  archived: boolean;
+  labels: {
+    waitingApproval: string;
+    waitingAnswer: string;
+    running: string;
+    bgCount: (n: number) => string;
+    unread: string;
+    snoozed: string;
+    settled: string;
+    idle: string;
+  };
+}): HoverStatusInfo | null {
+  if (opts.hasApproval) return { kind: "attention", text: opts.labels.waitingApproval };
+  if (opts.hasQuestion) return { kind: "attention", text: opts.labels.waitingAnswer };
+  if (opts.running) return { kind: "busy", text: opts.labels.running };
+  if (opts.backgroundJobs > 0) return { kind: "bg", text: opts.labels.bgCount(opts.backgroundJobs) };
+  if (opts.archived) return null;
+  if (opts.unread) return { kind: "unread", text: opts.labels.unread };
+  if (opts.triageState === "snoozed") return { kind: "snoozed", text: opts.labels.snoozed };
+  if (opts.triageState === "settled") return { kind: "settled", text: opts.labels.settled };
+  return { kind: "idle", text: opts.labels.idle };
+}
