@@ -20,7 +20,7 @@ import {
   pollSessionsPulse, prefetchSessionTranscript, sessionPath, switchTo, syncFromServer,
 } from "../sessions";
 import {
-  Logo, IconPlus, IconSearch, IconClose, IconClock, IconPlug, IconFilter, IconSnooze, IconCheck, IconTick,
+  Logo, IconNewChat, IconSearch, IconClose, IconClock, IconPlug, IconFilter, IconSnooze, IconCheck, IconTick,
   IconSidebar, IconArchive, IconGear, IconProfiles, IconLogout,
   IconChat, IconDatabase, IconFolderPlus, IconDownload, IconSpinner, DefaultAvatar,
 } from "../icons";
@@ -74,6 +74,10 @@ export function AppShell({
   const S = useStrings();
   const nav = useNavigate();
   const activeAutomations = s.cronJobs.filter((j) => j.status === "active").length;
+  const newChatShortcut = s.serverPlatform === "darwin"
+    || (typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent))
+    ? "⌘N"
+    : "Ctrl+N";
 
   // Every page needs the same server state, and any of them can be the first
   // one loaded (a deep link to /traces is a cold start too).
@@ -325,8 +329,15 @@ export function AppShell({
           <button className="ib" onClick={toggleSidebar}
                   title={s.sidebarCollapsed ? S.nav.expand : S.nav.collapse}><IconSidebar /></button>
         </div>
-        <button className="side-new" onClick={() => { nav("/chat"); newChat(); }} title={S.nav.newChat}>
-          <IconPlus /><span className="nav-label">{S.nav.newChat}</span>
+        <button
+          type="button"
+          className="side-new"
+          onClick={() => { nav("/chat"); newChat(); }}
+          title={`${S.nav.newChat} (${newChatShortcut})`}
+        >
+          <span className="side-new-icon" aria-hidden="true"><IconNewChat /></span>
+          <span className="nav-label">{S.nav.newChat}</span>
+          <kbd className="side-new-kbd" aria-hidden="true">{newChatShortcut}</kbd>
         </button>
         <nav className="side-nav" aria-label="Primary">
           <button className={"side-nav-item" + (active === "automations" ? " active" : "")}
@@ -521,7 +532,7 @@ export function AppShell({
           <button className="ib" onClick={toggleSidebar}
                   title={S.nav.expand} aria-label={S.nav.expand}><IconSidebar /></button>
           <button className="ib" onClick={() => { nav("/chat"); newChat(); }}
-                  title={S.nav.newChat} aria-label={S.nav.newChat}><IconPlus /></button>
+                  title={S.nav.newChat} aria-label={S.nav.newChat}><IconNewChat /></button>
         </div>
       )}
       {s.dirModal.open && <DirModal />}

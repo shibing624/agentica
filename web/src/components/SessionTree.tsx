@@ -9,11 +9,11 @@ import {
   shouldShowDraftIndicator, type TriageState,
 } from "../lib/sessionTriage";
 import {
-  archiveSession, loadSessions, newChatInDir, openSessionAtTurn,
-  pinSession, renameSession, searchAllSessionsContent, sessionPath, settleSession, switchTo, syncSessionStatus,
+  loadSessions, newChatInDir, openSessionAtTurn,
+  pinSession, renameSession, searchAllSessionsContent, sessionPath, switchTo, syncSessionStatus,
 } from "../sessions";
 import {
-  IconArchive, IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
+  IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
   IconPencil, IconFinder, IconFolderOpen, IconPin, IconPinOff, IconPlus, IconSnooze, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
@@ -25,8 +25,13 @@ import { isImeKey } from "../lib/ime";
 import { isDraftSession } from "../lib/sessionDrafts";
 import { computeFixedMenuPos, sortWorkspaceGroups } from "../lib/workspaceUi";
 import { SessionActionMenu } from "./SessionActionMenu";
+import { SessionHoverCard, type HoverStatusInfo } from "./SessionHoverCard";
 
-type EnrichedRow = { id: string; session: Session; state: TriageState };
+type EnrichedRow = { id: string; session: Session; state: TriageState; workspaceName: string };
+
+const PINNED_GROUP_ID = "__pinned__";
+const HOVER_OPEN_DELAY_MS = 450;
+const HOVER_CLOSE_DELAY_MS = 140;
 
 type Group = {
   id: string;
@@ -67,6 +72,11 @@ export function SessionTree() {
   const [renameText, setRenameText] = useState("");
   const [editingSession, setEditingSession] = useState<string | null>(null);
   const [rowMenu, setRowMenu] = useState<{ id: string; anchor: DOMRect } | null>(null);
+  const [hoverCard, setHoverCard] = useState<{ id: string; workspaceName: string; anchor: DOMRect } | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const hoverOpenRef = useRef(false);
+  hoverOpenRef.current = hoverCard !== null;
   const [contentHits, setContentHits] = useState<Record<string, SessionContentHit[]>>({});
   const [searchingContent, setSearchingContent] = useState(false);
   // Sessions whose hit list is shown in full instead of the first few.
@@ -126,8 +136,9 @@ export function SessionTree() {
     [s.rev, nowMs],
   );
 
-  const groups = useMemo(() => {
+  const { pinnedRows, groups } = useMemo(() => {
     const by: Record<string, Group> = {};
+    const pinned: EnrichedRow[] = [];
     const ensureGroup = (pid: string, name: string, dir: string) => {
       if (!by[pid]) {
         by[pid] = { id: pid, name, dir: normDir(dir), pinned: pinnedPids.has(pid), sessions: [], snoozed: [], settled: [] };
@@ -143,10 +154,17 @@ export function SessionTree() {
       const running = !!(sess.running || s.streams[id] || s.goalRuns[id] || s.commandRuns[id]);
       const enrichedSess: Session = { ...sess, running };
       const state = resolveTriageState(enrichedSess, s.streams[id], liveNowMs);
-      const row: EnrichedRow = { id, session: enrichedSess, state };
+      const row: EnrichedRow = { id, session: enrichedSess, state, workspaceName: name };
 
       if (q) {
         ensureGroup(pid, name, projectDir).sessions.push(row);
+        continue;
+      }
+      if (enrichedSess.pinned && (
+        (triageFilter === "active" && state !== "snoozed" && state !== "settled")
+        || (triageFilter !== "active" && matchesTriageFilter(state, triageFilter))
+      )) {
+        pinned.push(row);
         continue;
       }
       if (triageFilter === "active") {
@@ -172,6 +190,7 @@ export function SessionTree() {
       list.sort((a, b) => (Number(!!b.session.pinned) - Number(!!a.session.pinned))
         || (lastQueryTs(b.session) - lastQueryTs(a.session)));
     };
+    sortRows(pinned);
     const grouped = Object.values(by);
     for (const g of grouped) {
       sortRows(g.sessions);
@@ -182,7 +201,7 @@ export function SessionTree() {
       const all = [...g.sessions, ...g.snoozed, ...g.settled];
       return all.length ? Math.min(...all.map((x) => x.session.ts)) : Date.now();
     };
-    return sortWorkspaceGroups(grouped, first);
+    return { pinnedRows: pinned, groups: sortWorkspaceGroups(grouped, first) };
   }, [s.rev, s.sidebarSearch, contentHits, triageFilter, nowMs, labels, pinnedPids]);
 
   const needsYou = useMemo(
@@ -289,6 +308,69 @@ export function SessionTree() {
     if (pathname !== "/chat") nav("/chat");
   };
 
+  const clearHoverTimers = () => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  const hideHoverCard = () => {
+    clearHoverTimers();
+    setHoverCard(null);
+  };
+
+  const scheduleHoverOpen = (id: string, workspaceName: string, el: HTMLElement) => {
+    if (rowMenu || workspaceMenu || editingSession || renaming) return;
+    clearHoverTimers();
+    const show = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+      setHoverCard({ id, workspaceName, anchor: rect });
+    };
+    if (hoverOpenRef.current) {
+      show();
+      return;
+    }
+    hoverOpenTimerRef.current = window.setTimeout(() => {
+      hoverOpenTimerRef.current = null;
+      show();
+    }, HOVER_OPEN_DELAY_MS);
+  };
+
+  const scheduleHoverClose = () => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setHoverCard(null);
+    }, HOVER_CLOSE_DELAY_MS);
+  };
+
+  const cancelHoverClose = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (rowMenu || workspaceMenu || editingSession || renaming) {
+      hideHoverCard();
+    }
+  }, [rowMenu, workspaceMenu, editingSession, renaming]);
+
+  useEffect(() => () => clearHoverTimers(), []);
+
   const activeFilterMeta = triageFilter === "needs_you"
     ? { label: S.chat.triageNeedsYou, count: triageCounts.needs_you, icon: <span className="needs-you-dot" aria-hidden="true" />, cls: " alert" }
     : triageFilter === "working"
@@ -299,7 +381,8 @@ export function SessionTree() {
           ? { label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck />, cls: "" }
           : null;
 
-  const renderSessionRow = ({ id, session, state }: EnrichedRow) => {
+  const renderSessionRow = ({ id, session, state, workspaceName }: EnrichedRow, opts?: { inPinnedGroup?: boolean }) => {
+    const inPinnedGroup = !!opts?.inPinnedGroup;
     const side = sessionSideStatus({
       id, curSess: s.curSess, unread: session.unread, running: session.running,
     });
@@ -314,7 +397,7 @@ export function SessionTree() {
     const hasDraft = shouldShowDraftIndicator(id, s.curSess, sessionHasComposerDraft(id));
     const leading = resolveRowLeadingMarks({
       side,
-      pinned: !!session.pinned,
+      pinned: !inPinnedGroup && !!session.pinned,
       automated: automatedSessions.has(id),
     });
     return (
@@ -329,16 +412,24 @@ export function SessionTree() {
             + (rowMenu?.id === id ? " menu-open" : "")
             + (editingSession === id ? " editing" : "")}
           role="button" tabIndex={0}
-          onClick={() => pick(id)}
+          onClick={() => { hideHoverCard(); pick(id); }}
+          onMouseDown={() => hideHoverCard()}
+          onPointerEnter={(e) => {
+            if (editingSession === id) return;
+            scheduleHoverOpen(id, workspaceName, e.currentTarget);
+          }}
+          onPointerLeave={() => scheduleHoverClose()}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
+            hideHoverCard();
             setWorkspaceMenu(null);
             setRowMenu({ id, anchor: new DOMRect(e.clientX, e.clientY, 0, 0) });
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
+              hideHoverCard();
               pick(id);
             }
           }}
@@ -422,36 +513,21 @@ export function SessionTree() {
           )}
           {editingSession !== id && (
             <div className="s-actions">
-              <button
-                type="button"
-                className={"db" + (isSettled ? " on" : "")}
-                title={isSettled ? S.chat.unsettleSession : S.chat.settleSession}
-                aria-label={isSettled ? S.chat.unsettleSession : S.chat.settleSession}
-                aria-pressed={isSettled}
-                onClick={(e) => { e.stopPropagation(); settleSession(id, !isSettled); }}
-              >
-                <IconCheck />
+              <button type="button" className={"db" + (session.pinned ? " on" : "")}
+                      title={session.pinned ? S.chat.unpinSession : S.chat.pinSession}
+                      aria-label={session.pinned ? S.chat.unpinSession : S.chat.pinSession} aria-pressed={!!session.pinned}
+                      onClick={(e) => { e.stopPropagation(); hideHoverCard(); pinSession(id, !session.pinned); }}>
+                {session.pinned ? <IconPinOff /> : <IconPin />}
               </button>
               <button type="button" className="db" title={S.chat.sessionMore} aria-label={S.chat.sessionMore}
                       aria-haspopup="menu" aria-expanded={rowMenu?.id === id}
                       onClick={(e) => {
                         e.stopPropagation();
+                        hideHoverCard();
                         const anchor = e.currentTarget.getBoundingClientRect();
                         setRowMenu(rowMenu?.id === id ? null : { id, anchor });
                       }}>
                 <IconMore />
-              </button>
-              {!isDraftSession(session) && (
-                <button type="button" className="db" title={S.chat.archiveSession} aria-label={S.chat.archiveSession}
-                        onClick={(e) => { e.stopPropagation(); archiveSession(id); }}>
-                  <IconArchive />
-                </button>
-              )}
-              <button type="button" className={"db" + (session.pinned ? " on" : "")}
-                      title={session.pinned ? S.chat.unpinSession : S.chat.pinSession}
-                      aria-label={session.pinned ? S.chat.unpinSession : S.chat.pinSession} aria-pressed={!!session.pinned}
-                      onClick={(e) => { e.stopPropagation(); pinSession(id, !session.pinned); }}>
-                {session.pinned ? <IconPinOff /> : <IconPin />}
               </button>
             </div>
           )}
@@ -487,8 +563,30 @@ export function SessionTree() {
     );
   };
 
+  const pinnedShut = !!collapsed[PINNED_GROUP_ID];
+  const pinnedBusyWhileShut = pinnedShut && pinnedRows.some(({ session }) => session.running);
+  const hoverSession = hoverCard ? s.sessions[hoverCard.id] : null;
+  const hoverStatus: HoverStatusInfo | null = (() => {
+    if (!hoverCard || !hoverSession) return null;
+    const running = !!(hoverSession.running || s.streams[hoverCard.id] || s.goalRuns[hoverCard.id] || s.commandRuns[hoverCard.id]);
+    const state = resolveTriageState({ ...hoverSession, running }, s.streams[hoverCard.id], liveNowMs);
+    if (state === "needs_you") return { kind: "attention", text: S.chat.triageNeedsYou };
+    if (running) return { kind: "busy", text: S.chat.sessionBusy };
+    if ((hoverSession.backgroundJobs || 0) > 0) {
+      return { kind: "bg", text: S.chat.bgRunningCount(hoverSession.backgroundJobs!) };
+    }
+    if (hoverSession.unread && hoverCard.id !== s.curSess) return { kind: "unread", text: S.chat.sessionUnread };
+    return null;
+  })();
+  const hoverSourceLabel = hoverSession
+    ? (() => {
+      const badge = sessionSourceBadge(hoverSession.source, S.chat.sourceLabels);
+      return badge ? sessionSourceTitle(hoverSession.source, hoverSession.origin, S.chat.sourceLabels, S.chat) : null;
+    })()
+    : null;
+
   return (
-    <div className="s-list">
+    <div className="s-list" onScroll={hideHoverCard}>
       {s.sessionsError && (
         <div className="session-error" role="alert">
           <span>{S.chat.loadSessionsFailed}</span>
@@ -537,7 +635,7 @@ export function SessionTree() {
           })}
         </section>
       )}
-      {!groups.length && (
+      {!groups.length && !pinnedRows.length && (
         <div className="s-empty">
           {s.sessionsLoading || searchingContent
             ? S.common.loading
@@ -547,6 +645,35 @@ export function SessionTree() {
                 ? S.chat.triageEmpty
                 : S.chat.noSessions}
         </div>
+      )}
+      {pinnedRows.length > 0 && (
+        <section className="p-group p-group-pinned" aria-label={S.chat.pinnedGroup}>
+          <div className={"p-head p-head-pinned" + (pinnedRows.some(({ id }) => id === s.curSess) ? " workspace-active" : "")}>
+            <button
+              type="button"
+              className={"p-caret" + (pinnedShut ? "" : " open")}
+              title={S.chat.pinnedGroup}
+              aria-label={pinnedShut ? S.chat.expandPinned : S.chat.collapsePinned}
+              onClick={() => setCollapsed((c) => ({ ...c, [PINNED_GROUP_ID]: !c[PINNED_GROUP_ID] }))}
+            >
+              <IconChevronRight />
+            </button>
+            <button
+              type="button"
+              className="p-main"
+              onClick={() => setCollapsed((c) => ({ ...c, [PINNED_GROUP_ID]: !c[PINNED_GROUP_ID] }))}
+            >
+              <div className="p-title">
+                <span className="p-icon p-pin-head"><IconPin filled /></span>
+                <span className="p-title-text">{S.chat.pinnedGroup}</span>
+                {pinnedBusyWhileShut && (
+                  <span className="p-busy" title={S.chat.sessionBusy}><IconSpinner /></span>
+                )}
+              </div>
+            </button>
+          </div>
+          {!pinnedShut && pinnedRows.map((row) => renderSessionRow(row, { inPinnedGroup: true }))}
+        </section>
       )}
       {groups.map((g) => {
         const shut = !!collapsed[g.id];
@@ -638,7 +765,7 @@ export function SessionTree() {
               )}
             </div>
             {!shut && !allInGroup.length && <div className="s-hint">{S.workspace.emptyHint}</div>}
-            {!shut && rows.visible.map(renderSessionRow)}
+            {!shut && rows.visible.map((row) => renderSessionRow(row))}
             {!shut && !q && triageFilter === "active" && (rows.hiddenCount > 0 || isExpanded) && (
               <button type="button" className="s-more"
                       onClick={() => setExpanded((value) => ({ ...value, [g.id]: !value[g.id] }))}>
@@ -657,7 +784,7 @@ export function SessionTree() {
                   <IconSnooze />
                   <span>{S.chat.foldedSnoozed(g.snoozed.length)}</span>
                 </button>
-                {snoozedOpen && g.snoozed.map(renderSessionRow)}
+                {snoozedOpen && g.snoozed.map((row) => renderSessionRow(row))}
               </div>
             )}
             {showSettledFold && (
@@ -672,7 +799,7 @@ export function SessionTree() {
                   <IconCheck />
                   <span>{S.chat.foldedSettled(g.settled.length)}</span>
                 </button>
-                {settledOpen && g.settled.map(renderSessionRow)}
+                {settledOpen && g.settled.map((row) => renderSessionRow(row))}
               </div>
             )}
           </section>
@@ -752,6 +879,19 @@ export function SessionTree() {
           onClose={() => setRowMenu(null)}
           onRename={() => setEditingSession(rowMenu.id)}
           onAfterNavigate={() => { if (pathname !== "/chat") nav("/chat"); }}
+        />
+      )}
+      {hoverCard && hoverSession && (
+        <SessionHoverCard
+          session={hoverSession}
+          workspaceName={hoverCard.workspaceName}
+          anchor={hoverCard.anchor}
+          status={hoverStatus}
+          sourceLabel={hoverSourceLabel}
+          lang={s.lang}
+          nowMs={liveNowMs}
+          onPointerEnter={cancelHoverClose}
+          onPointerLeave={scheduleHoverClose}
         />
       )}
     </div>

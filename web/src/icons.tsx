@@ -190,6 +190,12 @@ export const IconChat = () => (
     <path d="M2 3.5A1.5 1.5 0 013.5 2h9A1.5 1.5 0 0114 3.5v6A1.5 1.5 0 0112.5 11H6l-3 3v-3H3.5A1.5 1.5 0 012 9.5z" />
   </S>
 );
+export const IconNewChat = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2.25 4.25A2 2 0 014.25 2.25h7.5a2 2 0 012 2v5.25a2 2 0 01-2 2H6.4l-2.9 2.25v-2.25h-.25a1 1 0 01-1-1z" />
+    <path d="M8 5.1v3.8M6.1 7h3.8" />
+  </S>
+);
 export const IconCopy = () => (
   <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
     <path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 010 1.5h-1.5a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-1.5a.75.75 0 011.5 0v1.5A1.75 1.75 0 019.25 16h-7.5A1.75 1.75 0 010 14.25v-7.5z" />

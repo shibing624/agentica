@@ -19,7 +19,14 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const { SIDEBAR_MIN, SIDEBAR_DEFAULT, resolveSidebarDrag } = await vite.ssrLoadModule("/src/store.ts");
-const { computeFixedMenuPos, sortWorkspaceGroups } = await vite.ssrLoadModule("/src/lib/workspaceUi.ts");
+const {
+  abbreviateHomePath,
+  computeFixedMenuPos,
+  computeHoverCardPos,
+  formatHoverTimestamp,
+  middleTruncate,
+  sortWorkspaceGroups,
+} = await vite.ssrLoadModule("/src/lib/workspaceUi.ts");
 after(() => vite.close());
 
 test("sidebar timestamp uses dsh's smaller 10px step", async () => {
@@ -145,4 +152,75 @@ test("workspace headers support right-click menu, pin action, and remove-workspa
   assert.match(i18n, /remove: "移除工作区"/);
   assert.match(i18n, /磁盘上的文件夹和文件将保留/);
   assert.match(i18n, /pin: "置顶工作区"/);
+});
+
+test("abbreviateHomePath shortens POSIX and Windows home directories to ~", () => {
+  assert.equal(abbreviateHomePath("/Users/xuming/Documents/Codes/agentica"), "~/Documents/Codes/agentica");
+  assert.equal(abbreviateHomePath("/home/alice/work"), "~/work");
+  assert.equal(abbreviateHomePath("/Users/xuming"), "~");
+  assert.equal(abbreviateHomePath("C:\\Users\\bob\\proj"), "~\\proj");
+  assert.equal(abbreviateHomePath("/opt/services/api"), "/opt/services/api");
+  assert.equal(abbreviateHomePath(""), "");
+});
+
+test("middleTruncate keeps both prefix and leaf path intact", () => {
+  assert.equal(middleTruncate("~/Codes/agentica", 40), "~/Codes/agentica");
+  const longPath = "~/Documents/Codes/agentica/.worktrees/feat-sidebar-redesign";
+  const out = middleTruncate(longPath, 34);
+  assert.ok(out.length <= 34, `expected <= 34, got ${out.length}: ${out}`);
+  assert.ok(out.startsWith("~/Doc"));
+  assert.ok(out.endsWith("sidebar-redesign"));
+  assert.ok(out.includes("…"));
+});
+
+test("formatHoverTimestamp pairs relative age with concise localized clock stamp", () => {
+  const now = new Date(2026, 11, 22, 16, 0, 0).getTime();
+  const today = new Date(2026, 11, 22, 14, 5, 0).getTime();
+  const yesterday = new Date(2026, 11, 21, 9, 30, 0).getTime();
+  const olderYear = new Date(2025, 4, 3, 8, 7, 0).getTime();
+
+  assert.equal(formatHoverTimestamp(today, "zh", "2 小时前", now), "2 小时前 · 今天 14:05");
+  assert.equal(formatHoverTimestamp(today, "en", "2h", now), "2h · Today 14:05");
+  assert.equal(formatHoverTimestamp(yesterday, "zh", "1 天前", now), "1 天前 · 昨天 09:30");
+  assert.equal(formatHoverTimestamp(olderYear, "zh", "1 年前", now), "1 年前 · 2025/05/03 08:07");
+});
+
+test("computeHoverCardPos places card to the right of sidebar rows and flips left near right edge", () => {
+  const row = { left: 8, top: 180, right: 256, bottom: 210, width: 248, height: 30 };
+  const rightPos = computeHoverCardPos(row, 280, 140, 1280, 800);
+  assert.equal(rightPos.side, "right");
+  assert.equal(rightPos.left, 264);
+  assert.equal(rightPos.top, 174);
+
+  const bottomRow = { left: 8, top: 760, right: 256, bottom: 790, width: 248, height: 30 };
+  const clamped = computeHoverCardPos(bottomRow, 280, 140, 1280, 800);
+  assert.equal(clamped.side, "right");
+  assert.equal(clamped.top, 800 - 140 - 8);
+
+  const farRightRow = { left: 1020, top: 200, right: 1260, bottom: 230, width: 240, height: 30 };
+  const flipped = computeHoverCardPos(farRightRow, 280, 140, 1280, 800);
+  assert.equal(flipped.side, "left");
+  assert.equal(flipped.left, 1020 - 280 - 8);
+});
+
+test("sidebar uses compact borderless new-chat button, dedicated Pinned group, and shared SessionHoverCard", async () => {
+  const [shell, tree, card, css] = await Promise.all([
+    read("web/src/components/AppShell.tsx"),
+    read("web/src/components/SessionTree.tsx"),
+    read("web/src/components/SessionHoverCard.tsx"),
+    read("web/src/style.css"),
+  ]);
+  assert.match(shell, /<IconNewChat \/>/);
+  assert.match(shell, /className="side-new-kbd"/);
+  assert.match(css, /\.side-new\{[^}]*border:none[^}]*justify-content:flex-start/);
+  assert.match(tree, /p-group-pinned/);
+  assert.match(tree, /<SessionHoverCard/);
+  assert.match(card, /IconGitBranch/);
+  assert.match(card, /abbreviateHomePath/);
+  assert.match(card, /formatHoverTimestamp/);
+  // Streamlined hover actions: pin + more only (no 4-button clutter).
+  const actionsMatch = tree.match(/<div className="s-actions">([\s\S]*?)<\/div>/);
+  assert.ok(actionsMatch, "expected .s-actions block");
+  const actionButtons = actionsMatch[1].match(/<button\b/g) ?? [];
+  assert.equal(actionButtons.length, 2);
 });
