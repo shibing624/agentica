@@ -375,6 +375,8 @@ class TestParsePatchEnvelope(unittest.TestCase):
             apply_diff("", "@@ -0,0 +1,2 @@\n+line1\n+line2", mode="create"),
             "line1\nline2\n",
         )
+        with self.assertRaisesRegex(ValueError, "Invalid Add File Line"):
+            apply_diff("", "@@ not a hunk header\n+line1", mode="create")
 
     def test_indented_begin_patch_in_hunk_is_not_nested_marker(self):
         patch = (

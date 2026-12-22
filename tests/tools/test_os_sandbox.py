@@ -144,9 +144,23 @@ def test_bwrap_argv(tmp_path, monkeypatch):
 def test_resolve_shell_executable_falls_back_to_sh_when_bash_missing(monkeypatch):
     from agentica.tools import os_sandbox
 
-    monkeypatch.setattr(os_sandbox.shutil, "which", lambda name: None)
-    monkeypatch.setattr(os_sandbox.os.path, "exists", lambda path: False)
+    monkeypatch.setattr(os_sandbox.os.path, "isfile", lambda path: False)
     assert os_sandbox.resolve_shell_executable() == "/bin/sh"
+
+
+def test_resolve_shell_executable_ignores_untrusted_and_relative_path_entries(tmp_path, monkeypatch):
+    from agentica.tools import os_sandbox
+
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    fake_bash = fake_bin / "bash"
+    fake_bash.write_text("#!/bin/sh\necho HIJACKED\n", encoding="utf-8")
+    fake_bash.chmod(0o755)
+    monkeypatch.setenv("PATH", f"relbin:{fake_bin}:{os.environ.get('PATH', '')}")
+    resolved = os_sandbox.resolve_shell_executable()
+    assert os.path.isabs(resolved)
+    assert resolved != str(fake_bash)
+    assert resolved in (*os_sandbox._TRUSTED_BASH_PATHS, "/bin/sh")
 
 
 def test_unsupported_platform_raises():

@@ -23,6 +23,19 @@ from typing import Literal
 from agentica.tools.base import Tool
 
 
+def _deferred_server_instructions(agent) -> dict[str, str]:
+    """Map MCP server labels to server instructions for deferred MCP tools on ``agent``."""
+    from agentica.tools.mcp_tool import CompositeMultiMcpTool, McpTool
+
+    out: dict[str, str] = {}
+    for tool in agent.tools or ():
+        servers = tool.tools if isinstance(tool, CompositeMultiMcpTool) else ([tool] if isinstance(tool, McpTool) else ())
+        for srv in servers:
+            if srv.defer_schema and srv._server_instructions:
+                out[srv._server_label()] = srv._server_instructions
+    return out
+
+
 class UseCapabilityTool(Tool):
     """Expose a fixed-schema proxy for discovering/calling deferred tools."""
 
@@ -54,16 +67,35 @@ class UseCapabilityTool(Tool):
             if not deferred:
                 return "No optional capabilities are currently available."
             lines = []
+            providers_seen: list[str] = []
             for n in sorted(deferred):
-                desc = (deferred[n].description or "").strip().splitlines()[0] if deferred[n].description else ""
+                fn = deferred[n]
+                desc = (fn.description or "").strip().splitlines()[0] if fn.description else ""
                 lines.append(f"- {n}: {desc}")
+                if fn.origin is not None and fn.origin.provider_name and fn.origin.provider_name not in providers_seen:
+                    providers_seen.append(fn.origin.provider_name)
+            instructions = _deferred_server_instructions(agent)
+            note_blocks = [
+                f"[{provider}] {instructions[provider]}"
+                for provider in providers_seen
+                if provider in instructions
+            ]
+            if note_blocks:
+                lines.append("")
+                lines.append("Server instructions:")
+                lines.extend(note_blocks)
             return "\n".join(lines)
 
         if action == "inspect":
             fn = deferred.get(name)
             if fn is None:
                 return f"Unknown capability {name!r}. Use action='list' to see available capabilities."
-            return json.dumps(fn.to_dict(), ensure_ascii=False)
+            payload = fn.to_dict()
+            if fn.origin is not None and fn.origin.provider_name:
+                inst = _deferred_server_instructions(agent).get(fn.origin.provider_name)
+                if inst:
+                    payload["server_instructions"] = inst
+            return json.dumps(payload, ensure_ascii=False)
 
         if action == "call":
             # Runtime resolves valid calls to the real tool before scheduling,

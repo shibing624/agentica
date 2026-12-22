@@ -132,6 +132,11 @@ class TestIsReadOnlyCommand(unittest.TestCase):
         self.assert_refused("cat <(rm -rf x)")
         self.assert_refused("tee >(cat)")
 
+    def test_quoted_angle_paren_is_allowed_in_read_only_mode(self):
+        self.assert_allowed("rg '<(div|span)' src")
+        self.assert_allowed('grep -E "<(script)" -r src')
+        self.assert_allowed("git log --pretty=format:'%<(20)%s' -5")
+
     def test_redirection_refused_but_devnull_allowed(self):
         self.assert_refused("git diff > patch.txt")
         self.assert_refused("git log >> log.txt")

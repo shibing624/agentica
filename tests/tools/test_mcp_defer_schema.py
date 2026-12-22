@@ -47,6 +47,9 @@ class _FakeSession:
 class TestMcpToolDeferSchema(unittest.IsolatedAsyncioTestCase):
     async def test_defer_schema_marks_functions_deferred(self):
         from agentica.tools.mcp_tool import McpTool
+        from agentica.tools.use_capability_tool import UseCapabilityTool
+        from agentica.agent import Agent
+        from agentica.model.openai import OpenAIChat
 
         mcp = McpTool(session=_FakeSession([_FakeTool("search"), _FakeTool("echo")]), defer_schema=True)
         await mcp.initialize()
@@ -55,6 +58,14 @@ class TestMcpToolDeferSchema(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(mcp.functions["echo"].deferred)
         mcp._server_instructions = "Long optional instructions"
         self.assertIsNone(mcp.get_system_prompt())
+
+        cap = UseCapabilityTool()
+        agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[mcp, cap])
+        agent.update_model()
+        listed = await cap.use_capability(agent, action="list")
+        self.assertIn("Long optional instructions", listed)
+        inspected = json.loads(await cap.use_capability(agent, action="inspect", name="search"))
+        self.assertEqual(inspected.get("server_instructions"), "Long optional instructions")
 
     async def test_default_expands_schema(self):
         from agentica.tools.mcp_tool import McpTool

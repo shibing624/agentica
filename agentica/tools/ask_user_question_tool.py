@@ -130,10 +130,11 @@ class AskUserQuestionTool(Tool):
     ASK_USER_QUESTION_SYSTEM_PROMPT = """## `ask_user_question`
 
 The only way to collect user input across terminal, Web/Desktop, and IM — never
-use `publish_html` / `publish_markdown` for choices or approvals. Ask only when
-no reasonable default exists or an action is hard to undo (never to ask before
-running a tool; the permission system handles that). Batch known ambiguities
-into one `questions` call; unanswered calls return `"timed_out": true`."""
+use `publish_html` / `publish_markdown` for choices or approvals, and never use
+it to reply to another agent session. Ask only when no reasonable default exists
+or an action is hard to undo (never before running a tool; the permission system
+handles that). Batch known ambiguities into one `questions` call;
+unanswered calls return `"timed_out": true`."""
 
     _ASK_PARAMETERS = {
         "type": "object",

@@ -114,6 +114,7 @@ _END_RE = re.compile(r"^\*\*\*\s*End Patch\s*$", re.IGNORECASE)
 _FENCE_OPEN_RE = re.compile(r"^```(?:patch|diff|apply_patch)?\s*$", re.IGNORECASE)
 _FENCE_CLOSE_RE = re.compile(r"^```\s*$")
 _HEREDOC_OPEN_RE = re.compile(r"^<<(['\"]?)(\w+)\1\s*$")
+_UNIFIED_HUNK_HEADER_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@(?:\s.*)?$")
 
 
 def _unwrap_json_patch(text: str) -> str:
@@ -379,7 +380,7 @@ def _parse_create_diff(lines: List[str]) -> str:
         # Models occasionally emit a leading hunk header (e.g. "@@" or
         # "@@ -0,0 +1,5 @@") right after "*** Add File:"; ignore it before
         # content lines begin.
-        if not output and line.startswith("@@"):
+        if not output and (line == "@@" or _UNIFIED_HUNK_HEADER_RE.fullmatch(line)):
             continue
         if not line.startswith("+"):
             raise ValueError(f"Invalid Add File Line: {line}")

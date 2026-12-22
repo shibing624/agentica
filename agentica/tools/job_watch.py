@@ -56,9 +56,18 @@ def _run(command: str, timeout: float) -> Tuple[Optional[int], str]:
     of the shell and would otherwise outlive the kill and pin the pipe.
     """
     global _current_probe
+    shell_exec = None
+    child_env = None
+    if os.name != "nt":
+        from agentica.tools.os_sandbox import resolve_shell_executable
+
+        shell_exec = resolve_shell_executable()
+        child_env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
     proc = subprocess.Popen(
         command,
         shell=True,
+        executable=shell_exec,
+        env=child_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,

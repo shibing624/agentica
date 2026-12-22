@@ -66,7 +66,8 @@ class BuiltinTaskTool(Tool):
     - Run up to {limit} at a time in parallel (extras queue). Omit `timeout` unless a deadline
       is required (`get_task_result` timeout only limits the wait). Follow up with
       `send_input`, inspect with `get_task_result`, and cancel with `stop_task`.
-      Once delegated, do not duplicate the work yourself.""")
+      Check `unavailable_tools`, keep this turn open if background workers may need
+      user approval, and do not duplicate delegated work yourself.""")
 
     def __init__(self, auxiliary_model: Optional["Model"] = None):
         """

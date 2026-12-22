@@ -47,7 +47,7 @@ RELATED_LIMIT = 2
 # whole lines within its own budget (recall.SELECT_WORK_MAX_CHARS).
 RELATED_CANDIDATES = 60
 LINE_MAX_CHARS = 180
-RECALL_MAX_CHARS = 800
+RECALL_MAX_CHARS = 1_000
 
 _MARKER_RE = re.compile(r"\[(intent:\d+|q:[0-9a-f]{8})\]")
 
@@ -114,12 +114,12 @@ def render_session_recall(sections: List[tuple]) -> str:
     for heading, lines in sections:
         kept: List[str] = []
         for line in lines:
-            if used + len(line) + len(heading) > RECALL_MAX_CHARS:
+            extra = (len(heading) + 1) if not kept else 0
+            if used + extra + len(line) + 1 > RECALL_MAX_CHARS:
                 break
             kept.append(line)
-            used += len(line) + 1
+            used += extra + len(line) + 1
         if kept:
-            used += len(heading)
             out.append(heading)
             out.extend(kept)
     if not out:

@@ -355,9 +355,25 @@ def _bwrap_argv(command: str, policy: SandboxPolicy) -> List[str]:
     return argv
 
 
+_TRUSTED_BASH_PATHS = (
+    "/bin/bash",
+    "/usr/bin/bash",
+    "/usr/local/bin/bash",
+    "/opt/homebrew/bin/bash",
+)
+
+
 def resolve_shell_executable() -> str:
-    """Preferred shell for ``execute``: ``bash`` when installed, else ``/bin/sh``."""
-    return shutil.which("bash") or ("/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh")
+    """Preferred shell for ``execute``: a trusted system ``bash``, else ``/bin/sh``.
+
+    Avoids arbitrary PATH lookups so a relative PATH entry cannot break calls
+    with a custom ``work_dir`` and a user-writable directory on PATH cannot
+    hijack the shell binary.
+    """
+    for candidate in _TRUSTED_BASH_PATHS:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return "/bin/sh"
 
 
 def wrap_command(command: str, policy: SandboxPolicy, platform: str = sys.platform) -> List[str]:

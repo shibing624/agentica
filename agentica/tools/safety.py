@@ -411,6 +411,30 @@ def _check_write_flags(name: str, tokens: List[str]) -> Tuple[bool, str]:
     return True, ""
 
 
+def _has_unquoted_process_sub(command: str) -> bool:
+    """True when ``command`` contains unquoted bash process substitution ``<(``."""
+    in_single = False
+    in_double = False
+    escaped = False
+    n = len(command)
+    for i, ch in enumerate(command):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if not in_single and not in_double and ch == "<" and i + 1 < n and command[i + 1] == "(":
+            return True
+    return False
+
+
 def is_read_only_command(command: str) -> Tuple[bool, str]:
     """Decide whether a shell command only inspects state.
 
@@ -425,7 +449,7 @@ def is_read_only_command(command: str) -> Tuple[bool, str]:
         return False, "empty command"
 
     # Command / process substitution hides an unchecked command inside a benign one.
-    if "$(" in command or "`" in command or "<(" in command or ">(" in command:
+    if "$(" in command or "`" in command or _has_unquoted_process_sub(command):
         return False, "command or process substitution is not allowed in read-only mode"
 
     # Any redirection that is not `2>&1` / `>/dev/null` writes a file.
