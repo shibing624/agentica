@@ -1024,6 +1024,17 @@ async def subagent_history(
     return result
 
 
+@router.get("/api/sessions/{session_id}/subagents/{agent_id}/runs/{run_id}/trace")
+async def subagent_trace(
+    session_id: str, agent_id: str, run_id: str, request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    result = await asyncio.to_thread(svc.subagent_trace, session_id, _account(request), agent_id, run_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Subagent trace not found")
+    return result
+
+
 @router.get("/api/sessions/{session_id}/supervision")
 async def list_supervision_tasks(
     session_id: str,

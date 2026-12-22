@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -1183,3 +1184,43 @@ def _open_os(target: str, app: str) -> None:
     cmd = _open_command(target, app)
     if cmd:
         subprocess.Popen(cmd)
+
+
+_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+
+
+def _sanitize_download_name(name: str) -> str:
+    base = Path((name or "").replace("\\", "/")).name.strip()
+    base = re.sub(r"[\x00-\x1f/\\:<>\"|?*]+", "_", base).strip(". ")
+    return base or "image.png"
+
+
+def _unique_download_path(directory: Path, filename: str) -> Path:
+    candidate = directory / filename
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    for idx in range(1, 1000):
+        alt = directory / f"{stem} ({idx}){suffix}"
+        if not alt.exists():
+            return alt
+    return directory / f"{stem}_{int(time.time())}{suffix}"
+
+
+@router.post("/api/downloads/save")
+async def save_download(request: Request, filename: str = Query("image.png")):
+    """Save a downloaded image/file into the local user's Downloads folder and return its path."""
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="Empty file body")
+    if len(body) > _MAX_DOWNLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File too large")
+    safe_name = _sanitize_download_name(filename)
+    downloads_dir = Path.home() / "Downloads"
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    dest = _unique_download_path(downloads_dir, safe_name)
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    await asyncio.to_thread(tmp.write_bytes, body)
+    await asyncio.to_thread(tmp.replace, dest)
+    return {"path": str(dest), "filename": dest.name}

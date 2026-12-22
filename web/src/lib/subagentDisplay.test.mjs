@@ -38,7 +38,7 @@ test("the step links the exact run independently of its disclosure, including re
   const receipt = { agent_id: "sa_demo", run_id: "r_old", status: "completed" };
   const old = { ...task, result: JSON.stringify(receipt) };
   const html = workRows([old], { pendingToolCallId: "spawn" });
-  assert.match(html, /class="task-ids".*<button[^>]*title="后台子智能体 · sa_demo · r_old"[^>]*>sa_demo · r_old/);
+  assert.match(html, /class="task-sec task-ids".*<button[^>]*title="后台子智能体 · sa_demo · r_old"[^>]*>sa_demo · r_old/);
   assert.doesNotMatch(html, /r_new/);
   const trace = renderToStaticMarkup(React.createElement(TaskCard, { sessionId: "demo", brief: "", result: parseTaskResult(old.result) }));
   assert.match(trace, /sa_demo · r_old/);
@@ -140,7 +140,7 @@ test("a live worker uses the effective tier and limits, not the requested tier",
   const html = renderToStaticMarkup(React.createElement(TaskCard, { run, modelTier: "main", brief: "", result: null }));
   assert.match(html, /aux · fast/);
   assert.match(html, /无时间限制.*200 轮/);
-  assert.match(html, /不可用工具.*lookup/);
+  assert.doesNotMatch(html, /不可用工具|lookup/);
 });
 
 test("a saved pinned result never displays the fallback tier and legacy limits stay unknown", () => {
@@ -150,11 +150,38 @@ test("a saved pinned result never displays the fallback tier and legacy limits s
   const html = renderToStaticMarkup(React.createElement(TaskCard, { brief: "", result }));
   assert.match(html, /profile: fixed · custom/);
   assert.doesNotMatch(html, /aux ·/);
-  assert.match(html, /时限 2m.*不可用工具.*lookup/);
+  assert.match(html, /时限 2m/);
+  assert.doesNotMatch(html, /不可用工具|lookup/);
   const legacy = parseTaskResult(JSON.stringify({ success: true, subagent_type: "explore" }));
   const old = renderToStaticMarkup(React.createElement(TaskCard, { brief: "", result: legacy }));
   assert.match(old, /explore/);
   assert.doesNotMatch(old, /worker|无时间限制|不可用工具/);
+});
+
+test("TaskCard aligns run id with task-sec, renders child session as a tag, and exposes full process & expandable steps", () => {
+  setState({ lang: "zh" });
+  const result = parseTaskResult(JSON.stringify({
+    success: true,
+    subagent_type: "worker",
+    agent_id: "sa_1111222233334444",
+    run_id: "r_abc",
+    child_session_id: "child_sess_1",
+    transcript_path: "/tmp/child.jsonl",
+    tool_calls_summary: [
+      { name: "execute", info: "mkdir -p /very/long/path/that/used/to/truncate" },
+    ],
+    result: "done",
+  }));
+  const html = renderToStaticMarkup(React.createElement(TaskCard, {
+    brief: "run task",
+    sessionId: "sess_1",
+    result,
+  }));
+  assert.match(html, /class="task-sec task-ids"/);
+  assert.match(html, /class="task-tag".*子会话.*child_sess_1/s);
+  assert.doesNotMatch(html, /class="task-link"/);
+  assert.match(html, /class="task-sec-action".*完整过程/s);
+  assert.match(html, /class="task-step-btn"/);
 });
 
 test("a background receipt follows its own run with interleaved updates and tool state", () => {

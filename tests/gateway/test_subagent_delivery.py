@@ -419,6 +419,84 @@ async def test_subagent_history_only_returns_the_requested_parents_public_summar
 
 
 @pytest.mark.asyncio
+async def test_subagent_trace_returns_full_redacted_tool_args_and_outputs(svc, tmp_path, monkeypatch):
+    from datetime import datetime
+
+    from agentica.subagents.runtime import SubagentRegistry, SubagentRun
+    from agentica.subagents.session import Owner, SubagentSession
+
+    monkeypatch.setattr(svc, "_locate_session", lambda sid, owner: (str(tmp_path), str(tmp_path)))
+    owner = Owner("alice", str(tmp_path), "chat", str(tmp_path))
+    aid = "sa_" + "b" * 16
+    child = SubagentRegistry._child_session_id("chat", aid)
+    session = SubagentSession(
+        aid, owner, "worker", "gemini-4-neon", None, "main", 0, 200,
+        child, str(tmp_path / "subagents" / f"{child}.jsonl"),
+    )
+    log = session.open_log()
+    run = SubagentRun("r_1", "worker", "parent", "build paper", "build paper", datetime.now(), agent_id=aid)
+    session.begin(log, run, [])
+    log.append(
+        "assistant",
+        "Preparing workspace",
+        reasoning_content="Need to create directory first",
+        tool_calls=[{
+            "id": "call_1",
+            "type": "function",
+            "function": {
+                "name": "execute",
+                "arguments": json.dumps({"command": "mkdir -p /very/long/path/source && ls -la"}),
+            },
+        }],
+    )
+    log.append("tool", "created ok", tool_call_id="call_1", tool_name="execute", exit_code=0, elapsed_ms=1090)
+    run.status, run.ended_at, run.result = "completed", datetime.now(), "done"
+    run.finish_log(log)
+
+    assert svc.subagent_trace("chat", "bob", aid, "r_1") is None
+    assert svc.subagent_trace("other", "alice", aid, "r_1") is None
+    trace = svc.subagent_trace("chat", "alice", aid, "r_1")
+    assert trace is not None
+    assert trace["child_session_id"] == child
+    assert [i["kind"] for i in trace["items"]] == ["thinking", "assistant", "tool"]
+    tool_item = trace["items"][2]
+    assert tool_item["name"] == "execute"
+    assert "/very/long/path/source && ls -la" in tool_item["args"]
+    assert tool_item["result"] == "created ok"
+    assert tool_item["elapsed_ms"] == 1090
+    assert tool_item["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_save_download_writes_unique_file_in_downloads(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from agentica_gateway.routes import settings as settings_routes
+    from starlette.requests import Request
+
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+
+    def _req(body: bytes) -> Request:
+        sent = False
+        async def receive():
+            nonlocal sent
+            if sent:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return Request({"type": "http", "method": "POST", "path": "/api/downloads/save", "headers": []}, receive)
+
+    r1 = await settings_routes.save_download(_req(b"\x89PNGdata1"), filename="../evil/chart.png")
+    r2 = await settings_routes.save_download(_req(b"\x89PNGdata2"), filename="chart.png")
+    p1 = Path(r1["path"])
+    p2 = Path(r2["path"])
+    assert p1.parent == tmp_path / "Downloads"
+    assert p1.name == "chart.png"
+    assert p2.name == "chart (1).png"
+    assert p1.read_bytes() == b"\x89PNGdata1"
+    assert p2.read_bytes() == b"\x89PNGdata2"
+
+@pytest.mark.asyncio
 async def test_long_subagent_activity_is_bounded_and_counts_omitted_steps(svc):
     agent = await svc._get_agent("long", "alice")
     feed = svc._subagent_feeds[svc._sk("long", "alice")]

@@ -173,6 +173,7 @@ export type SupervisionTask = {
 export type SubagentStep = {
   seq: number;
   kind: "tool" | "input" | "message";
+  call_id?: string;
   name?: string;
   info: string;
   status?: "running" | "completed" | "error";
@@ -215,6 +216,56 @@ export type SubagentRun = SubagentDetail & {
 };
 export const fetchSubagentHistory = (id: string, agent: string, run: string, signal: AbortSignal) =>
   request<SubagentDetail>(`/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/runs/${encodeURIComponent(run)}`, { signal });
+
+export type SubagentTraceItem =
+  | { kind: "thinking"; text: string; truncated?: boolean }
+  | { kind: "assistant"; text: string; truncated?: boolean }
+  | {
+      kind: "tool";
+      call_id?: string;
+      name: string;
+      args: string;
+      args_truncated?: boolean;
+      status: string;
+      result: string | null;
+      result_truncated?: boolean;
+      is_error?: boolean;
+      exit_code?: number | null;
+      elapsed_ms?: number | null;
+    };
+
+export type SubagentTrace = {
+  agent_id: string;
+  run_id: string;
+  child_session_id: string;
+  subagent_type?: string;
+  model_id?: string;
+  status: string;
+  task: string;
+  response: string;
+  started_ms?: number;
+  ended_ms?: number | null;
+  items: SubagentTraceItem[];
+};
+
+export const fetchSubagentTrace = (id: string, agent: string, run: string, signal?: AbortSignal) =>
+  request<SubagentTrace>(
+    `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/runs/${encodeURIComponent(run)}/trace`,
+    signal ? { signal } : undefined,
+  );
+
+export const saveDownloadApi = (blob: Blob, filename: string) =>
+  request<{ path: string; filename: string }>(
+    `/api/downloads/save?filename=${encodeURIComponent(filename)}`,
+    {
+      method: "POST",
+      body: blob,
+      headers: {
+        "Content-Type": blob.type || "application/octet-stream",
+        [CLIENT_HEADER]: "web",
+      },
+    },
+  );
 export const fetchBackgroundJobs = (id: string, signal?: AbortSignal) =>
   request<{ jobs: BackgroundJob[]; subagents: SubagentRun[] }>(`/api/sessions/${id}/background`, { signal });
 export const fetchSupervisionTasks = (id: string, signal?: AbortSignal) =>

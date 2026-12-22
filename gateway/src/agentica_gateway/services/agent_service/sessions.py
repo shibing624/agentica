@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import queue
 import re
@@ -28,7 +29,7 @@ from agentica.session.catalog import (
     list_catalog,
 )
 from agentica.session.log import SessionLog, iso_timestamp
-from agentica.session.rows import strip_image_markers
+from agentica.session.rows import strip_image_markers, tool_error_of
 from agentica.run.context import RunSource
 from agentica.subagents import SubagentRegistry
 from agentica.subagents.session import Owner, SubagentSession
@@ -476,6 +477,172 @@ class AgentSessionsMixin:
             ],
             "message": redact_sensitive_text(run.latest_report),
             "response": redact_sensitive_text(run.result or run.error or ""),
+        }
+
+    def subagent_trace(self, session_id: str, owner: str, agent_id: str, run_id: str) -> dict | None:
+        """Read the full redacted execution trace (tool args, outputs, thoughts) for one subagent run."""
+        if not re.fullmatch(r"sa_[0-9a-f]{16}", agent_id):
+            return None
+        base, project = self._locate_session(session_id, owner)
+        identity = Owner(safe_user_segment(owner), str(Path(project).resolve()), session_id, str(Path(base).resolve()))
+        child_id = SubagentRegistry._child_session_id(session_id, agent_id)
+        session = SubagentSession.load(identity, agent_id, Path(base) / "subagents" / f"{child_id}.jsonl")
+        if not session:
+            return None
+        run = session.read_run(run_id)
+        if not run:
+            return None
+
+        _ARGS_LIMIT = 16_000
+        _RESULT_LIMIT = 24_000
+        _TEXT_LIMIT = 16_000
+
+        def _fmt_args(raw: Any) -> tuple[str, bool]:
+            if raw is None:
+                return "", False
+            if isinstance(raw, str):
+                text = raw.strip()
+                if text:
+                    try:
+                        parsed = json.loads(text)
+                        text = json.dumps(parsed, ensure_ascii=False, indent=2)
+                    except Exception:
+                        pass
+            else:
+                try:
+                    text = json.dumps(raw, ensure_ascii=False, indent=2)
+                except Exception:
+                    text = str(raw)
+            redacted = redact_sensitive_text(text)
+            if len(redacted) > _ARGS_LIMIT:
+                return redacted[:_ARGS_LIMIT], True
+            return redacted, False
+
+        def _extract_text(raw: Any) -> str:
+            if isinstance(raw, str):
+                return raw.strip()
+            if isinstance(raw, list):
+                parts = []
+                for blk in raw:
+                    if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
+                        parts.append(blk["text"])
+                    elif isinstance(blk, str):
+                        parts.append(blk)
+                return "\n".join(parts).strip()
+            return ""
+
+        items: List[Dict[str, Any]] = []
+        tool_by_call_id: Dict[str, Dict[str, Any]] = {}
+        unmatched_tools: List[Dict[str, Any]] = []
+        log = session.open_log()
+        in_run = False
+        for row in log.iter_raw_entries():
+            rtype = row.get("type")
+            if rtype == "event" and row.get("agent_id") == agent_id and row.get("run_id") == run_id:
+                name = row.get("name")
+                if name == "subagent.start":
+                    in_run = True
+                    continue
+                if name == "subagent.end":
+                    in_run = False
+                    continue
+            if not in_run:
+                continue
+            if rtype == "assistant":
+                reasoning = _extract_text(row.get("reasoning_content"))
+                if reasoning:
+                    red = redact_sensitive_text(reasoning)
+                    items.append({
+                        "kind": "thinking",
+                        "text": red[:_TEXT_LIMIT],
+                        "truncated": len(red) > _TEXT_LIMIT,
+                    })
+                text = _extract_text(row.get("partial_content") if row.get("partial_content") is not None else row.get("content"))
+                if text:
+                    red = redact_sensitive_text(text)
+                    items.append({
+                        "kind": "assistant",
+                        "text": red[:_TEXT_LIMIT],
+                        "truncated": len(red) > _TEXT_LIMIT,
+                    })
+                tcs = row.get("tool_calls")
+                if isinstance(tcs, list):
+                    for tc in tcs:
+                        if not isinstance(tc, dict):
+                            continue
+                        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                        tname = str(fn.get("name") or tc.get("name") or "")
+                        if not tname:
+                            continue
+                        cid = str(tc.get("id") or "")
+                        args_str, args_trunc = _fmt_args(fn.get("arguments") if "arguments" in fn else tc.get("arguments"))
+                        entry: Dict[str, Any] = {
+                            "kind": "tool",
+                            "call_id": cid,
+                            "name": tname,
+                            "args": args_str,
+                            "args_truncated": args_trunc,
+                            "status": "running",
+                            "result": None,
+                            "result_truncated": False,
+                            "is_error": False,
+                            "exit_code": None,
+                            "elapsed_ms": None,
+                        }
+                        items.append(entry)
+                        if cid:
+                            tool_by_call_id[cid] = entry
+                        unmatched_tools.append(entry)
+            elif rtype in ("tool", "tool_audit"):
+                cid = str(row.get("tool_call_id") or "")
+                tname = str(row.get("tool_name") or "")
+                target = tool_by_call_id.get(cid) if cid else None
+                if target is None and tname:
+                    for cand in unmatched_tools:
+                        if cand["result"] is None and cand["name"] == tname:
+                            target = cand
+                            break
+                raw_res = row.get("content")
+                res_str = raw_res if isinstance(raw_res, str) else ("" if raw_res is None else str(raw_res))
+                red_res = redact_sensitive_text(res_str)
+                is_err = tool_error_of(row)
+                if target is None:
+                    target = {
+                        "kind": "tool",
+                        "call_id": cid,
+                        "name": tname or "tool",
+                        "args": "",
+                        "args_truncated": False,
+                        "status": "error" if is_err else "completed",
+                        "result": red_res[:_RESULT_LIMIT],
+                        "result_truncated": len(red_res) > _RESULT_LIMIT,
+                        "is_error": is_err,
+                        "exit_code": row.get("exit_code"),
+                        "elapsed_ms": row.get("elapsed_ms"),
+                    }
+                    items.append(target)
+                else:
+                    target["result"] = red_res[:_RESULT_LIMIT]
+                    target["result_truncated"] = len(red_res) > _RESULT_LIMIT
+                    target["is_error"] = is_err
+                    target["status"] = "error" if is_err else "completed"
+                    if "exit_code" in row:
+                        target["exit_code"] = row.get("exit_code")
+                    if "elapsed_ms" in row:
+                        target["elapsed_ms"] = row.get("elapsed_ms")
+
+        return {
+            "agent_id": agent_id,
+            "run_id": run_id,
+            "child_session_id": session.child_session_id,
+            "subagent_type": session.subagent_type,
+            "model_id": session.model_id,
+            "status": run.status,
+            "task": redact_sensitive_text(run.task_description),
+            "response": redact_sensitive_text(run.result or run.error or ""),
+            "started_ms": int(run.started_at.timestamp() * 1000),
+            "ended_ms": int(run.ended_at.timestamp() * 1000) if run.ended_at else None,
+            "items": items,
         }
 
     def _background_registry_is_current(

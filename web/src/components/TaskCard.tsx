@@ -1,23 +1,285 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { IconAlert, IconChevronDown, IconExternal, IconListCheck, IconSpinner, IconTick } from "../icons";
+import { createPortal } from "react-dom";
+import {
+  IconAlert, IconChevronDown, IconChevronRight, IconClose, IconCopy,
+  IconExternal, IconFoldVertical, IconListCheck, IconSpinner, IconTick, IconUnfoldVertical,
+} from "../icons";
 import { CopyResultButton } from "./ToolResultCardView";
-import { fetchSubagentHistory, type SubagentDetail, type SubagentStep } from "../api";
+import {
+  fetchSubagentHistory, fetchSubagentTrace,
+  type SubagentDetail, type SubagentStep, type SubagentTrace, type SubagentTraceItem,
+} from "../api";
 import { useStrings } from "../i18n";
 import { fmtDurationMs, fmtN } from "../lib/format";
 import { isLiveSubagent, subagentApproval } from "../lib/backgroundJobs";
-import { getState, setState } from "../store";
+import { getState, setState, showToast } from "../store";
 import { useStickyBody } from "../lib/stickyBody";
 import { taskModelLabel, type TaskResult, type Todo } from "../lib/workActivity";
 
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
 
-function TaskSteps({ steps, active, omitted }: { steps: SubagentStep[]; active: boolean; omitted: number }) {
+type ToolTraceItem = Extract<SubagentTraceItem, { kind: "tool" }>;
+
+function matchTraceTool(
+  trace: SubagentTrace | null,
+  step: SubagentStep,
+  toolOrdinal: number,
+): ToolTraceItem | null {
+  if (!trace) return null;
+  const tools = trace.items.filter((it): it is ToolTraceItem => it.kind === "tool");
+  if (step.call_id) {
+    const byId = tools.find((t) => t.call_id === step.call_id);
+    if (byId) return byId;
+  }
+  const at = tools[toolOrdinal];
+  if (at && at.name === step.name) return at;
+  return tools.find((t, idx) => idx >= toolOrdinal && t.name === step.name) ?? null;
+}
+
+function SubagentTraceModal({
+  title,
+  statusLabel,
+  tone,
+  agent,
+  modelLabel,
+  agentId,
+  runId,
+  childSessionId,
+  trace,
+  loading,
+  fallbackInput,
+  fallbackReport,
+  onClose,
+}: {
+  title: string;
+  statusLabel?: string;
+  tone: string;
+  agent?: string;
+  modelLabel?: string;
+  agentId?: string;
+  runId?: string;
+  childSessionId?: string;
+  trace: SubagentTrace | null;
+  loading: boolean;
+  fallbackInput: string;
+  fallbackReport: string;
+  onClose: () => void;
+}) {
+  const S = useStrings();
+  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+  const items = trace?.items ?? [];
+  const toolIndices = useMemo(
+    () => items.map((it, idx) => (it.kind === "tool" ? idx : -1)).filter((idx) => idx >= 0),
+    [items],
+  );
+  const allExpanded = toolIndices.length > 0 && toolIndices.every((idx) => expanded[idx] !== false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+
+  const toggleAll = () => {
+    const next: Record<number, boolean> = {};
+    const target = !allExpanded;
+    for (const idx of toolIndices) next[idx] = target;
+    setExpanded(next);
+  };
+
+  const taskText = trace?.task || fallbackInput;
+  const finalReport = trace?.response || fallbackReport;
+  const resolvedChild = trace?.child_session_id || childSessionId;
+
+  return createPortal(
+    <div className="sa-trace-backdrop" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => {
+      if (e.target === e.currentTarget) onClose();
+    }}>
+      <div className="sa-trace-modal">
+        <div className="sa-trace-head">
+          <div className="sa-trace-head-main">
+            <div className="sa-trace-title-row">
+              {statusLabel && <span className={"task-status " + tone}>{statusLabel}</span>}
+              {agent && <span className="task-agent">{agent}</span>}
+              {modelLabel && <span className="task-model">{modelLabel}</span>}
+              <span className="sa-trace-title">{title}</span>
+            </div>
+            <div className="sa-trace-sub">
+              {agentId && runId && <span className="task-tag mono">{agentId} · {runId}</span>}
+              {resolvedChild && <span className="task-tag mono">{S.chat.taskChildSession}: {resolvedChild}</span>}
+            </div>
+          </div>
+          <div className="sa-trace-head-acts">
+            {toolIndices.length > 0 && (
+              <button type="button" className="sa-trace-act-btn" onClick={toggleAll}>
+                {allExpanded ? <IconFoldVertical /> : <IconUnfoldVertical />}
+                <span>{allExpanded ? S.chat.taskCollapseAll : S.chat.taskExpandAll}</span>
+              </button>
+            )}
+            <button type="button" className="ib" aria-label={S.common.close} onClick={onClose}>
+              <IconClose />
+            </button>
+          </div>
+        </div>
+        <div className="sa-trace-body">
+          {taskText && (
+            <details className="task-sec sa-trace-sec">
+              <summary><span className="task-sec-label">{S.chat.subagentInput}</span></summary>
+              <div className="task-brief">{taskText}</div>
+            </details>
+          )}
+          {loading && !trace && <div className="sa-trace-empty">{S.common.loading}</div>}
+          {!loading && items.length === 0 && <div className="sa-trace-empty">{S.chat.taskTraceEmpty}</div>}
+          {items.length > 0 && (
+            <div className="sa-trace-list">
+              {items.map((item, idx) => {
+                if (item.kind === "thinking") {
+                  return (
+                    <details key={idx} className="sa-trace-thought">
+                      <summary>{S.chat.thinking}</summary>
+                      <pre className="sa-trace-pre">{item.text}</pre>
+                    </details>
+                  );
+                }
+                if (item.kind === "assistant") {
+                  return (
+                    <div key={idx} className="sa-trace-msg">
+                      <Suspense fallback={<pre className="sa-trace-pre">{item.text}</pre>}>
+                        <ChatMarkdown text={item.text} streaming={false} />
+                      </Suspense>
+                    </div>
+                  );
+                }
+                const isOpen = expanded[idx] !== false;
+                const st = item.is_error ? "error" : item.status;
+                return (
+                  <div key={idx} className="sa-trace-tool" data-state={st}>
+                    <button
+                      type="button"
+                      className="sa-trace-tool-head"
+                      aria-expanded={isOpen}
+                      onClick={() => setExpanded((prev) => ({ ...prev, [idx]: !isOpen }))}
+                    >
+                      <span className="sa-trace-chev">{isOpen ? <IconChevronDown /> : <IconChevronRight />}</span>
+                      <span className="task-step-mark">
+                        {st === "running" ? <IconSpinner /> : st === "error" ? <IconAlert /> : <IconTick />}
+                      </span>
+                      <span className="task-step-name">{item.name}</span>
+                      {item.exit_code != null && item.exit_code !== 0 && (
+                        <span className="task-tag">exit {item.exit_code}</span>
+                      )}
+                      {item.elapsed_ms != null && <span className="task-num">{fmtDurationMs(item.elapsed_ms)}</span>}
+                    </button>
+                    {isOpen && (
+                      <div className="sa-trace-tool-body">
+                        {item.args && (
+                          <div className="task-step-block">
+                            <div className="task-step-block-head">
+                              <span>{S.chat.taskStepArgs}</span>
+                              <CopyResultButton text={item.args} />
+                            </div>
+                            <pre className="sa-trace-pre">{item.args}</pre>
+                          </div>
+                        )}
+                        {item.result !== null && (
+                          <div className="task-step-block">
+                            <div className="task-step-block-head">
+                              <span>{S.chat.taskStepOutput}</span>
+                              <CopyResultButton text={item.result} />
+                            </div>
+                            <pre className={"sa-trace-pre" + (item.is_error ? " is-error" : "")}>{item.result}</pre>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {finalReport && (
+            <details className="task-sec task-report sa-trace-sec" open>
+              <summary className="task-report-summary">
+                <span className="task-summary-main">
+                  <span className="task-sec-label">{S.chat.taskReport}</span>
+                </span>
+                <CopyResultButton text={finalReport} />
+              </summary>
+              <div className="task-report-body">
+                <Suspense fallback={<pre className="markdown-fallback">{finalReport}</pre>}>
+                  <ChatMarkdown text={finalReport} streaming={false} />
+                </Suspense>
+              </div>
+            </details>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function TaskSteps({
+  steps,
+  active,
+  omitted,
+  canLoadTrace,
+  trace,
+  traceLoading,
+  onEnsureTrace,
+  onOpenFullTrace,
+}: {
+  steps: SubagentStep[];
+  active: boolean;
+  omitted: number;
+  canLoadTrace: boolean;
+  trace: SubagentTrace | null;
+  traceLoading: boolean;
+  onEnsureTrace: () => void;
+  onOpenFullTrace?: () => void;
+}) {
   const S = useStrings();
   const [open, setOpen] = useState(true);
+  const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({});
   const body = useStickyBody(open, active);
+
+  const toggleStep = (seq: number) => {
+    setExpandedSeqs((prev) => {
+      const next = !prev[seq];
+      if (next && canLoadTrace && !trace && !traceLoading) onEnsureTrace();
+      return { ...prev, [seq]: next };
+    });
+  };
+
+  let toolIdx = -1;
   return (
     <details className="task-sec task-history" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
-      <summary>{S.chat.taskSteps}<span className="task-sec-n">{steps.length + omitted}</span></summary>
+      <summary className="task-sec-summary-row">
+        <span className="task-summary-main">
+          <span className="task-sec-label">{S.chat.taskSteps}</span>
+          <span className="task-sec-n">{steps.length + omitted}</span>
+        </span>
+        {onOpenFullTrace && (
+          <button
+            type="button"
+            className="task-sec-action"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenFullTrace();
+            }}
+          >
+            <span>{S.chat.taskFullProcess}</span>
+            <IconExternal />
+          </button>
+        )}
+      </summary>
       <div className="task-steps" ref={body.bodyRef} {...body.handlers}>
         <div ref={body.contentRef}>
           {omitted > 0 && <div className="task-steps-more">{S.chat.taskStepsMore(omitted)}</div>}
@@ -25,17 +287,72 @@ function TaskSteps({ steps, active, omitted }: { steps: SubagentStep[]; active: 
             const state = step.status === "running" && !active ? "interrupted" : step.status;
             const title = step.kind === "input" ? S.chat.subagentFollowupInput
               : step.kind === "message" ? S.chat.taskMessage : step.name;
+            const isTool = step.kind === "tool";
+            if (isTool) toolIdx += 1;
+            const matched = isTool ? matchTraceTool(trace, step, toolIdx) : null;
+            const isExpanded = isTool && !!expandedSeqs[step.seq];
             return (
-              <div className="task-step" data-state={state} data-kind={step.kind} key={step.seq}>
-                <span className="task-step-mark" title={state && S.chat.taskStatus(state)}>
-                  {state === "running" ? <IconSpinner /> : state === "completed" ? <IconTick />
-                    : state === "error" || state === "interrupted" ? <IconAlert /> : null}
-                </span>
-                <div className="task-step-body">
-                  <span className="task-step-name">{title}</span>
-                  <span className="task-step-info">{step.info}</span>
+              <div className={"task-step" + (isExpanded ? " expanded" : "")} data-state={state} data-kind={step.kind} key={step.seq}>
+                <div className="task-step-row">
+                  <span className="task-step-mark" title={state && S.chat.taskStatus(state)}>
+                    {state === "running" ? <IconSpinner /> : state === "completed" ? <IconTick />
+                      : state === "error" || state === "interrupted" ? <IconAlert /> : null}
+                  </span>
+                  {isTool ? (
+                    <button
+                      type="button"
+                      className="task-step-btn"
+                      aria-expanded={isExpanded}
+                      title={step.info}
+                      onClick={() => toggleStep(step.seq)}
+                    >
+                      <span className="task-step-name">{title}</span>
+                      <span className="task-step-info">{step.info}</span>
+                    </button>
+                  ) : (
+                    <div className="task-step-body">
+                      <span className="task-step-name">{title}</span>
+                      <span className="task-step-info">{step.info}</span>
+                    </div>
+                  )}
+                  {step.elapsed_ms != null && <span className="task-num">{fmtDurationMs(step.elapsed_ms)}</span>}
                 </div>
-                {step.elapsed_ms != null && <span className="task-num">{fmtDurationMs(step.elapsed_ms)}</span>}
+                {isExpanded && (
+                  <div className="task-step-detail">
+                    {traceLoading && !matched ? (
+                      <div className="task-step-detail-muted">{S.common.loading}</div>
+                    ) : matched ? (
+                      <>
+                        {matched.args && (
+                          <div className="task-step-block">
+                            <div className="task-step-block-head">
+                              <span>{S.chat.taskStepArgs}</span>
+                              <CopyResultButton text={matched.args} />
+                            </div>
+                            <pre className="task-step-pre">{matched.args}</pre>
+                          </div>
+                        )}
+                        {matched.result !== null && (
+                          <div className="task-step-block">
+                            <div className="task-step-block-head">
+                              <span>{S.chat.taskStepOutput}</span>
+                              <CopyResultButton text={matched.result} />
+                            </div>
+                            <pre className={"task-step-pre" + (matched.is_error ? " is-error" : "")}>{matched.result}</pre>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="task-step-block">
+                        <div className="task-step-block-head">
+                          <span>{title}</span>
+                          {step.info && <CopyResultButton text={step.info} />}
+                        </div>
+                        <pre className="task-step-pre">{step.info || S.chat.taskStepNoDetails}</pre>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -110,8 +427,43 @@ export function TaskCard({
   const modelLabel = taskModelLabel(model, tier, profile);
   const timeout = detail?.timeout ?? result?.timeout;
   const maxTurns = detail?.max_turns ?? result?.maxTurns;
-  const unavailable = detail?.unavailable_tools ?? result?.unavailableTools;
   const report = saved?.response || result?.result || (result?.error ? "" : detail?.response) || "";
+  const [trace, setTrace] = useState<SubagentTrace | null>(null);
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [traceModalOpen, setTraceModalOpen] = useState(false);
+  const traceReqRef = useRef<AbortController | null>(null);
+  const canLoadTrace = Boolean(sessionId && agentId && runId);
+
+  useEffect(() => {
+    setTrace(null);
+    setTraceLoading(false);
+    traceReqRef.current?.abort();
+    traceReqRef.current = null;
+    return () => {
+      traceReqRef.current?.abort();
+    };
+  }, [sessionId, agentId, runId]);
+
+  const ensureTrace = (force = false) => {
+    if (!sessionId || !agentId || !runId) return;
+    if (!force && (trace || traceLoading)) return;
+    traceReqRef.current?.abort();
+    const controller = new AbortController();
+    traceReqRef.current = controller;
+    setTraceLoading(true);
+    void fetchSubagentTrace(sessionId, agentId, runId, controller.signal)
+      .then(({ ok, data }) => {
+        if (!controller.signal.aborted && ok && data) setTrace(data);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTraceLoading(false);
+      });
+  };
+
+  const openFullTrace = () => {
+    setTraceModalOpen(true);
+    ensureTrace(active);
+  };
   const [reportOpen, setReportOpen] = useState<boolean | null>(null);
   const showReport = reportOpen ?? report.length <= 2000;
   const reportPreview = useMemo(() => report.trim().replace(/\s+/g, " ").slice(0, 240), [report]);
@@ -131,8 +483,11 @@ export function TaskCard({
     }
   }, [inputPrompt, report]);
   const copy = (value: string) => {
-    if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(value);
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value).then(() => showToast(S.common.copied)).catch(() => {});
+    }
   };
+  const idsPreview = agentId && runId ? `${agentId} · ${runId}` : (runId || "");
   return (
     <div className="task-card">
       <div className="task-meta">
@@ -148,26 +503,33 @@ export function TaskCard({
         {!!tokens && <span className="task-num">{fmtN(tokens)} tok</span>}
         {timeout != null && <span>{S.chat.taskTimeout(timeout > 0 ? fmtDurationMs(timeout * 1000) : "")}</span>}
         {maxTurns != null && <span>{S.chat.taskTurns(maxTurns)}</span>}
-        {!inBackgroundPanel && runId && <details className="task-ids"><summary>{S.chat.taskRunId}</summary>
-          {linkRun && sessionId && agentId
-            ? <SubagentRunLink sessionId={sessionId} agentId={agentId} runId={runId} detail={detail ?? undefined} />
-            : <span className="task-run">{agentId} · {runId}</span>}
-        </details>}
-        {result?.childSessionId && (
-          <button type="button" className="task-link" title={result.childSessionId} onClick={() => copy(result.childSessionId!)}>
-            {S.chat.taskChildSession}
-          </button>
-        )}
-        {result?.transcriptPath && (
-          <button type="button" className="task-link" title={result.transcriptPath} onClick={() => copy(result.transcriptPath!)}>
-            {S.chat.taskTranscript}
-          </button>
-        )}
       </div>
-      {!inBackgroundPanel && !!unavailable?.length && (
-        <details className="task-sec task-unavailable">
-          <summary>{S.chat.taskUnavailable}<span className="task-sec-n">{unavailable.length}</span></summary>
-          <div className="task-brief">{unavailable.join(" · ")}</div>
+      {!inBackgroundPanel && runId && (
+        <details className="task-sec task-ids">
+          <summary>
+            <span className="task-sec-label">{S.chat.taskRunId}</span>
+            {idsPreview && <span className="task-report-preview mono">{idsPreview}</span>}
+          </summary>
+          <div className="task-id-body">
+            {linkRun && sessionId && agentId
+              ? <SubagentRunLink sessionId={sessionId} agentId={agentId} runId={runId} detail={detail ?? undefined} />
+              : <span className="task-run">{idsPreview}</span>}
+            {result?.childSessionId && (
+              <span className="task-tag" title={result.childSessionId}>
+                <span>{S.chat.taskChildSession}</span>
+                <code className="task-tag-code">{result.childSessionId}</code>
+                <button type="button" className="task-tag-copy" aria-label={S.common.copy} onClick={() => copy(result.childSessionId!)}>
+                  <IconCopy />
+                </button>
+              </span>
+            )}
+            {canLoadTrace && (
+              <button type="button" className="task-sec-action" onClick={openFullTrace}>
+                <span>{S.chat.taskFullProcess}</span>
+                <IconExternal />
+              </button>
+            )}
+          </div>
         </details>
       )}
       {inputPrompt && (
@@ -187,8 +549,18 @@ export function TaskCard({
       {detail?.input_message && !steps.some(s => s.kind === "input") && (
         <div className="task-brief">{S.chat.subagentFollowupInput}: {detail.input_message}</div>
       )}
-      {steps.length > 0 && <TaskSteps steps={[...earlier, ...steps]} active={active}
-        omitted={Math.max(0, (detail?.omitted ?? result?.stepsTruncated ?? 0) - earlier.length)} />}
+      {steps.length > 0 && (
+        <TaskSteps
+          steps={[...earlier, ...steps]}
+          active={active}
+          omitted={Math.max(0, (detail?.omitted ?? result?.stepsTruncated ?? 0) - earlier.length)}
+          canLoadTrace={canLoadTrace}
+          trace={trace}
+          traceLoading={traceLoading}
+          onEnsureTrace={() => ensureTrace(false)}
+          onOpenFullTrace={canLoadTrace ? openFullTrace : undefined}
+        />
+      )}
       {update && !steps.some(s => s.kind === "message") && <div className="task-brief">{S.chat.taskMessage}: {update}</div>}
       {result && !result.success && result.error && (
         <div className="task-error-box">
@@ -214,6 +586,23 @@ export function TaskCard({
             </Suspense>
           </div>
         </details>
+      )}
+      {traceModalOpen && (
+        <SubagentTraceModal
+          title={S.chat.taskTraceTitle}
+          statusLabel={status ? (waiting ? [S.chat.approvalWaiting, waiting.name].filter(Boolean).join(" · ") : S.chat.taskStatus(status)) : undefined}
+          tone={tone}
+          agent={agent}
+          modelLabel={modelLabel}
+          agentId={agentId}
+          runId={runId}
+          childSessionId={result?.childSessionId}
+          trace={trace}
+          loading={traceLoading}
+          fallbackInput={inputPrompt}
+          fallbackReport={report}
+          onClose={() => setTraceModalOpen(false)}
+        />
       )}
     </div>
   );
