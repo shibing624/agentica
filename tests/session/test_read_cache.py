@@ -111,3 +111,6 @@ def test_read_cache_graceful_fallback_on_unwritable_cache_dir(tmp_path, monkeypa
     assert preview["user_count"] == 1
     entries = log_mod.SessionLog.list_sessions(base_dir=str(base_dir))
     assert len(entries) == 1
+    assert slog.chat_turn_outline() == [{"turn": 1, "query": "Still works", "answer": "Even without sqlite"}]
+    page = slog.chat_turn_page(4, around_turn=1, projected=True)
+    assert page["has_more"] is False and page["has_newer"] is False

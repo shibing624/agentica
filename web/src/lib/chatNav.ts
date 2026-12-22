@@ -27,6 +27,7 @@ export type ChatNavTick = {
 export type BuildChatNavTicksOptions = {
   olderTurns?: number;
   hasOlder?: boolean;
+  hasNewer?: boolean;
   outline?: readonly TurnOutlineItem[];
 };
 
@@ -123,7 +124,7 @@ export function buildChatNavTicks(
   }
 
   const outline = opts?.outline;
-  if (!opts?.hasOlder || !outline?.length) return local;
+  if ((!opts?.hasOlder && !opts?.hasNewer) || !outline?.length) return local;
 
   const outlineByTurn = new Map<number, TurnOutlineItem>();
   for (const raw of outline) {
@@ -131,9 +132,12 @@ export function buildChatNavTicks(
     outlineByTurn.set(raw.turn, raw);
   }
   const minLoadedTurn = local.length ? Math.min(...local.map((t) => t.turn)) : Infinity;
+  const maxLoadedTurn = local.length ? Math.max(...local.map((t) => t.turn)) : -Infinity;
   const merged: ChatNavTick[] = [];
   for (const item of outlineByTurn.values()) {
-    if (item.turn >= minLoadedTurn) continue;
+    const isBefore = Boolean(opts?.hasOlder) && item.turn < minLoadedTurn;
+    const isAfter = Boolean(opts?.hasNewer) && item.turn > maxLoadedTurn;
+    if (!isBefore && !isAfter) continue;
     merged.push({
       turn: item.turn,
       idx: null,

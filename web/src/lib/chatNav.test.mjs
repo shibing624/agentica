@@ -168,6 +168,37 @@ test("merges global outline with paginated window and live turns without duplica
   assert.ok(full.every((t) => t.idx != null));
 });
 
+test("merges both unloaded prefix and suffix when viewing a middle historical window", () => {
+  const outline = [
+    { turn: 1, query: "q1", answer: "a1" },
+    { turn: 2, query: "q2", answer: "a2" },
+    { turn: 3, query: "q3", answer: "a3" },
+    { turn: 4, query: "q4", answer: "a4" },
+    { turn: 5, query: "q5", answer: "a5" },
+    { turn: 6, query: "q6", answer: "a6" },
+  ];
+  const windowMsgs = [
+    { role: "user", content: "q3", turn: 3 },
+    { role: "assistant", content: "a3-loaded" },
+    { role: "user", content: "q4", turn: 4 },
+    { role: "assistant", content: "a4-loaded" },
+  ];
+  const ticks = buildChatNavTicks(windowMsgs, {
+    olderTurns: 2,
+    hasOlder: true,
+    hasNewer: true,
+    outline,
+  });
+  assert.deepEqual(ticks, [
+    { turn: 1, idx: null, query: "q1", answer: "a1" },
+    { turn: 2, idx: null, query: "q2", answer: "a2" },
+    { turn: 3, idx: 0, query: "q3", answer: "a3-loaded" },
+    { turn: 4, idx: 2, query: "q4", answer: "a4-loaded" },
+    { turn: 5, idx: null, query: "q5", answer: "a5" },
+    { turn: 6, idx: null, query: "q6", answer: "a6" },
+  ]);
+});
+
 test("activeTickTurn ignores unloaded ticks and anchors on loaded DOM messages", () => {
   const ticks = [
     { turn: 1, idx: null, query: "q1", answer: "a1" },

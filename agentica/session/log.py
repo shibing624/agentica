@@ -26,7 +26,6 @@ import json
 import os
 import re
 import shutil
-import tempfile
 import threading
 import time
 from collections import OrderedDict, deque
@@ -48,7 +47,6 @@ from agentica.session.rows import (
     is_window_replay,
     legacy_tool_result_blocks,
     mark_window_replays,
-    split_image_markers,
     split_media_markers,
     strip_image_markers,
     tool_error_of,
@@ -87,7 +85,6 @@ _RAW_ENTRIES_CACHE_MAX = 4
 _RAW_ENTRIES_MAX_BYTES = 192 * 1024 * 1024
 _raw_entries_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 _raw_entries_lock = threading.Lock()
-_TURN_INDEX_MIN_BYTES = 256 * 1024
 
 _TAIL_INTERRUPTED_CACHE_MAX = 512
 _tail_interrupted_cache: "OrderedDict[str, tuple[int, int, bool]]" = OrderedDict()
@@ -1951,75 +1948,201 @@ class SessionLog:
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
 
-    def _turn_index_path(self) -> Path:
-        return self.base_dir / f"{self.session_id}.idx.json"
+    @staticmethod
+    def _slim_entry_for_turn_index(e: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Keep only the fields needed for turn indexing / outline previews."""
+        etype = e.get("type")
+        if etype == "user":
+            return e
+        if etype == "compact_boundary":
+            return {"type": "compact_boundary", "trigger": e.get("trigger")}
+        if etype in ("tool", "tool_audit"):
+            slim_tool: Dict[str, Any] = {"type": etype, "tool_call_id": e.get("tool_call_id")}
+            if e.get("window_replay"):
+                slim_tool["window_replay"] = True
+            return slim_tool
+        if etype == "assistant":
+            tcs = e.get("tool_calls") or []
+            slim_tcs = [{"id": tc.get("id")} for tc in tcs if isinstance(tc, dict) and tc.get("id")]
+            has_reasoning = any(
+                isinstance(e.get(k), str) and e.get(k).strip()
+                for k in ("reasoning_content", "thinking")
+            )
+            slim_a: Dict[str, Any] = {
+                "type": "assistant",
+                "content": e.get("content"),
+                "finish_reason": e.get("finish_reason"),
+            }
+            if "partial_content" in e:
+                slim_a["partial_content"] = e.get("partial_content")
+            if slim_tcs:
+                slim_a["tool_calls"] = slim_tcs
+            if has_reasoning:
+                slim_a["thinking"] = "1"
+            if e.get("window_replay"):
+                slim_a["window_replay"] = True
+            return slim_a
+        if etype == "event" and e.get("name") == "model_switch":
+            return e
+        return None
 
-    def _outline_cache_path(self) -> Path:
-        return self.base_dir / f"{self.session_id}.outline.json"
-
-    def _write_outline_cache(self, stat: os.stat_result, outline: List[Dict[str, Any]]) -> None:
-        """Persist the computed global turn outline directly (no extra JSONL scan)."""
-        cache_path = self._outline_cache_path()
-        payload = json.dumps({
-            "v": 1,
-            "size_bytes": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-            "outline": outline,
-        }, ensure_ascii=False)
-        try:
-            fd, tmp = tempfile.mkstemp(dir=str(cache_path.parent), prefix=".outline-", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-            os.replace(tmp, cache_path)
-        except OSError:
-            pass
-
-    def _iter_outline_entries(self) -> List[Dict[str, Any]]:
-        """Streaming, low-memory scan for logs larger than ``_RAW_ENTRIES_MAX_BYTES``."""
-        out: List[Dict[str, Any]] = []
+    def _scan_slim_entries_with_offsets(self, start_offset: int = 0) -> Tuple[List[Dict[str, Any]], List[int], int, str]:
+        """Stream-parse chat entries and byte offsets from ``start_offset`` to EOF."""
+        entries: List[Dict[str, Any]] = []
+        offsets: List[int] = []
+        scanned_off = start_offset
         with open(self.path, "rb") as f:
-            for raw in f:
+            if start_offset > 0:
+                f.seek(start_offset)
+            while True:
+                off = f.tell()
+                raw = f.readline()
+                if not raw:
+                    break
+                if raw.endswith(b"\n"):
+                    scanned_off = f.tell()
                 if not raw.strip():
                     continue
                 try:
-                    e = fast_json.loads(raw)
+                    parsed = fast_json.loads(raw)
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
-                if not isinstance(e, dict):
+                if not isinstance(parsed, dict):
                     continue
-                etype = e.get("type")
-                if etype == "user":
-                    out.append(e)
-                elif etype == "compact_boundary":
-                    out.append({"type": "compact_boundary", "trigger": e.get("trigger")})
-                elif etype in ("tool", "tool_audit"):
-                    # Only tool_call_id / window_replay are needed for replay detection.
-                    slim_tool: Dict[str, Any] = {"type": etype, "tool_call_id": e.get("tool_call_id")}
-                    if e.get("window_replay"):
-                        slim_tool["window_replay"] = True
-                    out.append(slim_tool)
-                elif etype == "assistant":
-                    tcs = e.get("tool_calls") or []
-                    slim_tcs = [{"id": tc.get("id")} for tc in tcs if isinstance(tc, dict) and tc.get("id")]
-                    has_reasoning = any(
-                        isinstance(e.get(k), str) and e.get(k).strip()
-                        for k in ("reasoning_content", "thinking")
-                    )
-                    slim_a: Dict[str, Any] = {
-                        "type": "assistant",
-                        "content": e.get("content"),
-                        "finish_reason": e.get("finish_reason"),
-                    }
-                    if "partial_content" in e:
-                        slim_a["partial_content"] = e.get("partial_content")
-                    if slim_tcs:
-                        slim_a["tool_calls"] = slim_tcs
-                    if has_reasoning:
-                        slim_a["thinking"] = "1"
-                    if e.get("window_replay"):
-                        slim_a["window_replay"] = True
-                    out.append(slim_a)
-        return out
+                slim = self._slim_entry_for_turn_index(parsed)
+                if slim is not None:
+                    entries.append(slim)
+                    offsets.append(off)
+            prefix_hash = _raw_prefix_digest(f, scanned_off) if scanned_off > 0 else ""
+        return entries, offsets, scanned_off, prefix_hash
+
+    def _sync_turn_cache(self) -> Optional[Dict[str, Any]]:
+        """Keep ``session_read_cache.db``'s ``session_turns`` table in sync with this JSONL.
+
+        - Exact ``(size_bytes, mtime_ns)`` hit: 0 file I/O.
+        - Pure append without ``compact_boundary`` / ``model_switch``: seeks and
+          indexes only the appended bytes in O(delta).
+        - Cold start / rewrite / boundary append: single streaming pass replacing
+          the session's rows in one SQLite transaction.
+        Returns the synced metadata dict, or ``None`` if SQLite is unavailable.
+        """
+        from agentica.session.trace import index_chat_turns_delta, index_chat_turns_full
+
+        if not self.path.exists():
+            return None
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return None
+        path_str = str(self.path)
+        meta = _read_cache.get_turns_meta(path_str)
+        if (
+            meta is not None
+            and meta["size_bytes"] == stat.st_size
+            and meta["mtime_ns"] == stat.st_mtime_ns
+        ):
+            return meta
+
+        # Incremental delta path: strictly appended log with intact prefix and no
+        # compact_boundary / model_switch in the newly appended bytes.
+        if (
+            meta is not None
+            and 0 < meta["scanned_offset"] <= stat.st_size
+            and meta["size_bytes"] < stat.st_size
+            and isinstance(meta.get("state"), dict)
+            and meta["state"].get("prefix_hash")
+            and not meta["state"].get("in_turn_compact")
+            and not meta["state"].get("saw_boundary_since_last_tick")
+        ):
+            prev_off = meta["scanned_offset"]
+            try:
+                with open(self.path, "rb") as f:
+                    if (
+                        _read_cache.line_boundary_intact(f, prev_off)
+                        and _raw_prefix_digest(f, prev_off) == meta["state"].get("prefix_hash")
+                    ):
+                        f.seek(prev_off)
+                        tail_bytes = f.read()
+                        if b'"compact_boundary"' not in tail_bytes and b'"model_switch"' not in tail_bytes:
+                            new_entries: List[Dict[str, Any]] = []
+                            new_offsets: List[int] = []
+                            new_off = prev_off
+                            cursor = 0
+                            for raw in tail_bytes.splitlines(keepends=True):
+                                row_off = prev_off + cursor
+                                cursor += len(raw)
+                                if raw.endswith(b"\n"):
+                                    new_off = prev_off + cursor
+                                if not raw.strip():
+                                    continue
+                                try:
+                                    parsed = fast_json.loads(raw)
+                                except (json.JSONDecodeError, UnicodeDecodeError):
+                                    continue
+                                if not isinstance(parsed, dict):
+                                    continue
+                                slim = self._slim_entry_for_turn_index(parsed)
+                                if slim is not None:
+                                    new_entries.append(slim)
+                                    new_offsets.append(row_off)
+                            upserts, answer_updates, total_chat, last_boundary_off, new_state = (
+                                index_chat_turns_delta(
+                                    new_entries,
+                                    new_offsets,
+                                    start_chat_index=meta["total_chat"],
+                                    last_boundary_offset=meta["last_boundary_offset"],
+                                    state=meta["state"],
+                                )
+                            )
+                            new_state["prefix_hash"] = _raw_prefix_digest(f, new_off) if new_off > 0 else ""
+                            if _read_cache.apply_turns_delta(
+                                path_str,
+                                size_bytes=stat.st_size,
+                                mtime_ns=stat.st_mtime_ns,
+                                scanned_offset=new_off,
+                                total_chat=total_chat,
+                                last_boundary_offset=last_boundary_off,
+                                state=new_state,
+                                upserts=upserts,
+                                answer_updates=answer_updates,
+                            ):
+                                return {
+                                    "size_bytes": stat.st_size,
+                                    "mtime_ns": stat.st_mtime_ns,
+                                    "scanned_offset": new_off,
+                                    "total_chat": total_chat,
+                                    "last_boundary_offset": last_boundary_off,
+                                    "state": new_state,
+                                }
+            except OSError:
+                pass
+
+        # Full streaming rebuild into SQLite (single pass, low memory).
+        try:
+            slim_entries, offsets, scanned_off, prefix_hash = self._scan_slim_entries_with_offsets(0)
+        except OSError:
+            return None
+        rows, total_chat, last_boundary_off, state = index_chat_turns_full(slim_entries, offsets)
+        state["prefix_hash"] = prefix_hash
+        if _read_cache.replace_turns(
+            path_str,
+            size_bytes=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+            scanned_offset=scanned_off,
+            total_chat=total_chat,
+            last_boundary_offset=last_boundary_off,
+            state=state,
+            rows=rows,
+        ):
+            return {
+                "size_bytes": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+                "scanned_offset": scanned_off,
+                "total_chat": total_chat,
+                "last_boundary_offset": last_boundary_off,
+                "state": state,
+            }
+        return None
 
     def _load_raw_entries_incremental(self) -> List[Dict[str, Any]]:
         """Return parsed JSONL entries, incrementally reading only appended bytes."""
@@ -2122,76 +2245,157 @@ class SessionLog:
                     _raw_entries_cache.popitem(last=False)
             return list(entries)
 
-    def _write_turn_index(self) -> None:
-        """Persist a sparse byte-offset index of user turns for fast cold-start tail reads."""
-        from agentica.session.trace import _collapse_model_switches
-
-        if not self.path.exists():
-            return
+    def _read_byte_slice_entries(self, byte_start: int, byte_end: int) -> Optional[List[Dict[str, Any]]]:
+        """Read and parse JSONL rows in ``[byte_start, byte_end)``; returns ``None`` if boundary markers appear."""
+        if byte_start < 0 or byte_end < byte_start:
+            return None
         try:
-            stat = self.path.stat()
+            with open(self.path, "rb") as f:
+                if byte_start > 0 and not _read_cache.line_boundary_intact(f, byte_start):
+                    return None
+                f.seek(byte_start)
+                chunk = f.read(byte_end - byte_start)
         except OSError:
-            return
-        if stat.st_size < _TURN_INDEX_MIN_BYTES:
-            return
+            return None
+        if b'"compact_boundary"' in chunk or b'"model_switch"' in chunk:
+            return None
+        entries: List[Dict[str, Any]] = []
+        for raw in chunk.splitlines():
+            if not raw.strip():
+                continue
+            try:
+                parsed = fast_json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if isinstance(parsed, dict):
+                entries.append(parsed)
+        return entries
 
-        raw_entries: List[Dict[str, Any]] = []
-        entry_offsets: List[int] = []
-        scanned_off = 0
-        with open(self.path, "rb") as f:
-            while True:
-                off = f.tell()
-                raw = f.readline()
-                if not raw:
-                    break
-                if raw.endswith(b"\n"):
-                    scanned_off = f.tell()
-                if not raw.strip():
-                    continue
-                try:
-                    entry = fast_json.loads(raw)
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    continue
-                raw_entries.append(entry)
-                entry_offsets.append(off)
+    def _try_sqlite_turn_slice(
+        self,
+        meta: Dict[str, Any],
+        turns: int,
+        *,
+        before: Optional[int] = None,
+        after: Optional[int] = None,
+        around_turn: Optional[int],
+        projected: bool,
+    ) -> Optional[Dict[str, Any]]:
+        """Fast byte-slice read backed by ``session_turns`` (no full JSONL scan)."""
+        from agentica.session.trace import chat_turn_page as _trace_chat_turn_page
 
-        for idx, e in enumerate(raw_entries):
-            e["_byte_offset"] = entry_offsets[idx]
-        chat_entries = _collapse_model_switches([
-            e for e in mark_window_replays(raw_entries)
-            if (e.get("type") == "user" or not is_window_replay(e))
-        ])
-        filtered = [
-            e for e in chat_entries
-            if (
-                e.get("type") in ("user", "assistant", "tool", "tool_audit", "compact_boundary")
-                or (e.get("type") == "event" and e.get("name") == "model_switch")
+        path_str = str(self.path)
+        total_turns = _read_cache.get_turn_count(path_str)
+        if total_turns is None or total_turns <= turns + 2:
+            return None
+        total_chat = int(meta["total_chat"])
+        last_boundary_off = int(meta["last_boundary_offset"])
+        size_bytes = int(meta["size_bytes"])
+
+        def _slice_range(read_start_t: int, stop_t: int) -> Optional[Tuple[List[Dict[str, Any]], int, int, int]]:
+            rows = _read_cache.get_turn_range(path_str, read_start_t, stop_t)
+            if not rows or rows[0]["turn"] != read_start_t:
+                return None
+            first = rows[0]
+            stop_row = rows[-1] if rows[-1]["turn"] == stop_t else None
+            if stop_t <= total_turns and stop_row is None:
+                return None
+            ref_boundary = first["boundary_offset"]
+            if any(r["boundary_offset"] != ref_boundary for r in rows):
+                return None
+            if stop_row is None and last_boundary_off != ref_boundary:
+                return None
+            if read_start_t > 1 and first["byte_offset"] <= ref_boundary:
+                return None
+            byte_start = 0 if read_start_t == 1 else first["byte_offset"]
+            byte_end = stop_row["byte_offset"] if stop_row is not None else size_bytes
+            prefix_chat = 0 if read_start_t == 1 else first["chat_index"]
+            prefix_turns = 0 if read_start_t == 1 else first["turn"] - 1
+            expected_slice_chat = (stop_row["chat_index"] if stop_row is not None else total_chat) - prefix_chat
+            if expected_slice_chat <= 0:
+                return None
+            slice_entries = self._read_byte_slice_entries(byte_start, byte_end)
+            if not slice_entries:
+                return None
+            return slice_entries, prefix_chat, prefix_turns, expected_slice_chat
+
+        def _finalize(page: Dict[str, Any], prefix_chat: int, expected_slice_chat: int) -> Optional[Dict[str, Any]]:
+            if page["total"] != expected_slice_chat:
+                return None
+            page["offset"] += prefix_chat
+            page["next_before"] += prefix_chat
+            page["next_after"] += prefix_chat
+            page["total"] = total_chat
+            page["has_more"] = page["offset"] > 0
+            page["has_newer"] = page["next_after"] < total_chat
+            if page["has_newer"]:
+                page["interrupted"] = False
+            return page
+
+        if around_turn is not None:
+            clamped = max(1, min(around_turn, total_turns))
+            win_start_t = max(1, min(clamped - 1, total_turns - turns + 1))
+            win_end_t = min(total_turns, win_start_t + turns - 1)
+            sliced = _slice_range(max(1, win_start_t - 1), win_end_t + 2)
+            if sliced is None:
+                return None
+            slice_entries, prefix_chat, prefix_turns, expected_slice_chat = sliced
+            page = _trace_chat_turn_page(
+                slice_entries, turns, around_turn=(clamped - prefix_turns),
+                projected=projected, turns_offset=prefix_turns,
             )
-        ]
-        turns_idx: List[List[int]] = []
-        last_boundary_off = -1
-        for e in filtered:
-            if e.get("type") == "compact_boundary":
-                last_boundary_off = int(e.get("_byte_offset") or 0)
-            elif e.get("type") == "user" and classify_user(e).starts_turn:
-                turns_idx.append([int(e.get("_byte_offset") or 0), last_boundary_off])
+            return _finalize(page, prefix_chat, expected_slice_chat)
 
-        idx_path = self._turn_index_path()
-        payload = json.dumps({
-            "v": 1,
-            "size_bytes": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-            "scanned_offset": scanned_off,
-            "total_chat": len(filtered),
-            "turns": turns_idx,
-        }, ensure_ascii=False)
-        try:
-            fd, tmp = tempfile.mkstemp(dir=str(idx_path.parent), prefix=".idx-", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-            os.replace(tmp, idx_path)
-        except OSError:
-            pass
+        if after is not None:
+            if after >= total_chat:
+                return None
+            first_t = _read_cache.get_turn_at_or_after_chat_index(path_str, after)
+            if first_t is None:
+                return None
+            read_start_t = max(1, first_t - 1)
+            stop_t = first_t + turns + 1
+            sliced = _slice_range(read_start_t, stop_t)
+            if sliced is None:
+                return None
+            slice_entries, prefix_chat, prefix_turns, expected_slice_chat = sliced
+            if after < prefix_chat:
+                return None
+            page = _trace_chat_turn_page(
+                slice_entries, turns, after=(after - prefix_chat),
+                projected=projected, turns_offset=prefix_turns,
+            )
+            return _finalize(page, prefix_chat, expected_slice_chat)
+
+        if before is not None:
+            if before <= 0 or before > total_chat:
+                return None
+            last_t = _read_cache.get_turn_before_chat_index(path_str, before)
+            if last_t is None:
+                return None
+            read_start_t = max(1, last_t - turns - 1)
+            stop_t = last_t + 2
+            sliced = _slice_range(read_start_t, stop_t)
+            if sliced is None:
+                return None
+            slice_entries, prefix_chat, prefix_turns, expected_slice_chat = sliced
+            local_before = before - prefix_chat
+            if local_before <= 0 or local_before > expected_slice_chat:
+                return None
+            page = _trace_chat_turn_page(
+                slice_entries, turns, before=local_before,
+                projected=projected, turns_offset=prefix_turns,
+            )
+            return _finalize(page, prefix_chat, expected_slice_chat)
+
+        # Cold tail read: last `turns + 2` turns strictly after the latest compact_boundary.
+        sliced = _slice_range(max(1, total_turns - turns - 1), total_turns + 1)
+        if sliced is None:
+            return None
+        slice_entries, prefix_chat, prefix_turns, expected_slice_chat = sliced
+        tail_page = _trace_chat_turn_page(
+            slice_entries, turns, projected=projected, turns_offset=prefix_turns,
+        )
+        return _finalize(tail_page, prefix_chat, expected_slice_chat)
 
     def chat_turn_page(
         self,
@@ -2199,95 +2403,34 @@ class SessionLog:
         before: Optional[int] = None,
         include_turn: Optional[int] = None,
         *,
+        after: Optional[int] = None,
+        around_turn: Optional[int] = None,
         projected: bool = False,
     ) -> Dict[str, Any]:
-        """Paginated chat turn reader using incremental parse cache and sparse byte-offset index."""
+        """Paginated / windowed chat turn reader backed by SQLite ``session_turns`` and incremental cache."""
         from agentica.session.trace import chat_turn_page as _trace_chat_turn_page
 
         if not self.path.exists():
-            return _trace_chat_turn_page([], turns, before, include_turn, projected=projected)
+            return _trace_chat_turn_page(
+                [], turns, before, include_turn, after=after, around_turn=around_turn, projected=projected,
+            )
 
         path_str = str(self.path)
         with _raw_entries_lock:
             warm = path_str in _raw_entries_cache
-        if not warm and before is None and include_turn is None:
-            idx_path = self._turn_index_path()
-            try:
-                stat = self.path.stat()
-            except OSError:
-                stat = None
-            if stat is not None and stat.st_size >= _TURN_INDEX_MIN_BYTES and idx_path.is_file():
-                try:
-                    idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
-                    idx_turns = idx_data.get("turns") or []
-                    idx_off = int(idx_data.get("scanned_offset") or 0)
-                    if (
-                        idx_data.get("v") == 1
-                        and idx_data.get("size_bytes") == stat.st_size
-                        and (idx_data.get("mtime_ns") is None or idx_data.get("mtime_ns") == stat.st_mtime_ns)
-                        and 0 < idx_off <= stat.st_size
-                        and len(idx_turns) > turns + 2
-                    ):
-                        start_turn_idx = len(idx_turns) - turns - 2
-                        row_idx = idx_turns[start_turn_idx]
-                        turn_off = int(row_idx[0])
-                        boundary_off = int(row_idx[-1])
-                        seek_off = turn_off
-                        # Only fast-path when the entire tail sits strictly after the latest
-                        # compact_boundary, so mark_window_replays never lacks pre-boundary context.
-                        latest_boundary_off = int(idx_turns[-1][-1])
-                        if latest_boundary_off >= turn_off:
-                            seek_off = -1
-                        tail_entries: List[Dict[str, Any]] = []
-                        if seek_off >= 0:
-                            with open(self.path, "rb") as f:
-                                if _read_cache.line_boundary_intact(f, idx_off):
-                                    f.seek(seek_off)
-                                    for raw in f:
-                                        if not raw.strip():
-                                            continue
-                                        try:
-                                            tail_entries.append(fast_json.loads(raw))
-                                        except (json.JSONDecodeError, UnicodeDecodeError):
-                                            continue
-                        if tail_entries:
-                            tail_page = _trace_chat_turn_page(
-                                tail_entries, turns, None, None, projected=projected,
-                            )
-                            prefix_turns = start_turn_idx
-                            prefix_chat = int(idx_data.get("total_chat") or 0) - tail_page["total"]
-                            if prefix_chat >= 0:
-                                tail_page["offset"] += prefix_chat
-                                tail_page["next_before"] += prefix_chat
-                                tail_page["total"] += prefix_chat
-                                tail_page["older_turns"] += prefix_turns
-                                tail_page["has_more"] = tail_page["offset"] > 0
-                                return tail_page
-                except Exception:
-                    pass
+        if (not warm or around_turn is not None or after is not None or before is not None) and include_turn is None:
+            meta = self._sync_turn_cache()
+            if meta is not None:
+                fast_page = self._try_sqlite_turn_slice(
+                    meta, turns, before=before, after=after, around_turn=around_turn, projected=projected,
+                )
+                if fast_page is not None:
+                    return fast_page
 
         entries = self._load_raw_entries_incremental()
-        if self.path.exists():
-            try:
-                st = self.path.stat()
-                if st.st_size >= _TURN_INDEX_MIN_BYTES:
-                    idx_path = self._turn_index_path()
-                    stale = not idx_path.is_file()
-                    if not stale:
-                        try:
-                            meta = json.loads(idx_path.read_text(encoding="utf-8"))
-                            stale = (
-                                meta.get("v") != 1
-                                or meta.get("size_bytes") != st.st_size
-                                or (meta.get("mtime_ns") is not None and meta.get("mtime_ns") != st.st_mtime_ns)
-                            )
-                        except Exception:
-                            stale = True
-                    if stale:
-                        self._write_turn_index()
-            except OSError:
-                pass
-        return _trace_chat_turn_page(entries, turns, before, include_turn, projected=projected)
+        return _trace_chat_turn_page(
+            entries, turns, before, include_turn, after=after, around_turn=around_turn, projected=projected,
+        )
 
     def chat_turn_outline(self) -> List[Dict[str, Any]]:
         """Global outline of all user turns, independent of chat pagination."""
@@ -2295,59 +2438,18 @@ class SessionLog:
 
         if not self.path.exists():
             return []
+        path_str = str(self.path)
+        meta = self._sync_turn_cache()
+        if meta is not None:
+            cached = _read_cache.get_turn_outline(path_str)
+            if cached is not None:
+                return cached
+        # Graceful fallback when SQLite cache dir is unavailable / read-only.
         try:
-            stat = self.path.stat()
+            slim_entries, _, _, _ = self._scan_slim_entries_with_offsets(0)
+            return _trace_chat_turn_outline(slim_entries)
         except OSError:
             return _trace_chat_turn_outline(self._iter_entries())
-
-        path_str = str(self.path)
-        with _raw_entries_lock:
-            cached = _raw_entries_cache.get(path_str)
-            if (
-                cached is not None
-                and cached["size_bytes"] == stat.st_size
-                and cached["mtime_ns"] == stat.st_mtime_ns
-                and cached.get("ino") == stat.st_ino
-                and isinstance(cached.get("outline"), list)
-            ):
-                _raw_entries_cache.move_to_end(path_str)
-                return [dict(item) for item in cached["outline"]]
-            warm = cached is not None
-
-        if not warm and stat.st_size >= _TURN_INDEX_MIN_BYTES:
-            cache_path = self._outline_cache_path()
-            if cache_path.is_file():
-                try:
-                    cache_data = json.loads(cache_path.read_text(encoding="utf-8"))
-                    cached_outline = cache_data.get("outline")
-                    if (
-                        cache_data.get("v") == 1
-                        and cache_data.get("size_bytes") == stat.st_size
-                        and cache_data.get("mtime_ns") == stat.st_mtime_ns
-                        and isinstance(cached_outline, list)
-                    ):
-                        return [dict(item) for item in cached_outline if isinstance(item, dict)]
-                except Exception:
-                    pass
-
-        entries = (
-            self._iter_outline_entries()
-            if stat.st_size > _RAW_ENTRIES_MAX_BYTES
-            else self._load_raw_entries_incremental()
-        )
-        outline = _trace_chat_turn_outline(entries)
-        with _raw_entries_lock:
-            cached = _raw_entries_cache.get(path_str)
-            if (
-                cached is not None
-                and cached["size_bytes"] == stat.st_size
-                and cached["mtime_ns"] == stat.st_mtime_ns
-                and cached.get("ino") == stat.st_ino
-            ):
-                cached["outline"] = outline
-        if stat.st_size >= _TURN_INDEX_MIN_BYTES:
-            self._write_outline_cache(stat, outline)
-        return [dict(item) for item in outline]
     def has_entry(self, entry_uuid: str) -> bool:
         """Whether a row with this ``uuid`` is in the log."""
         return bool(entry_uuid) and any(e.get("uuid") == entry_uuid for e in self._iter_entries())

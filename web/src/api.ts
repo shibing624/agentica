@@ -424,6 +424,8 @@ export type TraceEventsPage = {
   events: any[];
   has_more?: boolean;
   next_before?: number;
+  has_newer?: boolean;
+  next_after?: number;
   older_turns?: number;
   interrupted?: boolean;
 };
@@ -433,6 +435,14 @@ export const fetchTraceTurnPage = (sessionId: string, turns: number, before?: nu
   request<TraceEventsPage>(
     `/api/sessions/${sessionId}/trace/events?turns=${turns}&projected=true${before != null ? `&before=${before}` : ""}`
       + (includeTurn != null ? `&include_turn=${includeTurn}` : ""),
+  );
+export const fetchTraceTurnPageAfter = (sessionId: string, turns: number, after: number) =>
+  request<TraceEventsPage>(
+    `/api/sessions/${sessionId}/trace/events?turns=${turns}&projected=true&after=${after}`,
+  );
+export const fetchTraceTurnWindow = (sessionId: string, turns: number, aroundTurn: number) =>
+  request<TraceEventsPage>(
+    `/api/sessions/${sessionId}/trace/events?turns=${turns}&projected=true&around_turn=${aroundTurn}`,
   );
 export type TurnOutlineItem = {
   turn: number;

@@ -139,75 +139,132 @@ def chat_turn_outline(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
     and jump straight to any unloaded turn without mixing pagination into the
     navigator UI.
     """
-    chat_entries = _prepare_chat_entries(entries)
-    ticks: List[Dict[str, Any]] = []
-    turn = 0
-    assistant_open = False
-    assistant_terminal = False
-    in_turn_compact = False
-    saw_boundary_since_last_tick = False
+    rows, _, _, _ = index_chat_turns_full(entries)
+    return [
+        {"turn": r[0], "query": r[5], "answer": r[6]}
+        for r in rows
+        if r[4]
+    ]
+
+
+def _advance_turn_index_state(
+    chat_entries: List[Dict[str, Any]],
+    *,
+    start_chat_index: int,
+    turn: int,
+    last_boundary_offset: int,
+    assistant_open: bool,
+    assistant_terminal: bool,
+    in_turn_compact: bool,
+    saw_boundary_since_last_tick: bool,
+    last_outline_turn: int,
+    last_tick_has_activity: bool,
+    last_tick_raw_query: str,
+) -> Tuple[
+    List[List[Any]],
+    Dict[int, str],
+    List[int],
+    int,
+    int,
+    Dict[str, Any],
+]:
+    """Core state machine shared by full and incremental turn-index builds.
+
+    Returns ``(new_rows, answer_updates, shadowed_turns, next_chat_index, last_boundary_offset, state)``
+    where each item in ``new_rows`` is
+    ``[turn, chat_index, byte_offset, boundary_offset, in_outline, query_preview, answer_preview]``.
+    """
+    new_rows: List[List[Any]] = []
+    rows_by_turn: Dict[int, List[Any]] = {}
+    answer_updates: Dict[int, str] = {}
+    shadowed_turns: List[int] = []
+    chat_index = start_chat_index
 
     for e in chat_entries:
+        idx = chat_index
+        chat_index += 1
         etype = e.get("type")
+        byte_off = int(e.get("_byte_offset") or 0)
         if etype == "user":
             view = classify_user(e)
             if view.starts_turn:
                 turn += 1
             if view.automated:
-                if view.steer and e.get("source") == "subagent" and (assistant_open or (ticks and not ticks[-1]["has_activity"])):
+                if view.steer and e.get("source") == "subagent" and (assistant_open or (last_outline_turn > 0 and not last_tick_has_activity)):
                     assistant_open = True
-                    if ticks:
-                        ticks[-1]["has_activity"] = True
+                    if last_outline_turn > 0:
+                        last_tick_has_activity = True
                 else:
                     assistant_open = False
                     assistant_terminal = False
-                    if ticks:
-                        ticks[-1]["has_activity"] = True
+                    if last_outline_turn > 0:
+                        last_tick_has_activity = True
                 continue
             if view.window is not None and in_turn_compact:
                 in_turn_compact = False
+                if view.starts_turn:
+                    row = [turn, idx, byte_off, last_boundary_offset, 0, "", ""]
+                    new_rows.append(row)
+                    rows_by_turn[turn] = row
+                continue
+            if view.steer:
+                assistant_open = True
+                assistant_terminal = False
+                if last_outline_turn > 0:
+                    last_tick_has_activity = True
                 continue
             if view.window is not None:
                 assistant_open = False
                 assistant_terminal = False
                 text = _user_prose_text(view.text)
-                if not text.strip():
+                if not text.strip() or not view.starts_turn:
                     continue
                 if (
-                    ticks
+                    last_outline_turn > 0
                     and saw_boundary_since_last_tick
-                    and not ticks[-1]["has_activity"]
-                    and ticks[-1]["raw_query"].strip() == text.strip()
+                    and not last_tick_has_activity
+                    and last_tick_raw_query.strip() == text.strip()
                 ):
-                    ticks[-1]["turn"] = turn
+                    prev_row = rows_by_turn.get(last_outline_turn)
+                    if prev_row is not None:
+                        prev_row[4] = 0
+                    else:
+                        shadowed_turns.append(last_outline_turn)
+                    row = [
+                        turn, idx, byte_off, last_boundary_offset, 1,
+                        _preview_text(text, PROMPT_PREVIEW_LIMIT), "",
+                    ]
+                    new_rows.append(row)
+                    rows_by_turn[turn] = row
+                    last_outline_turn = turn
+                    last_tick_has_activity = False
+                    last_tick_raw_query = text
                     saw_boundary_since_last_tick = False
                     continue
                 saw_boundary_since_last_tick = False
-                ticks.append({
-                    "turn": turn,
-                    "raw_query": text,
-                    "query": _preview_text(text, PROMPT_PREVIEW_LIMIT),
-                    "answer": "",
-                    "has_activity": False,
-                })
-                continue
-            if view.steer:
-                assistant_open = True
-                assistant_terminal = False
-                if ticks:
-                    ticks[-1]["has_activity"] = True
+                row = [
+                    turn, idx, byte_off, last_boundary_offset, 1,
+                    _preview_text(text, PROMPT_PREVIEW_LIMIT), "",
+                ]
+                new_rows.append(row)
+                rows_by_turn[turn] = row
+                last_outline_turn = turn
+                last_tick_has_activity = False
+                last_tick_raw_query = text
                 continue
             assistant_open = False
             assistant_terminal = False
             saw_boundary_since_last_tick = False
             text = _user_prose_text(view.text)
-            ticks.append({
-                "turn": turn,
-                "raw_query": text,
-                "query": _preview_text(text, PROMPT_PREVIEW_LIMIT),
-                "answer": "",
-                "has_activity": False,
-            })
+            row = [
+                turn, idx, byte_off, last_boundary_offset, 1,
+                _preview_text(text, PROMPT_PREVIEW_LIMIT), "",
+            ]
+            new_rows.append(row)
+            rows_by_turn[turn] = row
+            last_outline_turn = turn
+            last_tick_has_activity = False
+            last_tick_raw_query = text
             continue
         if etype == "assistant":
             if not _assistant_has_work(e):
@@ -216,19 +273,25 @@ def chat_turn_outline(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
             has_tools = bool(e.get("tool_calls"))
             fr = e.get("finish_reason") or ""
             assistant_terminal = (not has_tools) and fr not in ("tool_calls", "tool_use")
-            if ticks:
-                ticks[-1]["has_activity"] = True
+            if last_outline_turn > 0:
+                last_tick_has_activity = True
                 visible = _assistant_visible_text(e)
                 if visible.strip():
-                    ticks[-1]["answer"] = _preview_text(visible, ANSWER_PREVIEW_LIMIT)
+                    preview = _preview_text(visible, ANSWER_PREVIEW_LIMIT)
+                    cur_row = rows_by_turn.get(last_outline_turn)
+                    if cur_row is not None:
+                        cur_row[6] = preview
+                    else:
+                        answer_updates[last_outline_turn] = preview
             continue
         if etype in ("tool", "tool_audit"):
             assistant_open = True
             assistant_terminal = False
-            if ticks:
-                ticks[-1]["has_activity"] = True
+            if last_outline_turn > 0:
+                last_tick_has_activity = True
             continue
         if etype == "compact_boundary":
+            last_boundary_offset = byte_off
             trigger = e.get("trigger") or ""
             if assistant_open and not assistant_terminal and trigger != "manual":
                 in_turn_compact = True
@@ -241,10 +304,93 @@ def chat_turn_outline(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
             assistant_open = False
             assistant_terminal = False
 
-    return [
-        {"turn": t["turn"], "query": t["query"], "answer": t["answer"]}
-        for t in ticks
+    state = {
+        "turn": turn,
+        "assistant_open": assistant_open,
+        "assistant_terminal": assistant_terminal,
+        "in_turn_compact": in_turn_compact,
+        "saw_boundary_since_last_tick": saw_boundary_since_last_tick,
+        "last_outline_turn": last_outline_turn,
+        "last_tick_has_activity": last_tick_has_activity,
+        "last_tick_raw_query": last_tick_raw_query[:512] if last_tick_raw_query else "",
+    }
+    return new_rows, answer_updates, shadowed_turns, chat_index, last_boundary_offset, state
+
+
+def index_chat_turns_full(
+    entries: Iterable[Dict[str, Any]],
+    byte_offsets: Optional[List[int]] = None,
+) -> Tuple[List[Tuple[int, int, int, int, int, str, str]], int, int, Dict[str, Any]]:
+    """Build the full ``session_turns`` table rows and resume state in a single pass."""
+    raw_list: List[Dict[str, Any]] = []
+    if byte_offsets is not None:
+        for entry, off in zip(entries, byte_offsets):
+            if _is_chat_log_entry(entry):
+                raw_list.append({**entry, "_byte_offset": off})
+    else:
+        for entry in entries:
+            if _is_chat_log_entry(entry):
+                raw_list.append(entry)
+    chat_entries = _prepare_chat_entries(raw_list)
+    new_rows, _, _, total_chat, last_boundary_offset, state = _advance_turn_index_state(
+        chat_entries,
+        start_chat_index=0,
+        turn=0,
+        last_boundary_offset=-1,
+        assistant_open=False,
+        assistant_terminal=False,
+        in_turn_compact=False,
+        saw_boundary_since_last_tick=False,
+        last_outline_turn=0,
+        last_tick_has_activity=False,
+        last_tick_raw_query="",
+    )
+    rows = [
+        (int(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4]), str(r[5]), str(r[6]))
+        for r in new_rows
     ]
+    return rows, total_chat, last_boundary_offset, state
+
+
+def index_chat_turns_delta(
+    new_entries: List[Dict[str, Any]],
+    new_offsets: List[int],
+    *,
+    start_chat_index: int,
+    last_boundary_offset: int,
+    state: Dict[str, Any],
+) -> Tuple[
+    List[Tuple[int, int, int, int, int, str, str]],
+    List[Tuple[str, int]],
+    int,
+    int,
+    Dict[str, Any],
+]:
+    """Incrementally index appended JSONL rows (caller ensures no compact_boundary / model_switch)."""
+    chat_entries = [
+        {**entry, "_byte_offset": off}
+        for entry, off in zip(new_entries, new_offsets)
+        if _is_chat_log_entry(entry) and (entry.get("type") == "user" or not is_window_replay(entry))
+    ]
+    new_rows, answer_updates, _, total_chat, new_boundary_off, new_state = _advance_turn_index_state(
+        chat_entries,
+        start_chat_index=start_chat_index,
+        turn=int(state.get("turn") or 0),
+        last_boundary_offset=last_boundary_offset,
+        assistant_open=bool(state.get("assistant_open")),
+        assistant_terminal=bool(state.get("assistant_terminal")),
+        in_turn_compact=bool(state.get("in_turn_compact")),
+        saw_boundary_since_last_tick=bool(state.get("saw_boundary_since_last_tick")),
+        last_outline_turn=int(state.get("last_outline_turn") or 0),
+        last_tick_has_activity=bool(state.get("last_tick_has_activity")),
+        last_tick_raw_query=str(state.get("last_tick_raw_query") or ""),
+    )
+    upserts = [
+        (int(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4]), str(r[5]), str(r[6]))
+        for r in new_rows
+    ]
+    updates = [(ans, t) for t, ans in answer_updates.items()]
+    return upserts, updates, total_chat, new_boundary_off, new_state
 
 
 def _is_model_switch_event(entry: Any) -> bool:
@@ -1247,70 +1393,119 @@ def with_row_views(
     return out
 
 
+def _turn_boundary_start(chat_entries: List[Dict[str, Any]], start: int) -> Tuple[int, int]:
+    """Walk ``start`` left over leading markers belonging to the turn at ``start``.
+
+    Returns ``(adjusted_start, absorbed_turns)`` so backward, forward, and
+    windowed pages always cut on identical boundaries without duplicating or
+    stranding compact boundaries, model switches, or shadowed questions.
+    """
+    while start > 0 and (
+        chat_entries[start - 1].get("type") == "compact_boundary"
+        or _is_model_switch_event(chat_entries[start - 1])
+        or (
+            chat_entries[start - 1].get("type") == "user"
+            and classify_user(chat_entries[start - 1]).is_pure_window
+        )
+    ):
+        start -= 1
+    attached = _include_shadowed_question(chat_entries, start)
+    if attached < start:
+        absorbed = 1 if (
+            chat_entries[attached].get("type") == "user"
+            and classify_user(chat_entries[attached]).starts_turn
+        ) else 0
+        return attached, absorbed
+    return start, 0
+
+
 def chat_turn_page(
     entries: Iterable[Dict[str, Any]],
     turns: int,
     before: Optional[int] = None,
     include_turn: Optional[int] = None,
     *,
+    after: Optional[int] = None,
+    around_turn: Optional[int] = None,
     projected: bool = False,
+    turns_offset: int = 0,
 ) -> Dict[str, Any]:
-    """One turn-aligned backwards page of conversation rows for the chat view.
+    """One turn-aligned page or window of conversation rows for the chat view.
 
     Drops ``type="event"`` trace markers (which ``eventsToChatMsgs`` ignores)
-    and cuts at the ``turns``-th non-automated ``user`` row from ``before``
-    (or the end). An immediately preceding ``compact_boundary`` stays with
-    the ``<context_window>`` user row that follows it, and so does the
-    unanswered question that boundary re-logged, so a later page does not
-    show that question a second time above the card.
-
-    ``include_turn`` (1-based, counted from the start of the log the way
-    ``older_turns`` is) reaches back further when the page would stop short of
-    it: the page then starts one turn before that turn, for context. A caller
-    jumping to an old turn (a search hit) gets it in one read instead of paging
-    back ``turns`` at a time, each page costing a scan of the whole file.
+    and supports four turn-aligned modes:
+    - default tail: last ``turns`` user turns;
+    - ``before``: backwards page of ``turns`` user turns ending at ``before``;
+    - ``after``: forwards page of ``turns`` user turns starting at ``after``;
+    - ``around_turn``: bounded window of ``turns`` user turns anchored around
+      1-based ``around_turn`` (one turn of leading context when available),
+      so jumping to turn 1 of a huge session never ships the whole log.
     """
     chat_entries = _prepare_chat_entries(entries)
     total = len(chat_entries)
-    end = min(total, max(0, before)) if before is not None else total
-    turn_starts = [
-        i for i in range(end)
+    all_turn_starts = [
+        i for i in range(total)
         if chat_entries[i].get("type") == "user" and classify_user(chat_entries[i]).starts_turn
     ]
-    # How many turns before `end` the page keeps: at least `turns`, and enough
-    # to take in `include_turn` plus the turn before it.
-    keep = turns
-    if include_turn is not None and include_turn >= 1:
-        keep = max(keep, len(turn_starts) - max(0, include_turn - 2))
-    if len(turn_starts) <= keep:
-        start = 0
-        older_turns = 0
+
+    if around_turn is not None:
+        n_turns = len(all_turn_starts)
+        if n_turns <= turns:
+            start = 0
+            end = total
+            older_turns = 0
+        else:
+            clamped = max(1, min(around_turn, n_turns))
+            win_start_idx = max(0, min(clamped - 2, n_turns - turns))
+            win_end_idx = min(n_turns, win_start_idx + turns)
+            if win_start_idx == 0:
+                start = 0
+                older_turns = 0
+            else:
+                start, absorbed = _turn_boundary_start(chat_entries, all_turn_starts[win_start_idx])
+                older_turns = win_start_idx - absorbed
+            if win_end_idx >= n_turns:
+                end = total
+            else:
+                end, _ = _turn_boundary_start(chat_entries, all_turn_starts[win_end_idx])
+                if end <= start:
+                    end = all_turn_starts[win_end_idx]
+    elif after is not None:
+        start = min(total, max(0, after))
+        older_turns = sum(1 for i in all_turn_starts if i < start)
+        future_starts = [i for i in all_turn_starts if i >= start]
+        if len(future_starts) <= turns:
+            end = total
+        else:
+            end, _ = _turn_boundary_start(chat_entries, future_starts[turns])
+            if end <= start:
+                end = future_starts[turns]
     else:
-        start = turn_starts[-keep]
-        older_turns = len(turn_starts) - keep
-        while start > 0 and (
-            chat_entries[start - 1].get("type") == "compact_boundary"
-            or _is_model_switch_event(chat_entries[start - 1])
-            or (
-                chat_entries[start - 1].get("type") == "user"
-                and classify_user(chat_entries[start - 1]).is_pure_window
-            )
-        ):
-            start -= 1
-        attached = _include_shadowed_question(chat_entries, start)
-        if attached < start:
-            if attached in turn_starts:
-                older_turns -= 1
-            start = attached
+        end = min(total, max(0, before)) if before is not None else total
+        turn_starts = [i for i in all_turn_starts if i < end]
+        # How many turns before `end` the page keeps: at least `turns`, and enough
+        # to take in `include_turn` plus the turn before it.
+        keep = turns
+        if include_turn is not None and include_turn >= 1:
+            keep = max(keep, len(turn_starts) - max(0, include_turn - 2))
+        if len(turn_starts) <= keep:
+            start = 0
+            older_turns = 0
+        else:
+            start, absorbed = _turn_boundary_start(chat_entries, turn_starts[-keep])
+            older_turns = len(turn_starts) - keep - absorbed
+
     return {
         "offset": start,
         "limit": end - start,
         "total": total,
-        "events": with_row_views(chat_entries[start:end], older_turns, projected=projected),
+        "events": with_row_views(chat_entries[start:end], older_turns + turns_offset, projected=projected),
         "has_more": start > 0,
         "next_before": start,
-        "older_turns": older_turns,
-        "interrupted": _tail_is_interrupted(chat_entries[:end]),
+        "has_newer": end < total,
+        "next_after": end,
+        "older_turns": older_turns + turns_offset,
+        "interrupted": _tail_is_interrupted(chat_entries[:end]) if end == total else False,
     }
 
 

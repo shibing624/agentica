@@ -200,6 +200,12 @@ export type Session = {
   olderTurns?: number;
   /** True while an older page request is in flight. */
   loadingOlder?: boolean;
+  /** True when newer turns exist after `msgs` (viewer jumped into an earlier window). */
+  hasNewer?: boolean;
+  /** Entry cursor passed as `after` when loading the next newer page. */
+  newerCursor?: number;
+  /** True while a newer page request is in flight. */
+  loadingNewer?: boolean;
   /** Global outline of all user turns in the session (independent of loaded page). */
   turnOutline?: api.TurnOutlineItem[];
   /** Session file size (bytes) when `turnOutline` was fetched. */

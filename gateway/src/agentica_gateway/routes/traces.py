@@ -22,17 +22,23 @@ async def trace_events(
     limit: int = Query(200, ge=1, le=1000),
     turns: Optional[int] = Query(None, ge=1, le=200),
     before: Optional[int] = Query(None, ge=0),
+    after: Optional[int] = Query(None, ge=0),
     include_turn: Optional[int] = Query(None, ge=1),
+    around_turn: Optional[int] = Query(None, ge=1),
     projected: bool = Query(False),
     svc: AgentService = Depends(deps.get_agent_service),
 ):
-    """``include_turn``: with ``turns``, reach back far enough that this turn is in the page."""
+    """``around_turn``: jump to a bounded window of ``turns`` around that turn;
+    ``before`` / ``after``: page backwards / forwards from a cursor;
+    ``include_turn``: legacy backwards reach-back."""
     log = svc.session_log_for(session_id, owner=request.state.principal.user_id)
     if not log.path.exists():
         raise HTTPException(status_code=404, detail="Session not found")
     if turns is not None:
         def page_response():
-            page = log.chat_turn_page(turns, before, include_turn, projected=projected)
+            page = log.chat_turn_page(
+                turns, before, include_turn, after=after, around_turn=around_turn, projected=projected,
+            )
             return JSONResponse({"session_id": session_id, **page})
 
         return await asyncio.to_thread(page_response)

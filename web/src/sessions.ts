@@ -34,6 +34,7 @@ const roundStatsFlights = new Map<string, Promise<void>>();
 const outlineGenerations: Record<string, number> = {};
 const outlineFlights = new Map<string, { sizeBytes: number; promise: Promise<void> }>();
 const olderLoadFlights = new Map<string, Promise<boolean>>();
+const newerLoadFlights = new Map<string, Promise<boolean>>();
 /** Names the user typed that the server has not confirmed yet: a catalog
  *  response already in flight would otherwise put the old title back. */
 const pendingNames: Record<string, string> = {};
@@ -140,6 +141,9 @@ export function loadSessions(
         olderCursor: mem?.olderCursor,
         olderTurns: mem?.olderTurns,
         loadingOlder: mem?.loadingOlder,
+        hasNewer: mem?.hasNewer,
+        newerCursor: mem?.newerCursor,
+        loadingNewer: mem?.loadingNewer,
         turnOutline: mem?.turnOutline,
         outlineSize: mem?.outlineSize,
       };
@@ -320,7 +324,13 @@ export async function syncFromServer(force = false) {
   const sess = id ? getState().sessions[id] : null;
   if (!id || !sess || sessionIsLive(id)) return true;
   if (sess.sizeBytes && sess.hydratedSize !== sess.sizeBytes) {
-    await hydrateSession(id, true);
+    if (sess.hasNewer) {
+      // Viewer is reading an earlier window: refresh the global outline quietly
+      // when the log file actually grew, without yanking their viewport back.
+      void syncSessionTurnOutline(id);
+    } else {
+      await hydrateSession(id, true);
+    }
     void syncSessionUsage(id);
   }
   const now = getState().sessions[id];
@@ -426,15 +436,17 @@ export function awaitSessionHydration(id: string | null | undefined): Promise<vo
 export async function hydrateSession(id: string, force = false, allowResuming = false) {
   if (sessionIsLive(id, allowResuming)) return;
   const existing = getState().sessions[id];
-  if (!force && existing?.msgs.length && existing.hydratedSize === existing.sizeBytes) {
-    if (existing.hasOlder && (!existing.turnOutline || existing.outlineSize !== existing.sizeBytes)) {
+  if (!force && existing?.msgs.length && (existing.hydratedSize === existing.sizeBytes || existing.hasNewer)) {
+    if ((existing.hasOlder || existing.hasNewer) && (!existing.turnOutline || existing.outlineSize !== existing.sizeBytes)) {
       void syncSessionTurnOutline(id);
     }
     return;
   }
-  const turns = existing && existing.hasOlder === false
+  const turns = existing && existing.hasOlder === false && !existing.hasNewer
     ? 200
-    : Math.max(CHAT_PAGE_TURNS, countUserTurns(existing?.msgs || []));
+    : existing?.hasNewer
+      ? CHAT_PAGE_TURNS
+      : Math.max(CHAT_PAGE_TURNS, countUserTurns(existing?.msgs || []));
   const inflight = hydrateFlights.get(id);
   if (inflight && inflight.turns >= turns) {
     if (allowResuming) inflight.allowResuming = true;
@@ -480,8 +492,11 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
       sess.olderCursor = data.next_before ?? 0;
       sess.olderTurns = olderTurns;
       sess.loadingOlder = false;
+      sess.hasNewer = !!data.has_newer;
+      sess.newerCursor = data.next_after ?? 0;
+      sess.loadingNewer = false;
       sess.hydratedSize = sess.sizeBytes;
-      if (!sess.hasOlder) {
+      if (!sess.hasOlder && !sess.hasNewer) {
         sess.turnOutline = undefined;
         sess.outlineSize = undefined;
       }
@@ -489,7 +504,7 @@ export async function hydrateSession(id: string, force = false, allowResuming = 
       sess.lastTs = lastQueryTs(sess);
       saveSessions();
       bump();
-      if (sess.hasOlder) {
+      if (sess.hasOlder || sess.hasNewer) {
         void syncSessionTurnOutline(id, force);
       }
       if (sess.msgs.length) {
@@ -571,7 +586,7 @@ export async function loadOlderMessages(id: string, includeTurn?: number): Promi
     cur.hasOlder = !!data.has_more;
     cur.olderCursor = data.next_before ?? 0;
     cur.olderTurns = olderTurns;
-    if (!cur.hasOlder) {
+    if (!cur.hasOlder && !cur.hasNewer) {
       cur.turnOutline = undefined;
       cur.outlineSize = undefined;
     }
@@ -588,23 +603,173 @@ export async function loadOlderMessages(id: string, includeTurn?: number): Promi
   return promise;
 }
 
-/** Ensure global 1-based `turn` is loaded into `sess.msgs` (paging in one shot
- *  via `include_turn`, or stepping back against an older gateway). */
-export async function ensureTurnLoaded(id: string, turn: number): Promise<boolean> {
-  await awaitSessionHydration(id);
-  let guard = 0;
-  while (guard++ < 35) {
-    const inflight = olderLoadFlights.get(id);
-    if (inflight) await inflight;
-    const sess = getState().sessions[id];
-    if (!sess) return false;
-    if ((sess.olderTurns || 0) < turn || !sess.hasOlder) return true;
-    const loaded = await loadOlderMessages(id, turn);
-    if (!loaded) return false;
-  }
+/** Append one newer page of turns below the currently loaded historical window. */
+export async function loadNewerMessages(id: string): Promise<boolean> {
   const sess = getState().sessions[id];
-  return !!sess && ((sess.olderTurns || 0) < turn || !sess.hasOlder);
+  if (!sess || !sess.hasNewer || sess.loadingNewer) return false;
+  const after = sess.newerCursor;
+  if (after == null || after < 0) {
+    sess.hasNewer = false;
+    bump();
+    return false;
+  }
+  const generation = hydrateGenerations[id] || 0;
+  sess.loadingNewer = true;
+  bump();
+  const promise = (async () => {
+    const { ok, data } = await api.fetchTraceTurnPageAfter(id, CHAT_PAGE_TURNS, after);
+    const cur = getState().sessions[id];
+    if (!cur) return false;
+    cur.loadingNewer = false;
+    if ((hydrateGenerations[id] || 0) !== generation) {
+      bump();
+      return false;
+    }
+    if (!ok || !data?.events) {
+      bump();
+      return false;
+    }
+    const newer = eventsToChatMsgs(data.events);
+    prepareFileMentions(newer, cur, id);
+    const olderTurns = cur.olderTurns || 0;
+    cur.msgs = mergeClientSteers(id, [...cur.msgs, ...newer], olderTurns);
+    cur.hasNewer = !!data.has_newer;
+    cur.newerCursor = data.next_after ?? 0;
+    if (!cur.hasNewer) {
+      cur.hydratedSize = cur.sizeBytes;
+      cur.interrupted = !cur.running && Boolean(data.interrupted ?? cur.msgs.at(-1)?.interrupted);
+    }
+    if (!cur.hasOlder && !cur.hasNewer) {
+      cur.turnOutline = undefined;
+      cur.outlineSize = undefined;
+    }
+    bump();
+    if (newer.length) {
+      void syncSessionRoundStats(id);
+      void syncFeedback(id);
+    }
+    return newer.length > 0;
+  })().finally(() => {
+    if (newerLoadFlights.get(id) === promise) newerLoadFlights.delete(id);
+  });
+  newerLoadFlights.set(id, promise);
+  return promise;
 }
+
+function loadedTurnBounds(sess: Session): { min: number; max: number } | null {
+  let min = Infinity;
+  let max = -Infinity;
+  let last = sess.olderTurns || 0;
+  for (const m of sess.msgs) {
+    if (m.role !== "user" || m.steer || m.automated || m.command) continue;
+    const t = typeof m.turn === "number" && Number.isSafeInteger(m.turn) && m.turn >= 1 ? m.turn : last + 1;
+    last = Math.max(last, t);
+    if (t < min) min = t;
+    if (t > max) max = t;
+  }
+  return min <= max ? { min, max } : null;
+}
+
+/** Jump the chat window to global 1-based `turn`.
+ *
+ *  - Already loaded: returns immediately.
+ *  - Adjacent within one page above/below: stitches continuously via `loadOlderMessages`/`loadNewerMessages`.
+ *  - Far jump (e.g. turn 3000 -> turn 1): replaces the window with a bounded `around_turn` slice (~6 turns)
+ *    so jumping across huge sessions stays O(1) in network payload and DOM size.
+ */
+export async function jumpToTurn(id: string, turn: number): Promise<boolean> {
+  await awaitSessionHydration(id);
+  const olderFlight = olderLoadFlights.get(id);
+  if (olderFlight) await olderFlight;
+  const newerFlight = newerLoadFlights.get(id);
+  if (newerFlight) await newerFlight;
+
+  const sess = getState().sessions[id];
+  if (!sess) return false;
+  const bounds = loadedTurnBounds(sess);
+  if (bounds) {
+    if (turn >= bounds.min && turn <= bounds.max) return true;
+    // Never replace `sess.msgs` while a live run/stream is appending to the tail:
+    // replacing the array would orphan the in-flight user/assistant messages.
+    // Fall back to prepending older pages so the live tail stays intact.
+    if (sessionIsLive(id)) {
+      let guard = 0;
+      while (guard++ < 35) {
+        const inflight = olderLoadFlights.get(id);
+        if (inflight) await inflight;
+        const cur = getState().sessions[id];
+        if (!cur) return false;
+        if ((cur.olderTurns || 0) < turn || !cur.hasOlder) return true;
+        const loaded = await loadOlderMessages(id, turn);
+        if (!loaded) return false;
+      }
+      const cur = getState().sessions[id];
+      return !!cur && ((cur.olderTurns || 0) < turn || !cur.hasOlder);
+    }
+    if (turn < bounds.min && bounds.min - turn <= CHAT_PAGE_TURNS && sess.hasOlder) {
+      const ok = await loadOlderMessages(id);
+      const after = getState().sessions[id];
+      const nextBounds = after ? loadedTurnBounds(after) : null;
+      if (ok && nextBounds && turn >= nextBounds.min && turn <= nextBounds.max) return true;
+    }
+    if (turn > bounds.max && turn - bounds.max <= CHAT_PAGE_TURNS && sess.hasNewer) {
+      const ok = await loadNewerMessages(id);
+      const after = getState().sessions[id];
+      const nextBounds = after ? loadedTurnBounds(after) : null;
+      if (ok && nextBounds && turn >= nextBounds.min && turn <= nextBounds.max) return true;
+    }
+  }
+  if (sess.msgs.length) {
+    rememberSteersFromMsgs(id, sess.msgs, sess.olderTurns || 0);
+  }
+  const generation = (hydrateGenerations[id] || 0) + 1;
+  hydrateGenerations[id] = generation;
+  const { ok, data } = await api.fetchTraceTurnWindow(id, CHAT_PAGE_TURNS, turn);
+  if (!ok || !data?.events || (hydrateGenerations[id] || 0) !== generation) return false;
+  const cur = getState().sessions[id];
+  if (!cur) return false;
+  const olderTurns = data.older_turns ?? 0;
+  const msgs = mergeClientSteers(id, eventsToChatMsgs(data.events), olderTurns);
+  prepareFileMentions(msgs, cur, id);
+  cur.msgs = msgs;
+  cur.hasOlder = !!data.has_more;
+  cur.olderCursor = data.next_before ?? 0;
+  cur.olderTurns = olderTurns;
+  cur.loadingOlder = false;
+  cur.hasNewer = !!data.has_newer;
+  cur.newerCursor = data.next_after ?? 0;
+  cur.loadingNewer = false;
+  if (!cur.hasNewer) {
+    cur.hydratedSize = cur.sizeBytes;
+    cur.interrupted = !cur.running && Boolean(data.interrupted ?? msgs.at(-1)?.interrupted);
+  } else {
+    cur.interrupted = false;
+  }
+  if (!cur.hasOlder && !cur.hasNewer) {
+    cur.turnOutline = undefined;
+    cur.outlineSize = undefined;
+  }
+  bump();
+  if (cur.hasOlder || cur.hasNewer) {
+    void syncSessionTurnOutline(id);
+  }
+  if (cur.msgs.length) {
+    void syncSessionRoundStats(id);
+    void syncFeedback(id);
+  }
+  return true;
+}
+
+/** Return from an earlier historical window back to the latest tail of the session. */
+export async function jumpToLatest(id: string): Promise<boolean> {
+  const sess = getState().sessions[id];
+  if (!sess) return false;
+  if (!sess.hasNewer) return true;
+  await hydrateSession(id, true, true);
+  return !getState().sessions[id]?.hasNewer;
+}
+
+export const ensureTurnLoaded = jumpToTurn;
 
 /** Stamp thumbs up/down (kept in the session sidecar) onto the replies. */
 async function syncFeedback(id: string) {

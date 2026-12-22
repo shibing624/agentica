@@ -288,6 +288,8 @@ class AgentSessionsMixin:
         log_existed = False
         try:
             forget_preview(str(log.path))
+            from agentica.session import read_cache as _read_cache
+            _read_cache.forget(str(log.path))
             if log.path.exists():
                 log.path.unlink()
                 log_existed = True

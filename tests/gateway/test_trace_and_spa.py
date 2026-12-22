@@ -323,3 +323,28 @@ def test_trace_outline_endpoint_returns_global_turns(client_and_svc, tmp_path):
         if e.get("type") == "user" and isinstance(e.get("row"), dict) and "turn" in e["row"]
     ]
     assert 3 in loaded_turns
+
+
+def test_trace_events_around_turn_window_and_forward_after_paging(client_and_svc, tmp_path):
+    client, _ = client_and_svc
+    log = SessionLog(session_id="windowed", base_dir=str(tmp_path))
+    for i in range(1, 11):
+        log.append("user", f"Q{i}")
+        log.append("assistant", f"A{i}")
+
+    # Jump directly to turn 2: returns a bounded 3-turn window (turns 1..3), not the whole log.
+    w1 = client.get("/api/sessions/windowed/trace/events?turns=3&around_turn=2&projected=true").json()
+    assert w1["has_more"] is False
+    assert w1["has_newer"] is True
+    assert w1["older_turns"] == 0
+    w1_turns = [e["row"]["turn"] for e in w1["events"] if e["type"] == "user"]
+    assert w1_turns == [1, 2, 3]
+
+    # Page forward from next_after -> turns 4..6, then 7..9, then 10 (has_newer=False).
+    w2 = client.get(f"/api/sessions/windowed/trace/events?turns=3&after={w1['next_after']}&projected=true").json()
+    assert w2["has_newer"] is True
+    assert [e["row"]["turn"] for e in w2["events"] if e["type"] == "user"] == [4, 5, 6]
+
+    w3 = client.get(f"/api/sessions/windowed/trace/events?turns=4&after={w2['next_after']}&projected=true").json()
+    assert w3["has_newer"] is False
+    assert [e["row"]["turn"] for e in w3["events"] if e["type"] == "user"] == [7, 8, 9, 10]

@@ -27,6 +27,7 @@ export function ChatNav({
   msgs,
   olderTurns = 0,
   hasOlder = false,
+  hasNewer = false,
   outline,
   areaRef,
   onLeaveFollow,
@@ -37,6 +38,7 @@ export function ChatNav({
   msgs: ChatMsg[];
   olderTurns?: number;
   hasOlder?: boolean;
+  hasNewer?: boolean;
   outline?: TurnOutlineItem[];
   areaRef: RefObject<HTMLDivElement | null>;
   onLeaveFollow: () => void;
@@ -49,12 +51,12 @@ export function ChatNav({
   const lastPart = lastParts?.length ? lastParts[lastParts.length - 1] : undefined;
   const lastTailSig = lastPart && "text" in lastPart ? lastPart.text.length : 0;
   const { ticks, tickKey } = useMemo(() => {
-    const built = buildChatNavTicks(msgs, { olderTurns, hasOlder, outline });
+    const built = buildChatNavTicks(msgs, { olderTurns, hasOlder, hasNewer, outline });
     return {
       ticks: built,
       tickKey: built.map((t) => `${t.turn}:${t.idx ?? ""}`).join(","),
     };
-  }, [msgs, msgs.length, lastMsg?.content, lastParts?.length, lastTailSig, olderTurns, hasOlder, outline]);
+  }, [msgs, msgs.length, lastMsg?.content, lastParts?.length, lastTailSig, olderTurns, hasOlder, hasNewer, outline]);
   const ticksRef = useRef<ChatNavTick[]>(ticks);
   ticksRef.current = ticks;
   const leaveRef = useRef(onLeaveFollow);
@@ -115,7 +117,19 @@ export function ChatNav({
           pendingJumpRef.current = null;
           setLoadingTurn(null);
         }
+        return;
       }
+      // Even on `ok`, schedule a post-commit check: if the loaded window still
+      // does not contain `tick.turn` (e.g. stale outline), clear the spinner so
+      // the tick cannot pulse forever.
+      requestAnimationFrame(() => {
+        if (jumpSeqRef.current !== seq || pendingJumpRef.current?.seq !== seq) return;
+        const current = ticksRef.current.find((t) => t.turn === tick.turn);
+        if (!current || current.idx == null) {
+          pendingJumpRef.current = null;
+          setLoadingTurn(null);
+        }
+      });
     });
   };
 
@@ -133,7 +147,7 @@ export function ChatNav({
     if (!pending || !area) return;
     const target = ticksRef.current.find((t) => t.turn === pending.turn);
     if (!target || target.idx == null) {
-      if (!hasOlder) {
+      if (!hasOlder && !hasNewer) {
         pendingJumpRef.current = null;
         setLoadingTurn((cur) => (cur === pending.turn ? null : cur));
       }

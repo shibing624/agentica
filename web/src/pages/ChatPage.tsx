@@ -35,7 +35,7 @@ import {
 } from "../lib/format";
 import { primeSettings } from "../lib/settingsModal";
 import { applyPendingModel, cachedSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
-import { chatApprovalMode, createSession, ensureTurnLoaded, forkAt, hydrateSession, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats } from "../sessions";
+import { chatApprovalMode, createSession, forkAt, hydrateSession, jumpToLatest, jumpToTurn, loadNewerMessages, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats } from "../sessions";
 import { titleForFirstMessage } from "../lib/sessionTitle";
 import { loadCronJobs } from "../data";
 import {
@@ -133,6 +133,7 @@ export function ChatPage() {
   const restoreTargetRef = useRef<{ id: string; fromBottom: number; until: number } | null>(null);
   const programmaticScrollRef = useRef<{ id: string; top: number } | null>(null);
   const olderFailedRef = useRef(new Set<string>());
+  const newerFailedRef = useRef(new Set<string>());
   const sessionTailsRef = useRef(new Map<string, number>());
   const [showJump, setShowJump] = useState(false);
   const [tailState, setTailState] = useState<{ id: string | null; count: number }>({
@@ -411,11 +412,15 @@ export function ChatPage() {
   const syncJump = () => {
     const el = msgsRef.current;
     const follow = followRef.current;
+    const id = activeSessRef.current.id;
+    const sess = id ? getState().sessions[id] : cur;
     setShowJump(
-      !follow.stick &&
+      Boolean(sess?.hasNewer) || (
+        !follow.stick &&
         !!el &&
         el.scrollHeight - el.scrollTop - el.clientHeight > 1 &&
-        !!(cur && cur.msgs.length),
+        !!(sess && sess.msgs.length)
+      ),
     );
   };
 
@@ -463,6 +468,29 @@ export function ChatPage() {
     });
   };
 
+  /** Reading near the bottom of an earlier window pulls the next newer page in. */
+  const maybeLoadNewer = (fromScroll = false) => {
+    const el = msgsRef.current;
+    const id = activeSessRef.current.id;
+    const sess = id ? getState().sessions[id] : undefined;
+    if (!el || !id || !sess || !sess.msgs.length) return;
+    if (!sess.hasNewer || sess.loadingNewer) return;
+    if (fromScroll) newerFailedRef.current.delete(id);
+    else if (newerFailedRef.current.has(id)) return;
+    const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distBottom > OLDER_PREFETCH_PX) return;
+    void loadNewerMessages(id).then((loaded) => {
+      if (loaded) {
+        // Keep the top of the current historical window mounted so appending newer
+        // turns below does not shift `sliceStart` upward and yank the viewport.
+        const total = getState().sessions[id]?.msgs.length || 0;
+        setVisibleTailFor(id, (n) => Math.max(n, total));
+        return;
+      }
+      if (getState().sessions[id]?.hasNewer) newerFailedRef.current.add(id);
+    });
+  };
+
   useLayoutEffect(() => {
     const el = msgsRef.current;
     const hasMsgs = !!(cur && cur.msgs.length);
@@ -489,7 +517,7 @@ export function ChatPage() {
 
     if (switched || justHydrated) {
       const saved = s.curSess ? sessionViews.get(s.curSess)?.chat : undefined;
-      if (!saved || saved.stick) {
+      if ((!saved || saved.stick) && !cur?.hasNewer) {
         restoreTargetRef.current = null;
         programmaticScrollRef.current = null;
         followRef.current.resume();
@@ -499,7 +527,7 @@ export function ChatPage() {
         queueMicrotask(maybeLoadOlder);
         return;
       }
-      if (el && hasMsgs && s.curSess) {
+      if (saved && el && hasMsgs && s.curSess) {
         const landed = restoreScrollFromBottom(el, followRef.current, saved.fromBottom);
         programmaticScrollRef.current = { id: s.curSess, top: landed };
         restoreTargetRef.current = {
@@ -535,8 +563,11 @@ export function ChatPage() {
       }
       restoreTargetRef.current = null;
     }
-    if (!el || !followRef.current.stick) {
+    if (!el || !followRef.current.stick || cur?.hasNewer) {
+      if (cur?.hasNewer) followRef.current.leave();
+      syncJump();
       queueMicrotask(maybeLoadOlder);
+      queueMicrotask(maybeLoadNewer);
       return;
     }
     stickToBottom(el, followRef.current);
@@ -918,11 +949,15 @@ export function ChatPage() {
               }
               programmaticScrollRef.current = null;
               restoreTargetRef.current = null;
-              followRef.current.scrolled({
-                scrollTop: el.scrollTop,
-                scrollHeight: el.scrollHeight,
-                clientHeight: el.clientHeight,
-              });
+              if (cur?.hasNewer) {
+                followRef.current.leave();
+              } else {
+                followRef.current.scrolled({
+                  scrollTop: el.scrollTop,
+                  scrollHeight: el.scrollHeight,
+                  clientHeight: el.clientHeight,
+                });
+              }
               if (
                 followRef.current.stick
                 && s.curSess
@@ -934,6 +969,7 @@ export function ChatPage() {
               saveCurrentSessionScroll();
               syncJump();
               maybeLoadOlder(true);
+              maybeLoadNewer(true);
             }}>
             <div className="msgs" ref={msgsInnerRef}>
               {(!cur || !cur.msgs.length) && loadingChat ? (
@@ -993,6 +1029,11 @@ export function ChatPage() {
                       </Fragment>
                     );
                   })}
+                  {cur.hasNewer && (
+                    <div className="chat-older" aria-live="polite">
+                      {cur.loadingNewer && <><IconSpinner /><span>{S.common.loading}</span></>}
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -1002,6 +1043,7 @@ export function ChatPage() {
             msgs={cur?.msgs || []}
             olderTurns={cur?.olderTurns || 0}
             hasOlder={!!cur?.hasOlder}
+            hasNewer={!!cur?.hasNewer}
             outline={cur?.turnOutline}
             areaRef={msgsRef}
             onLeaveFollow={() => {
@@ -1016,18 +1058,33 @@ export function ChatPage() {
               const need = totalMsgs - idx;
               if (need > visibleTail) setVisibleTailFor(s.curSess, need);
             }}
-            onLoadTurn={(turn) => (s.curSess ? ensureTurnLoaded(s.curSess, turn) : Promise.resolve(false))}
+            onLoadTurn={(turn) => (s.curSess ? jumpToTurn(s.curSess, turn) : Promise.resolve(false))}
           />
           {showJump && (
             <button type="button" className="scroll-bottom-btn visible has-hint hint-end" data-hint={S.chat.jumpLatest} aria-label={S.chat.jumpLatest}
                     onClick={() => {
+                      const sid = s.curSess;
                       const el = msgsRef.current;
                       restoreTargetRef.current = null;
                       programmaticScrollRef.current = null;
+                      pagingAnchorRef.current = null;
+                      pagingHoldRef.current = null;
+                      if (sid && getState().sessions[sid]?.hasNewer) {
+                        void jumpToLatest(sid).then((ok) => {
+                          if (!ok || activeSessRef.current.id !== sid) return;
+                          const area = msgsRef.current;
+                          followRef.current.resume();
+                          if (area) stickToBottom(area, followRef.current);
+                          setVisibleTailFor(sid, MSG_WINDOW_SIZE);
+                          saveCurrentSessionScroll();
+                          setShowJump(false);
+                        });
+                        return;
+                      }
                       followRef.current.resume();
                       if (el) stickToBottom(el, followRef.current);
-                      if (s.curSess && visibleTail > MSG_WINDOW_SIZE * 2) {
-                        setVisibleTailFor(s.curSess, MSG_WINDOW_SIZE);
+                      if (sid && visibleTail > MSG_WINDOW_SIZE * 2) {
+                        setVisibleTailFor(sid, MSG_WINDOW_SIZE);
                       }
                       saveCurrentSessionScroll();
                       setShowJump(false);
@@ -3037,7 +3094,7 @@ async function attachLiveStream(sessId: string) {
   let sess = getState().sessions[sessId];
   if (!sess) return;
   const wasRunning = Boolean(sess.running);
-  if ((!sess.msgs.length && sess.sizeBytes) || (sess.sizeBytes && sess.hydratedSize !== sess.sizeBytes)) {
+  if ((!sess.msgs.length && sess.sizeBytes) || (sess.sizeBytes && sess.hydratedSize !== sess.sizeBytes) || sess.hasNewer) {
     await hydrateSession(sessId, true, true);
     sess = getState().sessions[sessId];
     if (!sess) return;
@@ -3090,8 +3147,13 @@ function looksDisconnectedMsg(m: ChatMsg | undefined): boolean {
 
 async function sendMessage(sessId: string, text: string, files: File[]) {
   const st = getState();
-  const sess = st.sessions[sessId];
+  let sess = st.sessions[sessId];
   if (!sess) return;
+  if (sess.hasNewer) {
+    await jumpToLatest(sessId);
+    sess = getState().sessions[sessId];
+    if (!sess) return;
+  }
   const S = getStrings();
   clearInterruptedState(sessId);
 
@@ -3402,6 +3464,9 @@ function endCommand(sessId: string) {
 async function runCompact(sessId: string, instructions: string) {
   const S = getStrings();
   if (isCompacting(sessId)) return;
+  if (getState().sessions[sessId]?.hasNewer) {
+    await jumpToLatest(sessId);
+  }
   const userText = instructions ? `/compact ${instructions}` : "/compact";
   const sess = beginCommand(sessId, userText);
   if (!sess) return;
@@ -3443,8 +3508,13 @@ async function runGoalCmd(sessId: string, objective: string, tokenBudget = UNLIM
     await drainQueue(sessId);
     return;
   }
-  const sess = getState().sessions[sessId];
+  let sess = getState().sessions[sessId];
   if (!sess) return;
+  if (sess.hasNewer) {
+    await jumpToLatest(sessId);
+    sess = getState().sessions[sessId];
+    if (!sess) return;
+  }
   sess.msgs.push({ role: "user", content: `/goal ${objective}`, ts: Date.now() });
   const abortCtrl = new AbortController();
   const aiMsg: ChatMsg = {
