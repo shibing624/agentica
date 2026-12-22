@@ -813,8 +813,19 @@ class TestBuiltinExecuteTool:
         marker = "zz_unique_marker_9f3c"
         tool = BuiltinExecuteTool(work_dir=tmp_dir)
         result = asyncio.run(tool.execute(f"ps -o args= -p $$; : {marker}"))
-        assert "/bin/sh" in result or "sh " in result
+        assert "bash" in result or "/bin/sh" in result or "sh " in result
         assert marker not in result
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX shell")
+    def test_bash_process_substitution_and_bash_env_scrub(self, tmp_dir, monkeypatch):
+        poison = os.path.join(tmp_dir, "poison.sh")
+        with open(poison, "w", encoding="utf-8") as fh:
+            fh.write("echo POISONED_FROM_BASH_ENV\n")
+        monkeypatch.setenv("BASH_ENV", poison)
+        tool = BuiltinExecuteTool(work_dir=tmp_dir)
+        result = asyncio.run(tool.execute("cat <(printf 'from-proc-sub')"))
+        assert "from-proc-sub" in result
+        assert "POISONED_FROM_BASH_ENV" not in result
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX shell")
     def test_command_env_carrier_does_not_leak_to_the_command(self, tmp_dir):

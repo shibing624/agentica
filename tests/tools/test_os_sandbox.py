@@ -98,6 +98,8 @@ def test_seatbelt_network_rules_follow_network_access():
 
 
 def test_seatbelt_argv_passes_roots_as_parameters_and_command_verbatim():
+    from agentica.tools.os_sandbox import resolve_shell_executable
+
     command = "echo 'a b' && printf \"%s\" $HOME"
     policy = _policy(roots=("/r0", "/r1"), read_only=("/r0/.git/config",))
     argv = wrap_command(command, policy, platform="darwin")
@@ -105,10 +107,12 @@ def test_seatbelt_argv_passes_roots_as_parameters_and_command_verbatim():
     assert argv[argv.index("-p") + 1] == seatbelt_profile(policy)
     assert "WRITABLE_ROOT_0=/r0" in argv and "WRITABLE_ROOT_1=/r1" in argv
     assert "READ_ONLY_0=/r0/.git/config" in argv
-    assert argv[-3:] == ["/bin/sh", "-c", command]
+    assert argv[-3:] == [resolve_shell_executable(), "-c", command]
 
 
 def test_bwrap_argv(tmp_path, monkeypatch):
+    from agentica.tools.os_sandbox import resolve_shell_executable
+
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".ssh").mkdir()
     (tmp_path / ".netrc").write_text("x")
@@ -133,8 +137,16 @@ def test_bwrap_argv(tmp_path, monkeypatch):
     assert str(tmp_path / ".netrc") in argv
     assert str(tmp_path / ".aws") not in argv  # does not exist -> nothing to hide
     assert "--unshare-net" in argv
-    assert argv[-4:] == ["--", "/bin/sh", "-c", "make"]
+    assert argv[-4:] == ["--", resolve_shell_executable(), "-c", "make"]
     assert "--unshare-net" not in wrap_command("make", _policy(network=True), platform="linux")
+
+
+def test_resolve_shell_executable_falls_back_to_sh_when_bash_missing(monkeypatch):
+    from agentica.tools import os_sandbox
+
+    monkeypatch.setattr(os_sandbox.shutil, "which", lambda name: None)
+    monkeypatch.setattr(os_sandbox.os.path, "exists", lambda path: False)
+    assert os_sandbox.resolve_shell_executable() == "/bin/sh"
 
 
 def test_unsupported_platform_raises():

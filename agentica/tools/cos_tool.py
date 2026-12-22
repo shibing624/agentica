@@ -247,19 +247,9 @@ class CosPublishTool(Tool):
 
     SYSTEM_PROMPT = (
         "## Public share links (publish_markdown / publish_html / publish_file)\n\n"
-        "These upload to a public bucket and return a URL. `publish_markdown` renders "
-        "Markdown into a phone-friendly page (tables, code, dark mode); `publish_html` "
-        "takes a self-contained page you wrote (inline CSS/JS, no local file "
-        "references) for charts or custom layouts; `publish_file` uploads a local file.\n\n"
-        "You decide when a page reads better than chat text. Typical cases: the user "
-        "asks for a page, report or something to share; or, on an IM channel, the "
-        "answer is long or leans on tables, long code or many sections. Then reply "
-        "with the key conclusion in plain text plus the link, not the whole answer "
-        "twice. Short or conversational answers stay as text. Anyone with the link "
-        "can read it, so never publish secrets, credentials or private data."
-        "\n\nThese pages are read-only: buttons or forms on them reach nobody. To ask "
-        "the user to choose, confirm or approve something, call `ask_user_question` "
-        "(it delivers an answerable card on every channel), not a published page."
+        "Use for shareable reports or long/table-heavy IM replies (reply with a brief "
+        "summary plus the URL, not the full text twice). Links are public and read-only: "
+        "never publish secrets or private data, and use `ask_user_question` for input or approvals."
     )
 
     def __init__(self) -> None:

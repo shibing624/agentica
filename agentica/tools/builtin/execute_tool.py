@@ -30,6 +30,7 @@ from agentica.tools.os_sandbox import (
     describe_policy,
     protected_repo_roots,
     resolve_policy_paths,
+    resolve_shell_executable,
     unsupported_reason,
     wrap_command,
 )
@@ -364,7 +365,7 @@ class BuiltinExecuteTool(Tool):
             '"pytest -q" -> "Run test suite".'
         )
         props["command"]["description"] = (
-            "Exact shell command to execute, passed unchanged to /bin/sh."
+            "Exact shell command to execute, passed unchanged to bash (or /bin/sh when bash is unavailable)."
         )
         props["timeout"]["description"] = (
             f"seconds; default {self._timeout}.{cap_note}"
@@ -622,7 +623,7 @@ class BuiltinExecuteTool(Tool):
             work_dir: str = "",
             escalate: bool = False,
     ) -> str:
-        """Execute a shell command (``/bin/sh``) and return its stdout and stderr.
+        """Execute a shell command (``bash``, falling back to ``/bin/sh``) and return its stdout and stderr.
 
         Each call runs in a fresh shell; pass ``work_dir`` instead of leading
         with ``cd``. Provide ``description`` before ``command`` in the arguments.
@@ -756,7 +757,7 @@ class BuiltinExecuteTool(Tool):
                 "protected_repo_roots": list(policy.protected_repo_roots),
             }
         elif os.name != "nt":
-            argv = ["/bin/sh", "-c", _RUN_COMMAND_FROM_ENV]
+            argv = [resolve_shell_executable(), "-c", _RUN_COMMAND_FROM_ENV]
         env = {_COMMAND_ENV: command} if argv is not None else None
 
         if background:
@@ -804,12 +805,15 @@ class BuiltinExecuteTool(Tool):
             try:
                 try:
                     if argv is not None:
+                        child_env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
+                        if env:
+                            child_env.update(env)
                         proc = await asyncio.create_subprocess_exec(
                             *argv,
                             stdout=asyncio.subprocess.PIPE,
                             stderr=asyncio.subprocess.PIPE,
                             cwd=cwd,
-                            env={**os.environ, **(env or {})},
+                            env=child_env,
                             start_new_session=True,
                         )
                     else:

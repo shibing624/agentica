@@ -38,8 +38,8 @@ from agentica.utils.log import logger
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _SAFE_JS_STAMP_MOD = 4_000_000_000_000_000
-# The command reaches /bin/sh through its environment, not its argv. As
-# ``sh -c <command>`` the command text is the shell's own cmdline, so a
+# The command reaches the shell through its environment, not its argv. As
+# ``bash -c <command>`` the command text is the shell's own cmdline, so a
 # ``pkill -f <pattern>`` inside it matches the shell running it and SIGTERMs
 # it: whatever follows the pkill never runs and the call reports exit -15.
 _INTERNAL_COMMAND_ENV = "AGENTICA_COMMAND"
@@ -549,15 +549,22 @@ class BackgroundProcessRegistry:
             header = header.encode("utf-8", errors="replace")
             log_fh.write(header)
             child_env = dict(os.environ)
+            child_env.pop("BASH_ENV", None)
             if env:
                 child_env.update(env)
             if self._user_id and "AGENTICA_USER_ID" not in child_env:
                 child_env["AGENTICA_USER_ID"] = self._user_id
             if watch_spec_path is not None:
                 child_env[AGENTICA_BG_WATCH_SPEC_ENV] = watch_spec_path
+            shell_exec = None
+            if argv is None and os.name != "nt":
+                from agentica.tools.os_sandbox import resolve_shell_executable
+
+                shell_exec = resolve_shell_executable()
             process = subprocess.Popen(
                 argv if argv is not None else command,
                 shell=argv is None,
+                executable=shell_exec,
                 cwd=cwd,
                 env=child_env,
                 stdout=log_fh,
@@ -889,6 +896,7 @@ class BackgroundProcessRegistry:
                 )
                 Path(watch_spec_path).unlink(missing_ok=True)
                 child_env = dict(os.environ)
+                child_env.pop("BASH_ENV", None)
                 saved_env = rec.get("env")
                 if isinstance(saved_env, dict):
                     for k, v in saved_env.items():

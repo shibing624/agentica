@@ -424,9 +424,9 @@ def is_read_only_command(command: str) -> Tuple[bool, str]:
     if not command or not command.strip():
         return False, "empty command"
 
-    # Command substitution hides an unchecked command inside a benign one.
-    if "$(" in command or "`" in command:
-        return False, "command substitution is not allowed in read-only mode"
+    # Command / process substitution hides an unchecked command inside a benign one.
+    if "$(" in command or "`" in command or "<(" in command or ">(" in command:
+        return False, "command or process substitution is not allowed in read-only mode"
 
     # Any redirection that is not `2>&1` / `>/dev/null` writes a file.
     if ">" in _BENIGN_REDIRECT.sub("", command):

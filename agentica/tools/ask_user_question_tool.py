@@ -129,28 +129,11 @@ class AskUserQuestionTool(Tool):
     # it here taught models to copy a Python list as a string.
     ASK_USER_QUESTION_SYSTEM_PROMPT = """## `ask_user_question`
 
-This is the only way to get a choice or an answer back from the user: it shows
-the question where the user is (the terminal, a Web/Desktop card, or an IM
-message with a tap-to-answer link) and blocks until they reply. A page from
-`publish_html` / `publish_markdown` can only be read — never use one to ask,
-approve, or collect input. Work handed to you by another agent session must go
-back in this session's answer; this question never reaches that person.
-
-Ask only when no reasonable default exists or the step is hard to undo. For an
-ambiguity you can resolve with a recommendation, take it and tell the user
-afterwards. Do not ask whether you may run a command or edit a file: call the
-tool, and the permission system prompts when it needs to. A question nobody
-answers in time returns `"timed_out": true` with a note on how to proceed.
-
-**Ask everything you already know you need in one call.** Before starting work,
-read the request and list every genuine ambiguity it leaves — the entry point,
-the target file, the naming, which of two approaches, whether to include the
-optional piece. Pass them together as `questions`, one object per item with its
-own `id`. The user answers them in one sitting; asking one now and a second one
-three minutes later turns a single interruption into two, and the second one
-usually arrives when they have moved on to something else. Do not batch
-questions you have not thought of yet: ask the ones that block the whole plan,
-and make a recommendation for the ones that do not."""
+The only way to collect user input across terminal, Web/Desktop, and IM — never
+use `publish_html` / `publish_markdown` for choices or approvals. Ask only when
+no reasonable default exists or an action is hard to undo (never to ask before
+running a tool; the permission system handles that). Batch known ambiguities
+into one `questions` call; unanswered calls return `"timed_out": true`."""
 
     _ASK_PARAMETERS = {
         "type": "object",

@@ -129,6 +129,8 @@ class TestIsReadOnlyCommand(unittest.TestCase):
     def test_command_substitution_refused(self):
         self.assert_refused("echo $(rm -rf x)")
         self.assert_refused("echo `whoami`")
+        self.assert_refused("cat <(rm -rf x)")
+        self.assert_refused("tee >(cat)")
 
     def test_redirection_refused_but_devnull_allowed(self):
         self.assert_refused("git diff > patch.txt")

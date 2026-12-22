@@ -39,22 +39,21 @@ from agentica.utils.log import logger
 SESSION_RECALL_OPEN = "<session_recall>"
 SESSION_RECALL_CLOSE = "</session_recall>"
 
-OPEN_ITEMS_LIMIT = 3
-RECENT_SESSIONS = 2
-RECENT_ASKS_PER_SESSION = 3
-RELATED_LIMIT = 3
+OPEN_ITEMS_LIMIT = 2
+RECENT_SESSIONS = 1
+RECENT_ASKS_PER_SESSION = 2
+RELATED_LIMIT = 2
 # Intents offered to the selector, newest first; the selector request keeps
 # whole lines within its own budget (recall.SELECT_WORK_MAX_CHARS).
 RELATED_CANDIDATES = 60
-LINE_MAX_CHARS = 240
-RECALL_MAX_CHARS = 2_000
+LINE_MAX_CHARS = 180
+RECALL_MAX_CHARS = 800
 
 _MARKER_RE = re.compile(r"\[(intent:\d+|q:[0-9a-f]{8})\]")
 
 _HEADER = (
-    "Context from this user's earlier sessions. Use it only if it bears on the request. "
-    "Before acting on an open item, check the current state (git status, the file, the service): "
-    "it may have been done since. search_session(session_id=..., uuid=...) returns the original turn."
+    "Earlier-session context (use only if relevant; verify current state before acting; "
+    "call search_session for originals)."
 )
 
 

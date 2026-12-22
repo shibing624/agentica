@@ -646,7 +646,7 @@ class McpTool(Tool):
 
     def get_system_prompt(self) -> Optional[str]:
         """Return server-supplied MCP instructions when provided during initialize."""
-        if not self._server_instructions:
+        if self.defer_schema or not self._server_instructions:
             return None
         return f"## MCP Server `{self._server_label()}`\n{self._server_instructions}"
 

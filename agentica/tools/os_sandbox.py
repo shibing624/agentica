@@ -321,6 +321,7 @@ def seatbelt_profile(policy: SandboxPolicy) -> str:
 
 
 def _seatbelt_argv(command: str, policy: SandboxPolicy) -> List[str]:
+    shell = resolve_shell_executable()
     argv = ["sandbox-exec", "-p", seatbelt_profile(policy)]
     for i, root in enumerate(policy.writable_roots):
         argv.extend(["-D", f"WRITABLE_ROOT_{i}={root}"])
@@ -328,11 +329,12 @@ def _seatbelt_argv(command: str, policy: SandboxPolicy) -> List[str]:
         argv.extend(["-D", f"READ_ONLY_{i}={path}"])
     for i, path in enumerate(policy.protected_repo_roots):
         argv.extend(["-D", f"REPO_ROOT_{i}={path}"])
-    argv.extend(["/bin/sh", "-c", command])
+    argv.extend([shell, "-c", command])
     return argv
 
 
 def _bwrap_argv(command: str, policy: SandboxPolicy) -> List[str]:
+    shell = resolve_shell_executable()
     argv = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     for root in policy.writable_roots:
         argv.extend(["--bind", root, root])
@@ -349,12 +351,17 @@ def _bwrap_argv(command: str, policy: SandboxPolicy) -> List[str]:
             argv.extend(["--ro-bind", "/dev/null", hidden])
     if not policy.network_access:
         argv.append("--unshare-net")
-    argv.extend(["--die-with-parent", "--", "/bin/sh", "-c", command])
+    argv.extend(["--die-with-parent", "--", shell, "-c", command])
     return argv
 
 
+def resolve_shell_executable() -> str:
+    """Preferred shell for ``execute``: ``bash`` when installed, else ``/bin/sh``."""
+    return shutil.which("bash") or ("/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh")
+
+
 def wrap_command(command: str, policy: SandboxPolicy, platform: str = sys.platform) -> List[str]:
-    """argv that runs ``command`` through ``/bin/sh -c`` inside the sandbox."""
+    """argv that runs ``command`` through ``bash -c`` (or ``/bin/sh -c``) inside the sandbox."""
     if platform == "darwin":
         return _seatbelt_argv(command, policy)
     if platform.startswith("linux"):

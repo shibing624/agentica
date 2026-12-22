@@ -53,6 +53,8 @@ class TestMcpToolDeferSchema(unittest.IsolatedAsyncioTestCase):
         self.assertIn("search", mcp.functions)
         self.assertTrue(mcp.functions["search"].deferred)
         self.assertTrue(mcp.functions["echo"].deferred)
+        mcp._server_instructions = "Long optional instructions"
+        self.assertIsNone(mcp.get_system_prompt())
 
     async def test_default_expands_schema(self):
         from agentica.tools.mcp_tool import McpTool

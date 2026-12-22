@@ -50,52 +50,23 @@ class BuiltinTaskTool(Tool):
     TASK_SYSTEM_PROMPT_TEMPLATE = dedent("""\
     ## task Tool (Subagent Spawner)
 
-    `worker` (default) inherits delegable tools including MCP. Its model tier
-    does not change its permissions. It gets a brief handoff, not the full conversation.
-    Choose subagent_type="explore" for lightweight read-only repository searches;
-    `code` and `research` are also read-only.
-    For a simple lookup in a known file, look there yourself.
+    `worker` (default) inherits delegable tools including MCP; `explore`, `code`,
+    and `research` are read-only (use `subagent_type="explore"` for lightweight
+    repo searches). For a simple lookup in a known file, look there yourself.
 
     {subagent_table}
 
-    Choose model_tier for each assignment, not the whole query. Follow explicit
-    user model choices first. Otherwise, even in a complex project:
-    - For well-defined, low-risk work with a verifiable result (routine MCP reads,
-      format conversion, running existing checks), explicitly pass model_tier="auxiliary".
-    - For complex reasoning, debugging, consequential edits or uncertain scope,
-      keep the default current main model. Verify weak results yourself or start
-      a new main-model worker for unresolved work. Resuming keeps the original model.
-    Example mixed batch:
-    - task(description="Collect metrics", prompt="Fetch daily totals via MCP and return raw counts.", model_tier="auxiliary")
-    - task(description="Diagnose data loss", prompt="Trace concurrent writes and propose a safe fix.", model_tier="main")
-
-    When asked for multiple agents, plan the requested split, then launch
-    independent tasks in the same turn. Give each a self-contained goal, inputs,
-    ownership (files or scope), shared constraints and expected evidence.
-    Workers share the parent's default cwd and cannot call `worktree` themselves:
-    for parallel or multi-feature edits, create one worktree per track first via
-    `worktree(action="new", name=...)` and instruct each worker to pass that path
-    as `work_dir` (`path` for file-search tools), or assign disjoint files and
-    serialize conflicts. Keep integration, verification, correctness
-    judgements, commits and delivery with the parent.
-
-    - Independent tasks run in parallel, up to {limit} at a time across foreground,
-      background and resumed work in this session. Extra work queues.
-    - Check unavailable_tools for missing dependencies. A missing source is not
-      evidence of no results. Once delegated, do not duplicate that work yourself.
-    - Omit timeout unless a deadline is required. Workers have no default wall-clock
-      limit; a positive task timeout stops execution. For timed roles you may only
-      extend the limit. The timeout on get_task_result only limits the wait.
-    - Use parallel foreground calls when you need all results together. Use
-      background=True to continue other work or steer. Submission is not completion.
-      Only the user or the session's dedicated reviewer can approve actions.
-      Keep this turn open if background workers may need approval.
-      Follow up or redirect with send_input(agent_id, message). An idle agent resumes
-      its own history. Each execution gets a distinct run_id.
-    - Inspect progress with get_task_result(agent_id), or wait=True when blocked.
-      Check continued_by_run_id for a correction delivered to the following run.
-      Use partial evidence and output_path locators before asking for more work.
-      Stop unneeded work with stop_task. The command wait tool is unrelated.""")
+    - Pick `model_tier` for each assignment: `model_tier="auxiliary"` for well-defined,
+      low-risk verifiable work; keep default `main` for debugging, consequential edits,
+      or uncertain scope (start a new main-model worker if a weak result needs escalation).
+    - Give each worker a self-contained goal, explicit file/scope ownership, and expected
+      evidence. For parallel edits, create worktrees via `worktree(action="new", name=...)`
+      and pass the path as `work_dir`, or assign disjoint files. Keep integration,
+      verification, and commits in the parent.
+    - Run up to {limit} at a time in parallel (extras queue). Omit `timeout` unless a deadline
+      is required (`get_task_result` timeout only limits the wait). Follow up with
+      `send_input`, inspect with `get_task_result`, and cancel with `stop_task`.
+      Once delegated, do not duplicate the work yourself.""")
 
     def __init__(self, auxiliary_model: Optional["Model"] = None):
         """
