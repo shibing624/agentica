@@ -1538,6 +1538,12 @@ class SubagentRegistry:
             if task is None:
                 return
             monitor_ids = {m.id for m in task.monitors}
+            if run.agent_id not in monitor_ids and run.run_id not in monitor_ids:
+                if any(
+                    e.kind == "detached" and e.monitor_id in {run.agent_id, run.run_id}
+                    for e in task.events
+                ):
+                    return
             monitor_id = run.agent_id if run.agent_id in monitor_ids else (
                 run.run_id if run.run_id in monitor_ids else (run.agent_id or run.run_id)
             )
@@ -1605,6 +1611,17 @@ class SubagentRegistry:
                 "finished": run.ended_at is not None,
             }
         return snap
+
+    def detach_supervision(self, parent_agent, target_id: str, task_id: str) -> bool:
+        """Clear ``supervision_task_id`` on a subagent run when it matches ``task_id``."""
+        session, run = self._find_for_supervision(parent_agent, target_id)
+        if not session or not run:
+            return False
+        with self._lock:
+            if run.supervision_task_id == task_id:
+                run.supervision_task_id = ""
+                return True
+        return False
 
     def supervision_snapshot(self, parent_agent, target_id: str) -> Optional[Dict[str, Any]]:
         """Read-only status snapshot of a supervised subagent for ``supervise`` views."""

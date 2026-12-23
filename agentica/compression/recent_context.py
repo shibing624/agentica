@@ -31,13 +31,18 @@ from agentica.utils.tokens import count_text_tokens
 # working window so smaller models still reclaim >= 85% of their window.
 DEFAULT_KEEP_TOKENS = 15_000
 KEEP_WINDOW_SHARE = 0.12
-MIN_KEEP_TOKENS = 2_000
+MIN_KEEP_TOKENS = 512
 
 RECENT_TOOL_OUTPUT_MAX_CHARS = 1250
 RECENT_TOOL_ARGS_MAX_CHARS = 240
 _MAX_ACTIVE_ITEMS = 15
 _PAD_MARK_PREFIX = "[pad "
-_CLOSING_TAG_RE = re.compile(r"</(recent_context|active_work)\s*>", re.IGNORECASE)
+# Neutralize every preamble tag (open & close) so verbatim text inside
+# <recent_context> / <active_work> can never hijack carried_rows or preamble peeling.
+_PREAMBLE_TAG_RE = re.compile(
+    r"<(/?(?:recent_context|active_work|dropped_span|session_notes|context_window)(?=[\s>/]))",
+    re.IGNORECASE,
+)
 
 
 def recent_keep_budget(working_window: int, keep_tokens: Optional[int] = None) -> int:
@@ -50,13 +55,14 @@ def recent_keep_budget(working_window: int, keep_tokens: Optional[int] = None) -
     requested = DEFAULT_KEEP_TOKENS if keep_tokens is None else int(keep_tokens)
     if working_window <= 0:
         return requested
-    window_cap = max(MIN_KEEP_TOKENS, int(working_window * KEEP_WINDOW_SHARE))
+    share_cap = int(working_window * KEEP_WINDOW_SHARE)
+    window_cap = share_cap if share_cap >= MIN_KEEP_TOKENS else max(0, share_cap)
     return min(requested, window_cap)
 
 
 def _escape_closing_tags(text: str) -> str:
-    """Neutralize literal closing tags inside historical text (injection defense)."""
-    return _CLOSING_TAG_RE.sub(r"<\/\1>", text)
+    """Neutralize literal preamble tags inside historical text (injection defense)."""
+    return _PREAMBLE_TAG_RE.sub(r"&lt;\1", text)
 
 
 def _is_pad(text: str) -> bool:
@@ -259,10 +265,21 @@ def build_active_work_snapshot(agent: Any) -> Optional[str]:
         user_id = agent.user_id
     else:
         # Lightweight test doubles may only supply session_id / user_id explicitly.
-        inst = agent.__dict__ if isinstance(agent.__dict__, dict) else {}
+        try:
+            inst = vars(agent)
+        except TypeError:
+            inst = {}
         cls = type(agent).__dict__
-        session_id = str(inst.get("session_id", cls.get("session_id")) or "")
-        user_id = inst.get("user_id", cls.get("user_id"))
+        raw_sid = inst.get("session_id")
+        if not isinstance(raw_sid, str):
+            cls_sid = cls.get("session_id")
+            raw_sid = cls_sid if isinstance(cls_sid, str) else ""
+        session_id = raw_sid
+        raw_uid = inst.get("user_id")
+        if raw_uid is None and "user_id" not in inst:
+            cls_uid = cls.get("user_id")
+            raw_uid = cls_uid if isinstance(cls_uid, str) else None
+        user_id = raw_uid if isinstance(raw_uid, str) else None
 
     sv_lines: List[str] = []
     bg_lines: List[str] = []

@@ -562,6 +562,9 @@ class SuperviseTool(Tool):
                 if not task_id or not monitor_id:
                     return "Error: task_id and monitor_id are required"
                 mid = monitor_id.strip()
+                # Validate task existence before mutating any external background record or subagent run.
+                if get_task(task_id, user_id) is None:
+                    raise KeyError(task_id)
                 explicit_label = " ".join(((label or summary or "")).split())
                 norm_kind, norm_label = normalize_monitor_kind(kind, mid, explicit_label)
                 caller_specified_canonical = (kind or "").strip().lower() in CANONICAL_MONITOR_KINDS
@@ -672,6 +675,25 @@ class SuperviseTool(Tool):
                     return "Error: task_id and monitor_id are required"
                 mid = monitor_id.strip()
                 task = detach_monitor(task_id, monitor_id=mid, reason=summary or "", user_id=user_id)
+                if _TERM_ID_RE.fullmatch(mid):
+                    try:
+                        from agentica.tools.background_processes import unlink_supervision_record
+
+                        unlink_supervision_record(
+                            session_id=session_id,
+                            monitor_id=mid,
+                            task_id=task.id,
+                            user_id=user_id,
+                        )
+                    except Exception:
+                        pass
+                elif agent is not None and _SUBAGENT_ID_RE.match(mid):
+                    try:
+                        from agentica.subagents import SubagentRegistry
+
+                        SubagentRegistry().detach_supervision(agent, mid, task.id)
+                    except Exception:
+                        pass
                 return self._format_write_receipt(
                     f"Detached `{mid}` from `{task.id}` — {task.name}",
                     task,

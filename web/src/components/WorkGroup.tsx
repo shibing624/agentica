@@ -547,7 +547,9 @@ function ToolDetail({
         </details>
       </div>
     );
-    const svId = extractSupervisionId(String(args.task_id ?? "")) || extractSupervisionId(resultText);
+    const svAction = String(args.action ?? "").trim().toLowerCase();
+    const svId = extractSupervisionId(String(args.task_id ?? ""))
+      || (svAction === "list" ? "" : extractSupervisionId(resultText));
     const sessionId = getState().curSess;
     return (
       <div className="wr-body sv-snapshots">

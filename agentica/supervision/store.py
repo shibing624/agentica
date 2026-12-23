@@ -124,17 +124,22 @@ def _append_journal(path: Path, task: SupervisionTask, new_events: List[Supervis
 
     Called under ``_lock(path)``. When upgrading an existing task that predates
     the journal file, seed the journal once with its current ``task.events`` so
-    nothing in the in-memory ring is lost.
+    nothing in the in-memory ring is lost. Journal write failures are non-fatal
+    because the state file already persisted the ring and ``read_all_events``
+    merges journal and ring.
     """
     if not new_events:
         return
     journal = path.with_suffix(".events.jsonl")
-    journal.parent.mkdir(parents=True, exist_ok=True)
-    to_write = task.events if not journal.exists() else new_events
-    fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        for event in to_write:
-            fh.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+    try:
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        to_write = task.events if not journal.exists() else new_events
+        fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            for event in to_write:
+                fh.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def _read(path: Path) -> Optional[SupervisionTask]:
@@ -306,6 +311,8 @@ def attach_monitor(task_id: str, *, monitor_id: str, kind: str = "watch", sessio
         existing_idx = next((i for i, m in enumerate(task.monitors) if m.id == monitor.id), None)
         if existing_idx is None:
             task.monitors.append(monitor)
+            # Clear any stale terminal status left from a previous attach/detach of the same id.
+            task.monitor_status.pop(monitor.id, None)
         else:
             prev = task.monitors[existing_idx]
             # Enrich missing metadata when re-attaching an existing monitor.
@@ -363,14 +370,14 @@ def update_task(task_id: str, *, status: Optional[str] = None, next_review_after
 
 
 def read_all_events(task_id: str, user_id: Optional[str] = None) -> List[SupervisionEvent]:
-    """Read full event history from ``.events.jsonl`` if present, else ``task.events``."""
+    """Read full event history, merging ``.events.jsonl`` and ``task.events`` by id."""
     try:
         journal = task_events_path(task_id, user_id)
     except ValueError:
         return []
+    seen: set[str] = set()
+    out: List[SupervisionEvent] = []
     if journal.is_file():
-        seen: set[str] = set()
-        out: List[SupervisionEvent] = []
         try:
             for raw_line in journal.read_text(encoding="utf-8").splitlines():
                 line = raw_line.strip()
@@ -382,16 +389,22 @@ def read_all_events(task_id: str, user_id: Optional[str] = None) -> List[Supervi
                     continue
                 if not isinstance(data, dict) or not data.get("id") or not data.get("kind"):
                     continue
-                ev = SupervisionEvent.from_dict(data)
+                try:
+                    ev = SupervisionEvent.from_dict(data)
+                except (ValueError, TypeError):
+                    continue
                 if ev.id not in seen:
                     seen.add(ev.id)
                     out.append(ev)
-            if out:
-                return out
         except OSError:
             pass
     task = get_task(task_id, user_id)
-    return list(task.events) if task else []
+    if task is not None:
+        for ev in task.events:
+            if ev.id not in seen:
+                seen.add(ev.id)
+                out.append(ev)
+    return out
 
 
 def query_events(

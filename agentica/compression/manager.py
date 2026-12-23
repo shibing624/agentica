@@ -321,7 +321,12 @@ class CompressionManager:
                     self.last_notes_authored = await _write_notes(side)
                 finally:
                     await side.close_client()
-            if not self.last_notes_authored and writer is not model and model is not None:
+            if (
+                not self.last_notes_authored
+                and not degraded_notes_only
+                and writer is not model
+                and model is not None
+            ):
                 # The answering model can be gone (credentials, quota, a
                 # fallback that only stood in for one call). A cold request on
                 # the model that serves next still beats a digest-only cut.
@@ -343,14 +348,14 @@ class CompressionManager:
             covered = [m for m in messages if m.role != "system"]
         covered_hash = _covered_prefix_hash(covered)
         keep_budget = recent_keep_budget(working or context_window, self.keep_recent_tokens)
-        recent_text, recent_cut = build_recent_context(
+        recent_text, _recent_cut = build_recent_context(
             covered, budget_tokens=keep_budget, model_id=model_id,
         )
         active_work = build_active_work_snapshot(agent)
-        # Avoid duplicating verbatim recent context inside <dropped_span> when
-        # older exchanges exist before recent_cut.
-        skim_span = covered[:recent_cut] if recent_cut > 0 else covered
-        notes_text, dropped_span = rollover_handover(skim_span, notes_path)
+        # Keep every covered turn indexed in <dropped_span> (bounded by _DIGEST_BUDGET)
+        # so turns carried verbatim in <recent_context> still survive in carried_rows
+        # across subsequent window cuts after they age out of <recent_context>.
+        notes_text, dropped_span = rollover_handover(covered, notes_path)
         window_topic = _derive_window_topic(notes_text, covered)
         toc_entries: List[Tuple[int, str]] = []
         if slog is not None:

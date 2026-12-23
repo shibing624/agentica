@@ -17,6 +17,7 @@ this pass reads the window and writes prose, it does not continue the task.
 import asyncio
 import json
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,12 +32,18 @@ from agentica.utils.log import logger
 from agentica.utils.tokens import count_text_tokens
 
 NOTES_AUTHOR_TIMEOUT_SECONDS = 120.0
+REACTIVE_NOTES_TIMEOUT_SECONDS = 25.0
 NOTES_HISTORY_MAX_ENTRIES = 20
 SHRINK_STEPS: Tuple[float, ...] = (0.70, 0.45, 0.25)
+_REACTIVE_SHRINK_STEPS: Tuple[float, ...] = (0.25,)
 _TRANSCRIPT_CLIP_CHARS = 2000
 _DEGRADED_ARGS_CLIP = 200
 _DEGRADED_USER_CLIP = 1200
 _DEFAULT_DEGRADED_WINDOW = 64_000
+_HTTP_413_RE = re.compile(
+    r"\b(?:http|status|error|code)\s*[:=]?\s*413\b|\b413\s+(?:payload|request|content)\b",
+    re.IGNORECASE,
+)
 
 _TOOL_MISFIRE_NUDGE = (
     "Do not call tools or continue the task. Return ONLY the structured session "
@@ -183,10 +190,18 @@ def _is_overflow_error(exc: BaseException) -> bool:
 
     if LoopState().is_prompt_too_long(exc):
         return True
-    if exc.__dict__.get("status_code") == 413:
+    try:
+        status_code = vars(exc).get("status_code")
+    except TypeError:
+        status_code = None
+    if status_code == 413:
         return True
     low = str(exc).lower()
-    return "payload too large" in low or "request entity too large" in low or "413" in low
+    return (
+        "payload too large" in low
+        or "request entity too large" in low
+        or bool(_HTTP_413_RE.search(low))
+    )
 
 
 def _render_degraded_content(content: Any) -> str:
@@ -342,12 +357,23 @@ def flatten_transcript_for_notes(
     parts.extend(r for r in rendered if r)
     result = "\n\n---\n\n".join(parts)
     # Final safety guard if even the single newest exchange still exceeds cap.
-    if count_text_tokens(result, model_id) > cap:
-        result = clip_head_tail(result, max(1200, cap * 3), marker="\n…[clipped]…\n")
+    cur_toks = count_text_tokens(result, model_id)
+    if cur_toks > cap:
+        chars_per_tok = len(result) / max(cur_toks, 1)
+        char_budget = max(256, int(cap * chars_per_tok * 0.9))
+        result = clip_head_tail(result, char_budget, marker="\n…[clipped]…\n")
+        while count_text_tokens(result, model_id) > cap and len(result) > 256:
+            char_budget = max(256, int(len(result) * 0.75))
+            result = clip_head_tail(result, char_budget, marker="\n…[clipped]…\n")
     return result
 
 
-async def _stream_notes_once(model: Any, request: List[Message]) -> Tuple[str, bool]:
+async def _stream_notes_once(
+    model: Any,
+    request: List[Message],
+    *,
+    timeout_seconds: Optional[float] = None,
+) -> Tuple[str, bool]:
     """Stream one notes request; returns ``(text, saw_tool_calls)``."""
     parts: List[str] = []
     saw_tool_calls = False
@@ -360,7 +386,8 @@ async def _stream_notes_once(model: Any, request: List[Message]) -> Tuple[str, b
             if chunk.tool_call is not None or chunk.finish_reason == "tool_calls":
                 saw_tool_calls = True
 
-    await asyncio.wait_for(collect(), timeout=NOTES_AUTHOR_TIMEOUT_SECONDS)
+    effective_timeout = NOTES_AUTHOR_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    await asyncio.wait_for(collect(), timeout=effective_timeout)
     return "".join(parts).strip(), saw_tool_calls
 
 
@@ -402,7 +429,12 @@ async def author_session_notes(
                 text, saw_tool_calls = await _stream_notes_once(model, request)
                 if not text and saw_tool_calls:
                     logger.info("Session notes attempt emitted tool_calls with no text; nudging once")
-                    nudge_req = [*request, Message(role="user", content=_TOOL_MISFIRE_NUDGE)]
+                    # Fold the nudge into the trailing instruction message so we keep
+                    # the prompt-cache prefix intact without appending consecutive user turns.
+                    nudge_req = [
+                        *messages,
+                        Message(role="user", content=f"{instr}\n\n{_TOOL_MISFIRE_NUDGE}"),
+                    ]
                     text, _ = await _stream_notes_once(model, nudge_req)
             except Exception as exc:
                 if _is_overflow_error(exc):
@@ -416,32 +448,56 @@ async def author_session_notes(
                     return None
 
         if need_degraded and not text:
-            for step in SHRINK_STEPS:
-                target = max(2048, int(window_size * step))
-                transcript = flatten_transcript_for_notes(
-                    messages, target_tokens=target, model_id=model_id,
-                )
-                if not transcript:
-                    break
-                degraded_req = [
-                    Message(
-                        role="user",
-                        content=(
-                            f"<conversation_transcript>\n{transcript}\n</conversation_transcript>\n\n"
-                            f"{instr}"
-                        ),
+            from agentica.model.base import Model
+
+            steps = _REACTIVE_SHRINK_STEPS if degraded_only else SHRINK_STEPS
+            degraded_timeout = (
+                min(REACTIVE_NOTES_TIMEOUT_SECONDS, NOTES_AUTHOR_TIMEOUT_SECONDS)
+                if degraded_only
+                else None
+            )
+            # Degraded requests don't share the prompt cache, so strip tool schemas
+            # via side_call_copy() to save tokens and prevent tool-call misfires.
+            degraded_model = model.side_call_copy() if isinstance(model, Model) else model
+            owns_degraded_model = degraded_model is not model
+            if owns_degraded_model:
+                degraded_model.run_tools = False
+            try:
+                for step in steps:
+                    target = max(2048, int(window_size * step))
+                    transcript = flatten_transcript_for_notes(
+                        messages, target_tokens=target, model_id=model_id,
                     )
-                ]
-                try:
-                    text, _ = await _stream_notes_once(model, degraded_req)
-                    if text:
+                    if not transcript:
                         break
-                except Exception as exc:
-                    if _is_overflow_error(exc):
-                        logger.info(f"Degraded notes step {step:.2f} still overflowed; shrinking further")
-                        continue
-                    logger.warning(f"Degraded session notes failed ({type(exc).__name__}: {exc}); the digest carries the window")
-                    return None
+                    base_content = (
+                        f"<conversation_transcript>\n{transcript}\n</conversation_transcript>\n\n"
+                        f"{instr}"
+                    )
+                    degraded_req = [Message(role="user", content=base_content)]
+                    try:
+                        text, saw_tool_calls = await _stream_notes_once(
+                            degraded_model, degraded_req, timeout_seconds=degraded_timeout,
+                        )
+                        if not text and saw_tool_calls:
+                            logger.info("Degraded notes attempt emitted tool_calls with no text; nudging once")
+                            nudge_req = [
+                                Message(role="user", content=f"{base_content}\n\n{_TOOL_MISFIRE_NUDGE}")
+                            ]
+                            text, _ = await _stream_notes_once(
+                                degraded_model, nudge_req, timeout_seconds=degraded_timeout,
+                            )
+                        if text:
+                            break
+                    except Exception as exc:
+                        if _is_overflow_error(exc):
+                            logger.info(f"Degraded notes step {step:.2f} still overflowed; shrinking further")
+                            continue
+                        logger.warning(f"Degraded session notes failed ({type(exc).__name__}: {exc}); the digest carries the window")
+                        return None
+            finally:
+                if owns_degraded_model:
+                    await degraded_model.close_client()
     finally:
         model.run_tools = run_tools
 

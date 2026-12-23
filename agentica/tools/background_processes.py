@@ -355,6 +355,7 @@ class BackgroundProcessCompleted:
     record_path: str = ""
     watch_outcome: str = ""
     supervision_task_id: str = ""
+    user_id: str = ""
 
     @property
     def elapsed(self) -> str:
@@ -679,6 +680,8 @@ class BackgroundProcessRegistry:
                         stop_requested=item.stop_requested,
                         record_path=item.record_path or "",
                         watch_outcome=watch_outcome,
+                        supervision_task_id=str(prior.get("supervision_task_id") or ""),
+                        user_id=str(prior.get("user_id") or self._user_id or ""),
                     )
                     payload = self._record_payload(item, session_id, self._user_id) if rec_path is not None else None
                 wrote_settled = True
@@ -1211,7 +1214,7 @@ def background_result_for_agent(event: BackgroundProcessCompleted) -> str:
     if desc:
         lines.append(f"Description: {desc}")
     lines.extend([f"Command: {event.command}", f"Log: {event.log_path}"])
-    sv_line = _supervision_report_line(event.supervision_task_id)
+    sv_line = _supervision_report_line(event.supervision_task_id, user_id=event.user_id or None)
     if sv_line:
         lines.append(f"Supervision: {sv_line}")
     if watch_note:
@@ -1271,7 +1274,7 @@ def render_batch_report(events: Sequence[BackgroundProcessCompleted]) -> str:
         desc = _clean_report_description(event.label, event.command)
         if desc:
             lines.append(f"  Description: {desc}")
-        sv_line = _supervision_report_line(event.supervision_task_id)
+        sv_line = _supervision_report_line(event.supervision_task_id, user_id=event.user_id or None)
         if sv_line:
             lines.append(f"  Supervision: {sv_line}")
     failures = [s for s in statuses if s != "finished"]
@@ -1930,6 +1933,7 @@ def completed_from_record(rec: Dict[str, Any]) -> Optional[BackgroundProcessComp
             stop_requested=bool(rec.get("stop_requested")),
             watch_outcome=str(rec.get("watch_outcome") or ""),
             supervision_task_id=str(rec.get("supervision_task_id") or ""),
+            user_id=str(rec.get("user_id") or ""),
         )
     except (TypeError, ValueError):
         return None
@@ -1954,7 +1958,7 @@ def _orphan_report(rec: Dict[str, Any]) -> str:
         [
             f"Command: {command}",
             f"Log: {rec.get('log_path') or ''}",
-            *([f"Supervision: {_supervision_report_line(str(rec.get('supervision_task_id') or ''))}"] if rec.get("supervision_task_id") else []),
+            *([f"Supervision: {_supervision_report_line(str(rec.get('supervision_task_id') or ''), user_id=str(rec.get('user_id') or '') or None)}"] if rec.get("supervision_task_id") else []),
             "",
             "The process that started this job is gone, so its exit code was never "
             "recorded and it is no longer running. Read the output before deciding "
@@ -2072,6 +2076,10 @@ def ingest_supervision_record(rec: Dict[str, Any], *, owner: str = "") -> bool:
     if task is None:
         return False
     monitor_id = str(rec.get("id") or "")
+    # Do not resurrect ghost events/monitor_status if this monitor was explicitly detached.
+    if monitor_id and not any(m.id == monitor_id for m in task.monitors):
+        if any(e.kind == "detached" and e.monitor_id == monitor_id for e in task.events):
+            return False
     suppress = False
     telemetry = rec.get("telemetry")
     if isinstance(telemetry, dict):
@@ -2100,9 +2108,12 @@ def ingest_supervision_record(rec: Dict[str, Any], *, owner: str = "") -> bool:
     suffix = "stopped" if requested else f"finished:{code}"
     if status in {"lost", "stalled", "unknown"}:
         suffix = status
+    rec_session = str(rec.get("session_id") or "")
+    sub_tag = rec_session.rsplit(".subagent.", 1)[1] if ".subagent." in rec_session else ""
+    event_id = f"watch:{monitor_id}:{sub_tag}:{suffix}" if sub_tag else f"watch:{monitor_id}:{suffix}"
     record_event(
         task_id, kind=event_kind, monitor_id=monitor_id, payload=payload,
-        summary=f"monitor {monitor_id} {detail}", event_id=f"watch:{monitor_id}:{suffix}",
+        summary=f"monitor {monitor_id} {detail}", event_id=event_id,
         user_id=scoped_owner or None,
     )
     return False
@@ -2141,7 +2152,6 @@ def link_supervision_record(
     if not root.is_dir():
         return None
     user_seg = safe_user_segment(user_id)
-    matched: Optional[Dict[str, Any]] = None
     patterns = (
         f"{user_seg}/*/{session_id}/background/{monitor_id}.json",
         f"{user_seg}/*/{session_id}.subagent.*/background/{monitor_id}.json",
@@ -2156,10 +2166,39 @@ def link_supervision_record(
                 if _write_json_atomic(path, rec):
                     snap = dict(rec)
                     _sync_watch_spec_from_handoff(snap, mutate=False)
-                    matched = snap
-        if matched is not None:
-            break
-    return matched
+                    return snap
+    return None
+
+
+def unlink_supervision_record(
+    *, session_id: str, monitor_id: str, task_id: str, user_id: Optional[str] = None,
+) -> int:
+    """Remove ``supervision_task_id`` from background/watch records matching ``task_id``."""
+    from agentica.compression.tool_result_storage import safe_user_segment
+
+    if not session_id or not monitor_id or not task_id:
+        return 0
+    if not _BACKGROUND_ID_RE.fullmatch(monitor_id):
+        return 0
+    root = _projects_root()
+    if not root.is_dir():
+        return 0
+    user_seg = safe_user_segment(user_id)
+    cleared = 0
+    patterns = (
+        f"{user_seg}/*/{session_id}/background/{monitor_id}.json",
+        f"{user_seg}/*/{session_id}.subagent.*/background/{monitor_id}.json",
+    )
+    for pattern in patterns:
+        for path in sorted(root.glob(pattern)):
+            with _record_lock(path):
+                rec = _read_json_record(path)
+                if rec is None or rec.get("supervision_task_id") != task_id:
+                    continue
+                rec.pop("supervision_task_id", None)
+                if _write_json_atomic(path, rec):
+                    cleared += 1
+    return cleared
 
 
 def tag_supervision_record(

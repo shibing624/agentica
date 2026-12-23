@@ -275,3 +275,137 @@ def test_supervision_rejects_path_traversal_task_ids(tmp_path, monkeypatch):
         pass
     else:
         raise AssertionError("expected invalid task id")
+
+
+def test_attach_validates_task_before_mutating_background_or_subagent(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    from agentica.tools.background_processes import _background_root
+    from agentica.tools.supervise_tool import SuperviseTool
+
+    bg_dir = _background_root(str(tmp_path), "u").parent / "s_bad" / "background"
+    bg_dir.mkdir(parents=True)
+    rec_path = bg_dir / "term_7.json"
+    rec_path.write_text(
+        json.dumps({"id": "term_7", "session_id": "s_bad", "user_id": "u", "kind": "command", "label": "job"}),
+        encoding="utf-8",
+    )
+
+    tool = SuperviseTool()
+    agent = type("A", (), {"session_id": "s_bad", "user_id": "u"})()
+    res = tool.supervise(action="attach", task_id="sv_deadbeefcafe", monitor_id="term_7", agent=agent)
+    assert res.startswith("Error:")
+    rec = json.loads(rec_path.read_text(encoding="utf-8"))
+    assert "supervision_task_id" not in rec
+
+
+def test_detach_unlinks_background_record_and_prevents_ghost_events(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    from agentica.supervision.store import create_task, get_task
+    from agentica.tools.background_processes import _background_root, ingest_supervision_record
+    from agentica.tools.supervise_tool import SuperviseTool
+
+    bg_dir = _background_root(str(tmp_path), "u").parent / "s_det" / "background"
+    bg_dir.mkdir(parents=True)
+    rec_path = bg_dir / "term_9.json"
+    rec_path.write_text(
+        json.dumps({"id": "term_9", "session_id": "s_det", "user_id": "u", "kind": "command", "label": "worker"}),
+        encoding="utf-8",
+    )
+
+    tool = SuperviseTool()
+    agent = type("A", (), {"session_id": "s_det", "user_id": "u"})()
+    task = create_task(name="detach test", goal="g", session_id="s_det", user_id="u")
+    tool.supervise(action="attach", task_id=task.id, monitor_id="term_9", agent=agent)
+    assert json.loads(rec_path.read_text(encoding="utf-8"))["supervision_task_id"] == task.id
+
+    tool.supervise(action="detach", task_id=task.id, monitor_id="term_9", summary="superseded", agent=agent)
+    assert "supervision_task_id" not in json.loads(rec_path.read_text(encoding="utf-8"))
+
+    # Even if a concurrent sweep had already read the pre-detach snapshot, ingest must not resurrect ghost state.
+    stale_snap = {
+        "id": "term_9",
+        "session_id": "s_det",
+        "user_id": "u",
+        "kind": "command",
+        "supervision_task_id": task.id,
+        "finished_at": 100.0,
+        "returncode": 1,
+    }
+    ingest_supervision_record(stale_snap, owner="u")
+    after = get_task(task.id, "u")
+    assert after is not None
+    assert after.monitors == []
+    assert "term_9" not in after.monitor_status
+    assert not any(e.kind == "failed" and e.monitor_id == "term_9" for e in after.events)
+
+
+def test_link_supervision_record_stops_on_first_subagent_and_disambiguates_events(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    from agentica.supervision.store import create_task, get_task, attach_monitor
+    from agentica.tools.background_processes import (
+        _background_root,
+        link_supervision_record,
+        load_supervision_job_views,
+        ingest_supervision_record,
+    )
+
+    proj_dir = _background_root(str(tmp_path), "u").parent
+    for suffix, label in (("sa_aaa", "child-A job"), ("sa_bbb", "child-B job")):
+        d = proj_dir / f"s_sub.subagent.{suffix}" / "background"
+        d.mkdir(parents=True)
+        (d / "term_3.json").write_text(
+            json.dumps({
+                "id": "term_3",
+                "session_id": f"s_sub.subagent.{suffix}",
+                "user_id": "u",
+                "kind": "command",
+                "label": label,
+                "command": "echo hi",
+                "started_at": 10.0,
+                "finished_at": 20.0,
+                "returncode": 0,
+            }),
+            encoding="utf-8",
+        )
+
+    task = create_task(name="sub collision", goal="g", session_id="s_sub", user_id="u")
+    matched = link_supervision_record(session_id="s_sub", monitor_id="term_3", task_id=task.id, user_id="u")
+    assert matched is not None
+    assert matched["label"] == "child-A job"
+
+    rec_a = json.loads((proj_dir / "s_sub.subagent.sa_aaa" / "background" / "term_3.json").read_text())
+    rec_b = json.loads((proj_dir / "s_sub.subagent.sa_bbb" / "background" / "term_3.json").read_text())
+    assert rec_a.get("supervision_task_id") == task.id
+    assert "supervision_task_id" not in rec_b
+
+    views = load_supervision_job_views(session_id="s_sub", user_id="u")
+    assert views["term_3"]["label"] == matched["label"]
+
+    # Distinct subagent records with same term_3 id produce distinct event ids when ingested.
+    attach_monitor(task.id, monitor_id="term_3", kind="command", session_id="s_sub", user_id="u")
+    rec_b["supervision_task_id"] = task.id
+    ingest_supervision_record(rec_a, owner="u")
+    ingest_supervision_record(rec_b, owner="u")
+    updated = get_task(task.id, "u")
+    completed_evts = [e for e in updated.events if e.kind == "completed" and e.monitor_id == "term_3"]
+    assert len(completed_evts) == 2
+
+
+def test_read_all_events_merges_ring_and_tolerates_corrupt_or_missing_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    from agentica.supervision.store import create_task, record_event, read_all_events, task_events_path
+
+    task = create_task(name="journal merge", goal="g", session_id="s_j", user_id="u")
+    record_event(task.id, kind="progress", summary="in-journal", event_id="ev-1", user_id="u")
+    journal = task_events_path(task.id, "u")
+    # Inject a corrupt line with non-int at_ms (previously caused TypeError) and drop a later ring event from journal.
+    with journal.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"id": "bad", "kind": "progress", "at_ms": {"oops": 1}}) + "\n")
+    orig_journal = journal.read_text(encoding="utf-8")
+    record_event(task.id, kind="milestone", summary="only-in-ring", event_id="ev-2", user_id="u")
+    journal.write_text(orig_journal, encoding="utf-8")
+
+    all_evts = read_all_events(task.id, "u")
+    ids = {e.id for e in all_evts}
+    assert "ev-1" in ids
+    assert "ev-2" in ids

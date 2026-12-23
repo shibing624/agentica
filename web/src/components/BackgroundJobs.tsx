@@ -638,7 +638,7 @@ export function BackgroundJobs({
         stopping={stopping === job.id}
         output={isOpen ? output : ""}
         outputRef={isOpen ? outputRef : undefined}
-        rowRef={isOpen ? selectedRow : undefined}
+        rowRef={currentPane === "terminals" && isOpen ? selectedRow : undefined}
         supervisionTask={svTask}
         onToggle={() => {
           setMenuMode("pinned");
@@ -672,7 +672,7 @@ export function BackgroundJobs({
         subagents={subRuns}
         now={now}
         defaultOpen={expandedSv === task.id}
-        rowRef={expandedSv === task.id ? selectedRow : undefined}
+        rowRef={currentPane === "supervision" && expandedSv === task.id ? selectedRow : undefined}
         onLog={onOpenFile && ((path) => {
           const target = normalizeMentionedPath(path, cwd || null);
           if (target) { onOpenFile(target); setMenuMode("closed"); }
@@ -731,7 +731,7 @@ export function BackgroundJobs({
           <button
             type="button"
             className={"bg-row" + (liveRow ? " live" : " settled")}
-            ref={isOpen ? selectedRow : undefined}
+            ref={currentPane === "subagents" && isOpen ? selectedRow : undefined}
             aria-expanded={isOpen}
             title={isOpen ? S.chat.bgCollapseRow : S.chat.bgExpandRow}
             onClick={() => {

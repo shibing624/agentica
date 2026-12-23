@@ -19,6 +19,7 @@ so that chrome is not a second hit. Digest lines have no timestamp
 ``load()``. ``search_session`` may still hit model-authored notes.
 """
 import json
+import re
 from fractions import Fraction
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
@@ -48,6 +49,10 @@ _DIGEST_BUDGET = 3600
 # separately on every cut.
 _DROPPED_SPAN_OPEN = "<dropped_span>"
 _DROPPED_SPAN_CLOSE = "</dropped_span>"
+_DIGEST_PREAMBLE_TAG_RE = re.compile(
+    r"<(/?(?:recent_context|active_work|dropped_span|session_notes|context_window)(?=[\s>/]))",
+    re.IGNORECASE,
+)
 
 
 def _tag_body(text: str, open_tag: str, close_tag: str) -> str:
@@ -222,8 +227,11 @@ def _collect(messages: Sequence[Message]) -> Tuple[List[Tuple[int, str]], List[s
             raw = durable if isinstance(durable, str) else ""
             # Carried rows ride in front of this turn's own prose, keeping the
             # span chronological: earlier windows, then this row's question.
-            for carried in carried_rows(raw):
-                turns.append((_RANK_KEEP, carried))
+            # Only real window-preamble messages (starting with <context_window>)
+            # carry a prior digest; ordinary user text quoting <dropped_span> must not.
+            if raw.lstrip().startswith("<context_window>"):
+                for carried in carried_rows(raw):
+                    turns.append((_RANK_KEEP, carried))
             text = strip_window_preamble(raw)
             if not text.strip() or _is_pad(text):
                 continue
@@ -320,7 +328,7 @@ def compose_transcript_digest(
             else "No dropped turns to skim."
         )
         parts.append("")
-    return "\n".join(parts)
+    return _DIGEST_PREAMBLE_TAG_RE.sub(r"&lt;\1", "\n".join(parts))
 
 
 def rollover_handover(
