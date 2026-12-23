@@ -231,3 +231,51 @@ test("unrecognized edit output remains readable and copyable without invented li
   assert.match(html, /tool-copy-btn/);
   assert.doesNotMatch(html, /fd-no|code-frame-bar/);
 });
+
+test("non-zero execute exit stays neutral while true tool errors carry error state", () => {
+  const nonZeroItem = {
+    kind: "tool",
+    name: "execute",
+    argsStr: JSON.stringify({ command: "pytest -q", description: "Run tests" }),
+    result: "1 failed, 73 passed\n\n[Exit code: 1]",
+    isError: false,
+    exitCode: 1,
+    toolCallId: "exec-nonzero",
+  };
+  const collapsed = renderToStaticMarkup(React.createElement(MemoryRouter, {},
+    React.createElement(WorkGroup, {
+      items: [nonZeroItem, { kind: "tool", name: "read_file", argsStr: JSON.stringify({ file_path: "a.py" }), result: "1\ta", toolCallId: "other" }],
+      pendingToolCallId: "other",
+    })));
+  assert.match(collapsed, /wr-call-res-text">1 failed, 73 passed</);
+  assert.match(collapsed, /class="wr-exit" data-tone="neutral">退出码 1<\/span>/);
+  assert.doesNotMatch(collapsed, /wr-exit-dot/);
+
+  const expanded = renderToStaticMarkup(React.createElement(MemoryRouter, {},
+    React.createElement(WorkGroup, { items: [nonZeroItem], pendingToolCallId: "exec-nonzero" })));
+  assert.match(expanded, /class="term-state-dot neutral"/);
+  assert.match(expanded, /class="term-exit" data-tone="neutral">退出码 1<\/span>/);
+  assert.doesNotMatch(expanded, /term-output err|wr-exit-dot/);
+
+  const errorItem = {
+    kind: "tool",
+    name: "execute",
+    argsStr: JSON.stringify({ command: "sleep 999", description: "Timed out command" }),
+    result: "Error: Command timed out after 30s",
+    isError: true,
+    exitCode: null,
+    toolCallId: "exec-err",
+  };
+  const collapsedErr = renderToStaticMarkup(React.createElement(MemoryRouter, {},
+    React.createElement(WorkGroup, {
+      items: [errorItem, { kind: "tool", name: "read_file", argsStr: JSON.stringify({ file_path: "a.py" }), result: "1\ta", toolCallId: "other" }],
+      pendingToolCallId: "other",
+    })));
+  assert.match(collapsedErr, /class="wr-exit" data-tone="error"><span class="wr-exit-dot"/);
+  assert.doesNotMatch(collapsedErr, /wr-call-res-text/);
+
+  const expandedErr = renderToStaticMarkup(React.createElement(MemoryRouter, {},
+    React.createElement(WorkGroup, { items: [errorItem], pendingToolCallId: "exec-err" })));
+  assert.match(expandedErr, /class="term-state-dot error"/);
+  assert.match(expandedErr, /class="term-output err"/);
+});

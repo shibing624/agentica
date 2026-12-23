@@ -864,7 +864,7 @@ class TestFallbackToolTransaction(unittest.TestCase):
                     "function": {"name": "add_numbers", "arguments": "{\"a\": 2, \"b\": 3}"},
                 }]))
                 return
-                yield  # noqa: unreachable — marks this as an async generator
+                yield  # unreachable — marks this as an async generator
             fallback_calls["saw_tool_result"] = any(
                 msg.role == "tool" and msg.tool_call_id == "call_add" and msg.content == "5"
                 for msg in messages
@@ -932,7 +932,7 @@ class TestStreamingOpenFailureFallsBack(unittest.TestCase):
             raise openai.APIConnectionError(
                 message="Connection error.", request=httpx.Request("POST", "http://x")
             )
-            yield  # noqa: unreachable — makes this a lazy async generator
+            yield  # unreachable — makes this a lazy async generator
 
         async def fallback_stream(messages):
             messages.append(Message(role="assistant", content="from fallback"))

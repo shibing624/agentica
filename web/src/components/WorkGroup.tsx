@@ -347,22 +347,21 @@ function ToolRow({
   const bgRunning = bgJob ? isLiveJob(bgJob) : false;
   const shellParsed = isShell && !running && part.result != null ? parseShellOutput(resultText, isError, part.exitCode) : null;
   const tone = toolResultTone(isError, shellParsed?.exitCode ?? null);
-  const shellExitFailed = Boolean(
-    (shellParsed && shellParsed.exitCode !== null && shellParsed.exitCode !== 0)
-    || bgJob?.status === "failed",
-  );
-  const rowFailed = isError || shellExitFailed;
+  const shellExitCode = shellParsed && shellParsed.exitCode !== null && shellParsed.exitCode !== 0
+    ? shellParsed.exitCode
+    : null;
+  const rowFailed = isError || bgJob?.status === "failed";
   const card = !running && !rowFailed && resultText ? parseToolResultCard(part.name, resultText) : null;
   const hasExplicitDesc = isShell && Boolean(firstLine(String(args.description ?? "")));
-  // A failed call keeps its own description; the failure is the neutral badge
-  // after it (dsh `ExitCodeBadge`), and the error text lives in the detail.
+  // Align with dsh: only `isError` marks a tool row as failed; a foreground
+  // command's non-zero exit code is result data shown as a neutral badge.
   const action = agentId && runId && part.name !== "task" ? S.chat.subagentAction[part.name] : "";
   const waited = part.name === "wait" && terminal;
   const summary = action || (waited ? terminal.label || terminal.command || S.chat.bgTerminals : toolSummary(part, S));
-  const failBadge = bgJob || running
+  const statusBadge = bgJob || running
     ? ""
-    : shellExitFailed && shellParsed?.exitCode != null
-      ? S.chat.bgExitCode(shellParsed.exitCode)
+    : shellExitCode != null
+      ? S.chat.bgExitCode(shellExitCode)
       : isError ? S.chat.toolFailed : "";
   const cmdPreview = hasExplicitDesc ? formatToolDisplay("execute", args, cwd).replace(/\s+/g, " ").trim() : "";
   const summaryTip = action || waited ? toolSummary(part, S) : hasExplicitDesc && cmdPreview ? `${summary}\n$ ${cmdPreview}` : summary;
@@ -448,7 +447,12 @@ function ToolRow({
           {child && !open && <span className={"wr-bg-pill wr-child-pill " + (childWaiting ? "stalled" : childLive ? "running" : child.status === "completed" ? "completed" : child.status === "error" ? "failed" : "stalled")}>
             {childWaiting ? S.chat.approvalWaiting : S.chat.taskStatus(child.status)}{!!child.tool_count && <span> · {S.chat.taskMeta(child.tool_count)}</span>}
           </span>}
-          {failBadge && <span className="wr-exit" data-tone={tone}><span className="wr-exit-dot" aria-hidden />{failBadge}</span>}
+          {statusBadge && (
+            <span className="wr-exit" data-tone={tone}>
+              {tone === "error" && <span className="wr-exit-dot" aria-hidden />}
+              {statusBadge}
+            </span>
+          )}
           {awaitingApproval && !childWaiting && <span className="work-awaiting">{S.chat.approvalWaiting}</span>}
           {stats && (
             <span className="wr-diff"><span className="add">+{stats.added}</span> <span className="del">-{stats.removed}</span></span>

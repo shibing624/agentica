@@ -171,7 +171,7 @@ test("toolResultPreview keeps execute output for inline arrow display and copy/p
   assert.deepEqual(A.parseShellOutput(output, false, 0), { output, exitCode: 0 });
   assert.deepEqual(A.parseShellOutput(output + "\n\n[Exit code: 1]", false, 1), { output, exitCode: 1 });
   assert.deepEqual(A.parseShellOutput("Error: timed out", true, null), { output: "timed out", exitCode: null });
-  assert.equal(A.toolResultTone(false, 1), "warning");
+  assert.equal(A.toolResultTone(false, 1), "neutral");
   assert.equal(A.toolResultTone(true, 127), "error");
   assert.equal(A.toolResultTone(false, 0), "neutral");
   assert.equal(A.toolResultPreview("read_file", "line 1\nline 2"), "");

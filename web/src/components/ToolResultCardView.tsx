@@ -208,6 +208,8 @@ export function TerminalCard({
   const S = useStrings();
   const { output, exitCode } = parseShellOutput(resultText, isError, recordedExitCode);
   const tone = toolResultTone(isError, exitCode);
+  const hasNonZeroExit = exitCode !== null && exitCode !== 0;
+  const dotState = running ? "running" : isError ? "error" : hasNonZeroExit ? "neutral" : "done";
   const stateLabel = S.chat.taskStatus(running ? "running" : isError ? "error" : "completed");
   const cwdLabel = promptCwdLabel(workDir);
   const cmdBody = command.endsWith("\n") ? command.slice(0, -1) : command;
@@ -225,15 +227,18 @@ export function TerminalCard({
           {cmdLines.map((line, i) => (
             <div key={i} className="term-prompt-line">
               {i === 0 && (
-                <span className={"term-state-dot " + (running ? "running" : tone === "neutral" ? "done" : tone)} aria-hidden />
+                <span className={"term-state-dot " + dotState} aria-hidden />
               )}
               <span className="term-cwd">{i === 0 ? cwdLabel : "$"}</span>
               <span className="term-cmd">{line}</span>
             </div>
           ))}
         </div>
-        {!running && exitCode !== null && exitCode !== 0 && (
-          <span className="term-exit" data-tone={tone}><span className="wr-exit-dot" aria-hidden />{S.chat.bgExitCode(exitCode)}</span>
+        {!running && hasNonZeroExit && (
+          <span className="term-exit" data-tone={tone}>
+            {tone === "error" && <span className="wr-exit-dot" aria-hidden />}
+            {S.chat.bgExitCode(exitCode)}
+          </span>
         )}
         {openableBgLog && onOpenFile && (
           <button type="button" className="term-copy" title={S.chat.bgOpenLogTip} onClick={() => onOpenFile(openableBgLog)}>

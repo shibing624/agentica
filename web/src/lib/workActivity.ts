@@ -159,8 +159,8 @@ export function parseShellOutput(raw: string, isError = false, recordedExitCode?
   return { output: text.replace(/\n$/, ""), exitCode: isError ? null : 0 };
 }
 
-export function toolResultTone(isError: boolean, exitCode: number | null): "error" | "warning" | "neutral" {
-  return isError ? "error" : exitCode !== null && exitCode !== 0 ? "warning" : "neutral";
+export function toolResultTone(isError: boolean, _exitCode?: number | null): "error" | "neutral" {
+  return isError ? "error" : "neutral";
 }
 
 /**

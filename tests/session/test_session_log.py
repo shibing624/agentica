@@ -2023,12 +2023,13 @@ class TestRecentTurns:
         from agentica.session.rows import image_marker
 
         log = SessionLog("edge-turns", base_dir=tmp_dir)
-        log.append("user", f"看下这张图{image_marker([f'{"a" * 64}.png'])}")
+        long_img = f"{'a' * 64}.png"
+        log.append("user", f"看下这张图{image_marker([long_img])}")
         log.append("assistant", "截图里报错在第 10 行")
         log.append("compact_boundary", "", summary="summary")
         log.append(
             "user",
-            f"<context_window>\nkept\n</context_window>\n\n看下这张图{image_marker([f'{"a" * 64}.png'])}",
+            f"<context_window>\nkept\n</context_window>\n\n看下这张图{image_marker([long_img])}",
             window_replay=True,
         )
         log.append("assistant", "截图里报错在第 10 行", window_replay=True)

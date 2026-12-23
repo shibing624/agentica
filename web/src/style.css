@@ -2082,10 +2082,12 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .wg-content{min-width:0}
 .wr-sum.wr-file-link{flex:0 1 auto;cursor:pointer;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:color .1s,text-decoration-color .1s}
 .wr-sum.wr-file-link:hover{color:var(--fg);text-decoration-color:currentColor}
-/* dsh `ExitCodeBadge`: a neutral capsule, a small red dot carries the failure. */
-.wr-exit,.term-exit{flex-shrink:0;display:inline-flex;align-items:center;gap:5px;margin-left:8px;padding:0 8px;border-radius:999px;background:var(--bg3);color:var(--fg2);font-size:11.5px;line-height:20px;font-variant-numeric:tabular-nums}
-.wr-exit-dot{flex:none;width:4px;height:4px;border-radius:50%;background:#dc2626}
-[data-tone="warning"] > .wr-exit-dot{background:#b45309}
+/* Tool error badge vs neutral shell exit-code capsule (dsh-aligned): only
+   true tool errors carry error tint/dot; non-zero shell exits stay neutral. */
+.wr-exit,.term-exit{flex-shrink:0;display:inline-flex;align-items:center;gap:5px;margin-left:8px;padding:0 8px;border-radius:999px;background:var(--bg3);color:var(--fg3);font-size:11.5px;line-height:20px;font-variant-numeric:tabular-nums}
+.wr-exit[data-tone="error"],.term-exit[data-tone="error"]{background:rgba(220,38,38,.12);color:#dc2626}
+[data-theme="dark"] .wr-exit[data-tone="error"],[data-theme="dark"] .term-exit[data-tone="error"]{background:rgba(248,113,113,.18);color:#f87171}
+.wr-exit-dot{flex:none;width:4px;height:4px;border-radius:50%;background:currentColor}
 .wr-sum:has(+.wr-exit){flex:0 1 auto}
 .wr-bg-pill{flex-shrink:0;margin-left:8px;padding:0 7px;border-radius:999px;font-family:var(--mono);font-size:11px;line-height:18px;font-variant-numeric:tabular-nums;background:var(--bg3);color:var(--fg2)}
 .wr-bg-pill.running{background:rgba(37,99,235,.12);color:#2563eb}
@@ -2160,8 +2162,8 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .term-sr-state{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .term-state-dot{position:absolute;left:calc(-1 * var(--term-gutter) + 10px);top:10px;width:6px;height:6px;border-radius:50%;transform:translateY(-50%)}
 .term-state-dot.done{background:#16a34a}
+.term-state-dot.neutral{background:var(--fg3)}
 .term-state-dot.error{background:#dc2626}
-.term-state-dot.warning{background:#b45309}
 .term-state-dot.running{background:#2563eb;animation:wg-shimmer 1.2s ease-in-out infinite}
 .term-cwd{flex:none;color:var(--fg3);user-select:text}
 .term-cmd{min-width:0;color:var(--fg);white-space:pre-wrap;word-break:break-word}
