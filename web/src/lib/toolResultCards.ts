@@ -32,7 +32,7 @@ export const CARD_MAX_ROWS = 8;
 // read_file: `f"{n:6d}\t{text}"` per line, plus a `[Showing lines …]` trailer.
 const READ_LINE = /^\s*(\d+)\t([\s\S]*)$/;
 const READ_NOTE = /^\[Showing lines .*\]$/;
-const READ_EMPTY = /^File is empty:\s*(.+)$/;
+const READ_EMPTY = /^(?:File is empty:|Offset \d+ is beyond end of file:)\s*(.+)$/;
 // grep: `path:line:content`; a long line is a window, `path:line: col=N, line_len=M: …`.
 const GREP_LINE = /^(.+?):(\d+):([\s\S]*)$/;
 const GREP_WINDOW = /^ col=\d+, line_len=\d+: /;

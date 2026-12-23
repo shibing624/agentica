@@ -1068,7 +1068,7 @@ class BuiltinFileTool(Tool):
           window; ``limit`` then keeps the oldest lines of it
           (offset=-50, limit=10 → lines N-49..N-40).
 
-        A tail scan of a huge file times out after 20 seconds.
+        Reading a huge file times out after 20 seconds.
         file_path may be absolute, relative to ``work_dir`` (or the session
         working directory), or `~`-prefixed. Lines longer than 2000 characters
         are truncated.
@@ -1111,32 +1111,41 @@ class BuiltinFileTool(Tool):
 
         limit = limit if limit is not None else self.max_read_lines
         scan = self._read_window(path, file_path, offset, limit)
-        if offset < 0:
-            try:
-                result, total_lines, start_shown, actual_end = await asyncio.wait_for(scan, timeout=_READ_TIMEOUT)
-            except asyncio.TimeoutError:
+        try:
+            result, total_lines, start_shown, actual_end = await asyncio.wait_for(
+                scan, timeout=_READ_TIMEOUT
+            )
+        except asyncio.TimeoutError:
+            if offset < 0:
                 raise TimeoutError(
                     f"read_file timed out after {_READ_TIMEOUT} seconds while "
                     f"reading from the end of {file_path}. Use a smaller tail "
                     f"or a narrower file."
                 ) from None
-        else:
-            result, total_lines, start_shown, actual_end = await scan
-            # The guard bounds what enters the context, so it measures the
-            # window, not the file: it used to refuse `limit=1` on any file
-            # over 256KB — the first record of a big JSONL was unreadable,
-            # while the same call with `tail` went through.
-            window_bytes = len(result.encode("utf-8"))
-            if window_bytes > self.MAX_FILE_SIZE_BYTES:
-                raise ValueError(
-                    f"Lines {start_shown}-{actual_end} of {file_path} are "
-                    f"{window_bytes:,} bytes, over the {self.MAX_FILE_SIZE_BYTES:,}-byte "
-                    f"read limit (the file has {total_lines:,} lines). "
-                    f"Pass a smaller limit."
-                )
+            raise TimeoutError(
+                f"read_file timed out after {_READ_TIMEOUT} seconds while "
+                f"reading {file_path}. The file is too large to scan within the timeout."
+            ) from None
+
+        # The guard bounds what enters the context, so it measures the
+        # window, not the file — enforced symmetrically for top-down and tail reads.
+        window_bytes = len(result.encode("utf-8"))
+        if window_bytes > self.MAX_FILE_SIZE_BYTES:
+            advice = "Pass a smaller tail or limit." if offset < 0 else "Pass a smaller limit."
+            raise ValueError(
+                f"Lines {start_shown}-{actual_end} of {file_path} are "
+                f"{window_bytes:,} bytes, over the {self.MAX_FILE_SIZE_BYTES:,}-byte "
+                f"read limit (the file has {total_lines:,} lines). "
+                f"{advice}"
+            )
 
         if total_lines == 0:
             result = f"File is empty: {path}"
+        elif offset >= total_lines:
+            result = (
+                f"Offset {offset} is beyond end of file: {path} "
+                f"({total_lines} total lines)"
+            )
         elif start_shown > 1 or actual_end < total_lines:
             result += (
                 f"\n\n[Showing lines {start_shown}-{actual_end} of {total_lines} total lines]"

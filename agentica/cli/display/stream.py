@@ -721,8 +721,8 @@ class StreamDisplayManager:
                 # Clamp reads past EOF (range start > end) to 0.
                 n = max(0, int(m.group(2)) - int(m.group(1)) + 1)
                 return f"{n} lines"
-            # Empty file: a one-line notice, not numbered content.
-            if str(result_content).startswith("File is empty:"):
+            # Empty file or past-EOF offset: a one-line notice, not numbered content.
+            if re.match(r"^(?:File is empty:|Offset \d+ is beyond end of file:)", str(result_content)):
                 return "0 lines"
             n = len(lines)
             return f"{n} lines" if n else ""

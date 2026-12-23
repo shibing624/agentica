@@ -410,6 +410,37 @@ class TestBuiltinFileToolReadCorrectness:
             with pytest.raises(TimeoutError, match="from the end"):
                 asyncio.run(file_tool.read_file(str(p), tail=1))
 
+    def test_read_file_forward_times_out_on_slow_scan(self, file_tool, tmp_dir):
+        p = Path(tmp_dir, "slow_fwd.log")
+        p.write_text("x\n")
+
+        async def hang(*args, **kwargs):
+            await asyncio.sleep(1)
+            return "", 0, 1, 0
+
+        with patch.object(file_tool, "_read_window", hang), \
+             patch("agentica.tools.builtin.file_tool._READ_TIMEOUT", 0.05):
+            with pytest.raises(TimeoutError, match="timed out"):
+                asyncio.run(file_tool.read_file(str(p), offset=0, limit=10))
+
+    def test_read_file_tail_window_over_cap_is_refused(self, file_tool, tmp_dir):
+        p = Path(tmp_dir, "wide_tail.txt")
+        p.write_text("\n".join("z" * 1900 for _ in range(600)))
+
+        with pytest.raises(ValueError, match="Pass a smaller tail or limit") as exc:
+            asyncio.run(file_tool.read_file(str(p), tail=500))
+        message = str(exc.value)
+        assert "Lines 101-600" in message and "600 lines" in message
+
+    def test_read_file_offset_past_eof_reports_total_lines(self, file_tool, tmp_dir):
+        p = Path(tmp_dir, "short_eof.txt")
+        p.write_text("a\nb\nc\n")
+
+        result = asyncio.run(file_tool.read_file(str(p), offset=10, limit=5))
+        assert "Offset 10 is beyond end of file" in result
+        assert "(3 total lines)" in result
+        assert "[Showing lines" not in result
+
 
 class TestBuiltinFileToolWriteFile:
     def test_write_result_carries_actual_file_change(self, file_tool, tmp_dir):

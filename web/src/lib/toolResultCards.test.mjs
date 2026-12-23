@@ -117,6 +117,13 @@ test("read_file card keeps empty-file notice instead of falling back to raw JSON
   assert.deepEqual(card, { kind: "read", lines: [], note: "File is empty: /repo/empty.py" });
   const html = render(card);
   assert.match(html, /File is empty: \/repo\/empty\.py/);
+
+  const pastEof = parseToolResultCard("read_file", "Offset 1200 is beyond end of file: /repo/app.py (1000 total lines)");
+  assert.deepEqual(pastEof, {
+    kind: "read",
+    lines: [],
+    note: "Offset 1200 is beyond end of file: /repo/app.py (1000 total lines)",
+  });
 });
 
 test("grep card keeps the top eight rows behind show-all", () => {

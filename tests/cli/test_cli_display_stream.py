@@ -704,6 +704,8 @@ class TestReadFileCountSummary(unittest.TestCase):
         from agentica.cli.display import StreamDisplayManager
         res = "\n\n[Showing lines 601-504 of 504 total lines]"
         self.assertEqual(StreamDisplayManager._result_count_summary("read_file", res), "0 lines")
+        notice = "Offset 600 is beyond end of file: /tmp/a.py (504 total lines)"
+        self.assertEqual(StreamDisplayManager._result_count_summary("read_file", notice), "0 lines")
 
     def test_empty_file_notice_is_zero_lines(self):
         from agentica.cli.display import StreamDisplayManager
