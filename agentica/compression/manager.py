@@ -21,6 +21,12 @@ from agentica.compression.evict import trailing_user_turn_start
 from agentica.compression.new_window import notes_path_for, start_new_context_window
 from agentica.compression.notes import rollover_handover
 from agentica.compression.notes_author import author_session_notes
+from agentica.compression.recent_context import (
+    DEFAULT_KEEP_TOKENS,
+    build_active_work_snapshot,
+    build_recent_context,
+    recent_keep_budget,
+)
 from agentica.model.message import Message
 from agentica.utils.log import logger
 from agentica.utils.tokens import count_tokens
@@ -196,6 +202,7 @@ class CompressionManager:
     """
     model: Optional[Any] = None
     compact_token_limit: Optional[Union[int, str]] = None
+    keep_recent_tokens: int = DEFAULT_KEEP_TOKENS
 
     stats: Dict[str, Any] = field(default_factory=dict)
     window_id: int = 0
@@ -246,6 +253,7 @@ class CompressionManager:
         notes_request: Optional[List["Message"]] = None,
         trigger: str = "auto",
         notes_model: Optional[Any] = None,
+        degraded_notes_only: bool = False,
     ) -> bool:
         """Layer 2: install a fresh context window. No LLM summary.
 
@@ -283,18 +291,23 @@ class CompressionManager:
         notes_path = notes_path_for(slog)
         self.last_notes_authored = False
         writer = notes_model if notes_model is not None else model
+        context_window = 0
+        if model is not None and isinstance(model.context_window, int):
+            context_window = model.context_window
+        working = working_context_window(context_window, self.compact_token_limit)
+
         async def _write_notes(target_model: Any) -> bool:
+            kwargs: Dict[str, Any] = {}
             if custom_instructions:
-                return (
-                    await author_session_notes(
-                        notes_request,
-                        target_model,
-                        notes_path,
-                        custom_instructions=custom_instructions,
-                    )
-                    is not None
-                )
-            return await author_session_notes(notes_request, target_model, notes_path) is not None
+                kwargs["custom_instructions"] = custom_instructions
+            if degraded_notes_only:
+                kwargs["degraded_only"] = True
+            if working > 0:
+                kwargs["working_window"] = working
+            return (
+                await author_session_notes(notes_request, target_model, notes_path, **kwargs)
+                is not None
+            )
 
         if notes_request is not None and writer is not None:
             if writer is model:
@@ -320,11 +333,8 @@ class CompressionManager:
         self.window_id += 1
         self.reminder_claimed = False
 
-        context_window = 0
-        if model is not None and isinstance(model.context_window, int):
-            context_window = model.context_window
-        working = working_context_window(context_window, self.compact_token_limit)
         tokens_left = working if working else context_window
+        model_id = model.id if model is not None else "gpt-4o"
 
         if keep_trailing_turn:
             tail_start = trailing_user_turn_start(messages)
@@ -332,7 +342,15 @@ class CompressionManager:
         else:
             covered = [m for m in messages if m.role != "system"]
         covered_hash = _covered_prefix_hash(covered)
-        notes_text, dropped_span = rollover_handover(covered, notes_path)
+        keep_budget = recent_keep_budget(working or context_window, self.keep_recent_tokens)
+        recent_text, recent_cut = build_recent_context(
+            covered, budget_tokens=keep_budget, model_id=model_id,
+        )
+        active_work = build_active_work_snapshot(agent)
+        # Avoid duplicating verbatim recent context inside <dropped_span> when
+        # older exchanges exist before recent_cut.
+        skim_span = covered[:recent_cut] if recent_cut > 0 else covered
+        notes_text, dropped_span = rollover_handover(skim_span, notes_path)
         window_topic = _derive_window_topic(notes_text, covered)
         toc_entries: List[Tuple[int, str]] = []
         if slog is not None:
@@ -351,6 +369,8 @@ class CompressionManager:
             tokens_left=tokens_left,
             notes_path=notes_path,
             notes_text=notes_text,
+            recent_context=recent_text,
+            active_work=active_work,
             dropped_span=dropped_span,
             keep_trailing_turn=keep_trailing_turn,
             window_toc=toc_entries,

@@ -124,23 +124,58 @@ def _peel_layer(text: str) -> str:
         return text
     s = s[close + len(_WINDOW_CLOSE):].lstrip()
 
-    if s.startswith("<session_notes"):
-        ends = [
-            s.find("\n</session_notes>\n\n<dropped_span>\n"),
-            s.find(f"\n</session_notes>\n\n{_CONTINUATION_HEAD}"),
-            s.find(f"\n</session_notes>\n\n{_WINDOW_OPEN}"),
-        ]
+    def _peel_tag(src: str, tag: str, next_markers: Tuple[str, ...]) -> str:
+        open_tok = f"<{tag}"
+        if not src.startswith(open_tok):
+            return src
+        close_tok = f"</{tag}>"
+        ends = [src.find(f"\n{close_tok}\n\n{m}") for m in next_markers]
         end = next((e for e in ends if e >= 0), -1)
         if end >= 0:
-            s = s[end + len("\n</session_notes>"):].lstrip()
-        else:
-            line = s.rfind("\n</session_notes>")
-            if line >= 0:
-                s = s[line + len("\n</session_notes>"):].lstrip()
-            else:
-                plain = s.find("</session_notes>")
-                if plain >= 0:
-                    s = s[plain + len("</session_notes>"):].lstrip()
+            return src[end + len(f"\n{close_tok}"):].lstrip()
+        line = src.rfind(f"\n{close_tok}")
+        if line >= 0:
+            return src[line + len(f"\n{close_tok}"):].lstrip()
+        plain = src.find(close_tok)
+        if plain >= 0:
+            return src[plain + len(close_tok):].lstrip()
+        return src
+
+    if s.startswith("<session_notes"):
+        s = _peel_tag(
+            s,
+            "session_notes",
+            (
+                "<recent_context>\n",
+                "<active_work>\n",
+                "<dropped_span>\n",
+                _CONTINUATION_HEAD,
+                _WINDOW_OPEN,
+            ),
+        )
+
+    if s.startswith("<recent_context>"):
+        s = _peel_tag(
+            s,
+            "recent_context",
+            (
+                "<active_work>\n",
+                "<dropped_span>\n",
+                _CONTINUATION_HEAD,
+                _WINDOW_OPEN,
+            ),
+        )
+
+    if s.startswith("<active_work>"):
+        s = _peel_tag(
+            s,
+            "active_work",
+            (
+                "<dropped_span>\n",
+                _CONTINUATION_HEAD,
+                _WINDOW_OPEN,
+            ),
+        )
 
     if s.startswith("<dropped_span>"):
         cont = s.rfind(f"\n</dropped_span>\n\n{_CONTINUATION_HEAD}")

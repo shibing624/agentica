@@ -35,6 +35,15 @@ from agentica.compression.notes import (
     notes_are_ready,
     rollover_handover,
 )
+from agentica.compression.notes_author import (
+    flatten_transcript_for_notes,
+)
+from agentica.compression.recent_context import (
+    DEFAULT_KEEP_TOKENS,
+    build_active_work_snapshot,
+    build_recent_context,
+    recent_keep_budget,
+)
 from agentica.compression.token_budget import (
     REMINDER_REMAINING_RATIO,
     full_window_text,
@@ -73,6 +82,11 @@ __all__ = [
     "compose_transcript_digest",
     "notes_are_ready",
     "rollover_handover",
+    "flatten_transcript_for_notes",
+    "DEFAULT_KEEP_TOKENS",
+    "build_active_work_snapshot",
+    "build_recent_context",
+    "recent_keep_budget",
     "REMINDER_REMAINING_RATIO",
     "full_window_text",
     "remaining_text",

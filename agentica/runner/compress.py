@@ -404,7 +404,13 @@ class CompressMixin:
         before = len(messages)
         t0 = time.monotonic()
         compacted = await cm.auto_compact(
-            messages, model=model, force=True, keep_trailing_turn=True,
+            messages,
+            model=model,
+            force=True,
+            keep_trailing_turn=True,
+            notes_request=messages,
+            notes_model=CompressMixin._notes_model(agent, model),
+            degraded_notes_only=True,
         )
         if compacted:
             CompressMixin._note_compaction(agent)

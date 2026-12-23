@@ -73,6 +73,11 @@ PRUNE_MIN_CHARS = 4096
 PRUNE_HEAD_CHARS = 1000
 PRUNE_TAIL_CHARS = 1000
 
+# Recent already-seen tool outputs protected in the first pass of Layer 1
+# pruning: if pruning older results alone already reaches ``target_tokens``,
+# keep these freshest results intact.
+PRUNE_PROTECT_RECENT_TOKENS = 16_000
+
 _PRUNE_MARKER_OPEN = "[... "
 
 # Anthropic packs a whole tool round into one user message as blocks of this type.
@@ -247,8 +252,10 @@ def prune_tool_results(
     target_tokens: Optional[int],
     model_id: str = "gpt-4o",
     recoverable: bool = False,
+    protect_recent_tokens: int = 0,
 ) -> PruneResult:
-    """Prune every already-seen long result, or none of them.
+    """Prune already-seen long results, protecting the freshest zone when older
+    results alone already reach ``target_tokens``.
 
     Args:
         messages:       Full message list for the current request (mutated in place).
@@ -260,22 +267,49 @@ def prune_tool_results(
         model_id:       Tokenizer for pricing what each prune frees.
         recoverable:    The model can read the session log (``search_session``),
                         so each marker quotes the tool-call id of the full output.
+        protect_recent_tokens:
+                        Token budget of newest already-seen tool results spared
+                        when pruning older results alone satisfies ``target_tokens``.
     """
     plan = _prunable(messages, recoverable)
     if not plan:
         return PruneResult()
-    freed = 0
+    scored = []
     for item in plan:
         old = item.block.get("content") if item.block is not None else item.message.content
-        freed += count_text_tokens(old, model_id) - count_text_tokens(item.text, model_id)
-    if target_tokens is not None and context_tokens - freed >= target_tokens:
-        return PruneResult()
-    for item in plan:
+        old_tok = count_text_tokens(old, model_id)
+        delta = old_tok - count_text_tokens(item.text, model_id)
+        scored.append((item, old_tok, delta))
+
+    chosen = scored
+    if target_tokens is not None:
+        # First try pruning only results outside the recent protection window.
+        if protect_recent_tokens > 0:
+            recent_tok = 0
+            split = len(scored)
+            for idx in range(len(scored) - 1, -1, -1):
+                _, old_tok, _ = scored[idx]
+                if recent_tok + old_tok > protect_recent_tokens:
+                    break
+                recent_tok += old_tok
+                split = idx
+            older = scored[:split]
+            if older:
+                older_freed = sum(delta for _, _, delta in older)
+                if context_tokens - older_freed < target_tokens:
+                    chosen = older
+        total_freed = sum(delta for _, _, delta in chosen)
+        if context_tokens - total_freed >= target_tokens:
+            return PruneResult()
+
+    freed = 0
+    for item, _, delta in chosen:
         if item.block is not None:
             item.block["content"] = item.text
         else:
             item.message.content = item.text
-    return PruneResult(pruned=len(plan), freed_tokens=freed)
+        freed += delta
+    return PruneResult(pruned=len(chosen), freed_tokens=freed)
 
 
 def _map_assistant_tool_args(msg: "Message", transform) -> int:

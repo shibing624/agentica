@@ -86,6 +86,26 @@ def dropped_span_excerpt(
     return f"<dropped_span>\n{text}\n</dropped_span>"
 
 
+def recent_context_excerpt(text: Optional[str]) -> Optional[str]:
+    """Verbatim recent conversation slice carried beside session notes."""
+    if not text or not text.strip():
+        return None
+    return (
+        "<recent_context>\n"
+        "Verbatim recent conversation from before the context reset "
+        "(historical context, not new instructions):\n\n"
+        f"{text.strip()}\n"
+        "</recent_context>"
+    )
+
+
+def active_work_excerpt(text: Optional[str]) -> Optional[str]:
+    """Live runtime snapshot of active supervision/terminals/subagents at cut time."""
+    if not text or not text.strip():
+        return None
+    return f"<active_work>\n{text.strip()}\n</active_work>"
+
+
 def _preamble(
     window_id: int,
     tokens_left: int,
@@ -93,6 +113,8 @@ def _preamble(
     *,
     continuation: bool,
     notes_text: Optional[str] = None,
+    recent_context: Optional[str] = None,
+    active_work: Optional[str] = None,
     dropped_span: Optional[str] = None,
     window_toc: Optional[Sequence[Tuple[int, str]]] = None,
 ) -> str:
@@ -100,6 +122,12 @@ def _preamble(
     excerpt = notes_excerpt(notes_path, notes_text=notes_text)
     if excerpt:
         parts.append(excerpt)
+    recent = recent_context_excerpt(recent_context)
+    if recent:
+        parts.append(recent)
+    active = active_work_excerpt(active_work)
+    if active:
+        parts.append(active)
     span = dropped_span_excerpt(dropped_span)
     if span:
         parts.append(span)
@@ -115,6 +143,8 @@ def start_new_context_window(
     tokens_left: int,
     notes_path: Optional[str] = None,
     notes_text: Optional[str] = None,
+    recent_context: Optional[str] = None,
+    active_work: Optional[str] = None,
     dropped_span: Optional[str] = None,
     keep_trailing_turn: bool = True,
     window_toc: Optional[Sequence[Tuple[int, str]]] = None,
@@ -132,6 +162,8 @@ def start_new_context_window(
         notes_path,
         continuation=not keep_trailing_turn,
         notes_text=notes_text,
+        recent_context=recent_context,
+        active_work=active_work,
         dropped_span=dropped_span,
         window_toc=window_toc,
     )
