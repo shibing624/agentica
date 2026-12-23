@@ -348,3 +348,48 @@ def test_trace_events_around_turn_window_and_forward_after_paging(client_and_svc
     w3 = client.get(f"/api/sessions/windowed/trace/events?turns=4&after={w2['next_after']}&projected=true").json()
     assert w3["has_newer"] is False
     assert [e["row"]["turn"] for e in w3["events"] if e["type"] == "user"] == [7, 8, 9, 10]
+
+
+def test_share_capabilities_and_publish_routes(client_and_svc, monkeypatch):
+    client, _ = client_and_svc
+    for key in ("COS_SECRET_ID", "COS_SECRET_KEY", "COS_REGION", "COS_BUCKET", "COS_PUBLIC_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+
+    cap = client.get("/api/share/capabilities")
+    assert cap.status_code == 200
+    assert cap.json() == {"cos_enabled": False, "pages_open_in_browser": False}
+
+    unconfigured = client.post("/api/share/publish", json={"html": "<html>ok</html>", "title": "demo"})
+    assert unconfigured.status_code == 503
+
+    monkeypatch.setenv("COS_SECRET_ID", "id")
+    monkeypatch.setenv("COS_SECRET_KEY", "key")
+    monkeypatch.setenv("COS_REGION", "ap-shanghai")
+    monkeypatch.setenv("COS_BUCKET", "bucket-123")
+    monkeypatch.setenv("COS_PUBLIC_BASE_URL", "https://share.example.com")
+
+    cap_on = client.get("/api/share/capabilities")
+    assert cap_on.status_code == 200
+    assert cap_on.json() == {"cos_enabled": True, "pages_open_in_browser": True}
+
+    captured = {}
+
+    async def fake_upload(body: bytes, suffix: str, content_type: str) -> str:
+        captured["body"] = body
+        captured["suffix"] = suffix
+        captured["content_type"] = content_type
+        return "https://share.example.com/agentica/abc.html"
+
+    monkeypatch.setattr("agentica.tools.cos_tool.upload", fake_upload)
+    pub = client.post("/api/share/publish", json={"html": "<!doctype html><html>hi</html>", "title": "My Share"})
+    assert pub.status_code == 200
+    assert pub.json() == {
+        "url": "https://share.example.com/agentica/abc.html",
+        "title": "My Share",
+        "pages_open_in_browser": True,
+    }
+    assert captured == {
+        "body": b"<!doctype html><html>hi</html>",
+        "suffix": ".html",
+        "content_type": "text/html; charset=utf-8",
+    }

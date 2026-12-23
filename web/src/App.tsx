@@ -10,6 +10,7 @@ import { AppLayout } from "./components/AppShell";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PageFind } from "./components/PageFind";
 import { ConfirmDialog, Toast } from "./components/Feedback";
+const ShareDialog = lazy(() => import("./components/ShareDialog").then((m) => ({ default: m.ShareDialog })));
 import { applyLang } from "./i18n";
 import { primeSettings } from "./lib/settingsModal";
 import { resolveDesktopShortcut } from "./lib/fontSize";
@@ -102,6 +103,7 @@ export function App() {
       <PageFind />
       <Toast />
       <ConfirmDialog />
+      <Suspense fallback={null}><ShareDialog /></Suspense>
     </BrowserRouter>
   );
 }

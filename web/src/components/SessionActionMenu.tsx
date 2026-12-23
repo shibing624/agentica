@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStrings } from "../i18n";
 import {
-  IconArchive, IconCheck, IconCopyOutline, IconFork, IconPencil, IconPin, IconPinOff, IconPlus, IconSearch, IconSnooze, IconTrash,
+  IconArchive, IconCheck, IconCopyOutline, IconFork, IconPencil, IconPin, IconPinOff, IconPlus, IconSearch, IconShare, IconSnooze, IconTrash,
 } from "../icons";
 import { computeSnoozeUntil, isSnoozeActive, type SnoozePreset } from "../lib/sessionTriage";
 import { computeFixedMenuPos } from "../lib/workspaceUi";
@@ -9,7 +9,7 @@ import {
   archiveSession, deleteSession, forkSession, markSessionUnread, newChatInDir,
   pinSession, settleSession, snoozeSession, switchTo,
 } from "../sessions";
-import { getState, showToast } from "../store";
+import { getState, openShareDialog, showToast } from "../store";
 import { openPageFind } from "./PageFind";
 
 /**
@@ -189,6 +189,16 @@ export function SessionActionMenu({
         onClick={run(() => { if (!isDraft) void forkSession(id); })}
       >
         <IconFork /><span>{S.chat.forkSession}</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="p-menu-item"
+        disabled={isDraft}
+        aria-disabled={isDraft}
+        onClick={run(() => { if (!isDraft) openShareDialog({ sessionId: id, scope: "session" }); })}
+      >
+        <IconShare /><span>{S.chat.shareSession}</span>
       </button>
       <button
         type="button"

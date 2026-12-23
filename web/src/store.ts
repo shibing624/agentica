@@ -236,6 +236,12 @@ export type CuaSessionState = {
  */
 export type FoldedReplies = "all" | "final";
 
+export type ShareTarget = {
+  sessionId: string;
+  scope: "turn" | "session";
+  msgIdx?: number;
+};
+
 export type ProfileForm = {
   name: string;
   editing: boolean;
@@ -387,6 +393,7 @@ export type AppState = {
   busyEnter: BusyEnterBehavior;
   toast: { show: boolean; msg: string; action?: { label: string; onClick: () => void } };
   confirm: { open: boolean; title: string; msg: string; okLabel: string; onOk: (() => void) | null };
+  shareTarget: ShareTarget | null;
   dirModal: { open: boolean; forNewSession: boolean; value: string };
   dirHistory: string[];
   dirBrowse: { open: boolean; path: string; parent: string | null; dirs: { name: string; path: string }[] };
@@ -564,6 +571,7 @@ const state: AppState = {
   busyEnter: readBusyEnter(localStorage.getItem("ag_busy_enter")),
   toast: { show: false, msg: "" },
   confirm: { open: false, title: "", msg: "", okLabel: "", onOk: null },
+  shareTarget: null,
   dirModal: { open: false, forNewSession: false, value: "" },
   dirHistory: [],
   dirBrowse: { open: false, path: "", parent: null, dirs: [] },
@@ -707,6 +715,14 @@ export function askConfirm(opts: { title: string; msg: string; okLabel?: string;
 
 export function closeConfirm() {
   setState({ confirm: { open: false, title: "", msg: "", okLabel: "", onOk: null } });
+}
+
+export function openShareDialog(target: ShareTarget) {
+  setState({ shareTarget: target });
+}
+
+export function closeShareDialog() {
+  setState({ shareTarget: null });
 }
 
 /** Cache is per account: the same browser logging in as `kk` must not

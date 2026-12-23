@@ -42,12 +42,12 @@ import {
   Logo, IconPlus, IconClose, IconBook, IconAsk, IconAuto, IconSidebarRight,
   IconAllowAll, IconSend, IconStop, IconArrowDown, IconPencil,
   IconChevronDown, IconThumbUp, IconThumbDown, IconFork, IconSpinner,
-  IconCheck, IconTrash, IconQueue, IconSearch, IconCompact, IconSessionDetails, IconPanelBottom,
+  IconCheck, IconTrash, IconQueue, IconSearch, IconCompact, IconSessionDetails, IconPanelBottom, IconShare,
 } from "../icons";
 import {
   applyCuaActivity, bump, clearInterruptedState, dequeueApproval, dequeueQuestion,
   dismissInterruptedBanner, enqueueApproval, enqueueQuestion, getState,
-  isStreamResuming, markStreamResuming, normDir, projectNameForDir, saveSessions,
+  isStreamResuming, markStreamResuming, normDir, openShareDialog, projectNameForDir, saveSessions,
   sessionViews, setState, updateTerminalDrawer,
   showToast, useAppState, type ApprovalDecision, type ApprovalRequest, type ChatMsg, type QueuedMessage,
 } from "../store";
@@ -2170,6 +2170,10 @@ function MessageFooter({ m, live, sessionId, idx, copyText }: {
           <button type="button" className="msg-act" title={S.chat.fork}
                   onClick={() => void forkAt(sessionId!, idx)}>
             <IconFork />
+          </button>
+          <button type="button" className="msg-act" title={S.chat.shareTurn} aria-label={S.chat.shareTurn}
+                  onClick={() => openShareDialog({ sessionId: sessionId!, scope: "turn", msgIdx: idx })}>
+            <IconShare />
           </button>
         </>
       )}

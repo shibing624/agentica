@@ -726,3 +726,17 @@ export const IconFoldVertical = () => (
     <path d="M5 12.4L8 9.4L11 12.4" />
   </S>
 );
+export const IconShare = () => (
+  <S strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M8 2.5v7" />
+    <path d="M5.25 5.25L8 2.5l2.75 2.75" />
+    <path d="M3.25 8.5v3.25A1.75 1.75 0 005 13.5h6a1.75 1.75 0 001.75-1.75V8.5" />
+  </S>
+);
+export const IconLink = () => (
+  <S strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.75 9.25l2.5-2.5" />
+    <path d="M9.5 10.25l1.75-1.75a2.12 2.12 0 10-3-3L6.5 7.25" />
+    <path d="M6.5 5.75L4.75 7.5a2.12 2.12 0 103 3L9.5 8.75" />
+  </S>
+);

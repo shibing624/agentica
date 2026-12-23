@@ -479,6 +479,19 @@ export const fetchTraceOutline = (sessionId: string) =>
   request<{ session_id: string; turns: TurnOutlineItem[] }>(
     `/api/sessions/${encodeURIComponent(sessionId)}/trace/outline`,
   );
+export type ShareCapabilities = {
+  cos_enabled: boolean;
+  pages_open_in_browser: boolean;
+};
+export type SharePublishResult = {
+  url: string;
+  title: string;
+  pages_open_in_browser: boolean;
+};
+export const fetchShareCapabilities = () =>
+  request<ShareCapabilities>("/api/share/capabilities");
+export const publishShareHtml = (html: string, title: string) =>
+  postJson<SharePublishResult>("/api/share/publish", { html, title });
 
 export type WorkspaceScope = { root: string; session_id: string; binding: string };
 export type WorkspaceTarget = string | WorkspaceScope;

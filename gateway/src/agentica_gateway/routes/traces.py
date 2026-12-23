@@ -5,6 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
 
 from agentica.session.trace import with_row_views
 
@@ -12,6 +13,13 @@ from .. import deps
 from ..services.agent_service import AgentService
 
 router = APIRouter()
+
+MAX_SHARE_HTML_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+class SharePublishRequest(BaseModel):
+    html: str = Field(..., min_length=1)
+    title: str = Field("", max_length=200)
 
 
 @router.get("/api/sessions/{session_id}/trace/events")
@@ -135,3 +143,38 @@ async def export_session(
         media_type="application/x-ndjson",
         filename=f"{session_id}.jsonl",
     )
+
+
+@router.get("/api/share/capabilities")
+async def share_capabilities():
+    """Whether optional self-hosted public-link publishing (COS) is configured."""
+    from agentica.tools.cos_tool import cos_configured, cos_pages_open_in_browser
+
+    return {
+        "cos_enabled": cos_configured(),
+        "pages_open_in_browser": cos_pages_open_in_browser(),
+    }
+
+
+@router.post("/api/share/publish")
+async def publish_share(body: SharePublishRequest):
+    """Publish a self-contained share HTML page to user-configured COS."""
+    from agentica.tools.cos_tool import cos_configured, cos_pages_open_in_browser, upload
+
+    if not cos_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="COS is not configured (COS_SECRET_ID/COS_SECRET_KEY/COS_REGION/COS_BUCKET).",
+        )
+    raw = body.html.encode("utf-8")
+    if len(raw) > MAX_SHARE_HTML_BYTES:
+        raise HTTPException(status_code=413, detail="Share HTML exceeds 10 MB limit")
+    try:
+        url = await upload(raw, ".html", "text/html; charset=utf-8")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"COS upload failed: {e}") from e
+    return {
+        "url": url,
+        "title": body.title,
+        "pages_open_in_browser": cos_pages_open_in_browser(),
+    }
