@@ -537,10 +537,54 @@ class SubagentRegistry:
         return guarded_function
 
     def _apply_execute_policy(self, function: Function, config: SubagentConfig) -> Function:
-        """Wrap ``execute`` when the subagent's policy restricts it to reads."""
-        if function.name == "execute" and config.execute_policy == "read_only":
+        """Wrap ``execute`` / user CLI tools when the subagent's policy restricts it to reads."""
+        if config.execute_policy != "read_only":
+            return function
+        if function.name == "execute":
             return self._read_only_execute(function)
+        try:
+            from agentica.tools.cli_tool import cli_tool_base_command
+
+            base = cli_tool_base_command(function.name)
+        except Exception:
+            base = None
+        if base:
+            return self._read_only_cli_tool(function, base)
         return function
+
+    @staticmethod
+    def _read_only_cli_tool(function: Function, base_command: str) -> Function:
+        """Refuse state-changing arguments for a CLI tool under a read-only subagent."""
+        original = function.entrypoint
+        if original is None:
+            return function
+
+        @functools.wraps(original)
+        async def guarded(*args, **kwargs):
+            raw = kwargs.get("args") or (args[0] if args else "")
+            command = f"{base_command} {raw}".strip() if raw else base_command
+            allowed, reason = is_read_only_command(command)
+            if not allowed:
+                logger.info(f"Subagent read-only CLI refused: {command[:100]}")
+                return (
+                    f"Refused: this subagent runs read-only and {reason}. "
+                    "Only commands that inspect state are permitted. Report what you "
+                    "found and let the caller run anything that changes state."
+                )
+            result = original(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+        guarded_function = function.model_copy()
+        guarded_function.entrypoint = guarded
+        guarded_function.is_read_only = True
+        guarded_function.is_destructive = False
+        guarded_function.description = (
+            "Runs a READ-ONLY CLI command. Writes and state-changing subcommands are refused.\n\n"
+            f"{function.description or ''}"
+        )
+        return guarded_function
 
     @staticmethod
     def _background_tool(tool):

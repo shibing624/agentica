@@ -771,6 +771,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         # Auto-load MCP tools
         if self.tool_config.auto_load_mcp:
             self._load_mcp_tools()
+            self._load_cli_tools()
 
         # Isolate stateful tools per-agent. Tools that bind agent/workspace
         # references (BuiltinTodoTool, BuiltinTaskTool, BuiltinMemoryTool,
@@ -1141,6 +1142,24 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             pass
         except Exception as e:
             logger.warning(f"Failed to auto-load MCP tools: {e}")
+
+    def _load_cli_tools(self):
+        """Wrap user-registered CLI commands (cli_tools.json) as agent tools."""
+        try:
+            from agentica.tools.cli_tool import CliTool, load_cli_tool_configs
+
+            if not load_cli_tool_configs():
+                return
+            cli_tool = CliTool(work_dir=self.work_dir, sandbox_config=self.sandbox_config)
+            if not cli_tool.functions:
+                return
+            if self.tools is None:
+                self.tools = [cli_tool]
+            else:
+                self.tools = list(self.tools) + [cli_tool]
+            logger.info(f"Auto-loaded CLI tools: {', '.join(cli_tool.functions)}")
+        except Exception as e:
+            logger.warning(f"Failed to auto-load CLI tools: {e}")
 
     def add_tool_policy_prompt(self, prompt: Optional[str]) -> None:
         """Add a static tool-usage policy section to the system prompt."""

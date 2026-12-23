@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Plugins panel over HTTP: skills CRUD must see its own writes, MCP CRUD."""
+import io
 import json
+import zipfile
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -195,3 +197,180 @@ class TestMcpCrud:
         assert row2["defer_loading"] is False
         stored = json.loads((home / "mcp.json").read_text(encoding="utf-8"))
         assert stored["mcpServers"]["cc-srv"]["defer_loading"] is False
+
+
+def _skill_zip(entries: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in entries.items():
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+class TestSkillsGroupsAndUpload:
+    def test_listing_marks_user_skills_as_user_group(self, client):
+        c, _, _ = client
+        c.post("/api/skills", json={"name": "mine", "description": "d", "content": "x"})
+        row = c.get("/api/skills").json()["skills"][0]
+        assert row["group"] == "user"
+
+    def test_upload_zip_installs_all_files(self, client):
+        c, svc, home = client
+        package = _skill_zip({
+            "my-skill/SKILL.md": "---\nname: zip-skill\ndescription: from zip\n---\n\n# Body",
+            "my-skill/scripts/run.sh": "#!/bin/sh\necho hi\n",
+            "my-skill/references/notes.md": "ref",
+        })
+        resp = c.post(
+            "/api/skills/upload",
+            files={"file": ("my-skill.zip", package, "application/zip")},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["slug"] == "zip-skill"
+        target = home / "skills" / "zip-skill"
+        assert (target / "SKILL.md").is_file()
+        assert (target / "scripts" / "run.sh").read_text(encoding="utf-8").startswith("#!/bin/sh")
+        assert (target / "references" / "notes.md").is_file()
+        listed = c.get("/api/skills").json()["skills"]
+        assert [s["name"] for s in listed] == ["zip-skill"]
+        svc._invalidate_cache.assert_awaited()
+
+    def test_upload_zip_without_skill_md_is_refused(self, client):
+        c, _, _ = client
+        package = _skill_zip({"README.md": "no skill here"})
+        resp = c.post(
+            "/api/skills/upload",
+            files={"file": ("bad.zip", package, "application/zip")},
+        )
+        assert resp.status_code == 400
+        assert "SKILL.md" in resp.json()["detail"]
+
+    def test_upload_zip_rejects_path_traversal(self, client):
+        c, _, _ = client
+        package = _skill_zip({"../evil/SKILL.md": "---\nname: x\ndescription: y\n---\n"})
+        resp = c.post(
+            "/api/skills/upload",
+            files={"file": ("evil.zip", package, "application/zip")},
+        )
+        assert resp.status_code == 400
+
+    def test_upload_zip_requires_frontmatter(self, client):
+        c, _, _ = client
+        package = _skill_zip({"s/SKILL.md": "# no frontmatter"})
+        resp = c.post(
+            "/api/skills/upload",
+            files={"file": ("s.zip", package, "application/zip")},
+        )
+        assert resp.status_code == 400
+
+
+class TestSkillHubRoutes:
+    def test_search_and_install_route_through_hub(self, client, monkeypatch):
+        c, svc, _ = client
+        from agentica.skills import hub
+
+        class Meta:
+            name = "pdf"
+            description = "Work with PDFs"
+            source = "skills-sh"
+            identifier = "skills-sh/pdf"
+            trust_level = "community"
+            repo = "owner/repo"
+            path = "skills/pdf"
+            tags = ["pdf"]
+
+        monkeypatch.setattr(hub, "unified_search", lambda q, sources=None, source_filter="all", limit=10, deduplicate=True: [Meta()])
+        monkeypatch.setattr(hub, "hub_install", lambda identifier, category="", force=False, sources=None: (True, "ok"))
+        found = c.get("/api/skills/hub/search?q=pdf")
+        assert found.status_code == 200
+        assert found.json()["results"][0]["identifier"] == "skills-sh/pdf"
+        installed = c.post("/api/skills/hub/install", json={"identifier": "skills-sh/pdf"})
+        assert installed.status_code == 200
+        svc._invalidate_cache.assert_awaited()
+
+    def test_install_failure_returns_detail(self, client, monkeypatch):
+        c, _, _ = client
+        from agentica.skills import hub
+
+        monkeypatch.setattr(hub, "hub_install", lambda *a, **k: (False, "blocked by scan"))
+        resp = c.post("/api/skills/hub/install", json={"identifier": "x/y"})
+        assert resp.status_code == 400
+        assert "blocked by scan" in resp.json()["detail"]
+
+
+class TestCliToolsCrud:
+    def test_add_list_delete(self, client):
+        c, svc, home = client
+        added = c.post("/api/cli-tools", json={
+            "name": "gh", "description": "GitHub CLI", "command": "gh",
+            "args": ["api"], "env": {"TOKEN": "x"}, "timeout": 30,
+        })
+        assert added.status_code == 200, added.text
+        rows = c.get("/api/cli-tools").json()["tools"]
+        assert rows == [{
+            "name": "gh", "description": "GitHub CLI", "command": "gh",
+            "args": ["api"], "env_keys": ["TOKEN"], "timeout": 30.0,
+        }]
+        stored = json.loads((home / "cli_tools.json").read_text(encoding="utf-8"))
+        assert stored["cliTools"]["gh"]["env"] == {"TOKEN": "x"}
+        svc._invalidate_cache.assert_awaited()
+        assert c.delete("/api/cli-tools/gh").status_code == 200
+        assert c.get("/api/cli-tools").json()["tools"] == []
+        assert c.delete("/api/cli-tools/gh").status_code == 404
+
+    def test_invalid_name_and_duplicate_are_refused(self, client):
+        c, _, _ = client
+        assert c.post("/api/cli-tools", json={"name": "bad name!", "command": "x"}).status_code == 400
+        assert c.post("/api/cli-tools", json={"name": "execute", "command": "x"}).status_code == 400
+        assert c.post("/api/cli-tools", json={"name": "gh", "command": "gh"}).status_code == 200
+        assert c.post("/api/cli-tools", json={"name": "gh", "command": "gh"}).status_code == 400
+
+
+class TestCliToolRuntime:
+    def test_cli_tool_runs_command_and_reports_output(self, tmp_path):
+        import asyncio
+
+        from agentica.tools.cli_tool import CliTool
+
+        tool = CliTool(configs={"echoer": {"command": "echo", "description": "echo args"}})
+        assert list(tool.functions) == ["echoer"]
+        out = asyncio.run(tool.functions["echoer"].entrypoint(args="hello world"))
+        assert "exit_code: 0" in out
+        assert "hello world" in out
+        cat = CliTool(configs={"catter": {"command": "cat"}})
+        out2 = asyncio.run(cat.functions["catter"].entrypoint(args="", input="from-stdin"))
+        assert "from-stdin" in out2
+
+    def test_cli_tool_is_classified_like_execute_in_read_only_mode(self):
+        from agentica.agent.approvals import SessionGrants, classify
+        from agentica.model.base import Function, FunctionCall
+        from agentica.tools.cli_tool import CliTool
+
+        tool = CliTool(configs={"gh": {"command": "gh", "description": "GitHub CLI"}})
+        names = list(tool.functions)
+        assert names == ["gh"]
+        grants = SessionGrants()
+        read_fc = FunctionCall(function=Function(name=names[0]), arguments={"args": "issue list"}, call_id="c1")
+        write_fc = FunctionCall(function=Function(name=names[0]), arguments={"args": "issue create --title x"}, call_id="c2")
+        try:
+            # Unknown CLIs are not on the read-only allow-list, so Read Only parks them.
+            assert classify("read-only", read_fc, grants, work_dir=None) == "ask"
+            assert classify("read-only", write_fc, grants, work_dir=None) == "ask"
+            assert classify("auto", write_fc, grants, work_dir=None) == "allow"
+        finally:
+            from agentica.tools.cli_tool import _ACTIVE_CLI_TOOLS
+
+            _ACTIVE_CLI_TOOLS.pop(names[0], None)
+
+    def test_cli_tool_loads_from_config_file(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "cli_tools.json").write_text(json.dumps({
+            "cliTools": {"echoer": {"command": "echo", "description": "d"}},
+        }), encoding="utf-8")
+        monkeypatch.setenv("AGENTICA_HOME", str(home))
+        from agentica.tools.cli_tool import CliTool, load_cli_tool_configs
+
+        assert list(load_cli_tool_configs()) == ["echoer"]
+        assert list(CliTool().functions) == ["echoer"]

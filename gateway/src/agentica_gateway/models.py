@@ -189,6 +189,20 @@ class SkillUpdateRequest(BaseModel):
     trigger: Optional[str] = None
 
 
+class SkillHubInstallRequest(BaseModel):
+    identifier: str
+    force: bool = False
+
+
+class CliToolRequest(BaseModel):
+    name: str
+    command: str
+    description: str = ""
+    args: Optional[List[str]] = None
+    env: Optional[dict] = None
+    timeout: Optional[float] = None
+
+
 class McpServerRequest(BaseModel):
     name: str
     command: Optional[str] = None

@@ -18,12 +18,15 @@ Skills are plain SKILL.md files under AGENTICA_SKILL_DIR and are fully
 user-editable, so the web UI supports create/update/delete for them.
 """
 import asyncio
+import io
 import json
 import re
 import shutil
+import tempfile
+import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 from agentica.config import AGENTICA_HOME, AGENTICA_SKILL_DIR
 from agentica.mcp.config import (
@@ -31,15 +34,18 @@ from agentica.mcp.config import (
     AUTO_DEFER_MCP_TOOL_THRESHOLD,
 )
 from agentica.mcp.importer import SUPPORTED_SOURCES, discover_external_mcp_servers, import_mcp_servers
+from agentica.skills.skill import Skill
 from agentica.skills.skill_loader import SkillLoader
 from agentica.tools.builtin import get_builtin_tools
 
 from .. import deps
 from ..models import (
+    CliToolRequest,
     McpImportRequest,
     McpServerRequest,
     McpServerUpdateRequest,
     SkillCreateRequest,
+    SkillHubInstallRequest,
     SkillUpdateRequest,
 )
 from ..services.agent_service import AgentService
@@ -110,6 +116,20 @@ def _save_mcp_servers(servers: dict) -> None:
 @router.get("/mcp/servers")
 async def list_mcp_servers():
     servers = _load_mcp_servers()
+    cached_tools: dict[str, list[str]] = {}
+    try:
+        from agentica.tools.mcp_tool import McpTool, load_cached_tool_specs
+
+        cfg_path = _mcp_config_path() if _mcp_config_path().exists() else _legacy_mcp_config_path()
+        for name in servers:
+            try:
+                tool = McpTool.from_config(server_names=[name], config_path=str(cfg_path))
+                specs = load_cached_tool_specs(tool) or []
+                cached_tools[name] = [str(sp["name"]) for sp in specs if sp.get("name")]
+            except Exception:
+                cached_tools[name] = []
+    except Exception:
+        cached_tools = {}
     out = []
     for name, cfg in servers.items():
         out.append({
@@ -121,6 +141,7 @@ async def list_mcp_servers():
             "env_keys": list((cfg.get("env") or {}).keys()),
             "defer_loading": cfg.get("defer_loading") is True,
             "defer_loading_explicit": "defer_loading" in cfg,
+            "tools": cached_tools.get(name, []),
         })
     out.sort(key=lambda x: x["name"])
     return {
@@ -268,6 +289,20 @@ def _write_skill_md(path: Path, name: str, description: str, content: str, trigg
     (path / "SKILL.md").write_text(md, encoding="utf-8")
 
 
+_SKILL_GROUPS = {"bundled": "bundled", "project": "project", "user": "user", "managed": "user"}
+
+
+def _skill_group(location: str) -> str:
+    """Which section of the web UI a skill belongs to.
+
+    Only package-bundled skills are "bundled"; project skills (from the
+    workspace's ``.agentica/skills``) and user skills (``$AGENTICA_SKILL_DIR``
+    and ``~/.agentica/skills``) stay separate so the panel never calls a
+    user-installed skill "built-in".
+    """
+    return _SKILL_GROUPS.get(location or "", "user")
+
+
 @router.get("/skills")
 async def list_skills():
     registry = _load_registry()
@@ -276,10 +311,133 @@ async def list_skills():
     for s in registry.list_all():
         d = s.to_dict(include_content=False)
         d["editable"] = s.location == "user"
+        d["group"] = _skill_group(s.location)
         d["slash"] = slash_by_name.get(s.name) or ""
         skills.append(d)
     skills.sort(key=lambda x: x["name"])
     return {"skills": skills, "total": len(skills)}
+
+
+@router.get("/skills/hub/search")
+async def search_skill_hub(q: str = "", source: str = "all", limit: int = 20):
+    """Search the open Skill Hub (skills.sh / GitHub taps / LobeHub)."""
+    from agentica.skills import hub
+
+    limit = max(1, min(int(limit or 20), 50))
+    try:
+        metas = await asyncio.to_thread(hub.unified_search, q.strip(), None, source, limit)
+    except Exception as e:  # network / upstream schema changes
+        raise HTTPException(status_code=502, detail=f"Skill Hub search failed: {e}")
+    return {
+        "results": [
+            {
+                "name": m.name,
+                "description": m.description,
+                "source": m.source,
+                "identifier": m.identifier,
+                "trust_level": m.trust_level,
+                "repo": m.repo,
+                "path": m.path,
+                "tags": list(m.tags or []),
+            }
+            for m in metas
+        ],
+        "total": len(metas),
+    }
+
+
+@router.post("/skills/hub/install")
+async def install_hub_skill(
+    body: SkillHubInstallRequest,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    from agentica.skills import hub
+
+    identifier = body.identifier.strip()
+    if not identifier:
+        raise HTTPException(status_code=400, detail="identifier is required")
+    ok, message = await asyncio.to_thread(hub.hub_install, identifier, "", body.force)
+    if not ok:
+        raise HTTPException(status_code=400, detail=message)
+    await svc._invalidate_cache()
+    return {"status": "installed", "identifier": identifier, "message": message}
+
+
+MAX_SKILL_ZIP_BYTES = 20 * 1024 * 1024
+
+
+def _normalize_zip_member(raw_name: str) -> str:
+    normalized = raw_name.replace("\\", "/")
+    if normalized.startswith("/"):
+        raise HTTPException(status_code=400, detail=f"Unsafe path in ZIP: {raw_name}")
+    parts = [p for p in normalized.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts) or (len(parts[0]) == 2 and parts[0][1] == ":"):
+        raise HTTPException(status_code=400, detail=f"Unsafe path in ZIP: {raw_name}")
+    return "/".join(parts)
+
+
+def _read_skill_zip(data: bytes) -> tuple[dict[str, bytes], Skill]:
+    """Validate an uploaded skill package: safe member paths, one SKILL.md,
+    and a SKILL.md whose frontmatter has name + description."""
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty upload")
+    if len(data) > MAX_SKILL_ZIP_BYTES:
+        raise HTTPException(status_code=400, detail="ZIP is too large (max 20MB)")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="Not a valid ZIP archive")
+    files: dict[str, bytes] = {}
+    with zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise HTTPException(status_code=400, detail="ZIP must not contain symlinks")
+            rel = _normalize_zip_member(info.filename)
+            parts = rel.split("/")
+            if "__MACOSX" in parts or parts[-1] == ".DS_Store" or parts[-1] == "Thumbs.db":
+                continue
+            files[rel] = zf.read(info)
+    candidates = [p for p in files if p.rsplit("/", 1)[-1] == "SKILL.md"]
+    if not candidates:
+        raise HTTPException(status_code=400, detail="ZIP must contain a SKILL.md")
+    skill_md = min(candidates, key=lambda p: (p.count("/"), len(p)))
+    root = skill_md.rsplit("/", 1)[0] + "/" if "/" in skill_md else ""
+    if root:
+        files = {p[len(root):]: c for p, c in files.items() if p.startswith(root)}
+    with tempfile.TemporaryDirectory(prefix="skill-zip-") as td:
+        tmp_md = Path(td) / "SKILL.md"
+        tmp_md.write_bytes(files["SKILL.md"])
+        skill = Skill.from_skill_md(tmp_md, location="user")
+    if skill is None:
+        raise HTTPException(
+            status_code=400,
+            detail="SKILL.md must start with --- frontmatter containing name and description",
+        )
+    return files, skill
+
+
+@router.post("/skills/upload")
+async def upload_skill_zip(
+    file: UploadFile = File(...),
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    """Install a skill from a ZIP package (SKILL.md + references/scripts/assets)."""
+    data = await file.read(MAX_SKILL_ZIP_BYTES + 1)
+    files, skill = await asyncio.to_thread(_read_skill_zip, data)
+    slug = _slugify(skill.name)
+    dest = _skill_dir() / slug
+    if dest.exists():
+        raise HTTPException(status_code=400, detail=f"Skill '{slug}' already exists")
+    dest.mkdir(parents=True)
+    for rel, content in files.items():
+        target = dest.joinpath(*rel.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    await svc._invalidate_cache()
+    return {"status": "created", "name": skill.name, "slug": slug, "files": sorted(files)}
 
 
 @router.get("/skills/{name}")
@@ -290,6 +448,7 @@ async def get_skill(name: str):
         raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
     d = skill.to_dict(include_content=True)
     d["editable"] = skill.location == "user"
+    d["group"] = _skill_group(skill.location)
     return d
 
 
@@ -341,5 +500,103 @@ async def delete_skill(
     if not skill or skill.location != "user":
         raise HTTPException(status_code=404, detail="Editable skill not found")
     shutil.rmtree(skill.path, ignore_errors=True)
+    await svc._invalidate_cache()
+    return {"status": "deleted", "name": name}
+
+
+# ============== CLI tools (user-registered command-line tools) ==============
+
+_CLI_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _cli_tools_path() -> Path:
+    return Path(AGENTICA_HOME).expanduser() / "cli_tools.json"
+
+
+def _load_cli_tools() -> dict:
+    p = _cli_tools_path()
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8") or "{}")
+    except Exception:
+        return {}
+    tools = data.get("cliTools") if isinstance(data, dict) else None
+    return tools if isinstance(tools, dict) else {}
+
+
+def _save_cli_tools(tools: dict) -> None:
+    p = _cli_tools_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps({"cliTools": tools}, indent=2, ensure_ascii=False)
+    fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=".cli-tools-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_name, p)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+@router.get("/cli-tools")
+async def list_cli_tools():
+    out = []
+    for name, cfg in _load_cli_tools().items():
+        out.append({
+            "name": name,
+            "description": cfg.get("description", ""),
+            "command": cfg.get("command", ""),
+            "args": cfg.get("args") or [],
+            "env_keys": list((cfg.get("env") or {}).keys()),
+            "timeout": cfg.get("timeout"),
+        })
+    out.sort(key=lambda x: x["name"])
+    return {"tools": out, "total": len(out)}
+
+
+@router.post("/cli-tools")
+async def create_cli_tool(
+    body: CliToolRequest,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    name = body.name.strip()
+    if not _CLI_TOOL_NAME_RE.match(name):
+        raise HTTPException(status_code=400, detail="Name must match [A-Za-z0-9_-]{1,64}")
+    reserved = {fn for t in get_builtin_tools() for fn in t.functions}
+    if name in reserved:
+        raise HTTPException(status_code=400, detail=f"'{name}' is already a built-in tool name")
+    command = body.command.strip()
+    if not command:
+        raise HTTPException(status_code=400, detail="command is required")
+    tools = _load_cli_tools()
+    if name in tools:
+        raise HTTPException(status_code=400, detail=f"CLI tool '{name}' already exists")
+    entry: dict = {"command": command, "description": body.description.strip()}
+    if body.args:
+        entry["args"] = [str(a) for a in body.args]
+    if body.env:
+        entry["env"] = {str(k): str(v) for k, v in body.env.items()}
+    if body.timeout:
+        entry["timeout"] = float(body.timeout)
+    tools[name] = entry
+    _save_cli_tools(tools)
+    await svc._invalidate_cache()
+    return {"status": "created", "name": name}
+
+
+@router.delete("/cli-tools/{name}")
+async def delete_cli_tool(
+    name: str,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    tools = _load_cli_tools()
+    if name not in tools:
+        raise HTTPException(status_code=404, detail=f"CLI tool '{name}' not found")
+    del tools[name]
+    _save_cli_tools(tools)
     await svc._invalidate_cache()
     return {"status": "deleted", "name": name}

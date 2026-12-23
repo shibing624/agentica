@@ -828,6 +828,48 @@ async def browse_fs(request: Request, path: Optional[str] = None):
     return {"path": str(base), "parent": parent, "dirs": dirs}
 
 
+# macOS native folder panel, run by the system JXA host (`osascript -l
+# JavaScript`). A native NSOpenPanel resolves ⌘C/⌘V/⌘A/⌘X as main-menu key
+# equivalents rather than focused-field behavior, so the script installs an
+# Edit menu before opening the panel; AppleScript's `choose folder` helper has
+# no menu, leaving every field (Go to Folder, Search, Tags) un-pastable. The
+# prompt arrives as argv, never as executable source, and a cancel prints an
+# empty line instead of failing. The panel is activated on the main queue so it
+# comes to the front of the Electron/desktop window. (Adapted from dsh.)
+_MAC_FOLDER_PANEL_JS = r"""
+ObjC.import('AppKit');
+function run(argv) {
+  var app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  var mainMenu = $.NSMenu.alloc.init;
+  mainMenu.addItem($.NSMenuItem.alloc.init);
+  var editMenu = $.NSMenu.alloc.initWithTitle('Edit');
+  var editItem = $.NSMenuItem.alloc.init;
+  editItem.submenu = editMenu;
+  mainMenu.addItem(editItem);
+  editMenu.addItemWithTitleActionKeyEquivalent('Undo', 'undo:', 'z');
+  editMenu.addItemWithTitleActionKeyEquivalent('Redo', 'redo:', 'Z');
+  editMenu.addItemWithTitleActionKeyEquivalent('Cut', 'cut:', 'x');
+  editMenu.addItemWithTitleActionKeyEquivalent('Copy', 'copy:', 'c');
+  editMenu.addItemWithTitleActionKeyEquivalent('Paste', 'paste:', 'v');
+  editMenu.addItemWithTitleActionKeyEquivalent('Select All', 'selectAll:', 'a');
+  app.mainMenu = mainMenu;
+  var panel = $.NSOpenPanel.openPanel;
+  panel.canChooseFiles = false;
+  panel.canChooseDirectories = true;
+  panel.canCreateDirectories = true;
+  panel.allowsMultipleSelection = false;
+  panel.message = argv[0];
+  $.NSOperationQueue.mainQueue.addOperationWithBlock(function() {
+    app.activateIgnoringOtherApps(true);
+  });
+  if (panel.runModal !== $.NSModalResponseOK) return '';
+  var urls = panel.URLs;
+  if (urls.count < 1) return '';
+  return ObjC.unwrap(urls.objectAtIndex(0).path);
+}
+"""
+
 _PICK_PROMPT = "Choose a workspace folder"
 _LOCAL_HOSTS = ("127.0.0.1", "::1")
 
@@ -840,7 +882,7 @@ def _pick_command(platform: Optional[str] = None) -> Optional[list]:
     """
     platform = platform or sys.platform
     if platform == "darwin":
-        return ["osascript", "-e", f'POSIX path of (choose folder with prompt "{_PICK_PROMPT}")']
+        return ["osascript", "-l", "JavaScript", "-e", _MAC_FOLDER_PANEL_JS, _PICK_PROMPT]
     if platform.startswith("linux"):
         if shutil.which("zenity"):
             return ["zenity", "--file-selection", "--directory", f"--title={_PICK_PROMPT}"]

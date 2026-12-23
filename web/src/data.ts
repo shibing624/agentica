@@ -161,14 +161,15 @@ let pluginsFlight: Promise<void> | null = null;
 export async function loadPlugins() {
   if (pluginsFlight) return pluginsFlight;
   pluginsFlight = (async () => {
-    const [tools, skills, mcp] = await Promise.all([
-      api.fetchTools(), api.fetchSkills(), api.fetchMcpServers(),
+    const [tools, skills, mcp, cli] = await Promise.all([
+      api.fetchTools(), api.fetchSkills(), api.fetchMcpServers(), api.fetchCliTools(),
     ]);
     setState({
       pluginsData: {
         tools: tools.data?.tools || [],
         skills: skills.data?.skills || [],
         mcpServers: mcp.data?.servers || [],
+        cliTools: cli.data?.tools || [],
       },
     });
   })().finally(() => {

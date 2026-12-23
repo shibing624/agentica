@@ -389,7 +389,7 @@ export type AppState = {
   accountPanelOpen: boolean;
   pluginsTab: string;
   pluginsSearch: string;
-  pluginsData: { tools: any[]; skills: any[]; mcpServers: any[] };
+  pluginsData: { tools: any[]; skills: any[]; mcpServers: any[]; cliTools: any[] };
   skillForm: SkillForm | null;
   mcpForm: McpForm | null;
   settingsTab: string;
@@ -563,7 +563,7 @@ const state: AppState = {
   accountPanelOpen: false,
   pluginsTab: "skills",
   pluginsSearch: "",
-  pluginsData: { tools: [], skills: [], mcpServers: [] },
+  pluginsData: { tools: [], skills: [], mcpServers: [], cliTools: [] },
   skillForm: null,
   mcpForm: null,
   settingsTab: "settings",

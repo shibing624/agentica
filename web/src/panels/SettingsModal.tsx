@@ -9,13 +9,13 @@ import {
   IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconDatabase,
   IconExpand, IconGear, IconPlug, IconProfiles, IconSearch, DefaultAvatar,
 } from "../icons";
-import { filterArchivedSessions } from "../lib/archivedSessions";
+import { filterArchivedSessions, groupArchivedByProject } from "../lib/archivedSessions";
 import { agoStr, lastQueryTs, shortenPath } from "../lib/format";
 import { FONT_SIZE_SPECS, type FontRole } from "../lib/fontSize";
 import { unarchiveSession, deleteSession, loadSessions } from "../sessions";
 import {
-  askConfirm, emptyMcpForm, emptyProfileForm, emptySkillForm,
-  getState, setBusyEnter, setFoldedReplies, setFontSize, setState, setTheme, showToast, useAppState, type ProfileForm,
+  askConfirm, emptyProfileForm, getState, normDir, projectNameForDir, setBusyEnter, setFoldedReplies, setFontSize,
+  setState, setTheme, showToast, useAppState, type ProfileForm,
 } from "../store";
 import { PluginsPanel } from "./PluginsPanel";
 import { AssistantPanel } from "../pages/AssistantPage";
@@ -241,18 +241,7 @@ export function SettingsModal() {
               <button className="settings-new-btn" onClick={() => setState({ profileForm: emptyProfileForm() })}>{S.common.newItem}</button>
             )}
             {activeTab === "plugins" && (
-              <>
-                <button className="dp-btn" onClick={() => void loadPlugins()}>{S.common.refresh}</button>
-                {s.pluginsTab === "skills" && (
-                  <button className="settings-new-btn" onClick={() => setState({ skillForm: emptySkillForm() })}>{S.plugins.newSkill}</button>
-                )}
-                {s.pluginsTab === "mcp" && (
-                  <>
-                    <button className="dp-btn" onClick={() => window.dispatchEvent(new CustomEvent("ag:mcp-import-toggle"))}>{S.plugins.importMcp}</button>
-                    <button className="settings-new-btn" onClick={() => setState({ mcpForm: emptyMcpForm() })}>{S.plugins.addServer}</button>
-                  </>
-                )}
-              </>
+              <button className="dp-btn" onClick={() => void loadPlugins()}>{S.common.refresh}</button>
             )}
             <button className="ib" onClick={close} title={S.common.close}><IconClose /></button>
           </div>
@@ -277,6 +266,13 @@ function ArchivedTab() {
   const [query, setQuery] = useState("");
   const allArchived = filterArchivedSessions(s.sessions, "");
   const filtered = query.trim() ? filterArchivedSessions(s.sessions, query) : allArchived;
+  const nameForDir = (dir: string) => {
+    if (!dir) return S.settings.ungroupedProject;
+    const key = normDir(dir);
+    const matched = (s.workspaces || []).find((w) => normDir(w.dir) === key);
+    return matched?.name || projectNameForDir(dir) || dir;
+  };
+  const groups = groupArchivedByProject(filtered, nameForDir);
   return (
     <div className="settings-list">
       {allArchived.length > 0 && (
@@ -317,16 +313,24 @@ function ArchivedTab() {
       {allArchived.length > 0 && !filtered.length && (
         <div className="settings-empty">{S.settings.noArchivedMatch}</div>
       )}
-      {filtered.map(([id, sess]) => (
-        <div key={id} className="settings-item">
-          <div className="settings-item-head">
-            <span className="settings-name">{sess.title}</span>
-            <div className="settings-item-actions">
-              <button className="cron-act" onClick={() => unarchiveSession(id)}>{S.common.restore}</button>
-              <button className="cron-act danger" onClick={() => deleteSession(id)}>{S.common.delete}</button>
-            </div>
+      {groups.map((group) => (
+        <div key={group.key} className="archived-group">
+          <div className="archived-group-head">
+            <span className="archived-group-name" title={group.dir}>{group.name}</span>
+            <span className="plugin-badge">{group.rows.length}</span>
           </div>
-          <div className="settings-item-meta">{shortenPath(sess.dir)} · {agoStr(lastQueryTs(sess), S.chat)}</div>
+          {group.rows.map(([id, sess]) => (
+            <div key={id} className="settings-item">
+              <div className="settings-item-head">
+                <span className="settings-name">{sess.title}</span>
+                <div className="settings-item-actions">
+                  <button className="cron-act" onClick={() => unarchiveSession(id)}>{S.common.restore}</button>
+                  <button className="cron-act danger" onClick={() => deleteSession(id)}>{S.common.delete}</button>
+                </div>
+              </div>
+              <div className="settings-item-meta">{shortenPath(sess.dir)} · {agoStr(lastQueryTs(sess), S.chat)}</div>
+            </div>
+          ))}
         </div>
       ))}
     </div>

@@ -7,6 +7,7 @@ import { IconClose, IconFolder } from "../icons";
 import { shortenPath } from "../lib/format";
 import { getState, setState, showToast, useAppState } from "../store";
 import { isImeKey } from "../lib/ime";
+import { pickOutcome } from "../lib/workspacePick";
 
 /**
  * Absolute-path picker: type it, reuse a recent one, or walk the filesystem the
@@ -50,6 +51,12 @@ export function DirPicker({
     setState({ dirHistory: data?.history || getState().dirHistory.filter((d) => d !== dir) });
   };
 
+  const pickNative = async () => {
+    const outcome = pickOutcome(await api.pickDirectoryApi());
+    if (outcome.kind === "picked") { onChange(outcome.path); return; }
+    if (outcome.kind === "fallback") showToast(S.dir.nativeUnavailable, 2500);
+  };
+
   return (
     <>
       <div className="dm-row">
@@ -68,6 +75,7 @@ export function DirPicker({
         <button className={"cron-act" + (browse.open ? " active" : "")} onClick={toggle}>
           {browse.open ? S.dir.collapse : S.dir.browse}
         </button>
+        <button className="cron-act" onClick={() => void pickNative()}>{S.dir.nativePick}</button>
         {extraAction}
       </div>
 

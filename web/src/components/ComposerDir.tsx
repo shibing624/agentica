@@ -5,6 +5,7 @@ import { IconChevronDown, IconFolder } from "../icons";
 import { projectNameForDir, saveSessions, setState, showToast, useAppState } from "../store";
 import { shortenPath } from "../lib/format";
 import { isImeKey } from "../lib/ime";
+import { pickOutcome } from "../lib/workspacePick";
 
 /**
  * Working-directory chip on a brand-new chat. Existing conversations keep
@@ -87,8 +88,15 @@ export function ComposerDir() {
 
   const toggle = () => {
     if (open) { setOpen(false); return; }
-    setOpen(true);
-    void load(dir || path);
+    // Prefer the OS folder chooser (one native "Open folder" step, same as
+    // dsh); only fall back to the in-page walk where no dialog can open.
+    void (async () => {
+      const outcome = pickOutcome(await api.pickDirectoryApi());
+      if (outcome.kind === "picked") { apply(outcome.path); return; }
+      if (outcome.kind === "cancelled") return;
+      setOpen(true);
+      void load(dir || path);
+    })();
   };
 
   const useTemp = async () => {

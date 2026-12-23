@@ -1,17 +1,22 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { loadPlugins } from "../data";
 import { getStrings, useStrings, type Strings } from "../i18n";
 import { IconClose, IconPlug } from "../icons";
 import {
-  askConfirm, getState, setState, showToast,
+  askConfirm, emptyMcpForm, emptySkillForm, getState, setState, showToast,
   useAppState, type McpForm, type SkillForm,
 } from "../store";
 
 const TABS: Array<[string, (S: Strings) => string]> = [
   ["skills", (S) => S.plugins.tabSkills],
   ["tools", (S) => S.plugins.tabTools],
-  ["mcp", (S) => S.plugins.tabMcp],
+];
+
+const SKILL_GROUPS: Array<[string, (S: Strings) => string]> = [
+  ["bundled", (S) => S.plugins.groupBundled],
+  ["project", (S) => S.plugins.groupProject],
+  ["user", (S) => S.plugins.groupUser],
 ];
 
 function patchSkill(p: Partial<SkillForm>) {
@@ -116,15 +121,32 @@ function removeMcp(name: string) {
   });
 }
 
+function sourceLabel(source: string) {
+  if (source === "claude-code") return "Claude Code";
+  if (source === "codex") return "Codex";
+  return source;
+}
+
 export function PluginsPanel() {
   const s = useAppState();
   const S = useStrings();
   const q = s.pluginsSearch.trim().toLowerCase();
+  const activeTab = s.pluginsTab === "skills" ? "skills" : "tools";
   const [importOpen, setImportOpen] = useState(false);
   const [importLoading, setImportLoading] = useState(false);
   const [importPreview, setImportPreview] = useState<{ servers: any[]; errors: any[] } | null>(null);
   const [importSelected, setImportSelected] = useState<string[]>([]);
   const [importDefer, setImportDefer] = useState(false);
+
+  // Skill Hub install panel
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubQuery, setHubQuery] = useState("");
+  const [hubLoading, setHubLoading] = useState(false);
+  const [hubResults, setHubResults] = useState<api.SkillHubItem[] | null>(null);
+  const [hubBusyId, setHubBusyId] = useState("");
+  // ZIP upload
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const [zipBusy, setZipBusy] = useState(false);
 
   const openImportPreview = async () => {
     setImportOpen(true);
@@ -193,11 +215,73 @@ export function PluginsPanel() {
     await loadPlugins();
     showToast(S.plugins.mcpDeferUpdated);
   };
+
+  const runHubSearch = async () => {
+    const text = hubQuery.trim();
+    if (!text) { setHubResults([]); return; }
+    setHubLoading(true);
+    const { ok, data } = await api.searchSkillHubApi(text);
+    setHubLoading(false);
+    if (!ok || !data) { showToast(S.plugins.hubSearchFailed, 2500); return; }
+    setHubResults(data.results || []);
+  };
+
+  const installHubSkill = async (item: api.SkillHubItem) => {
+    setHubBusyId(item.identifier);
+    const { ok, data } = await api.installHubSkillApi(item.identifier);
+    setHubBusyId("");
+    if (!ok) {
+      const detail = String((data as any)?.detail || S.plugins.hubInstallFailed);
+      if (detail.includes("Dangerous patterns")) {
+        askConfirm({
+          title: S.plugins.hubInstall,
+          msg: detail,
+          okLabel: S.plugins.hubInstall,
+          onOk: async () => {
+            const forced = await api.installHubSkillApi(item.identifier, true);
+            if (!forced.ok) { showToast((forced.data as any)?.detail || S.plugins.hubInstallFailed, 3500); return; }
+            await loadPlugins();
+            showToast(S.plugins.hubInstalled(item.name));
+          },
+        });
+        return;
+      }
+      showToast(detail, 3500);
+      return;
+    }
+    await loadPlugins();
+    showToast(S.plugins.hubInstalled(item.name));
+  };
+
+  const onZipPicked = async (file: File | null) => {
+    if (!file) return;
+    setZipBusy(true);
+    const { ok, data } = await api.uploadSkillZipApi(file);
+    setZipBusy(false);
+    if (zipInputRef.current) zipInputRef.current.value = "";
+    if (!ok || !data) {
+      showToast((data as any)?.detail || S.plugins.zipUploadFailed, 3500);
+      return;
+    }
+    await loadPlugins();
+    showToast(S.plugins.zipUploaded(data.name || file.name));
+  };
+
   const match = (t: any) =>
     !q || (t.name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
   const skills = (s.pluginsData.skills || []).filter(match);
   const tools = (s.pluginsData.tools || []).filter(match);
   const servers = (s.pluginsData.mcpServers || []).filter(match);
+  const cliTools = (s.pluginsData.cliTools || []).filter(match);
+  const countFor = (id: string) => id === "skills"
+    ? (s.pluginsData.skills || []).length
+    : (s.pluginsData.tools || []).length + (s.pluginsData.mcpServers || []).length + (s.pluginsData.cliTools || []).length;
+
+  const groupedSkills = SKILL_GROUPS.map(([group, label]) => ({
+    group,
+    label: label(S),
+    rows: skills.filter((t: any) => (t.group || (t.location === "bundled" ? "bundled" : "user")) === group),
+  })).filter((g) => g.rows.length > 0);
 
   return (
     <div className="plugins-panel">
@@ -205,13 +289,11 @@ export function PluginsPanel() {
         {TABS.map(([id, label]) => (
           <button
             key={id}
-            className={"plugins-tab" + (s.pluginsTab === id ? " active" : "")}
+            className={"plugins-tab" + (activeTab === id ? " active" : "")}
             onClick={() => setState({ pluginsTab: id })}
           >
             {label(S)}
-            <span className="plugin-badge">
-              {id === "skills" ? skills.length : id === "tools" ? tools.length : servers.length}
-            </span>
+            <span className="plugin-badge">{countFor(id)}</span>
           </button>
         ))}
         <input
@@ -222,148 +304,365 @@ export function PluginsPanel() {
         />
       </div>
       <div className="plugins-body">
-        {s.pluginsTab === "skills" && (
+        {activeTab === "skills" && (
           <>
-            {s.skillForm && <SkillFormView />}
-            <div className="plugin-list">
-              {!skills.length && <div className="settings-empty">{S.plugins.noSkills}</div>}
-              {skills.map((t: any) => (
-                <div key={t.name} className="plugin-row">
-                  <div className="plugin-row-main">
-                    <div className="plugin-row-title">
-                      {t.name}
-                      {t.trigger && <code className="plugin-trigger">{t.trigger}</code>}
-                      <span className="plugin-loc">{t.location}</span>
-                    </div>
-                    <div className="plugin-row-desc">{t.description}</div>
-                  </div>
-                  <div className="plugin-row-actions">
-                    {t.editable ? (
-                      <>
-                        <button className="cron-act" onClick={() => void editSkill(t.name)}>{S.common.edit}</button>
-                        <button className="cron-act danger" onClick={() => removeSkill(t.name)}>{S.common.delete}</button>
-                      </>
-                    ) : <span className="plugin-readonly">{S.plugins.builtin}</span>}
-                  </div>
-                </div>
-              ))}
+            <div className="plugins-actions">
+              <button className="dp-btn" onClick={() => setHubOpen((v) => !v)}>{S.plugins.skillHub}</button>
+              <button className="dp-btn" disabled={zipBusy} onClick={() => zipInputRef.current?.click()}>
+                {zipBusy ? S.common.loading : S.plugins.uploadZip}
+              </button>
+              <button className="settings-new-btn" onClick={() => setState({ skillForm: emptySkillForm() })}>
+                {S.plugins.newSkill}
+              </button>
+              <input
+                ref={zipInputRef}
+                type="file"
+                accept=".zip,application/zip"
+                hidden
+                onChange={(e) => void onZipPicked(e.target.files?.[0] || null)}
+              />
             </div>
-          </>
-        )}
-
-        {s.pluginsTab === "tools" && (
-          <div className="plugin-list">
-            {!tools.length && <div className="settings-empty">{S.plugins.noTools}</div>}
-            {tools.map((t: any) => (
-              <div key={t.name} className="plugin-row">
-                <div className="plugin-row-main">
-                  <div className="plugin-row-title">
-                    {t.name}
-                    {t.tool_group && <span className="plugin-loc">{t.tool_group}</span>}
-                    {t.is_read_only && <span className="plugin-loc ro">{S.plugins.readOnly}</span>}
+            {hubOpen && (
+              <div className="settings-form hub-box">
+                <div className="hub-search-row">
+                  <input
+                    className="pf-input"
+                    placeholder={S.plugins.hubPlaceholder}
+                    value={hubQuery}
+                    onChange={(e) => setHubQuery(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") void runHubSearch(); }}
+                  />
+                  <button className="dp-btn primary" disabled={hubLoading} onClick={() => void runHubSearch()}>
+                    {hubLoading ? S.common.loading : S.plugins.hubSearch}
+                  </button>
+                </div>
+                {hubResults === null && <div className="settings-empty">{S.plugins.hubSearchEmpty}</div>}
+                {hubResults !== null && !hubLoading && !hubResults.length && (
+                  <div className="settings-empty">{S.plugins.hubNoResults}</div>
+                )}
+                {hubResults && hubResults.length > 0 && (
+                  <div className="plugin-list hub-list">
+                    {hubResults.map((item) => (
+                      <div className="plugin-row" key={item.identifier}>
+                        <div className="plugin-row-main">
+                          <div className="plugin-row-title">
+                            {item.name}
+                            <span className="plugin-badge loc">{item.source}</span>
+                            {item.trust_level && <span className="plugin-badge">{item.trust_level}</span>}
+                          </div>
+                          <div className="plugin-row-desc">{item.description}</div>
+                        </div>
+                        <div className="plugin-row-actions">
+                          <button
+                            className="cron-act"
+                            disabled={hubBusyId === item.identifier}
+                            onClick={() => void installHubSkill(item)}
+                          >
+                            {hubBusyId === item.identifier ? S.plugins.hubInstalling : S.plugins.hubInstall}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="plugin-row-desc">{t.description}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {s.pluginsTab === "mcp" && (
-          <>
-            {s.mcpForm && <McpFormView />}
-            {importOpen && (
-              <div className="settings-form mcp-import-box">
-                <div className="mcp-import-head">
-                  <span className="mcp-import-title">
-                    <IconPlug />
-                    {S.plugins.importMcpTitle}
-                  </span>
-                  {importPreview && importPreview.servers.length > 0 && (
-                    <span className="mcp-import-count">{importSelected.length} / {importPreview.servers.length}</span>
-                  )}
-                </div>
-                {importLoading && !importPreview && <div className="settings-empty">{S.common.loading}</div>}
-                {importPreview && (
-                  <>
-                    {importPreview.servers.length === 0 ? (
-                      <div className="settings-empty">{S.plugins.mcpImportEmpty}</div>
-                    ) : (
-                      <div className="plugin-list mcp-import-list">
-                        {importPreview.servers.map((srv: any) => {
-                          const rowKey = `${srv.source}:${srv.name}`;
-                          const checked = importSelected.includes(rowKey);
-                          return (
-                            <label
-                              key={rowKey}
-                              className={"plugin-row mcp-import-row" + (checked ? " on" : "") + (srv.already_exists ? " disabled" : "")}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={srv.already_exists}
-                                onChange={(e) => setImportSelected((prev) =>
-                                  e.target.checked ? [...prev, rowKey] : prev.filter((x) => x !== rowKey),
-                                )}
-                              />
-                              <div className="plugin-row-main">
-                                <div className="plugin-row-title">
-                                  {srv.name}
-                                  <span className="plugin-badge loc">{srv.source}</span>
-                                  <span className="plugin-badge">{srv.type}</span>
-                                  {srv.already_exists && <span className="plugin-readonly">{S.plugins.mcpAlreadyExists}</span>}
-                                </div>
-                                <div className="plugin-row-desc">
-                                  {srv.command ? `${srv.command} ${(srv.args || []).join(" ")}` : srv.url}
-                                </div>
-                              </div>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
-                    <div className="mcp-import-foot">
-                      <label className="mcp-defer-check">
-                        <input type="checkbox" checked={importDefer} onChange={(e) => setImportDefer(e.target.checked)} />
-                        <span>{S.plugins.mcpDeferLabel}</span>
-                      </label>
-                      <div className="pf-actions">
-                        <button className="dp-btn" onClick={() => setImportOpen(false)}>{S.common.cancel}</button>
-                        <button className="dp-btn primary" disabled={importLoading || !importSelected.length} onClick={() => void runImport()}>
-                          {S.plugins.mcpImportRun(importSelected.length)}
-                        </button>
-                      </div>
-                    </div>
-                  </>
                 )}
               </div>
             )}
-            <div className="plugin-list">
-              {!servers.length && <div className="settings-empty">{S.plugins.noServers}</div>}
-              {servers.map((t: any) => (
-                <div key={t.name} className="plugin-row">
-                  <div className="plugin-row-main">
-                    <div className="plugin-row-title">
-                      {t.name}
-                      <span className="plugin-loc">{t.type}</span>
-                      {t.defer_loading && <span className="plugin-loc ro">{S.plugins.mcpDeferBadge}</span>}
-                    </div>
-                    <div className="plugin-row-desc">
-                      {t.command ? `${t.command} ${(t.args || []).join(" ")}` : t.url}
-                      {(t.env_keys || []).length ? ` · env: ${(t.env_keys || []).join(", ")}` : ""}
-                    </div>
-                  </div>
-                  <div className="plugin-row-actions">
-                    <button className="cron-act" onClick={() => void toggleMcpDefer(t.name, !t.defer_loading)}>
-                      {t.defer_loading ? S.plugins.mcpSetEager : S.plugins.mcpSetDefer}
-                    </button>
-                    <button className="cron-act danger" onClick={() => removeMcp(t.name)}>{S.common.remove}</button>
-                  </div>
+            {s.skillForm && <SkillFormView />}
+            {!skills.length && <div className="settings-empty">{S.plugins.noSkills}</div>}
+            {groupedSkills.map(({ group, label, rows }) => (
+              <div className="plugins-group" key={group}>
+                <div className="plugins-subhead">
+                  {label}
+                  <span className="plugin-badge">{rows.length}</span>
                 </div>
-              ))}
-            </div>
+                <div className="plugin-list">
+                  {rows.map((t: any) => (
+                    <div key={t.name} className="plugin-row">
+                      <div className="plugin-row-main">
+                        <div className="plugin-row-title">
+                          {t.name}
+                          {t.trigger && <code className="plugin-trigger">{t.trigger}</code>}
+                          {group === "bundled" && <span className="plugin-badge">{S.plugins.bundledBadge}</span>}
+                          <span className="plugin-loc">{t.location}</span>
+                        </div>
+                        <div className="plugin-row-desc">{t.description}</div>
+                      </div>
+                      <div className="plugin-row-actions">
+                        {t.editable ? (
+                          <>
+                            <button className="cron-act" onClick={() => void editSkill(t.name)}>{S.common.edit}</button>
+                            <button className="cron-act danger" onClick={() => removeSkill(t.name)}>{S.common.delete}</button>
+                          </>
+                        ) : group === "bundled" ? (
+                          <span className="plugin-readonly">{S.plugins.readOnly}</span>
+                        ) : (
+                          <span className="plugin-readonly">{S.plugins.readOnly}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
           </>
         )}
+
+        {activeTab === "tools" && (
+          <>
+            <div className="plugins-group">
+              <div className="plugins-subhead">
+                {S.plugins.sectionBuiltinTools}
+                <span className="plugin-badge">{tools.length}</span>
+                <span className="plugins-subhead-hint">{S.plugins.sectionBuiltinToolsHint}</span>
+              </div>
+              <div className="plugin-list">
+                {!tools.length && <div className="settings-empty">{S.plugins.noTools}</div>}
+                {tools.map((t: any) => (
+                  <div key={t.name} className="plugin-row readonly">
+                    <div className="plugin-row-main">
+                      <div className="plugin-row-title">
+                        {t.name}
+                        {t.tool_group && <span className="plugin-loc">{t.tool_group}</span>}
+                        {t.is_read_only && <span className="plugin-loc ro">{S.plugins.readOnly}</span>}
+                      </div>
+                      <div className="plugin-row-desc">{t.description}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="plugins-group">
+              <div className="plugins-subhead">
+                {S.plugins.sectionMcp}
+                <span className="plugin-badge">{servers.length}</span>
+                <div className="plugins-subhead-actions">
+                  <button className="cron-act" onClick={() => window.dispatchEvent(new CustomEvent("ag:mcp-import-toggle"))}>
+                    {S.plugins.importMcp}
+                  </button>
+                  <button className="cron-act" onClick={() => setState({ mcpForm: emptyMcpForm() })}>
+                    {S.plugins.addServer}
+                  </button>
+                </div>
+              </div>
+              {s.mcpForm && <McpFormView />}
+              {importOpen && (
+                <div className="settings-form mcp-import-box">
+                  <div className="mcp-import-head">
+                    <span className="mcp-import-title">
+                      <IconPlug />
+                      {S.plugins.importMcpTitle}
+                    </span>
+                    {importPreview && importPreview.servers.length > 0 && (
+                      <span className="mcp-import-count">{importSelected.length} / {importPreview.servers.length}</span>
+                    )}
+                  </div>
+                  {importLoading && !importPreview && <div className="settings-empty">{S.common.loading}</div>}
+                  {importPreview && (
+                    <>
+                      {importPreview.servers.length === 0 ? (
+                        <div className="settings-empty">{S.plugins.mcpImportEmpty}</div>
+                      ) : (
+                        <div className="plugin-list mcp-import-list">
+                          {importPreview.servers.map((srv: any) => {
+                            const rowKey = `${srv.source}:${srv.name}`;
+                            const checked = importSelected.includes(rowKey);
+                            return (
+                              <label
+                                key={rowKey}
+                                className={"plugin-row mcp-import-row" + (checked ? " on" : "") + (srv.already_exists ? " disabled" : "")}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={srv.already_exists}
+                                  onChange={(e) => setImportSelected((prev) =>
+                                    e.target.checked ? [...prev, rowKey] : prev.filter((x) => x !== rowKey),
+                                  )}
+                                />
+                                <div className="plugin-row-main">
+                                  <div className="plugin-row-title">
+                                    {srv.name}
+                                    <span className="plugin-badge loc">{sourceLabel(srv.source)}</span>
+                                    <span className="plugin-badge">{srv.type}</span>
+                                    {srv.already_exists && <span className="plugin-readonly">{S.plugins.mcpAlreadyExists}</span>}
+                                  </div>
+                                  <div className="plugin-row-desc">
+                                    {srv.command ? `${srv.command} ${(srv.args || []).join(" ")}` : srv.url}
+                                  </div>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="mcp-import-foot">
+                        <label className="mcp-defer-check">
+                          <input type="checkbox" checked={importDefer} onChange={(e) => setImportDefer(e.target.checked)} />
+                          <span>{S.plugins.mcpDeferLabel}</span>
+                        </label>
+                        <div className="pf-actions">
+                          <button className="dp-btn" onClick={() => setImportOpen(false)}>{S.common.cancel}</button>
+                          <button className="dp-btn primary" disabled={importLoading || !importSelected.length} onClick={() => void runImport()}>
+                            {S.plugins.mcpImportRun(importSelected.length)}
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+              <div className="plugin-list">
+                {!servers.length && <div className="settings-empty">{S.plugins.noServers}</div>}
+                {servers.map((t: any) => (
+                  <div key={t.name} className="plugin-row">
+                    <div className="plugin-row-main">
+                      <div className="plugin-row-title">
+                        {t.name}
+                        <span className="plugin-loc">{t.type}</span>
+                        {t.defer_loading && <span className="plugin-loc ro">{S.plugins.mcpDeferBadge}</span>}
+                      </div>
+                      <div className="plugin-row-desc">
+                        {t.command ? `${t.command} ${(t.args || []).join(" ")}` : t.url}
+                        {(t.env_keys || []).length ? ` · env: ${(t.env_keys || []).join(", ")}` : ""}
+                      </div>
+                      {(t.tools || []).length > 0 && (
+                        <div className="plugin-row-tools" title={(t.tools || []).join(", ")}>
+                          {(t.tools || []).slice(0, 8).join(", ")}
+                          {(t.tools || []).length > 8 ? ` +${t.tools.length - 8}` : ""}
+                        </div>
+                      )}
+                    </div>
+                    <div className="plugin-row-actions">
+                      <button className="cron-act" onClick={() => void toggleMcpDefer(t.name, !t.defer_loading)}>
+                        {t.defer_loading ? S.plugins.mcpSetEager : S.plugins.mcpSetDefer}
+                      </button>
+                      <button className="cron-act danger" onClick={() => removeMcp(t.name)}>{S.common.remove}</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <CliToolsSection cliTools={cliTools} />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CliToolsSection({ cliTools }: { cliTools: any[] }) {
+  const S = useStrings();
+  const [formOpen, setFormOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [command, setCommand] = useState("");
+  const [args, setArgs] = useState("");
+  const [cliTimeout, setCliTimeout] = useState("");
+  const [envRows, setEnvRows] = useState<{ key: string; value: string }[]>([]);
+
+  const reset = () => {
+    setFormOpen(false);
+    setName(""); setDescription(""); setCommand(""); setArgs(""); setCliTimeout(""); setEnvRows([]);
+  };
+
+  const save = async () => {
+    if (!name.trim() || !command.trim()) { showToast(S.plugins.cliNameRequired, 2500); return; }
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name.trim())) { showToast(S.plugins.cliNameInvalid, 2500); return; }
+    const env: Record<string, string> = {};
+    for (const row of envRows) if (row.key.trim()) env[row.key.trim()] = row.value;
+    const body: Record<string, unknown> = {
+      name: name.trim(),
+      description: description.trim(),
+      command: command.trim(),
+    };
+    if (args.trim()) body.args = args.trim().split(/\s+/);
+    if (cliTimeout.trim() && Number(cliTimeout) > 0) body.timeout = Number(cliTimeout);
+    if (Object.keys(env).length) body.env = env;
+    setBusy(true);
+    const { ok, data } = await api.createCliToolApi(body);
+    setBusy(false);
+    if (!ok) { showToast((data as any)?.detail || S.plugins.addFailed, 3000); return; }
+    reset();
+    await loadPlugins();
+    showToast(S.plugins.cliAdded);
+  };
+
+  const remove = (toolName: string) => {
+    askConfirm({
+      title: S.plugins.removeCli,
+      msg: S.plugins.removeCliMsg(toolName),
+      okLabel: S.common.remove,
+      onOk: async () => {
+        const { ok, data } = await api.deleteCliToolApi(toolName);
+        if (!ok) { showToast((data as any)?.detail || S.plugins.removeFailed, 3000); return; }
+        await loadPlugins();
+        showToast(S.plugins.cliRemoved);
+      },
+    });
+  };
+
+  return (
+    <div className="plugins-group">
+      <div className="plugins-subhead">
+        {S.plugins.sectionCli}
+        <span className="plugin-badge">{cliTools.length}</span>
+        <div className="plugins-subhead-actions">
+          <button className="cron-act" onClick={() => setFormOpen(true)}>{S.plugins.addCli}</button>
+        </div>
+      </div>
+      {formOpen && (
+        <div className="settings-form cli-form">
+          <h4>{S.plugins.addCliTitle}</h4>
+          <input className="pf-input" placeholder={S.plugins.cliName} value={name} onChange={(e) => setName(e.target.value)} />
+          <input className="pf-input" placeholder={S.plugins.cliDescription} value={description} onChange={(e) => setDescription(e.target.value)} />
+          <input className="pf-input" placeholder={S.plugins.cliCommand} value={command} onChange={(e) => setCommand(e.target.value)} />
+          <input className="pf-input" placeholder={S.plugins.cliArgs} value={args} onChange={(e) => setArgs(e.target.value)} />
+          <input className="pf-input" placeholder={S.plugins.cliTimeout} value={cliTimeout} onChange={(e) => setCliTimeout(e.target.value)} />
+          <div className="pf-section">{S.plugins.cliEnv}</div>
+          {envRows.map((row, i) => (
+            <div className="pf-env-row" key={i}>
+              <input className="pf-input pf-env-k" placeholder="KEY" value={row.key} onChange={(e) => {
+                const next = envRows.slice();
+                next[i] = { ...row, key: e.target.value };
+                setEnvRows(next);
+              }} />
+              <input className="pf-input pf-env-v" placeholder="value" value={row.value} onChange={(e) => {
+                const next = envRows.slice();
+                next[i] = { ...row, value: e.target.value };
+                setEnvRows(next);
+              }} />
+              <button className="pf-env-del" onClick={() => setEnvRows(envRows.filter((_, j) => j !== i))}><IconClose /></button>
+            </div>
+          ))}
+          <button className="pf-add-env" onClick={() => setEnvRows([...envRows, { key: "", value: "" }])}>{S.common.addVar}</button>
+          <div className="pf-actions">
+            <button className="dp-btn" onClick={reset}>{S.common.cancel}</button>
+            <button className="dp-btn primary" disabled={busy} onClick={() => void save()}>{S.common.add}</button>
+          </div>
+        </div>
+      )}
+      <div className="plugin-list">
+        {!cliTools.length && <div className="settings-empty">{S.plugins.noCliTools}</div>}
+        {cliTools.map((t: any) => (
+          <div key={t.name} className="plugin-row">
+            <div className="plugin-row-main">
+              <div className="plugin-row-title">
+                {t.name}
+                <span className="plugin-loc">CLI</span>
+              </div>
+              <div className="plugin-row-desc">
+                {t.description ? `${t.description} · ` : ""}{t.command} {(t.args || []).join(" ")}
+                {(t.env_keys || []).length ? ` · env: ${(t.env_keys || []).join(", ")}` : ""}
+              </div>
+            </div>
+            <div className="plugin-row-actions">
+              <button className="cron-act danger" onClick={() => remove(t.name)}>{S.common.remove}</button>
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

@@ -10,7 +10,7 @@ const vite = await createServer({
   logLevel: "silent",
   server: { middlewareMode: true },
 });
-const { filterArchivedSessions } = await vite.ssrLoadModule("/src/lib/archivedSessions.ts");
+const { filterArchivedSessions, groupArchivedByProject } = await vite.ssrLoadModule("/src/lib/archivedSessions.ts");
 after(() => vite.close());
 
 const SESSIONS = {
@@ -60,4 +60,30 @@ test("filterArchivedSessions matches title, directory, id, and multi-term querie
     ["arch_mid"],
   );
   assert.deepEqual(filterArchivedSessions(SESSIONS, "nonexistent"), []);
+});
+
+test("groupArchivedByProject splits rows by project dir and keeps newest-first order", () => {
+  const rows = filterArchivedSessions(SESSIONS, "");
+  const groups = groupArchivedByProject(
+    rows,
+    (dir) => (dir.endsWith("/agentica") ? "Agentica" : dir.replace(/^.*\//, "")),
+  );
+  assert.deepEqual(groups.map((g) => [g.key, g.name, g.rows.map(([id]) => id)]), [
+    ["/Users/me/Codes/agentica", "Agentica", ["arch_new", "arch_mid"]],
+    ["/Users/me/projects/legacy", "legacy", ["arch_old"]],
+  ]);
+});
+
+test("groupArchivedByProject honours projectDir over dir and buckets missing dirs together", () => {
+  const rows = [
+    ["a", { title: "A", dir: "/tmp/worktree", projectDir: "/tmp/project", archived: true, ts: 3 }],
+    ["b", { title: "B", dir: "/tmp/elsewhere", archived: true, ts: 2 }],
+    ["c", { title: "C", archived: true, ts: 1 }],
+  ];
+  const groups = groupArchivedByProject(rows, (dir) => dir || "Ungrouped");
+  assert.deepEqual(groups.map((g) => [g.key, g.name, g.rows.map(([id]) => id)]), [
+    ["/tmp/project", "/tmp/project", ["a"]],
+    ["/tmp/elsewhere", "/tmp/elsewhere", ["b"]],
+    ["__none__", "Ungrouped", ["c"]],
+  ]);
 });

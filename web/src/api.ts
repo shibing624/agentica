@@ -366,6 +366,29 @@ export const fetchSkillDetail = (name: string) => request(`/api/skills/${encodeU
 export const createSkillApi = (body: unknown) => postJson("/api/skills", body);
 export const updateSkillApi = (name: string, body: unknown) => putJson(`/api/skills/${encodeURIComponent(name)}`, body);
 export const deleteSkillApi = (name: string) => request(`/api/skills/${encodeURIComponent(name)}`, { method: "DELETE" });
+export type SkillHubItem = {
+  name: string; description: string; source: string; identifier: string;
+  trust_level: string; repo?: string | null; path?: string | null; tags?: string[];
+};
+export const searchSkillHubApi = (q: string) =>
+  request<{ results: SkillHubItem[]; total: number }>(
+    `/api/skills/hub/search?q=${encodeURIComponent(q)}`,
+  );
+export const installHubSkillApi = (identifier: string, force = false) =>
+  postJson<{ status: string; identifier: string; message?: string }>(
+    "/api/skills/hub/install", { identifier, force },
+  );
+export const uploadSkillZipApi = (file: File) => {
+  const fd = new FormData();
+  fd.append("file", file);
+  return request<{ status: string; name: string; slug: string; files: string[] }>(
+    "/api/skills/upload", { method: "POST", headers: { [CLIENT_HEADER]: "web" }, body: fd },
+  );
+};
+export const fetchCliTools = () => request("/api/cli-tools");
+export const createCliToolApi = (body: unknown) => postJson("/api/cli-tools", body);
+export const deleteCliToolApi = (name: string) =>
+  request(`/api/cli-tools/${encodeURIComponent(name)}`, { method: "DELETE" });
 export function streamGoal(payload: unknown, signal?: AbortSignal) {
   return fetch("/api/goal", {
     method: "POST",

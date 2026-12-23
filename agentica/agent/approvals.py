@@ -339,7 +339,7 @@ class SessionGrants:
             if not paths:
                 return False
             return all(self._path_covered(p) for p in paths)
-        if name in EXECUTE_TOOLS:
+        if _is_execute_tool(name):
             command = _call_command(fc)
             return bool(command) and self._command_covered(command)
         return False
@@ -356,7 +356,7 @@ class SessionGrants:
                 # A patch can commit every listed path; one explicit denial stops it.
                 return any(self._path_denied(p) for p in paths)
             return all(self._path_denied(p) for p in paths)
-        if name in EXECUTE_TOOLS:
+        if _is_execute_tool(name):
             command = _call_command(fc)
             return bool(command) and self._command_denied(command)
         return False
@@ -558,7 +558,7 @@ def classify(
         return "ask"
     if name in FILE_TOOLS:
         return "allow"
-    if name in EXECUTE_TOOLS:
+    if _is_execute_tool(name):
         command = _call_command(fc) or ""
         ok, _reason = is_read_only_command(command)
         return "allow" if ok else "ask"
@@ -611,7 +611,7 @@ def _is_hard_unsafe(fc: FunctionCall, *, work_dir: Optional[str]) -> bool:
     if name in WRITE_FILE_TOOLS or name == "publish_file":
         paths = call_paths(fc, work_dir=work_dir)
         return bool(paths) and any(_is_sensitive_path(p) for p in paths)
-    if name not in EXECUTE_TOOLS:
+    if not _is_execute_tool(name):
         return False
     command = _call_command(fc) or ""
     if not command:
@@ -777,8 +777,10 @@ def describe_approval(fc: FunctionCall, *, work_dir: Optional[str] = None) -> Tu
     """``(question, preview)`` for an approval card. No extra LLM call."""
     name = fc.function.name
     args = fc.arguments or {}
-    if name in EXECUTE_TOOLS:
+    if _is_execute_tool(name):
         preview = str(args.get("command") or "")
+        if not preview:
+            preview = _cli_tool_command(fc) or ""
         if is_sandbox_escalation(fc):
             return "Allow running this command OUTSIDE the sandbox?", preview
         return "Allow running the following command?", preview
@@ -1218,7 +1220,7 @@ def _note_allow_all_passthrough(
 
 
 def _similar_label_for(fc: FunctionCall) -> str:
-    if fc.function.name in EXECUTE_TOOLS:
+    if _is_execute_tool(fc.function.name):
         return command_class_display(_call_command(fc) or "")
     return ""
 
@@ -1232,10 +1234,10 @@ def _approval_options(fc: FunctionCall, *, work_dir: Optional[str]) -> Tuple[App
     if fc.subagent is not None and fc.function.name in WRITE_FILE_TOOLS:
         return ("allow", "deny", "deny_prefix")
     if _is_hard_unsafe(fc, work_dir=work_dir):
-        if fc.function.name in EXECUTE_TOOLS and not command_allows_prefix(_call_command(fc) or ""):
+        if _is_execute_tool(fc.function.name) and not command_allows_prefix(_call_command(fc) or ""):
             return ("allow", "deny")
         return ("allow", "deny", "deny_prefix")
-    if fc.function.name in EXECUTE_TOOLS:
+    if _is_execute_tool(fc.function.name):
         if is_sandbox_escalation(fc):
             return ("allow", "deny")
         command = _call_command(fc) or ""
@@ -1271,7 +1273,7 @@ def _record_grant(
             "kind": "path",
             "paths": paths,
         }
-    if name in EXECUTE_TOOLS:
+    if _is_execute_tool(name):
         command = _call_command(fc) or ""
         stored = prefix and command_allows_prefix(command)
         if stored:
@@ -1309,7 +1311,7 @@ def _record_deny_grant(
             "kind": "path",
             "paths": paths,
         }
-    if name in EXECUTE_TOOLS:
+    if _is_execute_tool(name):
         command = _call_command(fc) or ""
         stored = command_allows_prefix(command)
         if stored:
@@ -1409,4 +1411,34 @@ def _looks_like_path_or_file(tok: str) -> bool:
 
 def _call_command(fc: FunctionCall) -> Optional[str]:
     command = (fc.arguments or {}).get("command")
-    return command if isinstance(command, str) else None
+    if isinstance(command, str):
+        return command
+    return _cli_tool_command(fc)
+
+
+def _cli_tool_command(fc: FunctionCall) -> Optional[str]:
+    """The command a user-registered CLI tool call will run, or None.
+
+    CLI tools are arbitrary local commands, so approvals treat them exactly
+    like ``execute``: read-only mode parks non-read-only arguments and the
+    hard-unsafe check applies.
+    """
+    try:
+        from agentica.tools.cli_tool import cli_tool_base_command
+        base = cli_tool_base_command(fc.function.name)
+    except Exception:
+        return None
+    if not base:
+        return None
+    args = (fc.arguments or {}).get("args")
+    return f"{base} {args}".strip() if isinstance(args, str) and args.strip() else base
+
+
+def _is_execute_tool(name: str) -> bool:
+    if name in EXECUTE_TOOLS:
+        return True
+    try:
+        from agentica.tools.cli_tool import cli_tool_base_command
+        return cli_tool_base_command(name) is not None
+    except Exception:
+        return False

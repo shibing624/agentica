@@ -332,7 +332,7 @@ export function AppShell({
         <button
           type="button"
           className="side-new"
-          onClick={() => { nav("/chat"); newChat(); }}
+          onClick={() => { void pickWorkspace().then((added) => { if (added) nav("/chat"); }); }}
           title={`${S.nav.newChat} (${newChatShortcut})`}
         >
           <span className="side-new-icon" aria-hidden="true"><IconNewChat /></span>
@@ -531,7 +531,7 @@ export function AppShell({
         <div className="side-seat">
           <button className="ib" onClick={toggleSidebar}
                   title={S.nav.expand} aria-label={S.nav.expand}><IconSidebar /></button>
-          <button className="ib" onClick={() => { nav("/chat"); newChat(); }}
+          <button className="ib" onClick={() => { void pickWorkspace().then((added) => { if (added) nav("/chat"); }); }}
                   title={S.nav.newChat} aria-label={S.nav.newChat}><IconNewChat /></button>
         </div>
       )}

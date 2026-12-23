@@ -61,7 +61,8 @@ def test_no_chooser_on_this_system_is_501(monkeypatch):
 
 def test_pick_command_per_platform(monkeypatch):
     mac = settings_routes._pick_command("darwin")
-    assert mac[0] == "osascript" and "choose folder" in mac[-1]
+    assert mac[0] == "osascript" and mac[1:3] == ["-l", "JavaScript"]
+    assert "NSOpenPanel" in mac[4] and mac[-1] == settings_routes._PICK_PROMPT
     monkeypatch.setattr(settings_routes.shutil, "which", lambda name: "/usr/bin/zenity" if name == "zenity" else None)
     assert settings_routes._pick_command("linux")[0] == "zenity"
     monkeypatch.setattr(settings_routes.shutil, "which", lambda name: None)
