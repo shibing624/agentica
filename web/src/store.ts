@@ -263,18 +263,22 @@ export type SkillForm = {
   name: string;
   editing: boolean;
   description: string;
-  trigger: string;
   content: string;
+  sourcePath?: string;
+  inAgenticaHome?: boolean;
 };
 
 export type McpForm = {
   name: string;
+  editing: boolean;
   kind: "stdio" | "sse";
   command: string;
   args: string;
   url: string;
+  timeout: string;
   deferLoading: boolean;
   envRows: { key: string; value: string }[];
+  existingEnvKeys: string[];
 };
 
 export type AppState = {
@@ -449,11 +453,14 @@ export function emptyProfileForm(): ProfileForm {
 }
 
 export function emptySkillForm(): SkillForm {
-  return { name: "", editing: false, description: "", trigger: "", content: "" };
+  return { name: "", editing: false, description: "", content: "" };
 }
 
 export function emptyMcpForm(): McpForm {
-  return { name: "", kind: "stdio", command: "", args: "", url: "", deferLoading: false, envRows: [] };
+  return {
+    name: "", editing: false, kind: "stdio", command: "", args: "", url: "", timeout: "",
+    deferLoading: false, envRows: [], existingEnvKeys: [],
+  };
 }
 
 export const SIDEBAR_MIN = 220;

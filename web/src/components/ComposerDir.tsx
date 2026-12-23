@@ -1,19 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
-import { IconChevronDown, IconFolder } from "../icons";
-import { projectNameForDir, saveSessions, setState, showToast, useAppState } from "../store";
+import { IconChevronDown, IconFolder, IconFolderPlus, IconSearch, IconTick } from "../icons";
+import { normDir, projectNameForDir, saveSessions, setState, showToast, useAppState } from "../store";
 import { shortenPath } from "../lib/format";
 import { isImeKey } from "../lib/ime";
 import { pickOutcome } from "../lib/workspacePick";
+import { ensureWorkspace } from "../workspaces";
+
+type ProjectOption = { dir: string; key: string; name: string };
 
 /**
- * Working-directory chip on a brand-new chat. Existing conversations keep
- * the dir they were created with; change it from the workspace panel.
- *
- * The path row is editable: Enter/blur commits a typed absolute path. An
- * invalid directory toasts and reverts to the last successful browse so the
- * user can keep trying. "Use this directory" applies the current browsed path.
+ * Working-directory / Project picker on a brand-new chat (mirrors dsh's
+ * WorkspacePicker): clicking the chip opens a clean menu of known projects
+ * (with optional search), and "Choose folder…" at the bottom invokes the OS
+ * native folder dialog. Only when no native dialog is available (remote
+ * browser, headless host) does it fall back to manual path input.
  */
 export function ComposerDir() {
   const s = useAppState();
@@ -21,82 +23,115 @@ export function ComposerDir() {
   const cur = s.curSess ? s.sessions[s.curSess] : null;
   const canPick = !cur || !cur.msgs.length;
   const dir = (cur && cur.dir) || s.pendingNewChatDir || s.serverDir || "";
-  const [open, setOpen] = useState(false);
-  const [path, setPath] = useState(dir);
-  const [pathDraft, setPathDraft] = useState(dir);
-  const [parent, setParent] = useState<string | null>(null);
-  const [dirs, setDirs] = useState<{ name: string; path: string }[]>([]);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const pathRef = useRef(path);
+  const curKey = normDir(dir);
 
-  useEffect(() => { setPath(dir); setPathDraft(dir); }, [dir]);
-  useEffect(() => { pathRef.current = path; }, [path]);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [pickingNative, setPickingNative] = useState(false);
+  const [fallbackOpen, setFallbackOpen] = useState(false);
+  const [pathDraft, setPathDraft] = useState(dir);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { setPathDraft(dir); }, [dir]);
 
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setFallbackOpen(false);
+        setQuery("");
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        setFallbackOpen(false);
+        setQuery("");
+      }
     };
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
+
+  const projects = useMemo<ProjectOption[]>(() => {
+    const byKey = new Map<string, ProjectOption>();
+    const push = (raw: string | undefined, explicitName?: string) => {
+      const key = normDir(raw || "");
+      if (!key) return;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (explicitName && !existing.name) existing.name = explicitName;
+        return;
+      }
+      byKey.set(key, { dir: key, key, name: explicitName || projectNameForDir(key) || key });
+    };
+    for (const w of s.workspaces || []) push(w.dir, w.name);
+    for (const sess of Object.values(s.sessions || {})) {
+      if (sess.archived) continue;
+      push(sess.projectDir || sess.dir);
+    }
+    push(dir);
+    push(s.serverDir);
+    return Array.from(byKey.values());
+  }, [s.workspaces, s.rev, dir, s.serverDir]);
 
   if (!canPick) return null;
 
-  const load = async (p: string, revertOnError = false): Promise<string | null> => {
-    const { ok, data } = await api.fetchFsBrowse(p);
-    if (!ok || !data) {
-      if (revertOnError) {
-        showToast(S.dir.invalid);
-        setPathDraft(pathRef.current);
-      }
-      return null;
-    }
-    setPath(data.path);
-    setPathDraft(data.path);
-    setParent(data.parent);
-    setDirs(data.dirs || []);
-    return data.path;
-  };
-
-  const commitPathEdit = () => {
-    const p = pathDraft.trim();
-    if (!p || p === path) {
-      setPathDraft(path);
-      return;
-    }
-    void load(p, true);
-  };
+  const q = query.trim().toLowerCase();
+  const visibleProjects = q
+    ? projects.filter((p) => p.name.toLowerCase().includes(q) || p.dir.toLowerCase().includes(q))
+    : projects;
+  const showSearch = projects.length > 4;
 
   const apply = (p: string) => {
-    if (!p) return;
+    const clean = normDir(p);
+    if (!clean) return;
     if (s.curSess && s.sessions[s.curSess]) {
-      s.sessions[s.curSess].dir = p;
+      s.sessions[s.curSess].dir = clean;
+      s.sessions[s.curSess].projectDir = clean;
       saveSessions();
     }
-    setState({ pendingNewChatDir: p });
+    setState({ pendingNewChatDir: clean });
     setOpen(false);
-    showToast(S.dir.setTo(shortenPath(p)));
+    setFallbackOpen(false);
+    setQuery("");
+    showToast(S.dir.setTo(shortenPath(clean)));
   };
 
-  const applyCurrent = async () => {
-    const typed = pathDraft.trim();
-    if (!typed) return;
-    const resolved = typed === path ? path : await load(typed, true);
-    if (resolved) apply(resolved);
-  };
-
-  const toggle = () => {
-    if (open) { setOpen(false); return; }
-    // Prefer the OS folder chooser (one native "Open folder" step, same as
-    // dsh); only fall back to the in-page walk where no dialog can open.
-    void (async () => {
+  const pickFolderNative = async () => {
+    if (pickingNative) return;
+    setPickingNative(true);
+    try {
       const outcome = pickOutcome(await api.pickDirectoryApi());
-      if (outcome.kind === "picked") { apply(outcome.path); return; }
+      if (outcome.kind === "picked") {
+        await ensureWorkspace(outcome.path);
+        apply(outcome.path);
+        return;
+      }
       if (outcome.kind === "cancelled") return;
-      setOpen(true);
-      void load(dir || path);
-    })();
+      // Remote client or OS without native dialog: fall back to inline path input.
+      setFallbackOpen(true);
+      setPathDraft(dir);
+    } finally {
+      setPickingNative(false);
+    }
+  };
+
+  const commitFallbackPath = async () => {
+    const typed = pathDraft.trim();
+    if (!typed) { showToast(S.dir.empty); return; }
+    const { ok, data } = await api.fetchFsBrowse(typed);
+    if (!ok || !data?.path) {
+      showToast(S.dir.invalid);
+      return;
+    }
+    await ensureWorkspace(data.path);
+    apply(data.path);
   };
 
   const useTemp = async () => {
@@ -105,56 +140,107 @@ export function ComposerDir() {
     apply(data.path);
   };
 
+  const currentLabel = (() => {
+    const matched = projects.find((p) => p.key === curKey);
+    return matched?.name || projectNameForDir(dir) || S.dir.title;
+  })();
+
   return (
     <div className="composer-dir" ref={wrapRef}>
-      <button type="button" className="foot-btn composer-dir-btn has-hint hint-start"
-              data-hint={open ? undefined : (dir || S.dir.title)} aria-label={S.dir.title} onClick={toggle}>
+      <button
+        type="button"
+        className="foot-btn composer-dir-btn has-hint hint-start"
+        data-hint={open ? undefined : (dir || S.dir.title)}
+        aria-label={S.dir.title}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((v) => !v);
+          setFallbackOpen(false);
+          setQuery("");
+        }}
+      >
         <IconFolder />
-        <span>{projectNameForDir(dir) || S.dir.title}</span>
+        <span>{currentLabel}</span>
         <IconChevronDown />
       </button>
       {open && (
-        <div className="composer-dir-pop">
-          <div className="dir-browse-head">
-            <input
-              className="dir-browse-path"
-              value={pathDraft}
-              title={pathDraft}
-              aria-label={S.dir.title}
-              spellCheck={false}
-              onChange={(e) => setPathDraft(e.target.value)}
-              onBlur={commitPathEdit}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
-                  e.preventDefault();
-                  commitPathEdit();
-                } else if (e.key === "Escape") {
-                  setPathDraft(path);
-                }
-              }}
-            />
-            <div className="dir-browse-acts">
-              <button type="button" className="dp-btn primary"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => void applyCurrent()}>{S.dir.pick}</button>
+        <div className="composer-dir-pop" role="menu">
+          {showSearch && (
+            <div className="composer-dir-search">
+              <IconSearch />
+              <input
+                autoFocus
+                value={query}
+                placeholder={S.dir.searchProjects}
+                onChange={(e) => setQuery(e.target.value)}
+              />
             </div>
+          )}
+          <div className="composer-dir-list">
+            {!visibleProjects.length && <div className="settings-empty">{S.dir.noMatchingProject}</div>}
+            {visibleProjects.map((p) => {
+              const selected = p.key === curKey;
+              return (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  key={p.key}
+                  className={"composer-dir-item" + (selected ? " active" : "")}
+                  title={p.dir}
+                  onClick={() => apply(p.dir)}
+                >
+                  <span className="composer-dir-icon"><IconFolder /></span>
+                  <span className="composer-dir-meta">
+                    <span className="composer-dir-name">{p.name}</span>
+                    <span className="composer-dir-path">{shortenPath(p.dir)}</span>
+                  </span>
+                  {selected && <span className="composer-dir-check"><IconTick /></span>}
+                </button>
+              );
+            })}
           </div>
-          <div className="dir-browse-list">
-            {parent && (
-              <button type="button" className="dir-browse-item" onClick={() => void load(parent)}>
-                ↩ {S.dir.up}
+          {fallbackOpen && (
+            <div className="composer-dir-fallback">
+              <input
+                className="dir-browse-path"
+                autoFocus
+                value={pathDraft}
+                placeholder="/absolute/path"
+                spellCheck={false}
+                onChange={(e) => setPathDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
+                    e.preventDefault();
+                    void commitFallbackPath();
+                  }
+                }}
+              />
+              <button type="button" className="dp-btn primary" onClick={() => void commitFallbackPath()}>
+                {S.dir.pick}
               </button>
-            )}
-            {!dirs.length && <div className="settings-empty">{S.dir.noSubdirs}</div>}
-            {dirs.map((d) => (
-              <button type="button" className="dir-browse-item" key={d.path} onClick={() => void load(d.path)}>
-                <IconFolder /> {d.name}
-              </button>
-            ))}
-          </div>
-          <div className="composer-dir-foot">
-            <button type="button" className="composer-dir-temp" onClick={() => void useTemp()}>{S.dir.useTemp}</button>
-            <p>{S.dir.tempHint}</p>
+            </div>
+          )}
+          <div className="composer-dir-actions">
+            <button
+              type="button"
+              role="menuitem"
+              className="composer-dir-action"
+              disabled={pickingNative}
+              onClick={() => void pickFolderNative()}
+            >
+              <IconFolderPlus />
+              <span>{S.dir.nativePick}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="composer-dir-action subtle"
+              onClick={() => void useTemp()}
+            >
+              <span>{S.dir.useTemp}</span>
+            </button>
           </div>
         </div>
       )}

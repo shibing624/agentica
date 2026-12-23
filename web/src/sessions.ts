@@ -1006,6 +1006,38 @@ export function archiveSession(id: string) {
   showToast(getStrings().session.archived);
 }
 
+/** Archive a batch of sessions (e.g. every unarchived chat in one workspace).
+ *  Unsent local drafts with no server log are dropped cleanly rather than
+ *  archived; real sessions are marked archived locally and synced to the server. */
+export async function archiveSessionsBatch(ids: string[]): Promise<number> {
+  const st = getState();
+  const realIds: string[] = [];
+  let count = 0;
+  for (const id of ids) {
+    const sess = st.sessions[id];
+    if (!sess || sess.archived) continue;
+    const isLocalDraft = !sess.msgs.length && !sess.sizeBytes;
+    if (isLocalDraft) {
+      delete st.sessions[id];
+    } else {
+      sess.archived = true;
+      noteLocalEdit(id, { archived: true });
+      realIds.push(id);
+      count += 1;
+    }
+    if (st.curSess === id) {
+      st.curSess = null;
+      writeLastSessionId(null);
+    }
+  }
+  saveSessions();
+  bump();
+  if (realIds.length) {
+    await Promise.all(realIds.map((id) => api.archiveSessionApi(id)));
+  }
+  return count;
+}
+
 export function pinSession(id: string, pinned: boolean) {
   const sess = getState().sessions[id];
   if (!sess) return;

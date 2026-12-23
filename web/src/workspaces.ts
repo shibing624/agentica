@@ -1,7 +1,7 @@
 import * as api from "./api";
 import { getStrings } from "./i18n";
 import { pickOutcome } from "./lib/workspacePick";
-import { newChatInDir } from "./sessions";
+import { archiveSessionsBatch, newChatInDir } from "./sessions";
 import {
   askConfirm, bump, getState, normDir, projectNameForDir, saveSessions, setState, showToast,
   writeLastSessionId,
@@ -65,6 +65,36 @@ export async function addWorkspace(rawDir: string): Promise<boolean> {
   closeAddWorkspace();
   newChatInDir(dir);
   return true;
+}
+
+/** Register a folder in the workspace list if not already present (without switching chats). */
+export async function ensureWorkspace(rawDir: string): Promise<boolean> {
+  const dir = normDir(rawDir);
+  if (!dir) return false;
+  const known = getState().workspaces;
+  if (known.some((w) => normDir(w.dir) === dir)) return true;
+  const res = await saveWorkspaces([...known, { dir }]);
+  if (!res.ok) { showToast(res.detail || getStrings().workspace.addFailed, 3500); return false; }
+  return true;
+}
+
+/** Archive every unarchived session under a workspace (dsh's "Archive all sessions").
+ *  Refuses to archive any session when one in the workspace is currently running. */
+export async function archiveWorkspaceSessions(dir: string): Promise<void> {
+  const T = getStrings();
+  const key = normDir(dir);
+  const st = getState();
+  const ids = Object.entries(st.sessions)
+    .filter(([, s]) => !s.archived && normDir(s.projectDir || s.dir) === key)
+    .map(([id]) => id);
+  if (!ids.length) return;
+  const running = ids.filter((id) => st.sessions[id].running || st.streams[id] || st.goalRuns[id] || st.commandRuns[id]);
+  if (running.length) {
+    showToast(T.workspace.archiveAllActive(running.length), 3000);
+    return;
+  }
+  const archived = await archiveSessionsBatch(ids);
+  if (archived > 0) showToast(T.workspace.archivedAllCount(archived));
 }
 
 export async function renameWorkspace(dir: string, name: string) {

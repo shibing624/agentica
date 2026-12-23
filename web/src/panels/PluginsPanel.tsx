@@ -3,6 +3,7 @@ import * as api from "../api";
 import { loadPlugins } from "../data";
 import { getStrings, useStrings, type Strings } from "../i18n";
 import { IconClose, IconPlug } from "../icons";
+import { shortenPath } from "../lib/format";
 import {
   askConfirm, emptyMcpForm, emptySkillForm, getState, setState, showToast,
   useAppState, type McpForm, type SkillForm,
@@ -32,13 +33,15 @@ function patchMcp(p: Partial<McpForm>) {
 async function editSkill(name: string) {
   const { ok, data } = await api.fetchSkillDetail(name);
   if (!ok || !data) { showToast(getStrings().plugins.readSkillFailed, 2500); return; }
+  const d = data as any;
   setState({
     skillForm: {
-      name: (data as any).name || name,
+      name: d.name || name,
       editing: true,
-      description: (data as any).description || "",
-      trigger: (data as any).trigger || "",
-      content: (data as any).content || "",
+      description: d.description || "",
+      content: d.content || "",
+      sourcePath: d.path || "",
+      inAgenticaHome: d.in_agentica_home !== false,
     },
   });
 }
@@ -54,30 +57,74 @@ async function saveSkill() {
   const body = {
     name: f.name.trim(),
     description: f.description.trim(),
-    trigger: f.trigger.trim() || undefined,
     content: f.content,
   };
   const res = f.editing
-    ? await api.updateSkillApi(f.name.trim(), { description: body.description, trigger: body.trigger, content: body.content })
+    ? await api.updateSkillApi(f.name.trim(), { description: body.description, content: body.content })
     : await api.createSkillApi(body);
   if (!res.ok) { showToast((res.data as any)?.detail || S.common.saveFailed, 3000); return; }
   setState({ skillForm: null });
   await loadPlugins();
-  showToast(f.editing ? S.plugins.skillUpdated : S.plugins.skillCreated);
+  const copied = !!(res.data as any)?.copied_to_home;
+  showToast(
+    f.editing
+      ? (copied ? S.plugins.skillSavedToHome : S.plugins.skillUpdated)
+      : S.plugins.skillCreated,
+  );
 }
 
-function removeSkill(name: string) {
+function removeSkill(skill: { name: string; is_symlink?: boolean }) {
   const S = getStrings();
   askConfirm({
     title: S.plugins.removeSkill,
-    msg: S.plugins.removeSkillMsg(name),
+    msg: skill.is_symlink ? S.plugins.removeSkillSymlinkMsg(skill.name) : S.plugins.removeSkillMsg(skill.name),
     onOk: async () => {
-      const { ok, data } = await api.deleteSkillApi(name);
+      const { ok, data } = await api.deleteSkillApi(skill.name);
       if (!ok) { showToast((data as any)?.detail || S.common.deleteFailed, 3000); return; }
       await loadPlugins();
       showToast(S.plugins.skillDeleted);
     },
   });
+}
+
+function openEditMcp(srv: any) {
+  const existingEnvKeys: string[] = Array.isArray(srv.env_keys) ? srv.env_keys : [];
+  setState({
+    mcpForm: {
+      name: srv.name || "",
+      editing: true,
+      kind: srv.type === "sse" ? "sse" : "stdio",
+      command: srv.command || "",
+      args: Array.isArray(srv.args) ? srv.args.join(" ") : "",
+      url: srv.url || "",
+      timeout: srv.timeout ? String(srv.timeout) : "",
+      deferLoading: Boolean(srv.defer_loading),
+      envRows: existingEnvKeys.map((key) => ({ key, value: "" })),
+      existingEnvKeys,
+    },
+  });
+}
+
+function buildEnvPayload(
+  envRows: { key: string; value: string }[],
+  existingKeys: string[],
+  editing: boolean,
+): { env?: Record<string, string>; unset_env?: string[] } {
+  const env: Record<string, string> = {};
+  const keptKeys = new Set<string>();
+  const existingSet = new Set(existingKeys);
+  for (const row of envRows) {
+    const k = row.key.trim();
+    if (!k) continue;
+    keptKeys.add(k);
+    if (editing && existingSet.has(k) && row.value === "") continue;
+    env[k] = row.value;
+  }
+  const unset = editing ? existingKeys.filter((k) => !keptKeys.has(k)) : [];
+  const out: { env?: Record<string, string>; unset_env?: string[] } = {};
+  if (Object.keys(env).length) out.env = env;
+  if (unset.length) out.unset_env = unset;
+  return out;
 }
 
 async function saveMcp() {
@@ -88,22 +135,25 @@ async function saveMcp() {
   if (!name) { showToast(S.plugins.mcpNameRequired, 2500); return; }
   if (f.kind === "stdio" && !f.command.trim()) { showToast(S.plugins.mcpNeedsCommand, 2500); return; }
   if (f.kind === "sse" && !f.url.trim()) { showToast(S.plugins.mcpNeedsUrl, 2500); return; }
-  const env: Record<string, string> = {};
-  for (const row of f.envRows) if (row.key.trim()) env[row.key.trim()] = row.value;
-  const body: Record<string, unknown> = { name };
+  const envPayload = buildEnvPayload(f.envRows, f.existingEnvKeys || [], f.editing);
+  const body: Record<string, unknown> = { ...envPayload };
   if (f.kind === "stdio") {
     body.command = f.command.trim();
     body.args = f.args.trim() ? f.args.trim().split(/\s+/) : [];
   } else {
     body.url = f.url.trim();
   }
-  if (Object.keys(env).length) body.env = env;
-  if (f.deferLoading) body.defer_loading = true;
-  const { ok, data } = await api.createMcpServerApi(body);
-  if (!ok) { showToast((data as any)?.detail || S.plugins.addFailed, 3000); return; }
+  if (f.timeout.trim() && Number(f.timeout) > 0) body.timeout = Number(f.timeout);
+  else if (f.editing) body.timeout = 0;
+  body.defer_loading = Boolean(f.deferLoading);
+  if (!f.editing) body.name = name;
+  const { ok, data } = f.editing
+    ? await api.updateMcpServerApi(name, body)
+    : await api.createMcpServerApi(body);
+  if (!ok) { showToast((data as any)?.detail || (f.editing ? S.common.saveFailed : S.plugins.addFailed), 3000); return; }
   setState({ mcpForm: null });
   await loadPlugins();
-  showToast(S.plugins.mcpAdded);
+  showToast(f.editing ? S.plugins.mcpUpdated : S.plugins.mcpAdded);
 }
 
 function removeMcp(name: string) {
@@ -377,28 +427,21 @@ export function PluginsPanel() {
                 </div>
                 <div className="plugin-list">
                   {rows.map((t: any) => (
-                    <div key={t.name} className="plugin-row">
+                    <div key={t.name} className={"plugin-row" + (group === "bundled" ? " readonly" : "")}>
                       <div className="plugin-row-main">
                         <div className="plugin-row-title">
                           {t.name}
-                          {t.trigger && <code className="plugin-trigger">{t.trigger}</code>}
                           {group === "bundled" && <span className="plugin-badge">{S.plugins.bundledBadge}</span>}
-                          <span className="plugin-loc">{t.location}</span>
+                          {group !== "bundled" && t.location && <span className="plugin-loc">{t.location}</span>}
                         </div>
                         <div className="plugin-row-desc">{t.description}</div>
                       </div>
-                      <div className="plugin-row-actions">
-                        {t.editable ? (
-                          <>
-                            <button className="cron-act" onClick={() => void editSkill(t.name)}>{S.common.edit}</button>
-                            <button className="cron-act danger" onClick={() => removeSkill(t.name)}>{S.common.delete}</button>
-                          </>
-                        ) : group === "bundled" ? (
-                          <span className="plugin-readonly">{S.plugins.readOnly}</span>
-                        ) : (
-                          <span className="plugin-readonly">{S.plugins.readOnly}</span>
-                        )}
-                      </div>
+                      {t.editable && (
+                        <div className="plugin-row-actions">
+                          <button className="cron-act" onClick={() => void editSkill(t.name)}>{S.common.edit}</button>
+                          <button className="cron-act danger" onClick={() => removeSkill(t)}>{S.common.delete}</button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -413,7 +456,6 @@ export function PluginsPanel() {
               <div className="plugins-subhead">
                 {S.plugins.sectionBuiltinTools}
                 <span className="plugin-badge">{tools.length}</span>
-                <span className="plugins-subhead-hint">{S.plugins.sectionBuiltinToolsHint}</span>
               </div>
               <div className="plugin-list">
                 {!tools.length && <div className="settings-empty">{S.plugins.noTools}</div>}
@@ -423,7 +465,6 @@ export function PluginsPanel() {
                       <div className="plugin-row-title">
                         {t.name}
                         {t.tool_group && <span className="plugin-loc">{t.tool_group}</span>}
-                        {t.is_read_only && <span className="plugin-loc ro">{S.plugins.readOnly}</span>}
                       </div>
                       <div className="plugin-row-desc">{t.description}</div>
                     </div>
@@ -534,6 +575,7 @@ export function PluginsPanel() {
                       )}
                     </div>
                     <div className="plugin-row-actions">
+                      <button className="cron-act" onClick={() => openEditMcp(t)}>{S.common.edit}</button>
                       <button className="cron-act" onClick={() => void toggleMcpDefer(t.name, !t.defer_loading)}>
                         {t.defer_loading ? S.plugins.mcpSetEager : S.plugins.mcpSetDefer}
                       </button>
@@ -555,6 +597,7 @@ export function PluginsPanel() {
 function CliToolsSection({ cliTools }: { cliTools: any[] }) {
   const S = useStrings();
   const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -562,32 +605,56 @@ function CliToolsSection({ cliTools }: { cliTools: any[] }) {
   const [args, setArgs] = useState("");
   const [cliTimeout, setCliTimeout] = useState("");
   const [envRows, setEnvRows] = useState<{ key: string; value: string }[]>([]);
+  const [existingEnvKeys, setExistingEnvKeys] = useState<string[]>([]);
 
   const reset = () => {
     setFormOpen(false);
-    setName(""); setDescription(""); setCommand(""); setArgs(""); setCliTimeout(""); setEnvRows([]);
+    setEditing(false);
+    setName(""); setDescription(""); setCommand(""); setArgs(""); setCliTimeout("");
+    setEnvRows([]); setExistingEnvKeys([]);
+  };
+
+  const openAdd = () => {
+    reset();
+    setFormOpen(true);
+  };
+
+  const openEdit = (t: any) => {
+    const keys: string[] = Array.isArray(t.env_keys) ? t.env_keys : [];
+    setEditing(true);
+    setName(t.name || "");
+    setDescription(t.description || "");
+    setCommand(t.command || "");
+    setArgs(Array.isArray(t.args) ? t.args.join(" ") : "");
+    setCliTimeout(t.timeout ? String(t.timeout) : "");
+    setEnvRows(keys.map((key) => ({ key, value: "" })));
+    setExistingEnvKeys(keys);
+    setFormOpen(true);
   };
 
   const save = async () => {
     if (!name.trim() || !command.trim()) { showToast(S.plugins.cliNameRequired, 2500); return; }
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name.trim())) { showToast(S.plugins.cliNameInvalid, 2500); return; }
-    const env: Record<string, string> = {};
-    for (const row of envRows) if (row.key.trim()) env[row.key.trim()] = row.value;
+    if (!editing && !/^[A-Za-z0-9_-]{1,64}$/.test(name.trim())) { showToast(S.plugins.cliNameInvalid, 2500); return; }
+    const envPayload = buildEnvPayload(envRows, existingEnvKeys, editing);
     const body: Record<string, unknown> = {
-      name: name.trim(),
       description: description.trim(),
       command: command.trim(),
+      args: args.trim() ? args.trim().split(/\s+/) : [],
+      ...envPayload,
     };
-    if (args.trim()) body.args = args.trim().split(/\s+/);
     if (cliTimeout.trim() && Number(cliTimeout) > 0) body.timeout = Number(cliTimeout);
-    if (Object.keys(env).length) body.env = env;
+    else if (editing) body.timeout = 0;
+    if (!editing) body.name = name.trim();
     setBusy(true);
-    const { ok, data } = await api.createCliToolApi(body);
+    const { ok, data } = editing
+      ? await api.updateCliToolApi(name.trim(), body)
+      : await api.createCliToolApi(body);
     setBusy(false);
-    if (!ok) { showToast((data as any)?.detail || S.plugins.addFailed, 3000); return; }
+    if (!ok) { showToast((data as any)?.detail || (editing ? S.common.saveFailed : S.plugins.addFailed), 3000); return; }
+    const wasEditing = editing;
     reset();
     await loadPlugins();
-    showToast(S.plugins.cliAdded);
+    showToast(wasEditing ? S.plugins.cliUpdated : S.plugins.cliAdded);
   };
 
   const remove = (toolName: string) => {
@@ -604,19 +671,22 @@ function CliToolsSection({ cliTools }: { cliTools: any[] }) {
     });
   };
 
+  const existingSet = new Set(existingEnvKeys);
+
   return (
     <div className="plugins-group">
       <div className="plugins-subhead">
         {S.plugins.sectionCli}
         <span className="plugin-badge">{cliTools.length}</span>
         <div className="plugins-subhead-actions">
-          <button className="cron-act" onClick={() => setFormOpen(true)}>{S.plugins.addCli}</button>
+          <button className="cron-act" onClick={openAdd}>{S.plugins.addCli}</button>
         </div>
       </div>
       {formOpen && (
         <div className="settings-form cli-form">
-          <h4>{S.plugins.addCliTitle}</h4>
-          <input className="pf-input" placeholder={S.plugins.cliName} value={name} onChange={(e) => setName(e.target.value)} />
+          <h4>{editing ? S.plugins.editCliTitle(name) : S.plugins.addCliTitle}</h4>
+          <input className="pf-input" placeholder={S.plugins.cliName} value={name} disabled={editing}
+                 onChange={(e) => setName(e.target.value)} />
           <input className="pf-input" placeholder={S.plugins.cliDescription} value={description} onChange={(e) => setDescription(e.target.value)} />
           <input className="pf-input" placeholder={S.plugins.cliCommand} value={command} onChange={(e) => setCommand(e.target.value)} />
           <input className="pf-input" placeholder={S.plugins.cliArgs} value={args} onChange={(e) => setArgs(e.target.value)} />
@@ -629,18 +699,25 @@ function CliToolsSection({ cliTools }: { cliTools: any[] }) {
                 next[i] = { ...row, key: e.target.value };
                 setEnvRows(next);
               }} />
-              <input className="pf-input pf-env-v" placeholder="value" value={row.value} onChange={(e) => {
-                const next = envRows.slice();
-                next[i] = { ...row, value: e.target.value };
-                setEnvRows(next);
-              }} />
+              <input
+                className="pf-input pf-env-v"
+                placeholder={editing && existingSet.has(row.key.trim()) ? S.plugins.envKeepPlaceholder : "value"}
+                value={row.value}
+                onChange={(e) => {
+                  const next = envRows.slice();
+                  next[i] = { ...row, value: e.target.value };
+                  setEnvRows(next);
+                }}
+              />
               <button className="pf-env-del" onClick={() => setEnvRows(envRows.filter((_, j) => j !== i))}><IconClose /></button>
             </div>
           ))}
           <button className="pf-add-env" onClick={() => setEnvRows([...envRows, { key: "", value: "" }])}>{S.common.addVar}</button>
           <div className="pf-actions">
             <button className="dp-btn" onClick={reset}>{S.common.cancel}</button>
-            <button className="dp-btn primary" disabled={busy} onClick={() => void save()}>{S.common.add}</button>
+            <button className="dp-btn primary" disabled={busy} onClick={() => void save()}>
+              {editing ? S.common.save : S.common.add}
+            </button>
           </div>
         </div>
       )}
@@ -659,6 +736,7 @@ function CliToolsSection({ cliTools }: { cliTools: any[] }) {
               </div>
             </div>
             <div className="plugin-row-actions">
+              <button className="cron-act" onClick={() => openEdit(t)}>{S.common.edit}</button>
               <button className="cron-act danger" onClick={() => remove(t.name)}>{S.common.remove}</button>
             </div>
           </div>
@@ -674,12 +752,13 @@ function SkillFormView() {
   return (
     <div className="settings-form skill-form">
       <h4>{f.editing ? S.plugins.editSkill(f.name) : S.plugins.newSkillTitle}</h4>
+      {f.editing && f.inAgenticaHome === false && f.sourcePath && (
+        <div className="dm-desc">{S.plugins.skillCopyOnWriteHint(shortenPath(f.sourcePath))}</div>
+      )}
       <input className="pf-input" placeholder={S.plugins.skillNamePlaceholder} value={f.name} disabled={f.editing}
              onChange={(e) => patchSkill({ name: e.target.value })} />
       <input className="pf-input" placeholder={S.plugins.skillDescPlaceholder} value={f.description}
              onChange={(e) => patchSkill({ description: e.target.value })} />
-      <input className="pf-input" placeholder={S.plugins.skillTriggerPlaceholder} value={f.trigger}
-             onChange={(e) => patchSkill({ trigger: e.target.value })} />
       <textarea className="pf-input pf-textarea" rows={10} placeholder={S.plugins.skillBodyPlaceholder} value={f.content}
                 onChange={(e) => patchSkill({ content: e.target.value })} />
       <div className="pf-actions">
@@ -693,10 +772,12 @@ function SkillFormView() {
 function McpFormView() {
   const f = useAppState().mcpForm!;
   const S = useStrings();
+  const existingSet = new Set(f.existingEnvKeys || []);
   return (
     <div className="settings-form mcp-form">
-      <h4>{S.plugins.addMcp}</h4>
-      <input className="pf-input" placeholder={S.plugins.mcpName} value={f.name} onChange={(e) => patchMcp({ name: e.target.value })} />
+      <h4>{f.editing ? S.plugins.editMcp(f.name) : S.plugins.addMcp}</h4>
+      <input className="pf-input" placeholder={S.plugins.mcpName} value={f.name} disabled={f.editing}
+             onChange={(e) => patchMcp({ name: e.target.value })} />
       <div className="pf-toggle">
         {(["stdio", "sse"] as const).map((k) => (
           <button key={k} className={"pf-toggle-btn" + (f.kind === k ? " active" : "")} onClick={() => patchMcp({ kind: k })}>
@@ -712,6 +793,7 @@ function McpFormView() {
       ) : (
         <input className="pf-input" placeholder="url" value={f.url} onChange={(e) => patchMcp({ url: e.target.value })} />
       )}
+      <input className="pf-input" placeholder={S.plugins.mcpTimeoutPlaceholder} value={f.timeout} onChange={(e) => patchMcp({ timeout: e.target.value })} />
       <div className="pf-section">{S.plugins.mcpEnv}</div>
       {f.envRows.map((row, i) => (
         <div className="pf-env-row" key={i}>
@@ -720,11 +802,16 @@ function McpFormView() {
             envRows[i] = { ...row, key: e.target.value };
             patchMcp({ envRows });
           }} />
-          <input className="pf-input pf-env-v" placeholder="value" value={row.value} onChange={(e) => {
-            const envRows = f.envRows.slice();
-            envRows[i] = { ...row, value: e.target.value };
-            patchMcp({ envRows });
-          }} />
+          <input
+            className="pf-input pf-env-v"
+            placeholder={f.editing && existingSet.has(row.key.trim()) ? S.plugins.envKeepPlaceholder : "value"}
+            value={row.value}
+            onChange={(e) => {
+              const envRows = f.envRows.slice();
+              envRows[i] = { ...row, value: e.target.value };
+              patchMcp({ envRows });
+            }}
+          />
           <button className="pf-env-del" onClick={() => patchMcp({ envRows: f.envRows.filter((_, j) => j !== i) })}><IconClose /></button>
         </div>
       ))}
@@ -735,7 +822,7 @@ function McpFormView() {
       </label>
       <div className="pf-actions">
         <button className="dp-btn" onClick={() => setState({ mcpForm: null })}>{S.common.cancel}</button>
-        <button className="dp-btn primary" onClick={() => void saveMcp()}>{S.common.add}</button>
+        <button className="dp-btn primary" onClick={() => void saveMcp()}>{f.editing ? S.common.save : S.common.add}</button>
       </div>
     </div>
   );

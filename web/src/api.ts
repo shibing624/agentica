@@ -354,7 +354,7 @@ export const polishPromptApi = (draft: string) => postJson<{ prompt: string; det
 export const fetchTools = () => request("/api/tools");
 export const fetchMcpServers = () => request("/api/mcp/servers");
 export const createMcpServerApi = (body: unknown) => postJson("/api/mcp/servers", body);
-export const updateMcpServerApi = (name: string, body: { defer_loading: boolean }) =>
+export const updateMcpServerApi = (name: string, body: Record<string, unknown>) =>
   putJson(`/api/mcp/servers/${encodeURIComponent(name)}`, body);
 export const previewMcpImportApi = () =>
   request<{ target_path: string; sources: any[]; servers: any[]; errors: any[] }>("/api/mcp/import/preview");
@@ -387,6 +387,8 @@ export const uploadSkillZipApi = (file: File) => {
 };
 export const fetchCliTools = () => request("/api/cli-tools");
 export const createCliToolApi = (body: unknown) => postJson("/api/cli-tools", body);
+export const updateCliToolApi = (name: string, body: unknown) =>
+  putJson(`/api/cli-tools/${encodeURIComponent(name)}`, body);
 export const deleteCliToolApi = (name: string) =>
   request(`/api/cli-tools/${encodeURIComponent(name)}`, { method: "DELETE" });
 export function streamGoal(payload: unknown, signal?: AbortSignal) {

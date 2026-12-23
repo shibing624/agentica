@@ -374,3 +374,126 @@ class TestCliToolRuntime:
 
         assert list(load_cli_tool_configs()) == ["echoer"]
         assert list(CliTool().functions) == ["echoer"]
+
+
+class TestSkillCopyOnWriteAndSymlink:
+    def test_editing_external_skill_copies_to_agentica_home_without_mutating_source(
+        self, client, tmp_path, monkeypatch,
+    ):
+        c, svc, home = client
+        from agentica_gateway.routes import plugins
+
+        ext_root = tmp_path / "claude_skills"
+        ext_skill = ext_root / "ext-skill"
+        (ext_skill / "references").mkdir(parents=True)
+        orig_md = "---\nname: ext-skill\ndescription: original\nlicense: MIT\n---\n\nORIG-BODY"
+        (ext_skill / "SKILL.md").write_text(orig_md, encoding="utf-8")
+        (ext_skill / "references" / "guide.md").write_text("keep-me", encoding="utf-8")
+
+        agentica_skills = home / "skills"
+        monkeypatch.setattr(
+            plugins.SkillLoader, "get_search_paths",
+            lambda self, include_system=False: [
+                (agentica_skills, "user"),
+                (ext_root, "managed"),
+            ],
+        )
+
+        listed = c.get("/api/skills").json()["skills"]
+        assert len(listed) == 1
+        assert listed[0]["group"] == "user"
+        assert listed[0]["editable"] is True
+        assert listed[0]["in_agentica_home"] is False
+
+        upd = c.put("/api/skills/ext-skill", json={"description": "edited", "content": "NEW-BODY"})
+        assert upd.status_code == 200, upd.text
+        assert upd.json()["copied_to_home"] is True
+
+        # Original external skill is completely untouched.
+        assert (ext_skill / "SKILL.md").read_text(encoding="utf-8") == orig_md
+        # Local copy lives under ~/.agentica/skills and keeps companion files + metadata.
+        local_dir = agentica_skills / "ext-skill"
+        assert local_dir.is_dir() and not local_dir.is_symlink()
+        assert (local_dir / "references" / "guide.md").read_text(encoding="utf-8") == "keep-me"
+        detail = c.get("/api/skills/ext-skill").json()
+        assert detail["description"] == "edited"
+        assert "NEW-BODY" in detail["content"]
+        assert detail["license"] == "MIT"
+        assert detail["in_agentica_home"] is True
+        svc._invalidate_cache.assert_awaited()
+
+    def test_editing_and_deleting_symlinked_skill_preserves_target(self, client, tmp_path):
+        c, _, home = client
+        target = tmp_path / "shared_cc_skill"
+        target.mkdir()
+        orig = "---\nname: linked\ndescription: shared\n---\n\nSHARED"
+        (target / "SKILL.md").write_text(orig, encoding="utf-8")
+
+        link_path = home / "skills" / "linked"
+        link_path.symlink_to(target)
+
+        listed = c.get("/api/skills").json()["skills"]
+        assert listed[0]["is_symlink"] is True
+        assert listed[0]["in_agentica_home"] is False
+        assert listed[0]["editable"] is True
+
+        # Editing materializes a real copy in ~/.agentica/skills, leaving target untouched.
+        upd = c.put("/api/skills/linked", json={"description": "local-edit", "content": "LOCAL"})
+        assert upd.status_code == 200, upd.text
+        assert upd.json()["copied_to_home"] is True
+        assert not link_path.is_symlink() and link_path.is_dir()
+        assert (target / "SKILL.md").read_text(encoding="utf-8") == orig
+
+        # Re-create a symlink and verify DELETE only unlinks it.
+        import shutil
+        shutil.rmtree(link_path)
+        link_path.symlink_to(target)
+        assert c.delete("/api/skills/linked").status_code == 200
+        assert not link_path.exists() and not link_path.is_symlink()
+        assert (target / "SKILL.md").read_text(encoding="utf-8") == orig
+
+
+class TestMcpAndCliToolEditing:
+    def test_mcp_full_edit_preserves_untouched_env_and_unsets_removed_keys(self, client):
+        c, _, home = client
+        c.post("/api/mcp/servers", json={
+            "name": "srv", "command": "npx", "args": ["-y", "v1"],
+            "env": {"KEEP": "secret1", "DROP": "secret2"}, "timeout": 15,
+        })
+        upd = c.put("/api/mcp/servers/srv", json={
+            "command": "uvx", "args": ["v2"],
+            "env": {"NEW": "secret3"}, "unset_env": ["DROP"],
+            "timeout": 45, "defer_loading": True,
+        })
+        assert upd.status_code == 200, upd.text
+        stored = json.loads((home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["srv"]
+        assert stored["command"] == "uvx" and stored["args"] == ["v2"]
+        assert stored["env"] == {"KEEP": "secret1", "NEW": "secret3"}
+        assert stored["timeout"] == 45.0 and stored["defer_loading"] is True
+
+        # Switching to sse clears stdio fields.
+        upd2 = c.put("/api/mcp/servers/srv", json={"url": "https://example.com/sse"})
+        assert upd2.status_code == 200, upd2.text
+        stored2 = json.loads((home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["srv"]
+        assert stored2["url"] == "https://example.com/sse"
+        assert "command" not in stored2 and "args" not in stored2
+
+    def test_cli_tool_full_edit_updates_fields_and_merges_env(self, client):
+        c, svc, home = client
+        c.post("/api/cli-tools", json={
+            "name": "gh", "description": "old", "command": "gh",
+            "args": ["api"], "env": {"KEEP": "k1", "OLD": "o1"}, "timeout": 30,
+        })
+        upd = c.put("/api/cli-tools/gh", json={
+            "description": "new desc", "command": "/usr/local/bin/gh",
+            "args": ["pr", "list"], "env": {"ADDED": "a1"}, "unset_env": ["OLD"],
+            "timeout": 90,
+        })
+        assert upd.status_code == 200, upd.text
+        stored = json.loads((home / "cli_tools.json").read_text(encoding="utf-8"))["cliTools"]["gh"]
+        assert stored["description"] == "new desc"
+        assert stored["command"] == "/usr/local/bin/gh"
+        assert stored["args"] == ["pr", "list"]
+        assert stored["env"] == {"KEEP": "k1", "ADDED": "a1"}
+        assert stored["timeout"] == 90.0
+        svc._invalidate_cache.assert_awaited()

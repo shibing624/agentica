@@ -13,14 +13,14 @@ import {
   pinSession, renameSession, searchAllSessionsContent, sessionPath, switchTo, syncSessionStatus,
 } from "../sessions";
 import {
-  IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
+  IconArchive, IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
   IconPencil, IconFinder, IconFolderOpen, IconPin, IconPinOff, IconPlus, IconSnooze, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
 import {
   getState, normDir, projectIdForDir, projectNameForDir, sessionHasComposerDraft, setState, showToast, useAppState, type Session,
 } from "../store";
-import { pinWorkspace, removeWorkspace, renameWorkspace } from "../workspaces";
+import { archiveWorkspaceSessions, pinWorkspace, removeWorkspace, renameWorkspace } from "../workspaces";
 import { isImeKey } from "../lib/ime";
 import { isDraftSession } from "../lib/sessionDrafts";
 import { computeFixedMenuPos, resolveSessionHoverStatus, sortWorkspaceGroups } from "../lib/workspaceUi";
@@ -815,6 +815,10 @@ export function SessionTree() {
       })}
       {activeWorkspaceMenuGroup && (() => {
         const g = activeWorkspaceMenuGroup;
+        const groupKey = normDir(g.dir);
+        const hasUnarchived = Object.values(s.sessions).some(
+          (sess) => !sess.archived && normDir(sess.projectDir || sess.dir) === groupKey,
+        );
         return (
           <div
             ref={menuRef}
@@ -860,6 +864,18 @@ export function SessionTree() {
               }}
             >
               <IconPencil /><span>{S.workspace.rename}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="p-menu-item"
+              disabled={!hasUnarchived}
+              onClick={() => {
+                setWorkspaceMenu(null);
+                void archiveWorkspaceSessions(g.dir);
+              }}
+            >
+              <IconArchive /><span>{S.workspace.archiveAll}</span>
             </button>
             <div className="p-menu-sep" role="separator" />
             <button

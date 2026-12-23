@@ -203,6 +203,15 @@ class CliToolRequest(BaseModel):
     timeout: Optional[float] = None
 
 
+class CliToolUpdateRequest(BaseModel):
+    command: Optional[str] = None
+    description: Optional[str] = None
+    args: Optional[List[str]] = None
+    env: Optional[dict] = None
+    unset_env: Optional[List[str]] = None
+    timeout: Optional[float] = None
+
+
 class McpServerRequest(BaseModel):
     name: str
     command: Optional[str] = None
@@ -215,7 +224,14 @@ class McpServerRequest(BaseModel):
 
 
 class McpServerUpdateRequest(BaseModel):
-    defer_loading: bool
+    command: Optional[str] = None
+    args: Optional[List[str]] = None
+    url: Optional[str] = None
+    env: Optional[dict] = None
+    unset_env: Optional[List[str]] = None
+    headers: Optional[dict] = None
+    timeout: Optional[float] = None
+    defer_loading: Optional[bool] = None
 
 
 class McpImportRequest(BaseModel):

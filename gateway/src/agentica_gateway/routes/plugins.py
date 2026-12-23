@@ -1,5 +1,4 @@
 import os
-import tempfile
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
@@ -25,6 +24,9 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import Optional
+
+import yaml
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
@@ -41,6 +43,7 @@ from agentica.tools.builtin import get_builtin_tools
 from .. import deps
 from ..models import (
     CliToolRequest,
+    CliToolUpdateRequest,
     McpImportRequest,
     McpServerRequest,
     McpServerUpdateRequest,
@@ -113,6 +116,25 @@ def _save_mcp_servers(servers: dict) -> None:
         raise
 
 
+def _merge_env(existing: Optional[dict], updates: Optional[dict], unset: Optional[list]) -> dict:
+    """Merge env edits without leaking or wiping unchanged secret values.
+
+    Existing keys stay intact unless listed in ``unset``; non-empty values in
+    ``updates`` overwrite or add keys.
+    """
+    merged = {str(k): str(v) for k, v in (existing or {}).items()}
+    for key in (unset or []):
+        merged.pop(str(key), None)
+    for k, v in (updates or {}).items():
+        k_str = str(k).strip()
+        if not k_str:
+            continue
+        v_str = str(v) if v is not None else ""
+        if v_str != "" or k_str not in merged:
+            merged[k_str] = v_str
+    return merged
+
+
 @router.get("/mcp/servers")
 async def list_mcp_servers():
     servers = _load_mcp_servers()
@@ -139,6 +161,7 @@ async def list_mcp_servers():
             "args": cfg.get("args") or [],
             "url": cfg.get("url", ""),
             "env_keys": list((cfg.get("env") or {}).keys()),
+            "timeout": cfg.get("timeout"),
             "defer_loading": cfg.get("defer_loading") is True,
             "defer_loading_explicit": "defer_loading" in cfg,
             "tools": cached_tools.get(name, []),
@@ -198,11 +221,44 @@ async def update_mcp_server(
     if name not in servers:
         raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found")
     entry = dict(servers[name])
-    entry["defer_loading"] = bool(body.defer_loading)
+    if body.command is not None:
+        cmd = body.command.strip()
+        if not cmd:
+            raise HTTPException(status_code=400, detail="command must not be empty")
+        entry["command"] = cmd
+        entry["args"] = [str(a) for a in (body.args or [])] if body.args is not None else entry.get("args", [])
+        entry.pop("url", None)
+    elif body.args is not None:
+        entry["args"] = [str(a) for a in body.args]
+    if body.url is not None:
+        url = body.url.strip()
+        if not url:
+            raise HTTPException(status_code=400, detail="url must not be empty")
+        entry["url"] = url
+        entry.pop("command", None)
+        entry.pop("args", None)
+    if body.env is not None or body.unset_env is not None:
+        merged_env = _merge_env(entry.get("env"), body.env, body.unset_env)
+        if merged_env:
+            entry["env"] = merged_env
+        else:
+            entry.pop("env", None)
+    if body.headers is not None:
+        if body.headers:
+            entry["headers"] = body.headers
+        else:
+            entry.pop("headers", None)
+    if body.timeout is not None:
+        if body.timeout > 0:
+            entry["timeout"] = float(body.timeout)
+        else:
+            entry.pop("timeout", None)
+    if body.defer_loading is not None:
+        entry["defer_loading"] = bool(body.defer_loading)
     servers[name] = entry
     _save_mcp_servers(servers)
     await svc._invalidate_cache()
-    return {"status": "updated", "name": name, "defer_loading": entry["defer_loading"]}
+    return {"status": "updated", "name": name, "defer_loading": entry.get("defer_loading") is True}
 
 
 @router.get("/mcp/import/preview")
@@ -281,11 +337,33 @@ def _load_registry():
     return SkillLoader().reload(include_system=True)
 
 
-def _write_skill_md(path: Path, name: str, description: str, content: str, trigger: str = "") -> None:
-    frontmatter = [f"name: {name}", f"description: {description}"]
+def _write_skill_md(
+    path: Path,
+    name: str,
+    description: str,
+    content: str,
+    trigger: str = "",
+    *,
+    preserve_from: Optional[Path] = None,
+) -> None:
+    """Write SKILL.md, preserving extra frontmatter keys when editing an existing skill."""
+    meta: dict = {}
+    src = preserve_from or (path / "SKILL.md")
+    if src.is_file():
+        try:
+            existing_fm, _ = Skill._parse_frontmatter(src.read_text(encoding="utf-8").strip())
+            if isinstance(existing_fm, dict):
+                meta.update(existing_fm)
+        except Exception:
+            pass
+    meta["name"] = name
+    meta["description"] = description
     if trigger:
-        frontmatter.append(f"trigger: {trigger}")
-    md = "---\n" + "\n".join(frontmatter) + "\n---\n\n" + content
+        meta["trigger"] = trigger
+    else:
+        meta.pop("trigger", None)
+    fm_text = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False).strip()
+    md = f"---\n{fm_text}\n---\n\n{content}"
     (path / "SKILL.md").write_text(md, encoding="utf-8")
 
 
@@ -303,6 +381,63 @@ def _skill_group(location: str) -> str:
     return _SKILL_GROUPS.get(location or "", "user")
 
 
+def _is_real_dir_in_agentica_skills(path: Path) -> bool:
+    """True when ``path`` is a real (non-symlink) directory inside AGENTICA_SKILL_DIR."""
+    base = _skill_dir().resolve()
+    try:
+        cur = path
+        # Walk up to base checking no symlink sits along the way.
+        while True:
+            if cur.is_symlink():
+                return False
+            if cur.resolve() == base:
+                return cur != path
+            if cur.parent == cur:
+                return False
+            cur = cur.parent
+    except OSError:
+        return False
+
+
+def _materialize_in_agentica_skills(skill: Skill) -> tuple[Path, bool]:
+    """Return a writable real directory inside AGENTICA_SKILL_DIR for ``skill``.
+
+    - If ``skill.path`` is already a real directory under ``$AGENTICA_SKILL_DIR``,
+      edit it in place (returns ``(skill.path, False)``).
+    - Otherwise — the skill is a symlink (e.g. synced from Claude Code / Codex)
+      or lives outside ``$AGENTICA_SKILL_DIR`` (e.g. ``~/.claude/skills`` or an
+      extra managed path) — copy its full directory (references, scripts, assets)
+      into ``$AGENTICA_SKILL_DIR/<slug>`` as an independent real directory so the
+      original external skill is never mutated. Because ``AGENTICA_SKILL_DIR``
+      outranks ``~/.claude/skills`` and extra paths in ``SkillLoader``, the local
+      copy immediately takes precedence.
+    """
+    if _is_real_dir_in_agentica_skills(skill.path):
+        return skill.path, False
+
+    base = _skill_dir()
+    # If the entry inside AGENTICA_SKILL_DIR itself was a symlink, replace that
+    # exact slot with a real copy; otherwise pick a clean slug directory.
+    if skill.path.is_symlink() and skill.path.parent.resolve() == base.resolve():
+        dest = skill.path
+    else:
+        dest = base / _slugify(skill.name)
+
+    src = skill.path.resolve()
+    tmp_dir = Path(tempfile.mkdtemp(dir=str(base), prefix=".skill-cow-"))
+    staged = tmp_dir / "copy"
+    try:
+        shutil.copytree(src, staged, symlinks=False)
+        if dest.is_symlink():
+            dest.unlink()
+        elif dest.exists():
+            shutil.rmtree(dest)
+        shutil.move(str(staged), str(dest))
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return dest, True
+
+
 @router.get("/skills")
 async def list_skills():
     registry = _load_registry()
@@ -310,8 +445,11 @@ async def list_skills():
     slash_by_name = {sk.name: slug for slug, sk in registry.auto_commands().items()}
     for s in registry.list_all():
         d = s.to_dict(include_content=False)
-        d["editable"] = s.location == "user"
-        d["group"] = _skill_group(s.location)
+        group = _skill_group(s.location)
+        d["group"] = group
+        d["editable"] = group == "user"
+        d["is_symlink"] = s.path.is_symlink()
+        d["in_agentica_home"] = _is_real_dir_in_agentica_skills(s.path)
         d["slash"] = slash_by_name.get(s.name) or ""
         skills.append(d)
     skills.sort(key=lambda x: x["name"])
@@ -447,8 +585,11 @@ async def get_skill(name: str):
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
     d = skill.to_dict(include_content=True)
-    d["editable"] = skill.location == "user"
-    d["group"] = _skill_group(skill.location)
+    group = _skill_group(skill.location)
+    d["group"] = group
+    d["editable"] = group == "user"
+    d["is_symlink"] = skill.path.is_symlink()
+    d["in_agentica_home"] = _is_real_dir_in_agentica_skills(skill.path)
     return d
 
 
@@ -480,14 +621,27 @@ async def update_skill(
 ):
     registry = _load_registry()
     skill = registry.get(name)
-    if not skill or skill.location != "user":
+    if not skill or _skill_group(skill.location) != "user":
         raise HTTPException(status_code=404, detail="Editable skill not found")
     description = body.description if body.description is not None else skill.description
     trigger = body.trigger if body.trigger is not None else (skill.trigger or "")
     content = body.content if body.content is not None else skill.content
-    _write_skill_md(skill.path, skill.name, description, content, trigger)
+    target_dir, copied_to_home = _materialize_in_agentica_skills(skill)
+    _write_skill_md(
+        target_dir,
+        skill.name,
+        description,
+        content,
+        trigger,
+        preserve_from=target_dir / "SKILL.md",
+    )
     await svc._invalidate_cache()
-    return {"status": "updated", "name": name}
+    return {
+        "status": "updated",
+        "name": name,
+        "path": str(target_dir),
+        "copied_to_home": copied_to_home,
+    }
 
 
 @router.delete("/skills/{name}")
@@ -497,9 +651,13 @@ async def delete_skill(
 ):
     registry = _load_registry()
     skill = registry.get(name)
-    if not skill or skill.location != "user":
+    if not skill or _skill_group(skill.location) != "user":
         raise HTTPException(status_code=404, detail="Editable skill not found")
-    shutil.rmtree(skill.path, ignore_errors=True)
+    # Unlink symlinks without touching the external target directory.
+    if skill.path.is_symlink():
+        skill.path.unlink()
+    else:
+        shutil.rmtree(skill.path, ignore_errors=True)
     await svc._invalidate_cache()
     return {"status": "deleted", "name": name}
 
@@ -586,6 +744,45 @@ async def create_cli_tool(
     _save_cli_tools(tools)
     await svc._invalidate_cache()
     return {"status": "created", "name": name}
+
+
+@router.put("/cli-tools/{name}")
+async def update_cli_tool(
+    name: str,
+    body: CliToolUpdateRequest,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    tools = _load_cli_tools()
+    if name not in tools:
+        raise HTTPException(status_code=404, detail=f"CLI tool '{name}' not found")
+    entry = dict(tools[name])
+    if body.command is not None:
+        cmd = body.command.strip()
+        if not cmd:
+            raise HTTPException(status_code=400, detail="command must not be empty")
+        entry["command"] = cmd
+    if body.description is not None:
+        entry["description"] = body.description.strip()
+    if body.args is not None:
+        if body.args:
+            entry["args"] = [str(a) for a in body.args]
+        else:
+            entry.pop("args", None)
+    if body.env is not None or body.unset_env is not None:
+        merged_env = _merge_env(entry.get("env"), body.env, body.unset_env)
+        if merged_env:
+            entry["env"] = merged_env
+        else:
+            entry.pop("env", None)
+    if body.timeout is not None:
+        if body.timeout > 0:
+            entry["timeout"] = float(body.timeout)
+        else:
+            entry.pop("timeout", None)
+    tools[name] = entry
+    _save_cli_tools(tools)
+    await svc._invalidate_cache()
+    return {"status": "updated", "name": name}
 
 
 @router.delete("/cli-tools/{name}")
