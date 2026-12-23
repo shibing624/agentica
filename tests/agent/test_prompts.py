@@ -118,10 +118,10 @@ class TestPromptModules:
         content = get_tools_prompt()
         doc = BuiltinFileTool().functions["apply_patch"].description
         assert "*** Update File" not in content
-        assert "parallel read_file, then one patch" in doc
-        assert "not\n        read-then-patch one file at a time" in BuiltinFileTool.apply_patch.__doc__
-        assert "one ``@@`` under the same" in BuiltinFileTool.apply_patch.__doc__
-        assert "not a shell rewriter" in doc
+        assert "small batches (1-3 files per call)" in doc
+        assert "separate ``@@`` hunks under one\n``*** Update File:`` header" in doc
+        assert "separate ``@@`` hunks under one\n        ``*** Update File:`` header" in BuiltinFileTool.apply_patch.__doc__
+        assert "split into\n        small batches (1-3 files per call)" in BuiltinFileTool.apply_patch.__doc__
 
     def test_tools_module_stays_on_file_tools(self):
         from agentica.prompts.base.tools import get_tools_prompt

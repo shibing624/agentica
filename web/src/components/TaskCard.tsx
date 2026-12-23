@@ -158,7 +158,7 @@ function SubagentTraceModal({
                   );
                 }
                 const isOpen = expanded[idx] !== false;
-                const st = item.is_error ? "error" : item.status;
+                const st = item.status;
                 const parsedArgs = parseToolArgs(item.args);
                 const itemSummary = formatSubagentToolSummary(item.name, parsedArgs, "");
                 return (
@@ -188,7 +188,7 @@ function SubagentTraceModal({
                           argsStr={item.args}
                           result={item.result}
                           diff={item.diff}
-                          isError={item.is_error}
+                          isError={item.status === "error"}
                           running={st === "running"}
                           exitCode={item.exit_code}
                           headerSummary={itemSummary}
@@ -327,7 +327,7 @@ function TaskSteps({
                         argsStr={matched.args}
                         result={matched.result}
                         diff={matched.diff}
-                        isError={matched.is_error}
+                        isError={matched.status === "error"}
                         running={state === "running"}
                         exitCode={matched.exit_code}
                         headerSummary={displayInfo}
