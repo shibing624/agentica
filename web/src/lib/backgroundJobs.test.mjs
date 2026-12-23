@@ -210,3 +210,33 @@ test("supervision events ignore bookkeeping and keep newest first for ties", () 
   assert.deepEqual(B.supervisionEvents(task).map(e => e.kind), ['milestone', 'resource_available']);
   assert.equal(task.events[0].kind, 'created');
 });
+
+test("partitionMonitorRows puts active and newest monitors first and pickSupervisionAlert ignores stale resolved failures", () => {
+  const jobs = new Map([
+    ["term_90", job("term_90", "running", 90)],
+  ]);
+  const subagents = [
+    { agent_id: "sa_abc", run_id: "r_1", status: "running", label: "Audit worker" },
+  ];
+  const task = {
+    session_id: "s1",
+    status: "running",
+    monitor_status: { term_6: "failed", term_50: "completed", term_80: "completed" },
+    monitors: [
+      { id: "term_6", kind: "watch", session_id: "s1", attached_at_ms: 600 },
+      { id: "term_50", kind: "watch", session_id: "s1", attached_at_ms: 5000 },
+      { id: "term_80", kind: "watch", session_id: "s1", attached_at_ms: 8000 },
+      { id: "term_90", kind: "watch", session_id: "s1", attached_at_ms: 9000 },
+      { id: "sa_abc", kind: "subagent", session_id: "s1", attached_at_ms: 9500 },
+    ],
+  };
+  const rows = B.monitorRows(task, jobs, subagents);
+  const { active, settled } = B.partitionMonitorRows(rows);
+  assert.deepEqual(active.map(r => r.monitor.id), ["sa_abc", "term_90"]);
+  assert.deepEqual(settled.map(r => r.monitor.id), ["term_80", "term_50", "term_6"]);
+  assert.equal(active[0].subagent?.agent_id, "sa_abc");
+  // Old resolved failure term_6 must not hijack the running task alert badge.
+  assert.equal(B.pickSupervisionAlert(rows, "running"), undefined);
+  // But if the task itself is failed, surface the most recent failed monitor.
+  assert.equal(B.pickSupervisionAlert(rows, "failed")?.monitor.id, "term_6");
+});

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 
 @dataclass(frozen=True)
@@ -11,9 +11,18 @@ class MonitorRef:
     kind: str
     session_id: str = ""
     label: str = ""
+    attached_at_ms: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"id": self.id, "kind": self.kind, "session_id": self.session_id, "label": self.label}
+        out: Dict[str, Any] = {
+            "id": self.id,
+            "kind": self.kind,
+            "session_id": self.session_id,
+            "label": self.label,
+        }
+        if self.attached_at_ms:
+            out["attached_at_ms"] = self.attached_at_ms
+        return out
 
     @staticmethod
     def from_dict(data: Dict[str, Any]) -> "MonitorRef":
@@ -22,6 +31,7 @@ class MonitorRef:
             kind=str(data.get("kind") or "watch"),
             session_id=str(data.get("session_id") or ""),
             label=str(data.get("label") or ""),
+            attached_at_ms=int(data.get("attached_at_ms") or 0),
         )
 
 
@@ -75,6 +85,7 @@ class SupervisionTask:
     updated_at_ms: int = 0
     monitors: List[MonitorRef] = field(default_factory=list)
     events: List[SupervisionEvent] = field(default_factory=list)
+    total_events: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -94,12 +105,14 @@ class SupervisionTask:
             "updated_at_ms": self.updated_at_ms,
             "monitors": [m.to_dict() for m in self.monitors],
             "events": [e.to_dict() for e in self.events],
+            "total_events": max(self.total_events, len(self.events)),
         }
 
     @staticmethod
     def from_dict(data: Dict[str, Any]) -> "SupervisionTask":
         monitors = data.get("monitors") or []
         events = data.get("events") or []
+        parsed_events = [SupervisionEvent.from_dict(e) for e in events if isinstance(e, dict) and e.get("id") and e.get("kind")]
         return SupervisionTask(
             id=str(data["id"]),
             name=str(data["name"]),
@@ -116,7 +129,8 @@ class SupervisionTask:
             created_at_ms=int(data.get("created_at_ms") or 0),
             updated_at_ms=int(data.get("updated_at_ms") or 0),
             monitors=[MonitorRef.from_dict(m) for m in monitors if isinstance(m, dict) and m.get("id")],
-            events=[SupervisionEvent.from_dict(e) for e in events if isinstance(e, dict) and e.get("id") and e.get("kind")],
+            events=parsed_events,
+            total_events=max(int(data.get("total_events") or 0), len(parsed_events)),
         )
 
 

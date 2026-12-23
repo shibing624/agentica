@@ -105,9 +105,11 @@ supervise(action="attach", task_id="sv_abc123def456", monitor_id="term_83", kind
 | 动作 | 何时用 |
 |---|---|
 | `create` | 创建长程任务，写清目标和完成定义。 |
-| `attach` | 把 `term_N` 后台命令或 Watch 加入任务。 |
+| `attach` | 把 `term_N` 后台命令/Watch 或后台子代理（`sa_...` / `r_...`）加入任务，支持 `label` 标注并自动继承/同步状态。 |
+| `detach` | 移除已失效、过期或被替代的监控项。 |
 | `event` | 手动记录 `milestone`、`blocked`、`resource_available` 等事件。 |
-| `list` / `get` | 查看任务状态。 |
+| `list` / `get` | 查看紧凑摘要（活跃优先、最新优先，支持 `monitor_filter="active"\|"failed"\|"all"`，附带可 `grep` 的状态与 `.events.jsonl` 路径）。 |
+| `events` | 按 `kind`、`monitor_id`、`search`、`limit` 倒序检索完整历史事件日志（`.events.jsonl`）。 |
 | `update` | 调整状态或下次复查时间。 |
 | `complete` / `fail` | 整体目标完成或失败时收尾。 |
 

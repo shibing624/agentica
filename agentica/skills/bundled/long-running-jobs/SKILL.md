@@ -94,19 +94,20 @@ and a stable `event_id` so retries do not duplicate the event.
 
 ## supervise
 
-Use `supervise` for a durable goal that owns multiple background jobs or watches.
+Use `supervise` for a durable goal that owns multiple background jobs, watches, or background subagents.
 Typical sequence:
 
 1. `supervise(action="create", name="...", goal="...", notify="exception", review_interval_seconds=21600)`
-2. Start the jobs / watches with `execute(background=True)`.
-3. `supervise(action="attach", task_id="sv_...", monitor_id="term_83", kind="watch")` for `agentica watch` (or `kind="command"` for a plain background command/loop).
+2. Start the jobs / watches with `execute(background=True)` (or background subagents with `task(background=True)`).
+3. `supervise(action="attach", task_id="sv_...", monitor_id="term_83", kind="watch", label="...")` for `agentica watch`, `kind="command"` for a plain background command/loop, or `kind="subagent"` for a background subagent (`sa_...` / `r_...`). `kind` and `label` are auto-inferred from the linked job/subagent if omitted.
 4. Let structured watches update the task card, or add explicit events with
    `supervise(action="event", kind="milestone" | "blocked" | "resource_available", ...)`.
-5. For a task-level watcher, use `agentica supervise done sv_...` or
+5. Inspect status with `supervise(action="get", task_id="sv_...", monitor_filter="active"|"failed"|"all")` (returns a compact active-first, newest-first digest + greppable `state` and `events.jsonl` file paths). Query deep history with `supervise(action="events", task_id="sv_...", kind="milestone", search="...", limit=20)` or `grep` on `.events.jsonl`. Remove obsolete/ghost monitors with `supervise(action="detach", task_id="sv_...", monitor_id="...")`.
+6. For a task-level watcher, use `agentica supervise done sv_...` or
    `agentica supervise status sv_...` in
    `agentica watch --done`; do not import `agentica.supervision.store` in shell
    commands.
-6. When the whole goal is truly done, call `supervise(action="complete", ...)`
+7. When the whole goal is truly done, call `supervise(action="complete", ...)`
    or `supervise(action="fail", ...)`.
 
 `notify` is one of `silent`, `exception`, `milestone`, or `digest`. The default

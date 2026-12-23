@@ -2587,6 +2587,10 @@ mark.chat-hit-mark.active{background:rgba(245,158,11,.52);color:inherit;box-shad
 .sv-meta span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sv-detail{border-top:1px solid var(--border2);margin:0 11px;padding:9px 0 11px;overflow-wrap:anywhere}
 .sv-detail code{font:11px var(--mono);color:var(--fg3)}
+.sv-link-chip{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border:1px solid var(--border2);border-radius:5px;background:var(--bg2);color:var(--fg2);font:inherit;font-size:11px;cursor:pointer}
+.sv-link-chip:hover{border-color:var(--accent);color:var(--accent)}
+.sv-link-chip code{color:inherit}
+.sv-link-chip svg{width:11px;height:11px;flex:none}
 .sv-goal,.sv-events p{white-space:pre-wrap;margin:0 0 4px;color:var(--fg2)}
 .sv-monitor{background:var(--bg);border:1px solid var(--border2);border-radius:7px;margin-top:7px;padding:7px 9px}
 .sv-monitor .sv-title{font-size:12px;font-weight:500}

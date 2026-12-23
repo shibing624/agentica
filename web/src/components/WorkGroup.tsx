@@ -22,6 +22,7 @@ import {
 } from "../icons";
 import { getState, setState, type ApprovalDecision, type ApprovalRequest } from "../store";
 import { useStrings } from "../i18n";
+import { extractSupervisionId } from "../lib/automatedReport";
 import { PreviewableImage } from "./ImageLightbox";
 import { parseSkillTurn } from "../lib/skillInvocation";
 import type { ChatFileContext } from "./ChatFileLink";
@@ -75,7 +76,13 @@ function toolSummary(part: Extract<MsgPart, { kind: "tool" }>, S: ReturnType<typ
     const action = String(args.action ?? "");
     const detail = action === "event" ? S.chat.svEvent[String(args.kind)]
       : action === "update" ? S.chat.svStatus[args.status as api.SupervisionTask["status"]] : "";
-    return [S.chat.svAction[action] || action, args.name || args.task_id, args.monitor_id, detail, args.summary].filter(Boolean).join(" · ");
+    return [
+      S.chat.svAction[action] || action,
+      args.name || args.task_id,
+      args.monitor_id,
+      detail,
+      args.label || args.summary || args.search,
+    ].filter(Boolean).join(" · ");
   }
   if (part.name === "task") return firstLine(String(args.description || args.prompt || ""));
   if (part.name === "write_todos") {
@@ -534,6 +541,27 @@ function ToolDetail({
           </summary>
           <pre className="step-pre out">{resultText}</pre>
         </details>
+      </div>
+    );
+    const svId = extractSupervisionId(String(args.task_id ?? "")) || extractSupervisionId(resultText);
+    const sessionId = getState().curSess;
+    return (
+      <div className="wr-body sv-snapshots">
+        {svId && sessionId && (
+          <div className="sv-facts">
+            <button
+              type="button"
+              className="sv-link-chip"
+              title={`${S.chat.bgSupervision} · ${svId}`}
+              onClick={() => setState({ inspectBackground: { sessionId, pane: "supervision", taskId: svId } })}
+            >
+              <IconClock /><code>{svId}</code><IconExternal />
+            </button>
+          </div>
+        )}
+        <ToolResultBox text={resultText}>
+          <pre className="step-pre out">{resultText}</pre>
+        </ToolResultBox>
       </div>
     );
   }

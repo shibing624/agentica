@@ -354,6 +354,7 @@ class BackgroundProcessCompleted:
     # and deliver the same report twice.
     record_path: str = ""
     watch_outcome: str = ""
+    supervision_task_id: str = ""
 
     @property
     def elapsed(self) -> str:
@@ -1175,6 +1176,24 @@ def _clean_report_description(label: str, command: str) -> str:
     return desc
 
 
+def _supervision_report_line(task_id: str, user_id: Optional[str] = None) -> str:
+    """Compact supervision context line appended to finished job reports."""
+    tid = (task_id or "").strip()
+    if not tid:
+        return ""
+    try:
+        from agentica.supervision.store import find_task
+
+        task = find_task(tid, user_id)
+        if task is not None:
+            total = len(task.monitors)
+            active = sum(1 for m in task.monitors if m.id not in task.monitor_status)
+            return f"{task.id} ({task.name}) — status={task.status}, active={active}/{total}"
+    except Exception:
+        pass
+    return tid
+
+
 def background_result_for_agent(event: BackgroundProcessCompleted) -> str:
     """Render a finished background command as a report for the agent."""
     status = exit_status(event.returncode)
@@ -1192,6 +1211,9 @@ def background_result_for_agent(event: BackgroundProcessCompleted) -> str:
     if desc:
         lines.append(f"Description: {desc}")
     lines.extend([f"Command: {event.command}", f"Log: {event.log_path}"])
+    sv_line = _supervision_report_line(event.supervision_task_id)
+    if sv_line:
+        lines.append(f"Supervision: {sv_line}")
     if watch_note:
         lines.extend(["", watch_note])
     if tail:
@@ -1249,6 +1271,9 @@ def render_batch_report(events: Sequence[BackgroundProcessCompleted]) -> str:
         desc = _clean_report_description(event.label, event.command)
         if desc:
             lines.append(f"  Description: {desc}")
+        sv_line = _supervision_report_line(event.supervision_task_id)
+        if sv_line:
+            lines.append(f"  Supervision: {sv_line}")
     failures = [s for s in statuses if s != "finished"]
     lines.extend(
         [
@@ -1425,6 +1450,7 @@ def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bo
         "elapsed": _format_elapsed((finished_at if finished_at is not None else time.time()) - started_at),
         "ticket_id": str(rec.get("ticket_id") or ""),
         "has_watch_spec": isinstance(rec.get("watch_spec"), dict),
+        **({"supervision_task_id": str(rec["supervision_task_id"])} if rec.get("supervision_task_id") else {}),
         **_watch_progress(rec),
     }
 
@@ -1445,6 +1471,8 @@ def load_session_job_views(
                 continue
             jid = str(rec.get("id") or path.stem)
             if jid in by_id:
+                if rec.get("supervision_task_id"):
+                    by_id[jid]["supervision_task_id"] = str(rec["supervision_task_id"])
                 if rec.get("kind") == "watch" or rec.get("supervision_task_id"):
                     _sync_watch_spec_from_handoff(rec, mutate=False)
                     by_id[jid].update(_watch_progress(rec))
@@ -1901,6 +1929,7 @@ def completed_from_record(rec: Dict[str, Any]) -> Optional[BackgroundProcessComp
             label=str(rec.get("label") or ""),
             stop_requested=bool(rec.get("stop_requested")),
             watch_outcome=str(rec.get("watch_outcome") or ""),
+            supervision_task_id=str(rec.get("supervision_task_id") or ""),
         )
     except (TypeError, ValueError):
         return None
@@ -1925,6 +1954,7 @@ def _orphan_report(rec: Dict[str, Any]) -> str:
         [
             f"Command: {command}",
             f"Log: {rec.get('log_path') or ''}",
+            *([f"Supervision: {_supervision_report_line(str(rec.get('supervision_task_id') or ''))}"] if rec.get("supervision_task_id") else []),
             "",
             "The process that started this job is gone, so its exit code was never "
             "recorded and it is no longer running. Read the output before deciding "
@@ -2092,30 +2122,87 @@ def ingest_supervision_records(records_dir: Optional[Path], *, owner: str = "") 
                 logger.debug(f"supervision ingest failed for {path.name}: {exc}")
 
 
+def link_supervision_record(
+    *, session_id: str, monitor_id: str, task_id: str, user_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Attach a supervision task id to a background/watch record and return its snapshot.
+
+    Searches both the session's own background directory and any subagent child
+    directories under the same parent session so subagent-started monitors link
+    cleanly as well.
+    """
+    from agentica.compression.tool_result_storage import safe_user_segment
+
+    if not session_id or not monitor_id or not task_id:
+        return None
+    if not _BACKGROUND_ID_RE.fullmatch(monitor_id):
+        return None
+    root = _projects_root()
+    if not root.is_dir():
+        return None
+    user_seg = safe_user_segment(user_id)
+    matched: Optional[Dict[str, Any]] = None
+    patterns = (
+        f"{user_seg}/*/{session_id}/background/{monitor_id}.json",
+        f"{user_seg}/*/{session_id}.subagent.*/background/{monitor_id}.json",
+    )
+    for pattern in patterns:
+        for path in sorted(root.glob(pattern)):
+            with _record_lock(path):
+                rec = _read_json_record(path)
+                if rec is None:
+                    continue
+                rec["supervision_task_id"] = task_id
+                if _write_json_atomic(path, rec):
+                    snap = dict(rec)
+                    _sync_watch_spec_from_handoff(snap, mutate=False)
+                    matched = snap
+        if matched is not None:
+            break
+    return matched
+
+
 def tag_supervision_record(
     *, session_id: str, monitor_id: str, task_id: str, user_id: Optional[str] = None,
 ) -> bool:
     """Attach a supervision task id to an existing background/watch record."""
+    return link_supervision_record(
+        session_id=session_id, monitor_id=monitor_id, task_id=task_id, user_id=user_id,
+    ) is not None
+
+
+def load_supervision_job_views(
+    *, session_id: str, user_id: Optional[str] = None, ingest: bool = False,
+) -> Dict[str, Dict[str, Any]]:
+    """Read-only background job views for a session (including subagent children)."""
     from agentica.compression.tool_result_storage import safe_user_segment
 
-    if not session_id or not monitor_id or not task_id or user_id is None:
-        return False
-    if not _BACKGROUND_ID_RE.fullmatch(monitor_id):
-        return False
+    if not session_id:
+        return {}
     root = _projects_root()
     if not root.is_dir():
-        return False
-    user_glob = safe_user_segment(user_id) if user_id is not None else "*"
-    changed = False
-    for path in root.glob(f"{user_glob}/*/{session_id}/background/{monitor_id}.json"):
-        with _record_lock(path):
+        return {}
+    user_seg = safe_user_segment(user_id)
+    views: Dict[str, Dict[str, Any]] = {}
+    dirs: List[Path] = []
+    for pattern in (
+        f"{user_seg}/*/{session_id}/background",
+        f"{user_seg}/*/{session_id}.subagent.*/background",
+    ):
+        dirs.extend(sorted(p for p in root.glob(pattern) if p.is_dir()))
+    for bg_dir in dirs:
+        if ingest:
+            ingest_supervision_records(bg_dir, owner=user_id or "")
+        for path in sorted(bg_dir.glob("*.json")):
             rec = _read_json_record(path)
             if rec is None:
                 continue
-            rec["supervision_task_id"] = task_id
-            if _write_json_atomic(path, rec):
-                changed = True
-    return changed
+            view = _view_from_disk_record(path, rec, mutate=False)
+            jid = str(view.get("id") or path.stem)
+            # Prefer parent session record on id collision.
+            if jid not in views or bg_dir.parent.name == session_id:
+                views[jid] = view
+    return views
 
 
 def deliver_undelivered_jobs(

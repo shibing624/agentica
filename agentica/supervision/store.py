@@ -7,7 +7,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from .types import MonitorRef, SupervisionEvent, SupervisionTask
@@ -15,9 +15,12 @@ from .types import MonitorRef, SupervisionEvent, SupervisionTask
 TERMINAL_STATUSES = {"completed", "failed", "stopped", "killed"}
 VALID_STATUSES = {"running", "paused", "blocked"} | TERMINAL_STATUSES
 VALID_NOTIFY = {"silent", "exception", "milestone", "digest"}
+CANONICAL_MONITOR_KINDS = {"watch", "command", "subagent"}
+BOOKKEEPING_EVENTS = {"created", "attached"}
 VALID_EVENTS = {
     "created",
     "attached",
+    "detached",
     "progress",
     "stalled",
     "recovered",
@@ -50,6 +53,36 @@ def _path(task_id: str, user_id: Optional[str] = None) -> Path:
     if not _TASK_ID_RE.fullmatch(task_id):
         raise ValueError("invalid supervision task_id")
     return supervision_root(user_id) / f"{task_id}.json"
+
+
+def task_state_path(task_id: str, user_id: Optional[str] = None) -> Path:
+    """Path to the durable compact JSON state file for ``task_id``."""
+    return _path(task_id, user_id)
+
+
+def task_events_path(task_id: str, user_id: Optional[str] = None) -> Path:
+    """Path to the append-only full event JSONL journal for ``task_id``."""
+    return _path(task_id, user_id).with_suffix(".events.jsonl")
+
+
+def normalize_monitor_kind(kind: Optional[str], monitor_id: str, label: str = "") -> Tuple[str, str]:
+    """Return canonical ``(kind, label)``.
+
+    If a caller puts a free-text job description in ``kind`` (e.g.
+    ``eval_pt_bf16``) and left ``label`` empty, promote it to ``label`` and
+    infer the canonical monitor kind from ``monitor_id``.
+    """
+    raw_kind = " ".join((kind or "").split())
+    clean_label = " ".join((label or "").split())
+    low = raw_kind.lower()
+    if low in CANONICAL_MONITOR_KINDS:
+        return low, clean_label
+    if low in {"agentica_watch", "job_watch"}:
+        return "watch", clean_label
+    inferred = "subagent" if monitor_id.startswith(("sa_", "r_", "run_")) else "watch"
+    if raw_kind and not clean_label:
+        return inferred, raw_kind
+    return inferred, clean_label
 
 
 @contextlib.contextmanager
@@ -86,6 +119,24 @@ def _write(path: Path, task: SupervisionTask) -> None:
     os.replace(tmp, path)
 
 
+def _append_journal(path: Path, task: SupervisionTask, new_events: List[SupervisionEvent]) -> None:
+    """Append newly recorded events to the unbounded ``.events.jsonl`` journal.
+
+    Called under ``_lock(path)``. When upgrading an existing task that predates
+    the journal file, seed the journal once with its current ``task.events`` so
+    nothing in the in-memory ring is lost.
+    """
+    if not new_events:
+        return
+    journal = path.with_suffix(".events.jsonl")
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    to_write = task.events if not journal.exists() else new_events
+    fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        for event in to_write:
+            fh.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+
+
 def _read(path: Path) -> Optional[SupervisionTask]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -112,6 +163,7 @@ def _append_event(task: SupervisionTask, event: SupervisionEvent) -> bool:
     if any(e.id == event.id for e in task.events):
         return False
     task.events.append(event)
+    task.total_events = max(task.total_events + 1, len(task.events))
     del task.events[:-200]
     task.updated_at_ms = max(task.updated_at_ms, event.at_ms)
     if event.kind in TERMINAL_STATUSES:
@@ -156,10 +208,12 @@ def create_task(*, name: str, goal: str, session_id: str, user_id: Optional[str]
         updated_at_ms=created,
         budget=budget or {},
     )
-    _append_event(task, _event("created", "supervision task created", at_ms=created))
+    created_evt = _event("created", "supervision task created", at_ms=created)
+    _append_event(task, created_evt)
     path = _path(task.id, user_id)
     with _lock(path):
         _write(path, task)
+        _append_journal(path, task, [created_evt])
     return task
 
 
@@ -228,23 +282,58 @@ def _mutate(task_id: str, user_id: Optional[str], fn) -> SupervisionTask:
         task = _read(path)
         if task is None:
             raise KeyError(task_id)
+        before_ids = {e.id for e in task.events}
         fn(task)
+        added = [e for e in task.events if e.id not in before_ids]
         task.updated_at_ms = max(task.updated_at_ms, now_ms())
         _write(path, task)
+        _append_journal(path, task, added)
         return task
 
 
 def attach_monitor(task_id: str, *, monitor_id: str, kind: str = "watch", session_id: str = "", label: str = "",
                    user_id: Optional[str] = None) -> SupervisionTask:
-    monitor = MonitorRef(id=monitor_id, kind=kind, session_id=session_id, label=label)
+    norm_kind, norm_label = normalize_monitor_kind(kind, monitor_id, label)
+    monitor = MonitorRef(
+        id=monitor_id,
+        kind=norm_kind,
+        session_id=session_id,
+        label=norm_label,
+        attached_at_ms=now_ms(),
+    )
 
     def change(task: SupervisionTask) -> None:
-        if not any(m.id == monitor.id for m in task.monitors):
+        existing_idx = next((i for i, m in enumerate(task.monitors) if m.id == monitor.id), None)
+        if existing_idx is None:
             task.monitors.append(monitor)
+        else:
+            prev = task.monitors[existing_idx]
+            # Enrich missing metadata when re-attaching an existing monitor.
+            updated = MonitorRef(
+                id=prev.id,
+                kind=norm_kind if prev.kind not in CANONICAL_MONITOR_KINDS or norm_kind != "watch" else prev.kind,
+                session_id=prev.session_id or monitor.session_id,
+                label=monitor.label or prev.label,
+                attached_at_ms=prev.attached_at_ms or monitor.attached_at_ms,
+            )
+            task.monitors[existing_idx] = updated
         if task.status == "paused":
             task.status = "running"
-        _append_event(task, _event("attached", f"attached {kind} {monitor_id}", monitor_id=monitor_id,
+        summary = f"attached {norm_kind} {monitor_id}" + (f" ({norm_label})" if norm_label else "")
+        _append_event(task, _event("attached", summary, monitor_id=monitor_id,
                                    event_id=f"attached:{monitor_id}"))
+    return _mutate(task_id, user_id, change)
+
+
+def detach_monitor(task_id: str, *, monitor_id: str, reason: str = "",
+                   user_id: Optional[str] = None) -> SupervisionTask:
+    """Remove a stale, ghost, or superseded monitor from a supervision task."""
+    def change(task: SupervisionTask) -> None:
+        task.monitors = [m for m in task.monitors if m.id != monitor_id]
+        task.monitor_status.pop(monitor_id, None)
+        detail = " ".join((reason or "").split())
+        summary = f"detached {monitor_id}" + (f": {detail}" if detail else "")
+        _append_event(task, _event("detached", summary, monitor_id=monitor_id))
     return _mutate(task_id, user_id, change)
 
 
@@ -271,6 +360,85 @@ def update_task(task_id: str, *, status: Optional[str] = None, next_review_after
                 raise ValueError("next_review_after_seconds must be at least 300")
             task.next_review_at_ms = now_ms() + seconds * 1000
     return _mutate(task_id, user_id, change)
+
+
+def read_all_events(task_id: str, user_id: Optional[str] = None) -> List[SupervisionEvent]:
+    """Read full event history from ``.events.jsonl`` if present, else ``task.events``."""
+    try:
+        journal = task_events_path(task_id, user_id)
+    except ValueError:
+        return []
+    if journal.is_file():
+        seen: set[str] = set()
+        out: List[SupervisionEvent] = []
+        try:
+            for raw_line in journal.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict) or not data.get("id") or not data.get("kind"):
+                    continue
+                ev = SupervisionEvent.from_dict(data)
+                if ev.id not in seen:
+                    seen.add(ev.id)
+                    out.append(ev)
+            if out:
+                return out
+        except OSError:
+            pass
+    task = get_task(task_id, user_id)
+    return list(task.events) if task else []
+
+
+def query_events(
+    task_id: str,
+    user_id: Optional[str] = None,
+    *,
+    kind: Optional[str] = None,
+    monitor_id: Optional[str] = None,
+    search: Optional[str] = None,
+    include_bookkeeping: bool = False,
+    limit: int = 20,
+) -> Tuple[List[SupervisionEvent], int]:
+    """Filter and return newest-first events along with total match count."""
+    events = read_all_events(task_id, user_id)
+    kind_filter: Optional[set[str]] = None
+    raw_kind = (kind or "").strip().lower()
+    if raw_kind and raw_kind != "all":
+        kind_filter = {part.strip() for part in raw_kind.split(",") if part.strip()}
+
+    pattern: Optional[re.Pattern[str]] = None
+    needle = (search or "").strip()
+    if needle:
+        try:
+            pattern = re.compile(needle, re.IGNORECASE)
+        except re.error:
+            pattern = re.compile(re.escape(needle), re.IGNORECASE)
+
+    mon_filter = (monitor_id or "").strip()
+    matched: List[Tuple[int, SupervisionEvent]] = []
+    for idx, ev in enumerate(events):
+        if kind_filter is not None:
+            if ev.kind not in kind_filter:
+                continue
+        elif not include_bookkeeping and raw_kind != "all" and ev.kind in BOOKKEEPING_EVENTS:
+            continue
+        if mon_filter and ev.monitor_id != mon_filter:
+            continue
+        if pattern is not None:
+            haystack = f"{ev.kind} {ev.monitor_id} {ev.summary} {json.dumps(ev.payload, ensure_ascii=False)}"
+            if not pattern.search(haystack):
+                continue
+        matched.append((idx, ev))
+
+    # Newest first; break equal-timestamp ties by reverse insertion order.
+    matched.sort(key=lambda pair: (pair[1].at_ms, pair[0]), reverse=True)
+    bounded = max(1, min(int(limit or 20), 200))
+    return [ev for _, ev in matched[:bounded]], len(matched)
 
 
 def ingest_monitor_events(task: SupervisionTask, monitor_id: str, telemetry: Dict[str, Any]) -> List[SupervisionEvent]:

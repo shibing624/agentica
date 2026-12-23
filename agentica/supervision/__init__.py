@@ -7,8 +7,13 @@ from .store import (
     find_task,
     list_tasks,
     attach_monitor,
+    detach_monitor,
     record_event,
     update_task,
+    query_events,
+    read_all_events,
+    task_state_path,
+    task_events_path,
 )
 
 __all__ = [
@@ -17,6 +22,11 @@ __all__ = [
     "find_task",
     "list_tasks",
     "attach_monitor",
+    "detach_monitor",
     "record_event",
     "update_task",
+    "query_events",
+    "read_all_events",
+    "task_state_path",
+    "task_events_path",
 ]

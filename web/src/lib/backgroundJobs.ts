@@ -94,14 +94,66 @@ export function supervisionEvents(task: SupervisionTask) {
     .reverse().sort((a, b) => b.at_ms - a.at_ms);
 }
 
-export function monitorRows(task: SupervisionTask, jobs: ReadonlyMap<string, BackgroundJob>) {
+const SETTLED_MONITOR_STATUSES = new Set([
+  "completed", "failed", "stopped", "killed", "paused",
+  "error", "cancelled", "interrupted", "timeout", "max_turns", "tool_call_limit", "truncated",
+]);
+const ACTIVE_ALERT_STATUSES = new Set(["lost", "stalled", "unknown", "stop_unknown", "unwatched"]);
+const FAILED_STATUSES = new Set(["failed", "killed", "error", "timeout", "max_turns", "tool_call_limit", "truncated"]);
+
+export type MonitorRow = {
+  monitor: SupervisionTask["monitors"][number];
+  job?: BackgroundJob;
+  subagent?: SubagentRun;
+  status?: string;
+};
+
+export function monitorRows(
+  task: SupervisionTask,
+  jobs: ReadonlyMap<string, BackgroundJob>,
+  subagents?: ReadonlyArray<SubagentRun>,
+): MonitorRow[] {
   return task.monitors.map(m => {
+    const isSubagent = m.kind === "subagent" || m.id.startsWith("sa_") || m.id.startsWith("r_") || m.id.startsWith("run_");
     // term_N is local to a session, not a globally unique job id.
-    const job = !m.session_id || m.session_id === task.session_id ? jobs.get(m.id) : undefined;
+    const job = !isSubagent && (!m.session_id || m.session_id === task.session_id) ? jobs.get(m.id) : undefined;
+    const subagent = isSubagent && subagents
+      ? subagents.find(r => r.agent_id === m.id || r.run_id === m.id)
+      : undefined;
     const health = job?.status === "running" ? job.telemetry?.health : undefined;
-    const status = task.monitor_status[m.id] ?? (health === "unreachable" ? "lost" : health ?? job?.status);
-    return { monitor: m, job, status };
+    const status = task.monitor_status[m.id] ?? (health === "unreachable" ? "lost" : health ?? job?.status ?? subagent?.status);
+    return { monitor: m, job, subagent, status };
   });
+}
+
+/** Split monitor rows into active and settled groups, both ordered newest-first. */
+export function partitionMonitorRows(rows: ReadonlyArray<MonitorRow>) {
+  const indexed = rows.map((row, idx) => ({ row, idx }));
+  indexed.sort((a, b) => {
+    const tsDiff = (b.row.monitor.attached_at_ms ?? 0) - (a.row.monitor.attached_at_ms ?? 0);
+    return tsDiff !== 0 ? tsDiff : b.idx - a.idx;
+  });
+  const active: MonitorRow[] = [];
+  const settled: MonitorRow[] = [];
+  for (const { row } of indexed) {
+    if (row.status && SETTLED_MONITOR_STATUSES.has(row.status)) settled.push(row);
+    else active.push(row);
+  }
+  return { active, settled };
+}
+
+/** Surface only live/unsettled alerts or the latest failure when relevant, never a 2-week-old resolved failure. */
+export function pickSupervisionAlert(rows: ReadonlyArray<MonitorRow>, taskStatus: SupervisionTask["status"]): MonitorRow | undefined {
+  const { active, settled } = partitionMonitorRows(rows);
+  const liveAlert = active.find(r => r.status && ACTIVE_ALERT_STATUSES.has(r.status));
+  if (liveAlert) return liveAlert;
+  if (taskStatus === "failed" || taskStatus === "blocked" || taskStatus === "killed") {
+    return settled.find(r => r.status && FAILED_STATUSES.has(r.status));
+  }
+  // If the very latest attached monitor (across active + settled) just failed, still surface it.
+  const newest = [...rows].reverse().sort((a, b) => (b.monitor.attached_at_ms ?? 0) - (a.monitor.attached_at_ms ?? 0))[0];
+  if (newest?.status && FAILED_STATUSES.has(newest.status)) return newest;
+  return undefined;
 }
 
 /** A transcript is a snapshot, never a source of live job or stop controls. */

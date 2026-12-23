@@ -154,6 +154,7 @@ export type BackgroundJob = {
   exit_code: number | null;
   started_at_ms: number;
   finished_at_ms: number | null;
+  supervision_task_id?: string;
 };
 export type SupervisionEvent = { id: string; kind: string; at_ms: number; monitor_id?: string; summary?: string; payload?: Record<string, unknown> };
 export type SupervisionTask = {
@@ -163,9 +164,10 @@ export type SupervisionTask = {
   status: "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "killed";
   notify: string;
   session_id: string;
-  monitors: { id: string; kind: string; session_id?: string; label?: string }[];
+  monitors: { id: string; kind: string; session_id?: string; label?: string; attached_at_ms?: number }[];
   monitor_status: Partial<Record<string, "completed" | "failed" | "stopped" | "killed" | "paused">>;
   events: SupervisionEvent[];
+  total_events?: number;
   created_at_ms: number;
   updated_at_ms: number;
   next_review_at_ms: number;

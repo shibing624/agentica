@@ -361,3 +361,19 @@ test("AutomatedNotice keeps an outer bordered card container for standalone turn
   assert.match(cardRule[1], /border-radius:10px/);
   assert.match(cardRule[1], /background:var\(--bg2\)/);
 });
+
+test("parseAutomatedReport extracts Supervision context line in single and batch reports", () => {
+  const single = [
+    "[Background terminal #12 (term_12) finished: exit 0 after 1m]",
+    "Command: python eval.py",
+    "Log: /tmp/term_12.log",
+    "Supervision: sv_abcdef123456 (2-week exp) — status=running, active=3/90",
+    "",
+    "Output tail (last 20 lines):",
+    "done",
+  ].join("\n");
+  const parsed = parseAutomatedReport(single);
+  assert.equal(parsed.jobs.length, 1);
+  assert.equal(parsed.jobs[0].supervision, "sv_abcdef123456 (2-week exp) — status=running, active=3/90");
+  assert.equal(parsed.jobs[0].tail, "done");
+});

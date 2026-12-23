@@ -18,6 +18,7 @@ export type AutomatedJob = {
   log: string;
   note: string;
   tail: string;
+  supervision?: string;
 };
 
 export type AutomatedReport = { jobs: AutomatedJob[] };
@@ -37,7 +38,15 @@ const TAIL = /^Output tail(?: \(last \d+ lines\))?:$/;
 const BATCH_TAIL = /^ {2}Output tail \(#(\d+)(?:, last \d+ lines)?\):$/;
 const BATCH_LOG = /^ {2}Log: (.*)$/;
 const BATCH_DESC = /^ {2}Description: (.*)$/;
+const BATCH_SV = /^ {2}Supervision: (.*)$/;
 const SUBAGENT = /^\[Subagent ([^,\]]+), run ([^:\]]+): ([^.\]]+)\.[^\]\n]*\]$/;
+const SV_ID_RE = /\b(sv_[0-9a-f]{12})\b/;
+
+export function extractSupervisionId(text?: string | null): string | null {
+  if (!text) return null;
+  const match = SV_ID_RE.exec(text);
+  return match ? match[1] : null;
+}
 
 function emptyJob(): AutomatedJob {
   return { num: "", id: "", status: "", detail: "", elapsed: "", description: "", command: "", log: "", note: "", tail: "" };
@@ -79,6 +88,10 @@ function parseSingle(lines: string[]): AutomatedJob | null {
     if (raw.startsWith("Log: ")) {
       section = "postLog";
       job.log = raw.slice("Log: ".length);
+      continue;
+    }
+    if (section === "postLog" && raw.startsWith("Supervision: ")) {
+      job.supervision = raw.slice("Supervision: ".length).trim();
       continue;
     }
     if (section === "command") commandLines.push(raw);
@@ -141,6 +154,11 @@ function parseBatch(lines: string[]): AutomatedJob[] | null {
       const desc = BATCH_DESC.exec(raw);
       if (desc) {
         current.description = desc[1].trim();
+        continue;
+      }
+      const sv = BATCH_SV.exec(raw);
+      if (sv) {
+        current.supervision = sv[1].trim();
         continue;
       }
     }

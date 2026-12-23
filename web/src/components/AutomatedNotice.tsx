@@ -5,7 +5,9 @@ import { IconChevronDown, IconClock, IconExternal, IconTerminal, IconSubagent } 
 import { useStrings } from "../i18n";
 import { setState, useAppState } from "../store";
 import { terminalForReceipt } from "../lib/backgroundJobs";
-import { parseAutomatedReport, parseSubagentReport, type AutomatedJob, type SubagentNoticeReport } from "../lib/automatedReport";
+import {
+  extractSupervisionId, parseAutomatedReport, parseSubagentReport, type AutomatedJob, type SubagentNoticeReport,
+} from "../lib/automatedReport";
 import { ToolResultBox } from "./ToolResultCardView";
 
 const STATUS_TONE: Record<string, string> = {
@@ -68,6 +70,7 @@ export function AutomatedJobDetail({
   const bgJobs = useAppState().bgJobsBySession[sessionId ?? ""];
   const linked = useMemo(() => terminalForReceipt(bgJobs, job.id, Number(job.num), job.log), [bgJobs, job]);
   const description = resolveJobDescription(job, linked);
+  const svTaskId = extractSupervisionId(job.supervision) || linked?.supervision_task_id || null;
   return (
     <div className="auto-report-job">
       {showHeader && (
@@ -96,6 +99,23 @@ export function AutomatedJobDetail({
               </button>
             ) : (
               <code className="auto-report-path">{job.log}</code>
+            )}
+          </>
+        )}
+        {(job.supervision || svTaskId) && (
+          <>
+            <span className="auto-report-key">{S.chat.bgSupervision}</span>
+            {sessionId && svTaskId ? (
+              <button
+                type="button"
+                className="auto-report-link"
+                title={`${S.chat.bgSupervision} · ${svTaskId}`}
+                onClick={() => setState({ inspectBackground: { sessionId, pane: "supervision", taskId: svTaskId } })}
+              >
+                {job.supervision || svTaskId}
+              </button>
+            ) : (
+              <code className="auto-report-path">{job.supervision || svTaskId}</code>
             )}
           </>
         )}

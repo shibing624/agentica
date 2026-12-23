@@ -86,9 +86,11 @@ export function BackgroundJobItem({
   output,
   outputRef,
   rowRef,
+  supervisionTask,
   onToggle,
   onPressStop,
   onOpenLog,
+  onInspectSupervision,
   onOutputScroll,
 }: {
   job: BackgroundJob;
@@ -100,9 +102,11 @@ export function BackgroundJobItem({
   output: string;
   outputRef?: RefObject<HTMLPreElement | null>;
   rowRef?: RefObject<HTMLButtonElement | null>;
+  supervisionTask?: SupervisionTask;
   onToggle: () => void;
   onPressStop: () => void;
   onOpenLog?: (path: string) => void;
+  onInspectSupervision?: (taskId: string) => void;
   onOutputScroll?: (el: HTMLPreElement) => void;
 }) {
   const S = useStrings();
@@ -183,6 +187,17 @@ export function BackgroundJobItem({
           <div className="bg-panel-head">
             <span>{job.id}{job.pid ? ` · PID ${job.pid}` : ""}</span>
             <span className="bg-panel-acts">
+              {(supervisionTask || job.supervision_task_id) && onInspectSupervision && (
+                <button
+                  type="button"
+                  className="bg-panel-btn"
+                  title={supervisionTask ? `${S.chat.bgSupervision} · ${supervisionTask.name}` : S.chat.bgSupervision}
+                  onClick={() => onInspectSupervision(supervisionTask?.id || job.supervision_task_id!)}
+                >
+                  <IconClock />
+                  <span>{supervisionTask?.name || job.supervision_task_id}</span>
+                </button>
+              )}
               {openableLog && onOpenLog && (
                 <button
                   type="button"
@@ -247,6 +262,7 @@ export function BackgroundJobs({
   const [mode, setMode] = useState<MenuMode>("closed");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [expandedSub, setExpandedSub] = useState<SubagentDetail | null>(null);
+  const [expandedSv, setExpandedSv] = useState<string | null>(null);
   const [output, setOutput] = useState("");
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
   const [armed, setArmed] = useState<string | null>(null);
@@ -282,6 +298,7 @@ export function BackgroundJobs({
       setArmed(null);
       setExpandedSub(null);
       setExpanded(null);
+      setExpandedSv(null);
       setOutput("");
       alignOutput.current = null;
     }
@@ -357,10 +374,15 @@ export function BackgroundJobs({
       return;
     }
     if (inspect.pane === "subagents" && !inspect.run) return;
-    const selected = inspect.pane === "subagents" ? expandedSub === inspect.run : expanded === inspect.jobId;
+    const selected = inspect.pane === "subagents"
+      ? expandedSub === inspect.run
+      : inspect.pane === "supervision"
+        ? expandedSv === inspect.taskId
+        : expanded === inspect.jobId;
     if (mode !== "pinned" || pane !== inspect.pane || !selected) {
       setPane(inspect.pane);
       if (inspect.pane === "subagents") setExpandedSub(inspect.run);
+      else if (inspect.pane === "supervision") setExpandedSv(inspect.taskId);
       else {
         if (!selected) setOutput("");
         alignOutput.current = inspect.jobId;
@@ -373,13 +395,20 @@ export function BackgroundJobs({
     selectedRow.current?.focus({ preventScroll: true });
     selectedRow.current?.scrollIntoView({ block: inspect.pane === "terminals" ? "start" : "nearest" });
     setState({ inspectBackground: null });
-  }, [inspect, sessionId, mode, pane, expandedSub, expanded, setMenuMode]);
+  }, [inspect, sessionId, mode, pane, expandedSub, expanded, expandedSv, setMenuMode]);
   const { live: liveSubs, settled: settledSubs } = useMemo(
     () => groupSubagents(subRuns, dismissedSubs, open ? expandedSub : null),
     [subRuns, dismissedSubs, open, expandedSub],
   );
   const subCount = liveSubs.length + settledSubs.length;
   const byId = useMemo(() => new Map(rows.map(job => [job.id, job])), [rows]);
+  const svByMonitor = useMemo(() => {
+    const map = new Map<string, SupervisionTask>();
+    for (const t of tasks) {
+      for (const m of t.monitors) map.set(m.id, t);
+    }
+    return map;
+  }, [tasks]);
   const terminals = visibleJobBadgeCount(live.length, settled.length);
   const visibleCount = terminals + svCount + subCount;
   const defaultPane = pickDefaultBackgroundPane({
@@ -597,6 +626,7 @@ export function BackgroundJobs({
 
   const renderItem = (job: BackgroundJob) => {
     const isOpen = expanded === job.id;
+    const svTask = svByMonitor.get(job.id) || (job.supervision_task_id ? tasks.find(t => t.id === job.supervision_task_id) : undefined);
     return (
       <BackgroundJobItem
         key={job.id}
@@ -609,6 +639,7 @@ export function BackgroundJobs({
         output={isOpen ? output : ""}
         outputRef={isOpen ? outputRef : undefined}
         rowRef={isOpen ? selectedRow : undefined}
+        supervisionTask={svTask}
         onToggle={() => {
           setMenuMode("pinned");
           alignOutput.current = null;
@@ -621,6 +652,11 @@ export function BackgroundJobs({
           onOpenFile(target);
           if (mode === "hover") setMenuMode("closed");
         } : undefined}
+        onInspectSupervision={(taskId) => {
+          setMenuMode("pinned");
+          setPane("supervision");
+          setExpandedSv(taskId);
+        }}
         onOutputScroll={(el) => {
           followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12;
         }}
@@ -630,10 +666,31 @@ export function BackgroundJobs({
 
   const renderSupervision = (task: SupervisionTask) => (
     <li key={task.id}>
-      <SupervisionCard task={task} jobs={byId} now={now} onLog={onOpenFile && ((path) => {
-        const target = normalizeMentionedPath(path, cwd || null);
-        if (target) { onOpenFile(target); setMenuMode("closed"); }
-      })} />
+      <SupervisionCard
+        task={task}
+        jobs={byId}
+        subagents={subRuns}
+        now={now}
+        defaultOpen={expandedSv === task.id}
+        rowRef={expandedSv === task.id ? selectedRow : undefined}
+        onLog={onOpenFile && ((path) => {
+          const target = normalizeMentionedPath(path, cwd || null);
+          if (target) { onOpenFile(target); setMenuMode("closed"); }
+        })}
+        onInspectTerminal={(jobId) => {
+          setMenuMode("pinned");
+          setPane("terminals");
+          setOutput("");
+          alignOutput.current = jobId;
+          followRef.current = true;
+          setExpanded(jobId);
+        }}
+        onInspectSubagent={(run) => {
+          setMenuMode("pinned");
+          setPane("subagents");
+          setExpandedSub(run);
+        }}
+      />
     </li>
   );
 
@@ -659,6 +716,7 @@ export function BackgroundJobs({
     const waiting = subagentApproval(r, appState.streams[sessionId]?.pendingApprovals);
     const model = taskModelLabel(r.model_id, r.model_tier, r.profile);
     const isOpen = expandedSub?.run_id === r.run_id && expandedSub.agent_id === r.agent_id;
+    const svTask = svByMonitor.get(r.agent_id) || svByMonitor.get(r.run_id);
     const name = r.label || r.task?.split("\n", 1)[0] || r.agent_name || r.agent_id;
     const role = r.subagent_type || r.agent_name;
     const last = r.activity?.at(-1);
@@ -693,6 +751,7 @@ export function BackgroundJobs({
                 {role && name !== role && <span className="bg-kind">{role}</span>}
                 {!isOpen && model && <span className="bg-kind bg-model" title={model}>{model}</span>}
                 {waiting?.name && <span className="bg-kind">{waiting.name}</span>}
+                {svTask && <span className="bg-kind" title={`${S.chat.bgSupervision} · ${svTask.name}`}>{svTask.id}</span>}
                 {metrics && <span className="bg-dur">{metrics}</span>}
               </span>
               <span className="subagent-ids">{r.agent_id} · {r.run_id}</span>
@@ -716,6 +775,15 @@ export function BackgroundJobs({
         </div>
         {isOpen && (
           <div className="bg-panel bg-child-detail">
+            {svTask && (
+              <div className="bg-panel-head">
+                <span>{S.chat.bgSupervision}</span>
+                <button type="button" className="bg-panel-btn"
+                  onClick={() => { setMenuMode("pinned"); setPane("supervision"); setExpandedSv(svTask.id); }}>
+                  <IconClock /><span>{svTask.name}</span>
+                </button>
+              </div>
+            )}
             <TaskCard brief={r.task || ""} result={null} run={r} sessionId={sessionId} inBackgroundPanel />
           </div>
         )}

@@ -328,6 +328,7 @@ export type AppState = {
     | { sessionId: string; pane: "subagents"; run: api.SubagentDetail }
     | { sessionId: string; pane: "subagents"; agentId: string; runId: string; run?: never }
     | { sessionId: string; pane: "terminals"; jobId: string }
+    | { sessionId: string; pane: "supervision"; taskId: string }
     | null;
   /** Composer is in /goal mode: type the objective; click the chip to set a token budget. */
   goalCompose: { budgetText: string } | null;

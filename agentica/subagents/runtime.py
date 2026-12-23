@@ -231,6 +231,7 @@ class SubagentRun:
     parent_call_id: Optional[str] = None
     display_label: str = ""
     unavailable_tools: list[str] = dataclasses.field(default_factory=list)
+    supervision_task_id: str = ""
 
     def finish_log(self, log) -> None:
         log.append_event(
@@ -1468,6 +1469,7 @@ class SubagentRegistry:
                     owner_user_id=run.owner_user_id, child_session_id=run.child_session_id,
                     transcript_path=run.transcript_path, continued_from=run.run_id,
                     unavailable_tools=run.unavailable_tools,
+                    supervision_task_id=run.supervision_task_id,
                 )
                 run.continued_by_run_id = next_id
                 successor = Execution(
@@ -1488,6 +1490,8 @@ class SubagentRegistry:
             execution.lease.close()
             execution.changed.set_result(None)
         execution.done.set_result(None)
+        if run.supervision_task_id:
+            self._notify_supervision(run)
         emit = self._events(execution)
         if emit:
             usage = run.token_usage
@@ -1506,6 +1510,120 @@ class SubagentRegistry:
                 parent=parent,
                 spill_id=f"{run.run_id}-result",
             ))
+
+    @staticmethod
+    def _supervision_event_kind(status: str) -> Optional[str]:
+        if status == "completed":
+            return "completed"
+        if status in {"cancelled", "interrupted"}:
+            return "stopped"
+        if status in {"error", "timeout", "max_turns", "tool_call_limit", "truncated"}:
+            return "failed"
+        return None
+
+    @classmethod
+    def _notify_supervision(cls, run: SubagentRun) -> None:
+        """Record a supervised subagent run's terminal state into its supervision task."""
+        task_id = (run.supervision_task_id or "").strip()
+        if not task_id:
+            return
+        ev_kind = cls._supervision_event_kind(run.status)
+        if not ev_kind:
+            return
+        try:
+            from agentica.supervision.store import get_task, record_event
+
+            owner = run.owner_user_id or None
+            task = get_task(task_id, owner)
+            if task is None:
+                return
+            monitor_ids = {m.id for m in task.monitors}
+            monitor_id = run.agent_id if run.agent_id in monitor_ids else (
+                run.run_id if run.run_id in monitor_ids else (run.agent_id or run.run_id)
+            )
+            label = run.display_label or run.task_label or run.subagent_type
+            snippet = (run.error or run.result or "").strip().splitlines()
+            first_line = snippet[0][:180] if snippet else ""
+            summary = f"subagent {monitor_id} ({label}) {run.status}" + (f": {first_line}" if first_line else "")
+            record_event(
+                task_id,
+                kind=ev_kind,
+                monitor_id=monitor_id,
+                summary=summary,
+                payload={
+                    "agent_id": run.agent_id,
+                    "run_id": run.run_id,
+                    "subagent_type": run.subagent_type,
+                    "subagent_status": run.status,
+                },
+                event_id=f"subagent:{run.run_id}:{ev_kind}",
+                user_id=owner,
+            )
+        except Exception:
+            pass
+
+    def _find_for_supervision(self, parent_agent, target_id: str):
+        """Find ``(session, run)`` by either ``agent_id`` or ``run_id`` for the parent's owner."""
+        if parent_agent is None or not target_id:
+            return None, None
+        owner = owner_of(parent_agent)
+        with self._lock:
+            session = self._sessions.get(target_id)
+            if session and session.owner == owner:
+                run = session.active.run if session.active else self._runs.get(session.latest_run_id)
+                if run:
+                    return session, run
+            run = self._runs.get(target_id)
+            if run:
+                session = self._sessions.get(run.agent_id)
+                if session and session.owner == owner:
+                    return session, run
+        session = self._lookup(parent_agent, target_id)
+        if session:
+            run = self._find_run(session, None)
+            if run:
+                return session, run
+        return None, None
+
+    def attach_supervision(self, parent_agent, target_id: str, task_id: str) -> Optional[Dict[str, Any]]:
+        """Bind a subagent (by agent_id or run_id) to a supervision task and return a compact snapshot."""
+        session, run = self._find_for_supervision(parent_agent, target_id)
+        if not session or not run:
+            return None
+        with self._lock:
+            run.supervision_task_id = task_id
+            active = session.active if session.active and session.active.run is run else None
+            snap = {
+                "agent_id": run.agent_id,
+                "run_id": run.run_id,
+                "subagent_type": run.subagent_type,
+                "status": run.status,
+                "label": run.display_label or run.task_label or run.subagent_type,
+                "transcript_path": run.transcript_path or "",
+                "current_tool": active.progress.get("current_tool", "") if active else "",
+                "tool_count": active.progress.get("completed", 0) if active else len(run.tool_calls_summary or []),
+                "finished": run.ended_at is not None,
+            }
+        return snap
+
+    def supervision_snapshot(self, parent_agent, target_id: str) -> Optional[Dict[str, Any]]:
+        """Read-only status snapshot of a supervised subagent for ``supervise`` views."""
+        session, run = self._find_for_supervision(parent_agent, target_id)
+        if not session or not run:
+            return None
+        with self._lock:
+            active = session.active if session.active and session.active.run is run else None
+            return {
+                "agent_id": run.agent_id,
+                "run_id": run.run_id,
+                "subagent_type": run.subagent_type,
+                "status": run.status,
+                "label": run.display_label or run.task_label or run.subagent_type,
+                "transcript_path": run.transcript_path or "",
+                "current_tool": active.progress.get("current_tool", "") if active else "",
+                "tool_count": active.progress.get("completed", 0) if active else len(run.tool_calls_summary or []),
+                "finished": run.ended_at is not None,
+            }
 
     @staticmethod
     def _notice(
@@ -1530,6 +1648,8 @@ class SubagentRegistry:
                 max_result_size_chars=PREVIEW_CHARS,
                 fallback_user_id=run.owner_user_id,
             )
+        if run.supervision_task_id:
+            return f"{header}\nSupervision: {run.supervision_task_id}\n{body}"
         return f"{header}\n{body}"
 
     def _report(self, session, execution, message):
