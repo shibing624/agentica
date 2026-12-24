@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import time
 from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional
 
 from agentica.compression.tool_result_storage import safe_user_segment
 from agentica.security.redact import redact_sensitive_text
@@ -107,6 +108,10 @@ class SubagentSession:
             model_id=self.model_id, profile=self.profile, model_tier=self.model_tier,
             timeout=self.timeout, max_turns=self.max_turns, requires_override=self.requires_override,
             parent_run_id=run.parent_run_id, subagent_run_id=run.run_id,
+            # Cleared by ``SubagentRun.finish_log``. Lets another process ask
+            # "is this parent still waiting on a child?" without reading the
+            # transcript (see ``inflight_child_runs``).
+            inflight_run_id=run.run_id,
         ))
         log.append_event(
             "subagent.start", agent_id=self.agent_id, run_id=run.run_id,
@@ -211,6 +216,64 @@ def owner_of(parent: "Agent") -> Owner:
         parent=parent.session_id if log is not None else parent._subagent_owner_id,
         base=str(log.base_dir.resolve()) if log is not None else "",
     )
+
+
+#: A child whose transcript has not been written for this long is treated as
+#: abandoned (its process died before ``subagent.end``), not in flight.
+INFLIGHT_MAX_IDLE_SECONDS = 1800.0
+
+_META_SUFFIX = ".meta.json"
+
+
+def child_meta_index(transcripts_dir: Path) -> Dict[str, List[Path]]:
+    """Sidecars in one ``subagents`` directory, grouped by parent session id.
+
+    A session list asks about every row, so the directory is walked once per
+    call instead of once per row.
+    """
+    index: Dict[str, List[Path]] = {}
+    if not transcripts_dir.is_dir():
+        return index
+    for meta_path in transcripts_dir.glob(f"*{_META_SUFFIX}"):
+        stem = meta_path.name[:-len(_META_SUFFIX)]
+        index.setdefault(stem.split(".subagent.", 1)[0], []).append(meta_path)
+    return index
+
+
+def inflight_child_runs(
+    transcripts_dir: Path, parent_session_id: str, *, now: Optional[float] = None,
+    index: Optional[Dict[str, List[Path]]] = None,
+) -> int:
+    """Child subagent runs of one parent that started and have not ended.
+
+    Cross-process and cheap: the child's sidecar names the run in flight
+    (``SubagentSession.begin`` writes it, ``SubagentRun.finish_log`` clears
+    it), so no transcript is read. A flag left behind by a dead process
+    expires with the idle window instead of pinning the parent to "working"
+    forever.
+    """
+    if not parent_session_id or not transcripts_dir.is_dir():
+        return 0
+    from agentica.session.log import SessionLog
+
+    now_ts = time.time() if now is None else now
+    count = 0
+    if index is None:
+        index = child_meta_index(transcripts_dir)
+    for meta_path in index.get(parent_session_id, ()):
+        meta = SessionLog._read_meta(meta_path)
+        if (meta.get("source") != "subagent"
+                or meta.get("parent_session_id") != parent_session_id
+                or not meta.get("inflight_run_id")):
+            continue
+        transcript = Path(str(meta_path)[:-len(_META_SUFFIX)] + ".jsonl")
+        try:
+            if now_ts - transcript.stat().st_mtime > INFLIGHT_MAX_IDLE_SECONDS:
+                continue
+        except OSError:
+            continue
+        count += 1
+    return count
 
 
 @contextmanager

@@ -54,6 +54,15 @@ test("pinned rows never disappear behind the fold", () => {
   assert.equal(result.visible.filter((row) => !row.session.pinned).length, 5);
 });
 
+test("a session another process is working on never disappears behind the fold", () => {
+  const changed = rows.map((row) => ({ ...row, session: { ...row.session } }));
+  changed[6].session.cliBusy = true;
+  changed[7].session.subagentsRunning = 1;
+  const result = collapseSessionRows(changed, null, false);
+  assert.deepEqual(result.visible.map((row) => row.id), ["s0", "s1", "s2", "s3", "s4", "s6", "s7"]);
+  assert.equal(result.hiddenCount, 1);
+});
+
 test("conversation search matches both user queries and assistant answers with turn numbers", () => {
   const msgs = [
     { role: "user", content: "how do I configure sglang on gpu?" },

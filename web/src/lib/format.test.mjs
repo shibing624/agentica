@@ -93,6 +93,14 @@ test("sidebar slot is busy, unread, or idle — never two at once", () => {
   assert.equal(sessionSideStatus({ id: "a", curSess: "b", running: false, unread: false }), "idle");
 });
 
+test("work this client cannot reattach to reads as busy, not unread", () => {
+  // A CLI peer's turn and a child subagent run keep writing rows; an unread dot
+  // would re-light on every one of them, so opening the session never clears it.
+  assert.equal(sessionSideStatus({ id: "a", curSess: "b", unread: true, busy: true }), "busy");
+  assert.equal(sessionSideStatus({ id: "a", curSess: "a", unread: true, busy: true }), "busy");
+  assert.equal(sessionSideStatus({ id: "a", curSess: "b", unread: true, busy: false }), "unread");
+});
+
 test("fmtSpan rolls over into hours, days, months and years", () => {
   const u = {
     y: (n) => `${n}年`, mo: (n) => `${n}个月`, d: (n) => `${n}天`,

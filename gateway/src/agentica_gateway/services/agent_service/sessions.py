@@ -101,16 +101,12 @@ class AgentSessionsMixin:
             key[len(prefix):] for key, lock in self._session_locks.items()
             if key.startswith(prefix) and lock.locked()
         }
-        subagent_counts: Dict[str, int] = {}
-        for key, feed in self._subagent_feeds.items():
-            if not key.startswith(prefix):
-                continue
-            live_runs = sum(
-                1 for row in feed.runs.values()
-                if row.get("response") is None and row.get("status") in ("queued", "running", "stopping")
-            )
-            if live_runs:
-                subagent_counts[key[len(prefix):]] = live_runs
+        # A CLI session mid-turn keeps writing rows this process cannot see a
+        # run for. Its presence record says so; without it the row reads as
+        # "unread" and the dot re-lights on every row the turn writes.
+        from agentica.live import list_live_peers
+
+        busy_peers = {peer.session_id for peer in list_live_peers() if peer.busy and peer.session_id}
         supervision_counts: Dict[str, int] = {}
         try:
             from agentica.supervision.store import list_tasks
@@ -122,11 +118,11 @@ class AgentSessionsMixin:
             logger.debug(f"supervision counts unavailable for catalog: {exc}")
         return LiveState(
             running=running,
+            busy_peers=busy_peers,
             registries={k[len(prefix):]: v for k, v in self._session_background.items() if k.startswith(prefix)},
             approval_modes={k[len(prefix):]: v for k, v in self._session_approval_modes.items() if k.startswith(prefix)},
             pending_approvals=pending_approvals,
             pending_questions=pending_questions,
-            subagent_counts=subagent_counts,
             supervision_counts=supervision_counts,
         )
 
@@ -202,7 +198,6 @@ class AgentSessionsMixin:
                 "running": True,
                 "interrupted": False,
                 "background_jobs": 0,
-                "running_subagents": 0,
                 "active_supervision": 0,
                 "pending_approval": pending_approval,
                 "pending_question": pending_question,

@@ -168,8 +168,12 @@ export function sessionSideStatus(opts: {
   curSess: string | null;
   unread?: boolean;
   running?: boolean;
+  /** Work in flight that this client cannot reattach to: a CLI peer's turn or
+   *  a child subagent run. Shows the busy spinner; the unread dot would
+   *  re-light on every row that work writes. */
+  busy?: boolean;
 }): SessionSideStatus {
-  if (opts.running) return "busy";
+  if (opts.running || opts.busy) return "busy";
   if (opts.unread && opts.id !== opts.curSess) return "unread";
   return "idle";
 }

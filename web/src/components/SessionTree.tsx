@@ -367,6 +367,7 @@ export function SessionTree() {
   const renderSessionRow = ({ id, session, state, workspaceName }: EnrichedRow) => {
     const side = sessionSideStatus({
       id, curSess: s.curSess, unread: session.unread, running: session.running,
+      busy: !!session.cliBusy || (session.subagentsRunning || 0) > 0 || (session.activeSupervision || 0) > 0,
     });
     const sourceBadge = sessionSourceBadge(session.source, S.chat.sourceLabels);
     const hits = q ? contentHits[id] : undefined;
@@ -485,18 +486,18 @@ export function SessionTree() {
             </span>
           )}
           {editingSession !== id && !session.running && (
-            (session.backgroundJobs || 0) + (session.runningSubagents || 0) + (session.activeSupervision || 0)
+            (session.backgroundJobs || 0) + (session.subagentsRunning || 0) + (session.activeSupervision || 0)
           ) > 0 && (
             <span
               className="s-bg-badge"
               title={S.chat.bgWorkSummary(
                 session.backgroundJobs || 0,
-                session.runningSubagents || 0,
+                session.subagentsRunning || 0,
                 session.activeSupervision || 0,
               )}
             >
               <IconLayers />
-              <span>{(session.backgroundJobs || 0) + (session.runningSubagents || 0) + (session.activeSupervision || 0)}</span>
+              <span>{(session.backgroundJobs || 0) + (session.subagentsRunning || 0) + (session.activeSupervision || 0)}</span>
             </span>
           )}
           {editingSession !== id && sourceBadge && (
@@ -569,7 +570,7 @@ export function SessionTree() {
     const hasApproval = !!(live?.pendingApprovals?.length || hoverSession.pendingApproval);
     const hasQuestion = !!(live?.pendingQuestions?.length || hoverSession.pendingQuestion);
     const bgTerms = hoverSession.backgroundJobs || 0;
-    const bgSubs = hoverSession.runningSubagents || 0;
+    const bgSubs = hoverSession.subagentsRunning || 0;
     const bgSv = hoverSession.activeSupervision || 0;
     return resolveSessionHoverStatus({
       triageState,
