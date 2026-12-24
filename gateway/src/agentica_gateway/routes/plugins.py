@@ -13,8 +13,10 @@ MCP servers are stored in ~/.agentica/mcp.json (or legacy mcp_config.json, the s
 DeepAgent auto-loads on construction — see agentica.mcp.config.MCPConfig), so
 adding/removing one here just rewrites that file and invalidates the agent
 cache; the next request rebuilds the agent and it picks up the new tools.
-Skills are plain SKILL.md files under AGENTICA_SKILL_DIR and are fully
-user-editable, so the web UI supports create/update/delete for them.
+Skills are plain SKILL.md files: the ones the user owns (project
+``.agentica/skills``, ``$AGENTICA_SKILL_DIR``, ``~/.claude/skills``, extra
+managed paths) are fully editable — create/update/delete from the web UI —
+while package-bundled skills are read-only.
 """
 import asyncio
 import io
@@ -399,43 +401,126 @@ def _is_real_dir_in_agentica_skills(path: Path) -> bool:
         return False
 
 
-def _materialize_in_agentica_skills(skill: Skill) -> tuple[Path, bool]:
-    """Return a writable real directory inside AGENTICA_SKILL_DIR for ``skill``.
+def _skill_write_target(skill: Skill) -> tuple[str, Path]:
+    """``(mode, directory)`` an edit of ``skill`` is written to.
 
-    - If ``skill.path`` is already a real directory under ``$AGENTICA_SKILL_DIR``,
-      edit it in place (returns ``(skill.path, False)``).
-    - Otherwise — the skill is a symlink (e.g. synced from Claude Code / Codex)
-      or lives outside ``$AGENTICA_SKILL_DIR`` (e.g. ``~/.claude/skills`` or an
-      extra managed path) — copy its full directory (references, scripts, assets)
-      into ``$AGENTICA_SKILL_DIR/<slug>`` as an independent real directory so the
-      original external skill is never mutated. Because ``AGENTICA_SKILL_DIR``
-      outranks ``~/.claude/skills`` and extra paths in ``SkillLoader``, the local
-      copy immediately takes precedence.
+    ``in_place``      its own directory is a real directory; nothing is copied.
+    ``copy_in_place`` the slot holds a symlink; the link is replaced by a real
+                      copy of what it pointed at, so the external target is
+                      never mutated and the slot keeps its precedence.
+    ``copy_to_home``  the skill lives outside ``$AGENTICA_SKILL_DIR`` (e.g.
+                      ``~/.claude/skills`` or an extra managed path) and is
+                      copied into ``$AGENTICA_SKILL_DIR``, which outranks both.
+
+    A project path outranks ``$AGENTICA_SKILL_DIR`` — the loader keeps the
+    first entry per name — so a project skill is never copied to home: that
+    copy would stay shadowed by the original. It is written where it lives; a
+    project skills directory that is itself a symlink is the user's own layout,
+    and writing through it is what editing that skill means.
     """
-    if _is_real_dir_in_agentica_skills(skill.path):
-        return skill.path, False
-
+    path = skill.path
+    src = path.resolve()
+    if _skill_group(skill.location) == "project":
+        return ("copy_in_place" if path.is_symlink() else "in_place"), path
     base = _skill_dir()
-    # If the entry inside AGENTICA_SKILL_DIR itself was a symlink, replace that
-    # exact slot with a real copy; otherwise pick a clean slug directory.
-    if skill.path.is_symlink() and skill.path.parent.resolve() == base.resolve():
-        dest = skill.path
-    else:
-        dest = base / _slugify(skill.name)
+    if _is_real_dir_in_agentica_skills(path):
+        return "in_place", path
+    if path.is_symlink() and path.parent.resolve() == base.resolve():
+        return "copy_in_place", path
+    dest = base / _slugify(skill.name)
+    if not dest.is_symlink() and dest.exists() and dest.resolve() == src:
+        # $AGENTICA_SKILL_DIR is itself a symlink: the slot is this very skill.
+        return "in_place", dest
+    if dest.exists() or dest.is_symlink():
+        # Another skill already owns this slug — never delete it, take a free name.
+        n = 2
+        while (base / f"{dest.name}-{n}").exists() or (base / f"{dest.name}-{n}").is_symlink():
+            n += 1
+        dest = base / f"{dest.name}-{n}"
+    return "copy_to_home", dest
 
+
+def _replace_symlink_with_copy(link: Path, src: Path) -> Path:
+    """Swap a symlinked skill directory for a real copy of its target.
+
+    The link is moved aside and only dropped once the copy is in place, so a
+    failure leaves the original link — and the external target — intact.
+    """
+    tmp_dir = Path(tempfile.mkdtemp(dir=str(link.parent), prefix=".skill-cow-"))
+    staged = tmp_dir / "copy"
+    backup = link.with_name(f".{link.name}.{tmp_dir.name}.old")
+    try:
+        shutil.copytree(src, staged, symlinks=False)
+        os.rename(link, backup)
+        try:
+            os.rename(staged, link)
+        except OSError:
+            os.rename(backup, link)  # put the original link back
+            raise
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    try:
+        backup.unlink()
+    except OSError:
+        pass  # a dot-prefixed leftover is invisible to skill discovery
+    return link
+
+
+def _materialize_writable_dir(skill: Skill) -> tuple[Path, bool]:
+    """``(directory to write, whether it is a fresh copy)`` for ``skill``."""
+    mode, dest = _skill_write_target(skill)
+    if mode == "in_place":
+        return dest, False
     src = skill.path.resolve()
-    tmp_dir = Path(tempfile.mkdtemp(dir=str(base), prefix=".skill-cow-"))
+    if mode == "copy_in_place":
+        return _replace_symlink_with_copy(dest, src), True
+    tmp_dir = Path(tempfile.mkdtemp(dir=str(dest.parent), prefix=".skill-cow-"))
     staged = tmp_dir / "copy"
     try:
         shutil.copytree(src, staged, symlinks=False)
-        if dest.is_symlink():
-            dest.unlink()
-        elif dest.exists():
-            shutil.rmtree(dest)
-        shutil.move(str(staged), str(dest))
+        os.rename(staged, dest)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return dest, True
+
+
+def _skill_editable(skill: Skill) -> bool:
+    """Everything that is not package-bundled is the user's own skill.
+
+    The path is checked as well: an extra skill path that resolves into the
+    package directory must not become deletable.
+    """
+    if _skill_group(skill.location) == "bundled":
+        return False
+    try:
+        return SkillLoader.BUNDLED_SKILL_DIR.resolve() not in skill.path.resolve().parents
+    except OSError:
+        return False
+
+
+def _skill_write_mode(skill: Skill) -> str:
+    """The write mode reported to the panel (``read_only`` for bundled skills)."""
+    return _skill_write_target(skill)[0] if _skill_editable(skill) else "read_only"
+
+
+def _is_search_root(path: Path) -> bool:
+    """True when ``path`` is a skills search directory itself, not a skill in it.
+
+    ``discover_skills`` returns ``<root>/SKILL.md`` alone when the root has one,
+    and ``skill.path`` is then the whole root: deleting that "skill" would take
+    every sibling skill with it.
+    """
+    try:
+        target = path.resolve()
+    except OSError:
+        return False
+    for root, _location in SkillLoader().get_search_paths(include_system=True):
+        try:
+            if root.expanduser().resolve() == target:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 @router.get("/skills")
@@ -447,7 +532,8 @@ async def list_skills():
         d = s.to_dict(include_content=False)
         group = _skill_group(s.location)
         d["group"] = group
-        d["editable"] = group == "user"
+        d["editable"] = _skill_editable(s)
+        d["write_mode"] = _skill_write_mode(s)
         d["is_symlink"] = s.path.is_symlink()
         d["in_agentica_home"] = _is_real_dir_in_agentica_skills(s.path)
         d["slash"] = slash_by_name.get(s.name) or ""
@@ -587,7 +673,8 @@ async def get_skill(name: str):
     d = skill.to_dict(include_content=True)
     group = _skill_group(skill.location)
     d["group"] = group
-    d["editable"] = group == "user"
+    d["editable"] = _skill_editable(skill)
+    d["write_mode"] = _skill_write_mode(skill)
     d["is_symlink"] = skill.path.is_symlink()
     d["in_agentica_home"] = _is_real_dir_in_agentica_skills(skill.path)
     return d
@@ -607,6 +694,7 @@ async def create_skill(
         raise HTTPException(status_code=400, detail=f"Skill '{slug}' already exists")
     skill_path.mkdir(parents=True)
     _write_skill_md(skill_path, name, body.description, body.content, body.trigger or "")
+    _load_registry()
     # The catalogue is frozen per agent, so an already-cached agent would never
     # see this skill — same reason the MCP routes invalidate.
     await svc._invalidate_cache()
@@ -621,12 +709,13 @@ async def update_skill(
 ):
     registry = _load_registry()
     skill = registry.get(name)
-    if not skill or _skill_group(skill.location) != "user":
+    if not skill or not _skill_editable(skill):
         raise HTTPException(status_code=404, detail="Editable skill not found")
+    write_mode, _dest = _skill_write_target(skill)
     description = body.description if body.description is not None else skill.description
     trigger = body.trigger if body.trigger is not None else (skill.trigger or "")
     content = body.content if body.content is not None else skill.content
-    target_dir, copied_to_home = _materialize_in_agentica_skills(skill)
+    target_dir, copied = _materialize_writable_dir(skill)
     _write_skill_md(
         target_dir,
         skill.name,
@@ -635,12 +724,18 @@ async def update_skill(
         trigger,
         preserve_from=target_dir / "SKILL.md",
     )
+    # description / trigger are parse-time fields, and the process-global
+    # registry keeps the first entry per name: without a reload the next agent
+    # would still expand the old trigger and show the old description.
+    _load_registry()
     await svc._invalidate_cache()
     return {
         "status": "updated",
         "name": name,
         "path": str(target_dir),
-        "copied_to_home": copied_to_home,
+        "write_mode": write_mode,
+        "copied": copied,
+        "copied_to_home": copied and write_mode == "copy_to_home",
     }
 
 
@@ -651,13 +746,19 @@ async def delete_skill(
 ):
     registry = _load_registry()
     skill = registry.get(name)
-    if not skill or _skill_group(skill.location) != "user":
+    if not skill or not _skill_editable(skill):
         raise HTTPException(status_code=404, detail="Editable skill not found")
+    if _is_search_root(skill.path):
+        raise HTTPException(
+            status_code=409,
+            detail="This entry is the skills directory itself; deleting it would remove every skill in it.",
+        )
     # Unlink symlinks without touching the external target directory.
     if skill.path.is_symlink():
         skill.path.unlink()
     else:
         shutil.rmtree(skill.path, ignore_errors=True)
+    _load_registry()
     await svc._invalidate_cache()
     return {"status": "deleted", "name": name}
 

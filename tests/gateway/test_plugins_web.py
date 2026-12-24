@@ -2,7 +2,9 @@
 """Plugins panel over HTTP: skills CRUD must see its own writes, MCP CRUD."""
 import io
 import json
+import os
 import zipfile
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -124,6 +126,242 @@ class TestSkillsCrud:
         c.post("/api/skills", json={"name": "web-skill", "description": "d", "content": "x"})
         again = c.post("/api/skills", json={"name": "web-skill", "description": "d", "content": "x"})
         assert again.status_code == 400
+
+
+class TestProjectSkillsAreEditable:
+    """A project skill outranks $AGENTICA_SKILL_DIR, so a copy written there
+    would stay shadowed by the original: it is edited and deleted in its own
+    directory. Only package-bundled skills are read-only."""
+
+    @staticmethod
+    def _with_project_skills(client, monkeypatch, tmp_path, *, body="BODY-ONE"):
+        c, _svc, home = client
+        from agentica_gateway.routes import plugins
+
+        project = tmp_path / "proj" / ".agentica" / "skills"
+        (project / "proj-skill").mkdir(parents=True)
+        (project / "proj-skill" / "SKILL.md").write_text(
+            f"---\nname: proj-skill\ndescription: from the repo\n---\n\n# Proj\n{body}\n",
+            encoding="utf-8",
+        )
+        skills = home / "skills"
+        monkeypatch.setattr(
+            plugins.SkillLoader, "get_search_paths",
+            lambda self, include_system=False: [(project, "project"), (skills, "user")],
+        )
+        return c, plugins, project, skills
+
+    def test_project_skill_is_listed_as_editable_and_written_in_place(self, client, monkeypatch, tmp_path):
+        c, _plugins, project, skills = self._with_project_skills(client, monkeypatch, tmp_path)
+        row = c.get("/api/skills").json()["skills"][0]
+        assert row["group"] == "project"
+        assert row["editable"] is True
+        assert row["write_mode"] == "in_place"
+
+        updated = c.put("/api/skills/proj-skill", json={"description": "second", "content": "# Proj\nBODY-TWO"})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["write_mode"] == "in_place"
+        assert updated.json()["copied"] is False
+        assert "BODY-TWO" in (project / "proj-skill" / "SKILL.md").read_text(encoding="utf-8")
+        assert not (skills / "proj-skill").exists(), "no shadowed copy in $AGENTICA_SKILL_DIR"
+        assert "BODY-TWO" in c.get("/api/skills/proj-skill").json()["content"]
+
+    def test_project_skill_can_be_deleted(self, client, monkeypatch, tmp_path):
+        c, _plugins, project, _skills = self._with_project_skills(client, monkeypatch, tmp_path)
+        assert c.delete("/api/skills/proj-skill").status_code == 200
+        assert not (project / "proj-skill").exists()
+        assert _names(c.get("/api/skills")) == []
+
+    def test_symlinked_project_skill_is_copied_into_its_own_slot(self, client, monkeypatch, tmp_path):
+        c, _plugins, project, _skills = self._with_project_skills(client, monkeypatch, tmp_path)
+        external = tmp_path / "external" / "proj-skill"
+        external.mkdir(parents=True)
+        (external / "SKILL.md").write_text(
+            "---\nname: proj-skill\ndescription: synced\n---\n\n# Proj\nEXTERNAL\n", encoding="utf-8",
+        )
+        (project / "proj-skill" / "SKILL.md").unlink()
+        (project / "proj-skill").rmdir()
+        (project / "proj-skill").symlink_to(external, target_is_directory=True)
+
+        row = c.get("/api/skills").json()["skills"][0]
+        assert row["write_mode"] == "copy_in_place"
+
+        updated = c.put("/api/skills/proj-skill", json={"content": "# Proj\nBODY-TWO"})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["copied"] is True
+        assert updated.json()["copied_to_home"] is False
+        slot = project / "proj-skill"
+        assert slot.is_dir() and not slot.is_symlink()
+        assert "BODY-TWO" in (slot / "SKILL.md").read_text(encoding="utf-8")
+        assert "EXTERNAL" in (external / "SKILL.md").read_text(encoding="utf-8"), "the original must not be touched"
+
+    def test_copy_in_place_failure_keeps_the_original_link(self, client, monkeypatch, tmp_path):
+        c, plugins, project, _skills = self._with_project_skills(client, monkeypatch, tmp_path)
+        external = tmp_path / "external" / "proj-skill"
+        external.mkdir(parents=True)
+        (external / "SKILL.md").write_text(
+            "---\nname: proj-skill\ndescription: synced\n---\n\n# Proj\nEXTERNAL\n", encoding="utf-8",
+        )
+        (project / "proj-skill" / "SKILL.md").unlink()
+        (project / "proj-skill").rmdir()
+        slot = project / "proj-skill"
+        slot.symlink_to(external, target_is_directory=True)
+
+        real_rename = os.rename
+
+        def flaky(src, dst):
+            # The copy is in place but swapping it for the link fails.
+            if Path(dst) == slot and not Path(src).is_symlink():
+                raise OSError("boom")
+            return real_rename(src, dst)
+
+        monkeypatch.setattr(plugins.os, "rename", flaky)
+        resp = c.put("/api/skills/proj-skill", json={"content": "# Proj\nBODY-TWO"})
+        assert resp.status_code == 500
+        assert slot.is_symlink() and slot.resolve() == external.resolve()
+        assert "EXTERNAL" in (external / "SKILL.md").read_text(encoding="utf-8")
+        assert not [p for p in project.iterdir() if p.name.startswith(".skill-cow-")]
+
+    def test_root_level_skill_is_never_deleted_with_its_siblings(self, client, monkeypatch, tmp_path):
+        """A SKILL.md at the root of a skills dir makes that whole dir one
+        "skill": deleting it would take every sibling skill with it."""
+        c, plugins, project, skills = self._with_project_skills(client, monkeypatch, tmp_path)
+        for name in ("alpha", "beta"):
+            (project / name).mkdir()
+            (project / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: sibling\n---\n\nBODY\n", encoding="utf-8",
+            )
+        (project / "SKILL.md").write_text(
+            "---\nname: root-skill\ndescription: at the root\n---\n\nROOT-ONE\n", encoding="utf-8",
+        )
+        rows = c.get("/api/skills").json()["skills"]
+        assert [r["name"] for r in rows] == ["root-skill"], "discovery stops at the root SKILL.md"
+
+        assert c.put("/api/skills/root-skill", json={"content": "ROOT-TWO"}).status_code == 200
+        assert "ROOT-TWO" in (project / "SKILL.md").read_text(encoding="utf-8")
+        removed = c.delete("/api/skills/root-skill")
+        assert removed.status_code == 409, removed.text
+        for name in ("alpha", "beta"):
+            assert (project / name / "SKILL.md").is_file(), "siblings must survive"
+
+    def test_deleting_a_symlinked_project_skill_keeps_the_external_target(self, client, monkeypatch, tmp_path):
+        c, _plugins, project, _skills = self._with_project_skills(client, monkeypatch, tmp_path)
+        external = tmp_path / "external" / "proj-skill"
+        external.mkdir(parents=True)
+        (external / "SKILL.md").write_text(
+            "---\nname: proj-skill\ndescription: synced\n---\n\nEXTERNAL\n", encoding="utf-8",
+        )
+        (project / "proj-skill" / "SKILL.md").unlink()
+        (project / "proj-skill").rmdir()
+        (project / "proj-skill").symlink_to(external, target_is_directory=True)
+
+        assert c.delete("/api/skills/proj-skill").status_code == 200
+        assert not (project / "proj-skill").exists() and not (project / "proj-skill").is_symlink()
+        assert (external / "SKILL.md").is_file()
+
+    def test_bundled_skills_stay_read_only(self, client, monkeypatch):
+        c, _svc, home = client
+        from agentica_gateway.routes import plugins
+
+        bundled_dir = plugins.SkillLoader.BUNDLED_SKILL_DIR
+        skills = home / "skills"
+        monkeypatch.setattr(
+            plugins.SkillLoader, "get_search_paths",
+            lambda self, include_system=False: [(bundled_dir, "bundled"), (skills, "user")],
+        )
+        rows = c.get("/api/skills").json()["skills"]
+        bundled = [r for r in rows if r["group"] == "bundled"]
+        assert bundled, "expected package-bundled skills"
+        assert all(r["editable"] is False for r in bundled)
+        assert all(r["write_mode"] == "read_only" for r in bundled)
+
+        target = bundled[0]
+        assert c.put(f"/api/skills/{target['name']}", json={"description": "x"}).status_code == 404
+        assert c.delete(f"/api/skills/{target['name']}").status_code == 404
+        assert target["name"] in _names(c.get("/api/skills"))
+        assert (Path(target["path"]) / "SKILL.md").is_file(), "the package directory must be untouched"
+
+
+class TestUserSkillWriteTargets:
+    """Non-project skills keep copying into $AGENTICA_SKILL_DIR, without ever
+    destroying a directory that already belongs to another skill."""
+
+    @staticmethod
+    def _with_extra_paths(client, monkeypatch, tmp_path, extra):
+        c, _svc, home = client
+        from agentica_gateway.routes import plugins
+
+        skills = home / "skills"
+        monkeypatch.setattr(
+            plugins.SkillLoader, "get_search_paths",
+            lambda self, include_system=False: [(extra, "managed"), (skills, "user")],
+        )
+        return c, plugins, skills
+
+    @staticmethod
+    def _skill(root, dirname, name, body="BODY-ONE"):
+        (root / dirname).mkdir(parents=True)
+        (root / dirname / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: d\n---\n\n{body}\n", encoding="utf-8",
+        )
+        return root / dirname
+
+    def test_slug_collision_never_destroys_the_other_skill(self, client, monkeypatch, tmp_path):
+        extra = tmp_path / "extra"
+        c, _plugins, skills = self._with_extra_paths(client, monkeypatch, tmp_path, extra)
+        self._skill(extra, "foo-bar-src", "Foo Bar")
+        theirs = self._skill(skills, "foo-bar", "foo-bar", body="THEIRS")
+        (theirs / "references").mkdir()
+        (theirs / "references" / "keep.md").write_text("keep", encoding="utf-8")
+
+        updated = c.put("/api/skills/Foo Bar", json={"content": "EDITED"})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["write_mode"] == "copy_to_home"
+        assert updated.json()["path"].endswith("foo-bar-2")
+        assert "THEIRS" in (theirs / "SKILL.md").read_text(encoding="utf-8")
+        assert (theirs / "references" / "keep.md").is_file()
+        assert "EDITED" in (skills / "foo-bar-2" / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_symlink_inside_the_skill_dir_is_copy_in_place(self, client, monkeypatch, tmp_path):
+        c, _plugins, skills = self._with_extra_paths(client, monkeypatch, tmp_path, tmp_path / "extra")
+        external = tmp_path / "external" / "s"
+        self._skill(tmp_path / "external", "s", "s", body="EXTERNAL")
+        (skills / "s").symlink_to(external, target_is_directory=True)
+
+        row = c.get("/api/skills").json()["skills"][0]
+        assert row["write_mode"] == "copy_in_place", row
+
+        updated = c.put("/api/skills/s", json={"content": "EDITED"})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["write_mode"] == "copy_in_place"
+        assert updated.json()["copied_to_home"] is False
+        assert (skills / "s").is_dir() and not (skills / "s").is_symlink()
+        assert "EXTERNAL" in (external / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_external_skill_is_copied_home_and_wins(self, client, monkeypatch, tmp_path):
+        extra = tmp_path / "extra"
+        c, _plugins, skills = self._with_extra_paths(client, monkeypatch, tmp_path, extra)
+        self._skill(extra, "ext-skill", "ext-skill")
+
+        updated = c.put("/api/skills/ext-skill", json={"description": "second", "content": "EDITED"})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["copied_to_home"] is True
+        assert "EDITED" in (skills / "ext-skill" / "SKILL.md").read_text(encoding="utf-8")
+        row = next(r for r in c.get("/api/skills").json()["skills"] if r["name"] == "ext-skill")
+        assert row["description"] == "second"
+        assert row["path"].startswith(str(skills))
+
+    def test_registry_sees_the_new_description_and_trigger_after_put(self, client):
+        """description / trigger are parse-time fields and the process-global
+        registry keeps the first entry per name, so a write must reload it."""
+        from agentica.skills.skill_registry import get_skill_registry
+
+        c, _svc, _home = client
+        c.post("/api/skills", json={"name": "web-skill", "description": "first", "trigger": "/old", "content": "x"})
+        assert c.put("/api/skills/web-skill", json={"description": "second", "trigger": "/new"}).status_code == 200
+        skill = get_skill_registry().get("web-skill")
+        assert skill.description == "second"
+        assert skill.trigger == "/new"
 
 
 class TestMcpCrud:
@@ -437,10 +675,13 @@ class TestSkillCopyOnWriteAndSymlink:
         assert listed[0]["in_agentica_home"] is False
         assert listed[0]["editable"] is True
 
-        # Editing materializes a real copy in ~/.agentica/skills, leaving target untouched.
+        # Editing replaces the symlink with a real copy in its own slot (the
+        # slot is already inside $AGENTICA_SKILL_DIR, so nothing is copied
+        # elsewhere), leaving the target untouched.
         upd = c.put("/api/skills/linked", json={"description": "local-edit", "content": "LOCAL"})
         assert upd.status_code == 200, upd.text
-        assert upd.json()["copied_to_home"] is True
+        assert upd.json()["write_mode"] == "copy_in_place"
+        assert upd.json()["copied_to_home"] is False
         assert not link_path.is_symlink() and link_path.is_dir()
         assert (target / "SKILL.md").read_text(encoding="utf-8") == orig
 
