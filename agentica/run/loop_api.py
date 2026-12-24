@@ -34,6 +34,12 @@ from typing import (
 )
 
 from agentica.model.cost import CostTracker
+from agentica.middleware.base import (
+    Middleware,
+    MiddlewareChain,
+    ModelCallRequest,
+)
+from agentica.middleware.guardrail import GuardrailViolation
 from agentica.model.message import Message
 from agentica.model.response import ModelResponse, ModelResponseEvent
 from agentica.model.usage import Usage
@@ -177,6 +183,7 @@ async def agent_loop(
     max_cost_usd: Optional[float] = None,
     tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
     deps: Optional[Any] = None,
+    middleware: Optional[Sequence[Middleware]] = None,
 ) -> AsyncIterator[Event]:
     """Stateless ReAct loop yielding unified typed ``Event`` instances.
 
@@ -185,6 +192,8 @@ async def agent_loop(
     - Never mutates the caller's ``messages`` list/items or ``model`` instance.
     - Invokes ``transform_messages(messages)`` (sync or async) right before
       every LLM call so callers can prune, filter, or inject context cleanly.
+    - Supports the unified ``Middleware`` onion pipeline (``transform_messages``,
+      ``wrap_model_call``, ``wrap_tool_call``, ``on_event``, ``on_run_end``).
     - Binds a fresh ``RunState(deps=deps)`` in ``ContextVar`` for the duration
       of the loop so tools can inspect ``get_current_run_state()``.
     - Zero ``Workspace`` or ``~/.agentica`` disk side effects.
@@ -192,6 +201,7 @@ async def agent_loop(
     if max_turns < 1:
         raise ValueError(f"max_turns must be >= 1, got {max_turns}")
 
+    middleware_chain = MiddlewareChain(middleware) if middleware else None
     from agentica.model.base import Model
 
     resolved_model = resolve_model_spec(model)
@@ -255,14 +265,19 @@ async def agent_loop(
     break_reason: Optional[str] = None
     break_message: Optional[str] = None
 
+    async def _notify_event(ev: Event) -> Event:
+        if middleware_chain is not None and middleware_chain.has_on_event:
+            await middleware_chain.on_event(run_state, ev)
+        return ev
+
     try:
-        yield RunStartedEvent(run_id=run_id)
+        yield await _notify_event(RunStartedEvent(run_id=run_id))
 
         turn = 0
         while True:
             if run_state.is_cancelled():
                 _exit_state()
-                yield RunCancelledEvent(run_id=run_id)
+                yield await _notify_event(RunCancelledEvent(run_id=run_id))
                 return
 
             turn += 1
@@ -287,53 +302,188 @@ async def agent_loop(
                     m if isinstance(m, Message) else Message.model_validate(m)
                     for m in transformed
                 ]
+            if middleware_chain is not None and middleware_chain.has_transform_messages:
+                mw_transformed = await middleware_chain.transform_messages(
+                    run_state, list(working_messages)
+                )
+                if mw_transformed is not None:
+                    working_messages = [
+                        m if isinstance(m, Message) else Message.model_validate(m)
+                        for m in mw_transformed
+                    ]
 
             run_state.run_messages = working_messages
             turn_text_parts: List[str] = []
             turn_reasoning_parts: List[str] = []
 
-            used_stream = True
-            try:
-                async for chunk in work_model.response_stream(working_messages):
+            if middleware_chain is not None and middleware_chain.has_wrap_model_call:
+                call_start = len(working_messages)
+                mw_req = ModelCallRequest(
+                    model=work_model,
+                    messages=working_messages,
+                    stream=True,
+                    tools=getattr(work_model, "tools", None),
+                )
+
+                async def _inner_model_call(req: ModelCallRequest) -> Any:
+                    nonlocal call_start
+                    if req.messages is not working_messages:
+                        working_messages[:] = list(req.messages)
+                    call_start = len(working_messages)
+                    if req.stream:
+                        try:
+                            raw_stream = req.model.response_stream(working_messages)
+                            try:
+                                first_chunk = await raw_stream.__anext__()
+                            except StopAsyncIteration:
+                                async def _empty_stream() -> AsyncIterator[ModelResponse]:
+                                    if False:
+                                        yield ModelResponse()
+
+                                return _empty_stream()
+
+                            async def _replay(
+                                first: Any = first_chunk,
+                                stream_it: Any = raw_stream,
+                            ) -> AsyncIterator[ModelResponse]:
+                                yield first
+                                async for item in stream_it:
+                                    yield item
+
+                            return _replay()
+                        except NotImplementedError:
+                            pass
+                    return await req.model.response(working_messages)
+
+                mw_resp = await middleware_chain.wrap_model_call(
+                    run_state, mw_req, _inner_model_call
+                )
+                if hasattr(mw_resp, "__aiter__"):
+                    async for chunk in mw_resp:
+                        if run_state.is_cancelled():
+                            _exit_state()
+                            yield await _notify_event(RunCancelledEvent(run_id=run_id))
+                            return
+                        if chunk is None:
+                            continue
+                        if chunk.reasoning_content:
+                            delta = str(chunk.reasoning_content)
+                            turn_reasoning_parts.append(delta)
+                            _exit_state()
+                            yield await _notify_event(
+                                ReasoningDeltaEvent(delta=delta, run_id=run_id)
+                            )
+                            _enter_state()
+                        if chunk.content:
+                            delta = str(chunk.content)
+                            turn_text_parts.append(delta)
+                            _exit_state()
+                            yield await _notify_event(
+                                TextDeltaEvent(delta=delta, run_id=run_id)
+                            )
+                            _enter_state()
+                    if len(working_messages) == call_start and (
+                        turn_text_parts or turn_reasoning_parts
+                    ):
+                        working_messages.append(
+                            Message(
+                                role="assistant",
+                                content="".join(turn_text_parts),
+                                reasoning_content=(
+                                    "".join(turn_reasoning_parts)
+                                    if turn_reasoning_parts
+                                    else None
+                                ),
+                            )
+                        )
+                else:
+                    resp_obj = (
+                        mw_resp
+                        if isinstance(mw_resp, ModelResponse)
+                        else ModelResponse(
+                            content="" if mw_resp is None else str(mw_resp)
+                        )
+                    )
+                    if len(working_messages) == call_start:
+                        working_messages.append(
+                            Message(
+                                role="assistant",
+                                content=resp_obj.content,
+                                reasoning_content=resp_obj.reasoning_content,
+                                finish_reason=resp_obj.finish_reason,
+                            )
+                        )
                     if run_state.is_cancelled():
                         _exit_state()
-                        yield RunCancelledEvent(run_id=run_id)
+                        yield await _notify_event(RunCancelledEvent(run_id=run_id))
                         return
-                    if chunk is None:
-                        continue
-                    if chunk.reasoning_content:
-                        delta = str(chunk.reasoning_content)
+                    if resp_obj.reasoning_content:
+                        delta = str(resp_obj.reasoning_content)
                         turn_reasoning_parts.append(delta)
                         _exit_state()
-                        yield ReasoningDeltaEvent(delta=delta, run_id=run_id)
+                        yield await _notify_event(
+                            ReasoningDeltaEvent(delta=delta, run_id=run_id)
+                        )
                         _enter_state()
-                    if chunk.content:
-                        delta = str(chunk.content)
+                    if resp_obj.content:
+                        delta = str(resp_obj.content)
                         turn_text_parts.append(delta)
                         _exit_state()
-                        yield TextDeltaEvent(delta=delta, run_id=run_id)
+                        yield await _notify_event(
+                            TextDeltaEvent(delta=delta, run_id=run_id)
+                        )
                         _enter_state()
-            except NotImplementedError:
-                used_stream = False
+            else:
+                used_stream = True
+                try:
+                    async for chunk in work_model.response_stream(working_messages):
+                        if run_state.is_cancelled():
+                            _exit_state()
+                            yield await _notify_event(RunCancelledEvent(run_id=run_id))
+                            return
+                        if chunk is None:
+                            continue
+                        if chunk.reasoning_content:
+                            delta = str(chunk.reasoning_content)
+                            turn_reasoning_parts.append(delta)
+                            _exit_state()
+                            yield await _notify_event(
+                                ReasoningDeltaEvent(delta=delta, run_id=run_id)
+                            )
+                            _enter_state()
+                        if chunk.content:
+                            delta = str(chunk.content)
+                            turn_text_parts.append(delta)
+                            _exit_state()
+                            yield await _notify_event(
+                                TextDeltaEvent(delta=delta, run_id=run_id)
+                            )
+                            _enter_state()
+                except NotImplementedError:
+                    used_stream = False
 
-            if not used_stream:
-                resp = await work_model.response(working_messages)
-                if run_state.is_cancelled():
-                    _exit_state()
-                    yield RunCancelledEvent(run_id=run_id)
-                    return
-                if resp.reasoning_content:
-                    delta = str(resp.reasoning_content)
-                    turn_reasoning_parts.append(delta)
-                    _exit_state()
-                    yield ReasoningDeltaEvent(delta=delta, run_id=run_id)
-                    _enter_state()
-                if resp.content:
-                    delta = str(resp.content)
-                    turn_text_parts.append(delta)
-                    _exit_state()
-                    yield TextDeltaEvent(delta=delta, run_id=run_id)
-                    _enter_state()
+                if not used_stream:
+                    resp = await work_model.response(working_messages)
+                    if run_state.is_cancelled():
+                        _exit_state()
+                        yield await _notify_event(RunCancelledEvent(run_id=run_id))
+                        return
+                    if resp.reasoning_content:
+                        delta = str(resp.reasoning_content)
+                        turn_reasoning_parts.append(delta)
+                        _exit_state()
+                        yield await _notify_event(
+                            ReasoningDeltaEvent(delta=delta, run_id=run_id)
+                        )
+                        _enter_state()
+                    if resp.content:
+                        delta = str(resp.content)
+                        turn_text_parts.append(delta)
+                        _exit_state()
+                        yield await _notify_event(
+                            TextDeltaEvent(delta=delta, run_id=run_id)
+                        )
+                        _enter_state()
 
             assistant_msg = _last_assistant_message(working_messages)
             if turn_text_parts:
@@ -360,19 +510,35 @@ async def agent_loop(
             function_call_results: List[Message] = []
             tool_role = provider_metadata.get("tool_role", "tool")
             try:
-                async for tool_resp in work_model.run_function_calls(
-                    function_calls=function_calls,
-                    function_call_results=function_call_results,
-                    tool_role=tool_role,
-                ):
+                if middleware_chain is not None and middleware_chain.has_wrap_tool_call:
+                    from agentica.runner.tool_executor import ToolExecutor
+
+                    tool_exec_iter = ToolExecutor(
+                        work_model,
+                        middleware_chain=middleware_chain,
+                        run_state=run_state,
+                    ).run_function_calls(
+                        function_calls=function_calls,
+                        function_call_results=function_call_results,
+                        tool_role=tool_role,
+                    )
+                else:
+                    tool_exec_iter = work_model.run_function_calls(
+                        function_calls=function_calls,
+                        function_call_results=function_call_results,
+                        tool_role=tool_role,
+                    )
+                async for tool_resp in tool_exec_iter:
                     tc = tool_resp.tool_call or {}
                     if tool_resp.event == ModelResponseEvent.tool_call_started.value:
                         _exit_state()
-                        yield ToolCallStartEvent(
-                            call_id=tc.get("tool_call_id"),
-                            name=str(tc.get("tool_name") or ""),
-                            args=dict(tc.get("tool_args") or {}),
-                            run_id=run_id,
+                        yield await _notify_event(
+                            ToolCallStartEvent(
+                                call_id=tc.get("tool_call_id"),
+                                name=str(tc.get("tool_name") or ""),
+                                args=dict(tc.get("tool_args") or {}),
+                                run_id=run_id,
+                            )
                         )
                         _enter_state()
                     elif tool_resp.event == ModelResponseEvent.tool_call_completed.value:
@@ -388,16 +554,18 @@ async def agent_loop(
                         }
                         collected_tools.append(record)
                         _exit_state()
-                        yield ToolCallEndEvent(
-                            call_id=tc.get("tool_call_id"),
-                            name=str(tc.get("tool_name") or ""),
-                            args=dict(tc.get("tool_args") or {}),
-                            result=tc.get("content"),
-                            is_error=bool(tc.get("tool_call_error", False)),
-                            elapsed_s=float(metrics.get("time", 0.0)),
-                            exit_code=tc.get("exit_code"),
-                            display_meta=tc.get("tool_display_meta"),
-                            run_id=run_id,
+                        yield await _notify_event(
+                            ToolCallEndEvent(
+                                call_id=tc.get("tool_call_id"),
+                                name=str(tc.get("tool_name") or ""),
+                                args=dict(tc.get("tool_args") or {}),
+                                result=tc.get("content"),
+                                is_error=bool(tc.get("tool_call_error", False)),
+                                elapsed_s=float(metrics.get("time", 0.0)),
+                                exit_code=tc.get("exit_code"),
+                                display_meta=tc.get("tool_display_meta"),
+                                run_id=run_id,
+                            )
                         )
                         _enter_state()
             finally:
@@ -422,27 +590,34 @@ async def agent_loop(
             break_message=break_message,
         )
         run_state.run_response = result
+        if middleware_chain is not None and middleware_chain.has_on_run_end:
+            await middleware_chain.on_run_end(run_state, result)
         _exit_state()
-        yield RunFinishedEvent(
-            result=result,
-            break_reason=break_reason,
-            run_id=run_id,
+        yield await _notify_event(
+            RunFinishedEvent(
+                result=result,
+                break_reason=break_reason,
+                run_id=run_id,
+            )
         )
     except AgentCancelledError:
         run_state.cancelled = True
         _exit_state()
-        yield RunCancelledEvent(run_id=run_id)
+        yield await _notify_event(RunCancelledEvent(run_id=run_id))
     except asyncio.CancelledError:
         _exit_state()
         if run_state.cancelled:
-            yield RunCancelledEvent(run_id=run_id)
+            yield await _notify_event(RunCancelledEvent(run_id=run_id))
         else:
             # External cancellation (asyncio.timeout, wait_for, TaskGroup, task.cancel)
             # must propagate instead of being swallowed.
             raise
+    except GuardrailViolation:
+        _exit_state()
+        raise
     except Exception as exc:
         _exit_state()
-        yield RunFailedEvent(error=str(exc), run_id=run_id)
+        yield await _notify_event(RunFailedEvent(error=str(exc), run_id=run_id))
     finally:
         run_state.running = False
         run_state.run_messages = None

@@ -65,7 +65,7 @@ Usage:
     agent = DeepAgent(debug=True, enable_tracing=True, response_model=MyModel)
 """
 import os
-from typing import Any, Callable, Dict, List, Optional, Type, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Type, Union
 
 from agentica.agent.base import Agent
 from agentica.config import AGENTICA_NUM_HISTORY_TURNS
@@ -181,6 +181,8 @@ class DeepAgent(Agent):
         fallback_on_break: bool = False,
         max_api_retry: int = 1,
         response_model: Optional[Type[Any]] = None,
+        output_type: Optional[Type[Any]] = None,
+        middleware: Optional[Sequence[Any]] = None,
         use_structured_outputs: bool = False,
         # DeepAgent is the self-evolving preset: on by default, unlike Agent.
         enable_experience_capture: bool = True,
@@ -370,6 +372,8 @@ class DeepAgent(Agent):
             fallback_on_break=fallback_on_break,
             max_api_retry=max_api_retry,
             response_model=response_model,
+            output_type=output_type,
+            middleware=middleware,
             use_structured_outputs=use_structured_outputs,
             enable_experience_capture=enable_experience_capture,
             debug=debug,

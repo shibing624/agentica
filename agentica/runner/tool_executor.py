@@ -26,10 +26,17 @@ from typing import (
 )
 
 from agentica.agent.hooks import RunHooks, _CompositeRunHooks
+from agentica.middleware.base import (
+    MiddlewareChain,
+    ToolCallOutcome,
+    ToolCallRequest,
+)
+from agentica.middleware.guardrail import GuardrailViolation
 from agentica.model.media import is_multimodal_tool_result, multimodal_text_summary
 from agentica.model.message import Message
 from agentica.model.response import ModelResponse, ModelResponseEvent
 from agentica.run.response import AgentCancelledError
+from agentica.run.state import RunState, get_current_run_state
 from agentica.security.redact import (
     redact_sensitive_text,
     redact_streamed_text_enabled,
@@ -217,6 +224,8 @@ class ToolExecutor:
         session_id: Optional[str] = None,
         metrics: Optional[Dict[str, Any]] = None,
         on_limit_reached: Optional[Callable[[], None]] = None,
+        middleware_chain: Optional[MiddlewareChain] = None,
+        run_state: Optional[RunState] = None,
     ) -> None:
         self.model = model
         self._explicit_agent = agent
@@ -227,6 +236,8 @@ class ToolExecutor:
         self._explicit_is_cancelled = is_cancelled
         self._explicit_session_log = session_log
         self._on_limit_reached = on_limit_reached
+        self._explicit_middleware_chain = middleware_chain
+        self._explicit_run_state = run_state
 
         self.functions: Optional[Dict[str, Function]] = (
             functions if functions is not None else (model.functions if model is not None else None)
@@ -314,6 +325,32 @@ class ToolExecutor:
         if agent is not None:
             return getattr(agent, "_session_log", None)
         return None
+
+    def _resolve_middleware_chain(
+        self, agent: Optional[Any]
+    ) -> Optional[MiddlewareChain]:
+        if self._explicit_middleware_chain is not None:
+            return self._explicit_middleware_chain
+        if agent is not None:
+            chain = getattr(agent, "_middleware_chain", None)
+            if chain is not None:
+                return chain
+            mws = getattr(agent, "middleware", None)
+            if mws:
+                return MiddlewareChain(mws)
+        return None
+
+    def _resolve_run_state(self, agent: Optional[Any]) -> RunState:
+        if self._explicit_run_state is not None:
+            return self._explicit_run_state
+        current = get_current_run_state()
+        if current is not None:
+            return current
+        if agent is not None:
+            active = getattr(agent, "_active_run_state", None)
+            if active is not None:
+                return active
+        return RunState(_target_agent=agent)
 
     def _has_input_guardrails(self, agent: Optional[Any]) -> bool:
         if self._explicit_input_guardrails:
@@ -673,16 +710,70 @@ class ToolExecutor:
         async def _call_execute(idx: int, fc: FunctionCall) -> Any:
             started_indices.add(idx)
             _notify_tool_event("started", idx)
-            token = approved_by_user.set(fc.skip_hard_safety)
-            file_token = approved_file_write.set(fc.file_write_approval)
-            try:
-                if fc.function.manages_own_timeout:
-                    return await fc.execute()
-                timeout = fc.function.timeout or self.default_timeout
-                return await asyncio.wait_for(fc.execute(), timeout=timeout)
-            finally:
-                approved_file_write.reset(file_token)
-                approved_by_user.reset(token)
+
+            async def _raw_execute() -> Any:
+                token = approved_by_user.set(fc.skip_hard_safety)
+                file_token = approved_file_write.set(fc.file_write_approval)
+                try:
+                    if fc.function.manages_own_timeout:
+                        return await fc.execute()
+                    timeout = fc.function.timeout or self.default_timeout
+                    return await asyncio.wait_for(fc.execute(), timeout=timeout)
+                finally:
+                    approved_file_write.reset(file_token)
+                    approved_by_user.reset(token)
+
+            middleware_chain = self._resolve_middleware_chain(agent)
+            if middleware_chain is None or not middleware_chain.has_wrap_tool_call:
+                return await _raw_execute()
+
+            run_state = self._resolve_run_state(agent)
+            req = ToolCallRequest(
+                call_id=fc.call_id or "",
+                name=fc.function.name,
+                args=dict(fc.arguments or {}),
+                function_call=fc,
+            )
+
+            async def _inner(inner_req: ToolCallRequest) -> ToolCallOutcome:
+                if inner_req.args is not None:
+                    fc.arguments = dict(inner_req.args)
+                ok = await _raw_execute()
+                is_err = not bool(ok)
+                if (
+                    not is_err
+                    and isinstance(fc.result, str)
+                    and fc.result.lstrip().startswith("Error:")
+                ):
+                    is_err = True
+                return ToolCallOutcome(
+                    result=(
+                        fc.result
+                        if not is_err
+                        else (fc.error if fc.error is not None else fc.result)
+                    ),
+                    is_error=is_err,
+                    short_circuited=False,
+                )
+
+            outcome = await middleware_chain.wrap_tool_call(run_state, req, _inner)
+            if req.args is not None:
+                fc.arguments = dict(req.args)
+            if isinstance(outcome, ToolCallOutcome):
+                if outcome.is_error:
+                    fc.result = outcome.result
+                    fc.error = (
+                        str(outcome.result)
+                        if outcome.result is not None
+                        else (fc.error or "Tool call failed")
+                    )
+                    return False
+                fc.result = outcome.result
+                fc.error = None
+                return True
+            fc.result = outcome
+            fc.error = None
+            return True
 
         def _mark_cancelled(idx: int) -> None:
             exceptions[idx] = RuntimeError("Tool cancelled by user")
@@ -702,7 +793,10 @@ class ToolExecutor:
             except Exception:
                 decision = "deny"
             if decision not in ("allow", "allow_prefix", "deny", "deny_prefix"):
-                decision = "deny"
+                if decision == "allow_file_edit":
+                    decision = "allow"
+                else:
+                    decision = "deny"
             session_log = self._resolve_session_log(agent)
             if session_log is not None and (fc.approval_waited or fc.approval_trace):
                 payload: Dict[str, Any] = {
@@ -761,6 +855,9 @@ class ToolExecutor:
                 except AgentCancelledError as exc:
                     exceptions[idx] = exc
                     raise
+                except GuardrailViolation as exc:
+                    exceptions[idx] = exc
+                    raise
                 except Exception as exc:
                     exceptions[idx] = exc
                     results[idx] = False
@@ -784,7 +881,10 @@ class ToolExecutor:
                 return_exceptions=True,
             )
             for r in gather_results:
-                if isinstance(r, (asyncio.CancelledError, AgentCancelledError)):
+                if isinstance(
+                    r,
+                    (asyncio.CancelledError, AgentCancelledError, GuardrailViolation),
+                ):
                     raise r
             for gi, idx in enumerate(seg):
                 if isinstance(gather_results[gi], BaseException) and exceptions[idx] is None:
@@ -840,6 +940,9 @@ class ToolExecutor:
                 if fc.function.name in _SHELL_TOOL_NAMES:
                     bash_errored = True
             except AgentCancelledError as exc:
+                exceptions[idx] = exc
+                raise
+            except GuardrailViolation as exc:
                 exceptions[idx] = exc
                 raise
             except Exception as exc:

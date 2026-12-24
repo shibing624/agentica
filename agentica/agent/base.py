@@ -85,6 +85,7 @@ from agentica.agent.hooks import (
     _CompositeAgentHooks,
 )
 from agentica.runner import Runner
+from agentica.middleware.base import Middleware, MiddlewareChain
 
 # Bound TypeVar so find_hook(SensitiveAlertHook) is typed as Optional[SensitiveAlertHook].
 _HookT = TypeVar("_HookT", bound=AgentHooks)
@@ -183,6 +184,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
     enable_long_term_memory: bool = False  # Whether to enable long-term memory tools and hooks
     enable_experience_capture: bool = False  # Whether to enable experience capture (self-evolution)
     response_model: Optional[Type[Any]] = None
+    output_type: Optional[Type[Any]] = None
+    middleware: List[Middleware] = field(default_factory=list)
+    _middleware_chain: MiddlewareChain = field(default_factory=MiddlewareChain, init=False, repr=False)
 
     # ============================
     # Layer 2: Common config
@@ -313,6 +317,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
     # Query-level enabled_tools/enabled_skills (set per-run, cleared after run)
     _enabled_tools: Optional[List[str]] = field(default=None, init=False, repr=False)
     _enabled_skills: Optional[List[str]] = field(default=None, init=False, repr=False)
+    _default_enabled_skills: Optional[List[str]] = field(default=None, init=False, repr=False)
 
     # Task list (populated by BuiltinTodoTool.write_todos)
     todos: List[Dict[str, Any]] = field(default_factory=list, init=False, repr=False)
@@ -356,6 +361,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         enable_long_term_memory: bool = False,  # Enable long-term memory tools and hooks
         enable_experience_capture: bool = False,  # Enable experience capture (self-evolution)
         response_model: Optional[Type[Any]] = None,
+        output_type: Optional[Type[Any]] = None,
+        middleware: Optional[Sequence[Middleware]] = None,
         # ---- Common config ----
         add_history_to_context: bool = False,
         num_history_turns: Optional[int] = AGENTICA_NUM_HISTORY_TURNS,
@@ -386,6 +393,15 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         environment_context: Optional[str] = None,
         approve: Optional[Callable] = None,
     ):
+        if output_type is not None and response_model is not None:
+            raise ValueError(
+                "Cannot specify both 'output_type' and 'response_model'. "
+                "Use 'output_type' (SDK v2) or 'response_model' (legacy), not both."
+            )
+        if output_type is not None:
+            response_model = output_type
+            use_structured_outputs = True
+
         self._init_definition(
             model=model,
             auxiliary_model=auxiliary_model,
@@ -438,6 +454,12 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         # path preserves them (clone does not call _init_definition / _init_execution).
         self.environment_context = environment_context
         self.approve = approve
+        self.output_type = output_type
+        self.middleware = list(middleware) if middleware else []
+        self._middleware_chain = MiddlewareChain(self.middleware)
+        self._default_enabled_skills = None
+        if self._middleware_chain:
+            self._middleware_chain.configure_agent(self)
 
         # Create Runner instance
         self._runner = Runner(self)
@@ -1588,10 +1610,13 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
     def _is_skill_enabled(self, skill_name: str) -> bool:
         """Check if a skill is enabled.
 
-        Priority: query-level (enabled_skills) > agent-level (runtime_configs) > default (True).
+        Priority: query-level (enabled_skills) > middleware whitelist > agent-level (runtime_configs) > default (True).
         """
         if self._enabled_skills is not None:
             return skill_name in self._enabled_skills
+        default_skills = getattr(self, "_default_enabled_skills", None)
+        if default_skills is not None:
+            return skill_name in default_skills
         cfg = self._skill_runtime_configs.get(skill_name)
         if cfg is not None:
             return cfg.enabled
@@ -1698,6 +1723,15 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         # Fresh Runner bound to the clone
         clone._runner = Runner(clone)
         clone.approve = self.approve
+        source_mw = getattr(self, "middleware", None)
+        clone.middleware = list(source_mw) if source_mw else []
+        clone._middleware_chain = MiddlewareChain(clone.middleware)
+        default_skills = getattr(self, "_default_enabled_skills", None)
+        clone._default_enabled_skills = (
+            list(default_skills)
+            if default_skills is not None
+            else None
+        )
         # The reviewer holds the agent whose model and history it reads; a
         # shallow copy would make the clone review against the source agent.
         clone._auto_reviewer = None
