@@ -15,7 +15,7 @@ import sys
 import types
 from unittest.mock import patch
 
-from agentica.tools.wikipedia_tool import WikipediaTool
+from agentica_contrib_tools.wikipedia_tool import WikipediaTool
 
 
 def _fake_wikipedia(summary):

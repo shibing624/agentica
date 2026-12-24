@@ -1,0 +1,96 @@
+[project]
+name = "agentica-contrib-tools"
+version = "2.0.0"
+description = "Community & third-party integration tools for the agentica AI agent SDK"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+authors = [{ name = "XuMing", email = "xuming624@qq.com" }]
+keywords = ["ai", "agent", "llm", "tools", "agentica"]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "agentica>=1.6.0",
+]
+
+[project.optional-dependencies]
+search = [
+    "wikipedia>=1.4",
+]
+research = [
+    "arxiv>=2.0",
+    "pypdf>=4.0",
+    "wikipedia>=1.4",
+    "newspaper4k",
+    "lxml_html_clean",
+]
+finance = [
+    "yfinance>=0.2",
+]
+crawl = [
+    "apify-client>=1.0",
+    "newspaper4k",
+    "lxml_html_clean",
+]
+media = [
+    "zhipuai>=2.0",
+    "yt-dlp",
+    "ffmpeg-python",
+    "scenedetect",
+    "opencv-python",
+    "numpy",
+]
+sandbox = [
+    "e2b_code_interpreter>=1.0",
+    "jupyter>=1.0",
+    "ipykernel>=6.0",
+    "nbclient>=0.10",
+    "nbformat>=5.0",
+]
+sql = [
+    "sqlalchemy>=2.0",
+]
+comms = [
+    "resend>=0.7",
+]
+memory = [
+    "memorisdk",
+]
+all = [
+    "agentica-contrib-tools[search]",
+    "agentica-contrib-tools[research]",
+    "agentica-contrib-tools[finance]",
+    "agentica-contrib-tools[crawl]",
+    "agentica-contrib-tools[media]",
+    "agentica-contrib-tools[sandbox]",
+    "agentica-contrib-tools[sql]",
+    "agentica-contrib-tools[comms]",
+    "agentica-contrib-tools[memory]",
+]
+
+[project.urls]
+Homepage = "https://github.com/shibing624/agentica"
+Documentation = "https://shibing624.github.io/agentica"
+Repository = "https://github.com/shibing624/agentica"
+Issues = "https://github.com/shibing624/agentica/issues"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentica_contrib_tools"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/agentica_contrib_tools", "README.md"]

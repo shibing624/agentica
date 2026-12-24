@@ -27,15 +27,6 @@ READ_ONLY_TOOLS = [
     ("agentica.tools.baidu_search_tool", "BaiduSearchTool", {}, ["baidu_search"]),
     ("agentica.tools.duckduckgo_tool", "DuckDuckGoTool", {}, ["duckduckgo_search"]),
     ("agentica.tools.zhipu_web_search_tool", "ZhipuWebSearchTool", {"api_key": "fake"}, ["zhipu_web_search"]),
-    ("agentica.tools.wikipedia_tool", "WikipediaTool", {}, ["search_wikipedia"]),
-    ("agentica.tools.dblp_tool", "DblpTool", {}, ["search_dblp_and_return_articles"]),
-    ("agentica.tools.hackernews_tool", "HackerNewsTool", {},
-     ["get_top_hackernews_stories", "get_user_details"]),
-    ("agentica.tools.weather_tool", "WeatherTool", {}, ["get_weather"]),
-    ("agentica.tools.arxiv_tool", "ArxivTool", {}, ["search_arxiv_and_return_articles"]),
-    ("agentica.tools.yfinance_tool", "YFinanceTool", {}, ["get_current_stock_price"]),
-    ("agentica.tools.code_tool", "CodeTool", {},
-     ["analyze_code", "lint_code", "find_symbols", "get_code_outline"]),
 ]
 
 
@@ -58,26 +49,6 @@ def test_read_only_tools_can_run_in_parallel(module_name, class_name, kwargs, fu
         function = tool.functions[name]
         assert function.concurrency_safe is True, f"{class_name}.{name} would serialize"
         assert function.is_read_only is True, f"{class_name}.{name} is not marked read-only"
-
-
-def test_side_effecting_siblings_stay_serial():
-    """The flag is per function, not per tool: the ones that write must not
-    inherit it from the read-only functions registered beside them."""
-    arxiv = _build("agentica.tools.arxiv_tool", "ArxivTool", {})
-    # read_arxiv_papers downloads PDFs into a shared download dir.
-    assert arxiv.functions["read_arxiv_papers"].concurrency_safe is False
-
-    code = _build("agentica.tools.code_tool", "CodeTool", {})
-    # format_code rewrites the file in place.
-    assert code.functions["format_code"].concurrency_safe is False
-
-
-def test_sql_schema_reads_are_parallel_but_queries_are_not():
-    sql = _build("agentica.tools.sql_tool", "SQLTool", {"db_url": "sqlite:///:memory:"})
-    assert sql.functions["list_tables"].concurrency_safe is True
-    assert sql.functions["describe_table"].concurrency_safe is True
-    # run_sql_query accepts arbitrary SQL, including INSERT/UPDATE/DELETE.
-    assert sql.functions["run_sql_query"].concurrency_safe is False
 
 
 def test_lsp_queries_are_parallel_and_the_write_path_is_not():

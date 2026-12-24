@@ -24,7 +24,7 @@ from agentica.model.openai.audio import OpenAIAudioModel
 from agentica.model.base import Model
 from agentica.tools.base import Tool
 from agentica.utils.log import logger
-from agentica.tools.video_download_tool import (
+from agentica_contrib_tools.video_download_tool import (
     VideoDownloaderTool,
     capture_screenshot,
 )

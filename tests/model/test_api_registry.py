@@ -67,6 +67,9 @@ def test_agentica_public_api_uses_registry_names():
     assert "AskUserQuestionRequired" in agentica.__all__
     assert "UserInputTool" not in agentica.__all__
     assert "UserInputRequired" not in agentica.__all__
+    for moved in ("DalleTool", "HackerNewsTool", "JinaTool", "WeatherTool", "CodeTool"):
+        assert moved not in LAZY_IMPORTS
+        assert moved not in agentica.__all__
 
 
 def test_ask_user_question_tool_lazy_import():

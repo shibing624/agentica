@@ -133,7 +133,7 @@ class ArxivTool(Tool):
 
 
 if __name__ == '__main__':
-    # from agentica.tools.arxiv_tool import ArxivTool
+    # from agentica_contrib_tools.arxiv_tool import ArxivTool
 
     m = ArxivTool(search_arxiv=True, read_arxiv_papers=True)
     query = "quantum computing"

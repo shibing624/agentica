@@ -3,7 +3,6 @@
 Available tools:
 - Base: Tool base class
 - Builtin tools: BuiltinFileTool, BuiltinExecuteTool, WebSearch, FetchUrl, Todo, Task
-- CodeTool: Code analysis, formatting, and linting
 - LspTool: LSP-based code navigation (goto definition, find references)
 - @tool decorator: Attach metadata to tool functions
 - Tool Registry: Global tool name -> callable registry
@@ -41,10 +40,8 @@ _LAZY_ATTRS = {
     "BuiltinTodoTool": "agentica.tools.builtin.task_state_tools",
     "BuiltinTaskTool": "agentica.tools.builtin_task_tool",
     # Extended tools
-    "CodeTool": "agentica.tools.code_tool",
     "BrowserTool": "agentica.tools.browser_tool",
     "AgentBrowserDriver": "agentica.tools.browser_tool",
-    "E2BExecuteTool": "agentica.tools.e2b_tool",
     "LspTool": "agentica.tools.lsp_tool",
     "CronTool": "agentica.tools.cron_tool",
     "PersistentPythonTool": "agentica.tools.persistent_python_tool",
@@ -59,9 +56,7 @@ if TYPE_CHECKING:
     from agentica.tools.decorators import tool  # noqa: F401
     from agentica.tools.registry import register_tool, get_tool, list_tools, unregister_tool, clear_registry  # noqa: F401
     from agentica.tools.builtin import BuiltinFileTool, BuiltinExecuteTool  # noqa: F401
-    from agentica.tools.code_tool import CodeTool  # noqa: F401
     from agentica.tools.browser_tool import BrowserTool, AgentBrowserDriver  # noqa: F401
-    from agentica.tools.e2b_tool import E2BExecuteTool  # noqa: F401
     from agentica.tools.lsp_tool import LspTool  # noqa: F401
     from agentica.tools.cron_tool import CronTool  # noqa: F401
     from agentica.tools.persistent_python_tool import PersistentPythonTool  # noqa: F401
@@ -114,10 +109,8 @@ __all__ = [
     "BuiltinTodoTool",       # Task list management
     "BuiltinTaskTool",       # Sub-agent task delegation
     # Extended tools
-    "CodeTool",        # Code analysis, formatting, linting
     "BrowserTool",     # Strong-typed managed browser tools (agent-browser driver)
     "AgentBrowserDriver",  # Default CLI driver behind BrowserTool
-    "E2BExecuteTool",  # Remote sandboxed Python / shell execution (E2B cloud)
     "LspTool",         # LSP-based code navigation
     "CronTool",        # Cron job management
     "PersistentPythonTool",  # Opt-in persistent Python REPL workbench

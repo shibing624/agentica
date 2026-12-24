@@ -12,10 +12,10 @@ import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agentica.tools.dalle_tool import DalleTool
+from agentica_contrib_tools.dalle_tool import DalleTool
 
 
-@patch("agentica.tools.dalle_tool.OpenAIChat")
+@patch("agentica_contrib_tools.dalle_tool.OpenAIChat")
 def test_execute(mock_openai_chat):
     """
     Tests the execute method of the CreateImage class. It mocks the OpenAI and requests APIs, and checks that the image creation process works correctly.
