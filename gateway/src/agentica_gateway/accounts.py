@@ -20,8 +20,8 @@ surviving a restart is the reason sessions are on disk at all.
 holding that account's sessions and memory, so signing in as ``kk`` shows kk's
 conversations and nobody else's. Two consequences that are not optional:
 
-- The seeded account is called ``default`` — the same string as
-  ``settings.default_user_id`` — so the first account owns the data that
+- The seeded account is called ``default`` (``DEFAULT_ACCOUNT_ID``) — the same
+  partition id the CLI and IM use — so the first account owns the data that
   already exists rather than starting next to it. It used to be ``admin``,
   which read fine until the id became a path: every conversation on the
   machine would have been one directory away from the only account that could
@@ -64,9 +64,11 @@ from typing import Optional
 from agentica.config import AGENTICA_HOME
 from agentica.utils.log import logger
 
-from .config import settings
-
 AUTH_FILE = Path(AGENTICA_HOME) / "gateway" / "auth.json"
+
+# The local owner's fixed data partition. Web, CLI and IM all share it; there
+# is no env/config override — one personal-assistant install, one partition.
+DEFAULT_ACCOUNT_ID = "default"
 
 # The account seeded before this one existed. Migrated once (see
 # `seed_default_account`) rather than kept working: its id would now name a
@@ -124,14 +126,8 @@ class LoginThrottled(Exception):
 
 
 def default_account_id() -> str:
-    """The id of the account seeded on first start.
-
-    Read from ``settings.default_user_id`` rather than hardcoded, because that
-    setting is what names the data partition (``DEFAULT_USER_ID`` in the env).
-    Hardcoding ``"default"`` here would silently hand a machine configured with
-    ``DEFAULT_USER_ID=xuming`` an account that cannot see its own data.
-    """
-    return settings.default_user_id or "default"
+    """The id of the account seeded on first start (always ``default``)."""
+    return DEFAULT_ACCOUNT_ID
 
 
 @dataclass

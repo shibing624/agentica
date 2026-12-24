@@ -26,7 +26,7 @@ from agentica.cron.scheduler import claim_due_jobs, execute_job, is_job_running
 from agentica.cron.types import CronRunOutput
 from agentica.utils.log import logger
 
-from ..config import settings
+from ..accounts import DEFAULT_ACCOUNT_ID
 
 # TaskRun.usage keys, picked out of ChatResult.turn_usage.
 _CRON_USAGE_KEYS = (
@@ -69,7 +69,7 @@ class GatewayCronRunner:
         the session and its job title instead of ``Chat`` or 404."""
         from ..routes.chat import _touch_session_log
 
-        owner = job.user_id or settings.default_user_id
+        owner = job.user_id or DEFAULT_ACCOUNT_ID
         if job.work_dir and Path(job.work_dir).is_dir():
             self._svc.set_session_work_dir(session_id, job.work_dir, owner)
         if job.permission_mode:
@@ -85,7 +85,7 @@ class GatewayCronRunner:
         from ..routes.chat import run_scheduled_turn
 
         ctx = context or {}
-        owner = ctx.get("user_id") or settings.default_user_id
+        owner = ctx.get("user_id") or DEFAULT_ACCOUNT_ID
         fresh = bool(ctx["fresh_session"]) if "fresh_session" in ctx else not ctx.get("session_id")
         from agentica.session.ids import new_session_id
 

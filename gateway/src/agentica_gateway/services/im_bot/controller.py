@@ -16,6 +16,7 @@ from agentica.live import PeerInfo, list_live_peers
 from agentica.utils.log import logger
 
 from ...card_page import CardRegistry
+from ...accounts import DEFAULT_ACCOUNT_ID
 from ...channels.base import ChannelType, Message
 from .attach import _read_attach_token
 from .commands import ImChatState, ImCommand, parse_im_command
@@ -43,7 +44,7 @@ class ImBotController(ImMenusMixin, ImInteractionsMixin, ImTurnsMixin):
         self._channel_manager = channel_manager
         self._agent_service = agent_service
         self._cards = card_registry if card_registry is not None else CardRegistry()
-        self._user_id_provider = user_id_provider or (lambda: _pkg().settings.default_user_id)
+        self._user_id_provider = user_id_provider or (lambda: DEFAULT_ACCOUNT_ID)
         if state_file is not None:
             self._state_file = Path(state_file)
         else:
@@ -60,7 +61,7 @@ class ImBotController(ImMenusMixin, ImInteractionsMixin, ImTurnsMixin):
         return self._cards
 
     def _user_id(self) -> str:
-        return self._user_id_provider() or _pkg().settings.default_user_id
+        return self._user_id_provider() or DEFAULT_ACCOUNT_ID
 
     # ── Persistence ────────────────────────────────────────────────────
 

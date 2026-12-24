@@ -791,7 +791,7 @@ def _home_account() -> str:
 
     Web, desktop and IM share this partition (sessions, memory, AGENTS.md).
     Whoever scanned the WeChat QR while signed in is that person; until then
-    it is ``settings.default_user_id``.
+    it is the default account (``default``).
     """
     from .channels.base import ChannelType
     from .channels.wechat import WeChatChannel
@@ -801,7 +801,7 @@ def _home_account() -> str:
         ch = cm.get_channel(ChannelType.WECHAT)
         if isinstance(ch, WeChatChannel) and ch.gateway_user_id:
             return ch.gateway_user_id
-    return settings.default_user_id
+    return accounts.default_account_id()
 
 
 async def _handle_channel_message(message) -> None:

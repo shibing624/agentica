@@ -19,6 +19,7 @@ from agentica.tools.browser_tool import BrowserTool
 from agentica.utils.log import logger
 from agentica.workspace import Workspace
 
+from ...accounts import DEFAULT_ACCOUNT_ID
 from ...config import settings
 from .builder import AgentBuilderMixin
 from .execution import AgentExecutionMixin
@@ -83,7 +84,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
     @staticmethod
     def _owner(owner: Optional[str]) -> str:
         """Which ``users/<id>/`` partition a call reads and writes."""
-        return owner or settings.default_user_id
+        return owner or DEFAULT_ACCOUNT_ID
 
     @classmethod
     def _sk(cls, session_id: str, owner: Optional[str] = None) -> str:

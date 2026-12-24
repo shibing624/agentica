@@ -45,9 +45,6 @@ class Settings:
     # passes its own so killing the shell cannot orphan the server.
     parent_pid: int = 0
 
-    # Default user ID (single-user scenario)
-    default_user_id: str = "default"
-
     # Agent cache: max number of concurrent Agent instances kept in LRU cache
     agent_max_sessions: int = 50
 
@@ -184,9 +181,6 @@ class Settings:
             debug=os.getenv("DEBUG", "").lower() in ("1", "true"),
             browser_tool_enabled=os.getenv("GATEWAY_BROWSER_TOOL", "").lower() in ("1", "true"),
             parent_pid=int(os.getenv("AGENTICA_GATEWAY_PARENT_PID", "0") or 0),
-
-            # Default user
-            default_user_id=os.getenv("DEFAULT_USER_ID", "default"),
 
             # Agent cache
             agent_max_sessions=int(os.getenv("AGENT_MAX_SESSIONS", "50")),

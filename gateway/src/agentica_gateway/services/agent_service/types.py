@@ -19,7 +19,7 @@ from agentica.config.context_window import resolve_context_window
 from agentica.run.display import RunDisplayEventKind, classify_run_response
 from agentica.utils.log import logger
 
-from ...config import settings
+from ...accounts import DEFAULT_ACCOUNT_ID
 from ..cua_activity import cua_store
 from ..response_formatter import format_tool_call_args, format_tool_result
 
@@ -156,7 +156,7 @@ def _cache_key_is_pinned(key: str) -> bool:
     """
     owner, sep, session_id = key.partition(_OWNER_SEP)
     if not sep:
-        owner, session_id = settings.default_user_id, key
+        owner, session_id = DEFAULT_ACCOUNT_ID, key
     return _pkg().live_turn.active(session_id, owner) is not None
 
 

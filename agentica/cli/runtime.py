@@ -520,7 +520,7 @@ def create_agent(
     # deterministically. The CLI has no first-class user concept, so it falls
     # back to the workspace's user_id (if any) or "default". Passing this
     # explicitly (instead of leaving user_id=None) makes the CLI's session
-    # directory match the Web gateway's (which uses settings.default_user_id,
+    # directory match the Web gateway's (which uses the same default partition,
     # "default") without relying on downstream None->"default" normalization.
     from agentica.workspace import Workspace as _Workspace
 
