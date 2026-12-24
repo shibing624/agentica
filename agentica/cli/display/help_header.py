@@ -139,6 +139,7 @@ def show_help(skills_registry=None):
             "/steer <text>":    "Guide the running agent mid-task (plain input already steers)",
             "/background":      "Run prompt in background (/bg alias)",
             "/ps":              "List subagents, background agents and terminals",
+            "/supervise [id]":  "Long-running task supervision: list | <task_id> | events <task_id> (/sv alias)",
             "/stop <id|all>":   "Stop a subagent (sa_…), agent or terminal; Ctrl+C stops the current run",
             "/list-agents":     "List your other live sessions (/peers alias)",
             "/worktree":        "This session's git worktree: status | use <name> | main | merge | remove",
