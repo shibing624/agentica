@@ -9,7 +9,6 @@ import asyncio
 import json
 import os
 import sys
-import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -133,11 +132,13 @@ class ImBotController(ImMenusMixin, ImInteractionsMixin, ImTurnsMixin):
         return os.getcwd()
 
     def _default_session_id(self, work_dir: str) -> str:
+        from agentica.session.ids import new_session_id
+
         for peer in list_live_peers():
             if peer.session_id and peer.cwd and os.path.realpath(peer.cwd) == os.path.realpath(work_dir):
                 return peer.session_id
         items, _hidden = self._collect_session_items(work_dir)
-        return items[0]["session_id"] if items else str(uuid.uuid4())
+        return items[0]["session_id"] if items else new_session_id()
 
     def _bind_session(self, state: ImChatState, work_dir: str, session_id: str) -> None:
         real_dir = os.path.realpath(os.path.expanduser(work_dir))

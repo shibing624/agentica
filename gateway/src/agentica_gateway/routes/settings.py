@@ -368,8 +368,8 @@ def _clean_workspaces(raw: Any) -> list:
 
 
 def show_cli_sessions_pref(user_id: str) -> bool:
-    """Whether this account's web session list includes CLI sessions (default: no)."""
-    return bool(_clean_prefs(_read_prefs(user_id)).get("show_cli_sessions", False))
+    """Whether this account's web session list includes CLI sessions (default: yes)."""
+    return bool(_clean_prefs(_read_prefs(user_id)).get("show_cli_sessions", True))
 
 
 def approval_mode_pref(user_id: str) -> Optional[str]:

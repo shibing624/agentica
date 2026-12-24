@@ -19,8 +19,6 @@ from typing import (
     Union,
     TYPE_CHECKING,
 )
-from uuid import uuid4
-
 from agentica.model.message import Message
 from agentica.run.response import RunResponse
 from agentica.run.context import TaskAnchor
@@ -101,7 +99,9 @@ class GoalMixin:
 
         if self._session_log is None:
             if self.session_id is None:
-                self.session_id = str(uuid4())
+                from agentica.session.ids import new_session_id
+
+                self.session_id = new_session_id()
             self._session_log = SessionLog(
                 session_id=self.session_id,
                 work_dir=self.work_dir,

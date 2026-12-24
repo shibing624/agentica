@@ -67,10 +67,10 @@ history_file = os.path.join(CACHE_DIR, "cli_history.txt")
 
 
 def _generate_session_id() -> str:
-    """Generate a UUID session ID (CC convention)."""
-    from uuid import uuid4
+    """Generate a canonical ``s_...`` session ID (same format as Web)."""
+    from agentica.session.ids import new_session_id
 
-    return str(uuid4())
+    return new_session_id()
 
 
 # Builtin tools — single source of truth for all CLI display/listing.

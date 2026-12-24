@@ -16,7 +16,6 @@ be switched on and off without a restart; the switch is the same
 ``cron.enabled`` setting the CLI's ``/cron daemon on`` writes.
 """
 import asyncio
-import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -88,7 +87,9 @@ class GatewayCronRunner:
         ctx = context or {}
         owner = ctx.get("user_id") or settings.default_user_id
         fresh = bool(ctx["fresh_session"]) if "fresh_session" in ctx else not ctx.get("session_id")
-        session_id = ctx.get("session_id") or str(uuid.uuid4())
+        from agentica.session.ids import new_session_id
+
+        session_id = ctx.get("session_id") or new_session_id()
         name = (ctx.get("job_name") or "").strip()
         peer = live_cli_peer(session_id)
         if peer is not None:
@@ -240,7 +241,9 @@ class GatewayScheduler:
         if job.id in self._pending or is_job_running(job.id):
             return {"job_id": job.id, "status": "busy", "error": "A run of this job is already in progress"}
         existing_sid = job.delivery_session_id()
-        session_id = existing_sid or str(uuid.uuid4())
+        from agentica.session.ids import new_session_id
+
+        session_id = existing_sid or new_session_id()
         if not existing_sid and isinstance(self.runner, GatewayCronRunner):
             self.runner.prepare_session(job, session_id)
         self._spawn(job, session_id)

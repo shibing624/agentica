@@ -1,3 +1,5 @@
+// Canonical session id: s_<8 base36 random><base36 ms timestamp>. Python mints
+// the same shape in agentica/session/ids.py for CLI/Gateway/IM sessions.
 export function uid() {
   return "s_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }

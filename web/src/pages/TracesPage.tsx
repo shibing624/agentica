@@ -331,6 +331,7 @@ export function TracesPage() {
 function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
   const S = useStrings();
   const t = a.totals;
+  const accountId = useAppState().accountId || "default";
   // Web and the CLI read the same session log, so this command continues it.
   const resumeCmd = `agentica resume ${a.session_id}`;
   // An explicit call from the chat wins; otherwise the call the user had
@@ -453,6 +454,10 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
             text={resumeCmd}
             onCopied={() => showToast(S.traces.copiedResumeCommand)}
           />
+        </span>
+        <span className="trace-meta-item" title={S.traces.userPartitionHint}>
+          {S.traces.userPartition} <code>{accountId}</code>
+          {accountId === "default" ? ` · ${S.traces.userPartitionDefault}` : ""}
         </span>
       </div>
       <div className="tr-stats">

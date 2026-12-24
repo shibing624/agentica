@@ -142,7 +142,7 @@ export async function loadPrefs() {
     setState({ terminalFontSize: px });
   }
   applyFontSizes();
-  setState({ showCliSessions: !!data.show_cli_sessions });
+  setState({ showCliSessions: data.show_cli_sessions !== false });
   setState({ workspaces: Array.isArray(data.workspaces) ? data.workspaces : [] });
 }
 

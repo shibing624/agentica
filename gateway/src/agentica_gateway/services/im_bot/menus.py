@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 import time
-import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -93,7 +92,9 @@ class ImMenusMixin:
                 return self._enter_workspace(state, target_dir)
             return self._open_workspace_picker(state, page=0)
         if cmd.kind == "new":
-            new_sid = str(uuid.uuid4())
+            from agentica.session.ids import new_session_id
+
+            new_sid = new_session_id()
             self._bind_session(state, state.work_dir, new_sid)
             if cmd.arg:
                 await self._submit_turn(state, message, text_override=cmd.arg)
@@ -473,10 +474,12 @@ class ImMenusMixin:
         return "\n".join(lines)
 
     def _enter_workspace(self, state: ImChatState, work_dir: str) -> str:
+        from agentica.session.ids import new_session_id
+
         real_dir = os.path.realpath(os.path.expanduser(work_dir))
         sessions, hidden = self._collect_session_items(real_dir)
         if not sessions:
-            self._bind_session(state, real_dir, str(uuid.uuid4()))
+            self._bind_session(state, real_dir, new_session_id())
             banner = self._render_bound_banner(state, prefix="✅ 已切换项目")
             return banner + (f"\n另有 {hidden} 个较早/归档会话，发送 /session all 查看。" if hidden else "")
         if len(sessions) == 1 and not hidden:
@@ -692,7 +695,9 @@ class ImMenusMixin:
         if kind in ("session", "session_with_new"):
             item = chosen
             if item.get("new_session"):
-                new_sid = str(uuid.uuid4())
+                from agentica.session.ids import new_session_id
+
+                new_sid = new_session_id()
                 self._bind_session(state, item["work_dir"], new_sid)
                 return self._render_bound_banner(state, prefix="🆕 已新建并绑定会话")
             self._bind_session(state, item["work_dir"], item["session_id"])

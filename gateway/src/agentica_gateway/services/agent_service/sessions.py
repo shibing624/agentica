@@ -14,7 +14,6 @@ import shutil
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -839,7 +838,9 @@ class AgentSessionsMixin:
             raise FileNotFoundError(f"Session not found: {session_id}")
         if at_uuid and not log.has_entry(at_uuid):
             raise ValueError(f"No entry {at_uuid} in session {session_id}")
-        new_id = str(uuid.uuid4())
+        from agentica.session.ids import new_session_id
+
+        new_id = new_session_id()
         branch = log.fork(new_id, at_uuid=at_uuid)
         branch.set_source(RunSource.gateway.value)
         title = SessionLog.display_title(

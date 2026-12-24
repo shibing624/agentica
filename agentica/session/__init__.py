@@ -9,5 +9,6 @@ the one session list every surface (Web, IM, CLI) shows. Cross-session memory
 (MEMORY.md, recall, intents) lives in ``agentica.memory``.
 """
 from agentica.session.log import SessionLog
+from agentica.session.ids import SESSION_ID_PREFIX, new_session_id
 
-__all__ = ["SessionLog"]
+__all__ = ["SESSION_ID_PREFIX", "SessionLog", "new_session_id"]

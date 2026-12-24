@@ -162,9 +162,9 @@ class CliAgentRunner:
 
 
 def _new_session_id() -> str:
-    from uuid import uuid4
+    from agentica.session.ids import new_session_id
 
-    return str(uuid4())
+    return new_session_id()
 
 
 def build_cli_agent_factory(agent_config: Dict[str, Any], extra_tools=None,

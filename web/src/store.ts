@@ -611,7 +611,7 @@ const state: AppState = {
   sidebarSearch: "",
   triageFilter: "active",
   chatSearchTarget: null,
-  showCliSessions: false,
+  showCliSessions: true,
   sessionsLoading: false,
   sessionsError: "",
   pulseSeq: 0,
