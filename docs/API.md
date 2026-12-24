@@ -58,7 +58,7 @@ agent = Agent(
 )
 
 await agent.run(message)              # async non-stream
-async for evt in agent.run_stream(message): ...  # async stream
+async for chunk in agent.run_stream(message): ...  # async stream (deltas)
 agent.run_sync(message)               # sync adapter (wraps run())
 ```
 
@@ -69,35 +69,16 @@ agent.run_sync(message)               # sync adapter (wraps run())
 - `Agent.run_sync(message, ...) -> RunResponse`
 - `Agent.run_stream_sync(message, ...) -> Iterator[RunResponse]`
 
-> 注意：v1 的 `run_stream()` / `run_stream_sync()` 产出的是**累积的 `RunResponse` chunk**
-> （每个 chunk 携带该时刻完整的 `content` / `reasoning_content` / `tools`），
-> 不是 `RunEvent` 枚举。`RunEvent` 只是 `RunResponse.event` 字段上的字符串标签。
-> v2 的新事件流 `agentica.run.stream()` 才返回判别联合 `Event`，两者不要在类型标注里混用。
-
-### 终端渲染（独立函数，Tier 2）
-
-打印结果不属于核心 `Agent` 实体：改用模块级独立函数，先拿到结果/流再渲染，
-不需要 `PrinterMixin`，也不需要 `Agent` 子类。这三个函数属于 **Tier 2**（v1.6+ 可用，
-v2 提升为正式位置），`agentica.agent.printer` 模块本身是 Tier 2 路径。
-
-```python
-from agentica.agent.printer import print_result, print_stream, print_stream_sync
-
-response = await agent.run("总结 README.md")
-print_result(response, work_dir=agent.work_dir)          # 终态 RunResponse
-
-await print_stream(agent.run_stream("重构 parser.py"),    # 流式 chunk
-                   work_dir=agent.work_dir)
-print_stream_sync(agent.run_stream_sync("..."))           # 同步迭代器
-```
-
-- `print_result(response, *, show_reasoning=True, show_tool_calls=True, work_dir=None, model_resolver=None)`
-- `await print_stream(stream_iter, *, show_reasoning=True, show_tool_calls=True, work_dir=None, model_resolver=None)`
-- `print_stream_sync(stream_iter, ...)`：接受 `AsyncIterator` 或 `Iterator`。
-
-`Agent.print_response*` / `Agent.cli_app` 在 v1.x 保留为**过渡兼容层**，内部委托到上述函数，
-docstring 已标注 deprecated；完整 CLI 请用 `from agentica.cli import main`。
-删除计划见 [SDK v2 RFC](rfcs/sdk-v2-ai-agent-first-refactor.md) 第 2.3 节。
+> **注意：`run_stream()` / `run_stream_sync()` 产出的是增量 delta，不是累积快照。**
+> `content` 与 `reasoning_content` 各自只带「自上一个 chunk 以来新增的文本」，
+> 消费方需要自己拼接（`"".join(...)`）才是完整回复；连续两个值相同的 delta
+> 完全正常（例如两个 `"\n"`），**不要按值去重**，否则会吞字。
+> `tools` 只在工具事件 / metadata 事件上携带，纯文本 chunk 上是 `None`，
+> 因此不能假设每个 chunk 都带完整工具列表。
+>
+> 这些 chunk 也不是 `RunEvent` 枚举值：`RunEvent` 只是 `RunResponse.event` 字段上的
+> 字符串标签（`RunResponse` 同时兼任流式 chunk 与终态结果，属 v1 历史包袱）。
+> v2 的 `agentica.run.stream()` 才返回判别联合 `Event`，两者不要混用。
 
 ### Model 基础
 
@@ -176,6 +157,44 @@ agent = DeepAgent()
 ---
 
 ## Tier 2：主仓可选能力（`agentica[xxx]`）
+
+### 终端渲染（独立函数，`agentica.agent.printer`）
+
+打印结果不属于核心 `Agent` 实体：改用模块级独立函数，先拿到结果/流再渲染，
+不需要 `PrinterMixin`，也不需要 `Agent` 子类。
+
+```python
+from agentica.agent.printer import print_result, print_stream, print_stream_sync
+from agentica.run.config import RunConfig
+
+# 1) 终态结果
+response = await agent.run("总结 README.md")
+print_result(response, work_dir=agent.work_dir)
+
+# 2) 异步流式：工具/思考事件要流出来，必须 stream_intermediate_steps=True
+await print_stream(
+    agent.run_stream("重构 parser.py", config=RunConfig(stream_intermediate_steps=True)),
+    work_dir=agent.work_dir,
+)
+
+# 3) 同步流式（run_stream_sync 已接受同样参数）
+print_stream_sync(
+    agent.run_stream_sync("...", config=RunConfig(stream_intermediate_steps=True)),
+)
+```
+
+- `print_result(response, *, show_reasoning=True, show_tool_calls=True, work_dir=None, model_resolver=None)`
+- `await print_stream(stream_iter, *, show_reasoning=True, show_tool_calls=True, work_dir=None, model_resolver=None)`
+- `print_stream_sync(stream_iter, ...)`：接受 `AsyncIterator` 或 `Iterator`；传入
+  coroutine 对象会直接 `TypeError`（`run()` 不是流）。
+
+> 注意：`stream_intermediate_steps` 默认是 `False`，此时 `run_stream()` 只吐文本 delta，
+> 工具调用与思考事件不会出现。要让 `print_stream` 打印 `🔧` 工具行，请在 `RunConfig` 里
+> 打开 `stream_intermediate_steps=True`。`print_stream` 只渲染，**不会**替你改配置。
+
+`Agent.print_response*` / `Agent.cli_app` 在 v1.x 保留为**过渡兼容层**，内部委托到上述函数，
+docstring 已标注 deprecated；完整 CLI 请用 `from agentica.cli import main`。
+删除计划见 [SDK v2 RFC](rfcs/sdk-v2-ai-agent-first-refactor.md) 第 2.3 节。
 
 ### Guardrails
 

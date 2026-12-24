@@ -181,16 +181,58 @@ class TestPrintStream:
         assert inspect.iscoroutinefunction(print_stream)
 
     def test_drains_content_and_ignores_metadata_events(self, capsys):
+        """Chunks are deltas: the renderer concatenates them verbatim."""
         async def _stream():
             yield RunResponse(event=RunEvent.run_response.value, content="hello ")
             yield RunResponse(event=RunEvent.tool_call_started.value, content="RUNNING_TOOL_NOISE")
-            yield RunResponse(event=RunEvent.run_response.value, content="hello world")
+            yield RunResponse(event=RunEvent.run_response.value, content="world")
 
         asyncio.run(print_stream(_stream()))
         out = capsys.readouterr().out
         assert "🤖 RESPONSE" in out
         assert "hello world" in out
         assert "RUNNING_TOOL_NOISE" not in out
+
+    def test_repeated_identical_deltas_are_not_dropped(self, capsys):
+        """``content`` deltas are incremental, so ``"a", "a", "a"`` is ``aaa``.
+
+        The v1 renderer deduped by value (``content != _last_content``) and
+        silently swallowed every repeated delta — visible as dropped
+        characters on any reply containing ``"\\n\\n"`` or ``"  "``.
+        """
+        async def _stream():
+            for delta in ("a", "a", "a"):
+                yield RunResponse(event=RunEvent.run_response.value, content=delta)
+            for delta in ("\n", "\n"):
+                yield RunResponse(event=RunEvent.run_response.value, content=delta)
+
+        asyncio.run(print_stream(_stream()))
+        out = capsys.readouterr().out
+        body = out.split("🤖 RESPONSE")[-1].split("====")[-1]
+        assert "aaa" in body
+        assert "aaa\n\n" in body
+
+    def test_repeated_identical_reasoning_deltas_are_not_dropped(self, capsys):
+        async def _stream():
+            for _ in range(3):
+                yield RunResponse(event=RunEvent.run_response.value, reasoning_content="x")
+            yield RunResponse(event=RunEvent.run_response.value, content="done")
+
+        asyncio.run(print_stream(_stream()))
+        out = capsys.readouterr().out
+        assert "xxx" in out
+        assert "done" in out
+
+    def test_show_reasoning_false_hides_thinking_deltas(self, capsys):
+        async def _stream():
+            yield RunResponse(event=RunEvent.run_response.value, reasoning_content="secret-thought")
+            yield RunResponse(event=RunEvent.run_response.value, content="visible")
+
+        asyncio.run(print_stream(_stream(), show_reasoning=False))
+        out = capsys.readouterr().out
+        assert "secret-thought" not in out
+        assert "💭 THINKING" not in out
+        assert "visible" in out
 
     def test_tool_events_render_call_lines_and_results(self, capsys):
         async def _stream():
@@ -264,6 +306,37 @@ class TestPrintStream:
 
         print_stream_sync(_stream())
         assert "async answer" in capsys.readouterr().out
+
+    def test_print_stream_sync_works_inside_a_running_event_loop(self, capsys):
+        """``run_sync`` must hop to a worker thread when a loop is already live.
+
+        The common case is a notebook / web handler / pytest-asyncio test that
+        calls the sync adapter from inside an event loop.
+        """
+        async def _stream():
+            yield RunResponse(event=RunEvent.run_response.value, content="loop answer")
+
+        async def _caller():
+            print_stream_sync(_stream())
+
+        asyncio.run(_caller())
+        assert "loop answer" in capsys.readouterr().out
+
+    def test_print_stream_sync_rejects_coroutine_object(self):
+        """``run()`` is not a stream: fail loudly instead of hanging."""
+
+        async def _not_a_stream():
+            return RunResponse(content="single result")
+
+        coro = _not_a_stream()
+        with pytest.raises(TypeError) as exc:
+            print_stream_sync(coro)
+        msg = str(exc.value)
+        assert "print_stream_sync()" in msg
+        assert "run_stream" in msg
+        assert "print_result" in msg
+        # Must be closed so Python does not warn "coroutine was never awaited".
+        assert coro.cr_frame is None
 
 
 # ===========================================================================

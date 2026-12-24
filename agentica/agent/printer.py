@@ -24,6 +24,7 @@ This module hosts two layers:
 All core entry points are async. Synchronous wrappers use ``run_sync()``.
 """
 
+import inspect
 from typing import (
     Any,
     AsyncIterator,
@@ -196,6 +197,11 @@ async def print_stream(
     The standalone counterpart of ``Agent.print_response_stream()``: it is
     keyed on the *iterator*, so ``agent`` is not part of the signature.
 
+    Chunks are **deltas**: ``content`` / ``reasoning_content`` carry only the
+    text produced since the previous chunk, and two consecutive identical
+    deltas are legitimate (``"\\n"`` then ``"\\n"``). Deltas are printed
+    verbatim and never deduped.
+
     Usage::
 
         from agentica.agent.printer import print_stream
@@ -216,8 +222,6 @@ async def print_stream(
     print("🤖 RESPONSE")
     print("=" * 80)
 
-    _last_content = ""
-    _last_reasoning = ""
     _in_thinking = False
     _need_answer_header = False
 
@@ -254,17 +258,15 @@ async def print_stream(
 
         reasoning = getattr(run_response, "reasoning_content", None)
         if show_reasoning and reasoning:
-            if reasoning != _last_reasoning:
-                if not _in_thinking:
-                    print("💭 THINKING")
-                    print("-" * 40)
-                    _in_thinking = True
-                print(reasoning, end="", flush=True)
-                _last_reasoning = reasoning
-                _need_answer_header = True
+            if not _in_thinking:
+                print("💭 THINKING")
+                print("-" * 40)
+                _in_thinking = True
+            print(reasoning, end="", flush=True)
+            _need_answer_header = True
 
         content = getattr(run_response, "content", None)
-        if content and content != _last_content:
+        if content:
             if _need_answer_header:
                 print()
                 print("-" * 40)
@@ -273,7 +275,6 @@ async def print_stream(
                 _need_answer_header = False
                 _in_thinking = False
             print(content, end="", flush=True)
-            _last_content = content
 
     print()  # final newline
 
@@ -290,7 +291,19 @@ def print_stream_sync(
 
     Accepts either an async iterator (``agent.run_stream(...)``) or an already
     synchronous iterator (``agent.run_stream_sync(...)``).
+
+    A coroutine object is rejected: ``agent.run()`` / a bare ``await``-able is
+    not a stream, and silently iterating it would hang.
     """
+    if inspect.iscoroutine(stream_iter):
+        # Close it first so Python does not emit "coroutine was never awaited".
+        stream_iter.close()
+        raise TypeError(
+            "print_stream_sync() expects an iterator of RunResponse chunks, "
+            "got a coroutine object. Pass agent.run_stream(...) / "
+            "agent.run_stream_sync(...) (or any async/sync iterator), "
+            "and use print_result(await agent.run(...)) for a single result."
+        )
 
     async def _drain() -> None:
         await print_stream(
