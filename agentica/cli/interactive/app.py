@@ -164,7 +164,10 @@ def _print_supervision_changes(state: SessionState, seen_status: Dict[str, str])
         return
     user_id = agent.user_id
     try:
-        tasks = list_tasks(user_id=user_id, include_done=True, limit=50, session_id=session_id)
+        # Every session's tasks: a supervision task outlives the session that
+        # created it, and its transition is still news. Foreign tasks are
+        # tagged with the session they came from.
+        tasks = list_tasks(user_id=user_id, include_done=True, limit=50)
     except Exception:
         return
     con = get_console()
@@ -180,8 +183,12 @@ def _print_supervision_changes(state: SessionState, seen_status: Dict[str, str])
             if summary:
                 detail = f" — {latest[0].kind}: {summary[:160]}"
         con.print()
+        origin = ""
+        task_sid = str(getattr(task, "session_id", "") or "")
+        if task_sid and task_sid != session_id:
+            origin = f"[other session: {task_sid}] "
         con.print(
-            f"🛰 Supervision {task.id} ({task.name}): {previous} → {task.status}{detail}",
+            f"🛰 {origin}Supervision {task.id} ({task.name}): {previous} → {task.status}{detail}",
             markup=False, highlight=False,
         )
 
@@ -1568,7 +1575,9 @@ def run_interactive(
             """One completion block per terminal: watching N jobs means N lines."""
             event = completed_from_record(rec)
             if event is not None and not event.stop_requested:
-                _print_background_completion(event)
+                _print_background_completion(
+                    event, current_session_id=str(getattr(state.current_agent, "session_id", "") or ""),
+                )
 
         def _deliver_batch(pairs):
             """Hand the whole pass to the agent once, not once per job.
@@ -1632,7 +1641,9 @@ def run_interactive(
                     # The record is missing or unusable (no transcript at all,
                     # or the best-effort completion write failed). The sweep
                     # cannot see this job, so the event has to deliver it.
-                    _print_background_completion(event)
+                    _print_background_completion(
+                        event, current_session_id=str(getattr(state.current_agent, "session_id", "") or ""),
+                    )
                     unrecorded.append(event)
                     if getattr(event, "record_path", ""):
                         # Mark the record this event came from, so returning to

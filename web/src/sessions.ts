@@ -129,6 +129,8 @@ export function loadSessions(
         pendingApproval: sv.pending_approval || "",
         pendingQuestion: sv.pending_question || "",
         backgroundJobs: Number(sv.background_jobs) || 0,
+        runningSubagents: Number(sv.running_subagents) || 0,
+        activeSupervision: Number(sv.active_supervision) || 0,
         unread: edit && edit.unread !== undefined ? edit.unread : !!sv.unread,
         source: sv.source || "legacy",
         origin: sv.origin || "",

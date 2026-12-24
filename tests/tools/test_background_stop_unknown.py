@@ -73,6 +73,48 @@ def test_registry_stop_marks_stop_unknown_when_process_survives_sigkill(tmp_path
     assert bp.background_job_view_from_process(item)["status"] == "stopped"
 
 
+def test_job_views_scope_in_memory_items_to_their_session(tmp_path: Path) -> None:
+    """The CLI registry outlives a /resume; a job from an earlier session must
+    not appear in the new session's view (nor be stopped by its /stop all)."""
+    rec_a = tmp_path / "s_a" / "background"
+    rec_b = tmp_path / "s_b" / "background"
+    rec_a.mkdir(parents=True)
+    rec_b.mkdir(parents=True)
+    reg = bp.BackgroundProcessRegistry(user_id="default")
+    fake_proc = MagicMock()
+    fake_proc.pid = 424242
+    fake_proc.poll.return_value = None
+    item = bp.BackgroundProcess(
+        id="term_1", num=1, process=fake_proc, command="sleep 9", cwd=None,
+        log_path=str(tmp_path / "a.log"), started_at=time.time() - 1,
+        session_id="s_a",
+    )
+    reg._items["term_1"] = item
+
+    # Explicit session scoping.
+    assert [v["id"] for v in bp.load_session_job_views(rec_b, reg, session_id="s_b")] == []
+    assert [v["id"] for v in bp.load_session_job_views(rec_a, reg, session_id="s_a")] == ["term_1"]
+    # Derived from the per-session records dir layout.
+    assert bp.load_session_job_views(rec_b, reg) == []
+    # Unstamped legacy items remain visible.
+    legacy = bp.BackgroundProcess(
+        id="term_2", num=2, process=fake_proc, command="sleep 8", cwd=None,
+        log_path=str(tmp_path / "b.log"), started_at=time.time() - 1,
+    )
+    reg._items["term_2"] = legacy
+    assert {v["id"] for v in bp.load_session_job_views(rec_b, reg, session_id="s_b")} == {"term_2"}
+
+    # /stop all for session B must not touch session A's in-memory job.
+    stopped: list[str] = []
+    with patch.object(reg, "stop", side_effect=lambda tid: stopped.append(tid) or []):
+        bp.stop_all_session_jobs(None, reg, session_id="s_b")
+    assert stopped == ["term_2"]
+    stopped.clear()
+    with patch.object(reg, "stop", side_effect=lambda tid: stopped.append(tid) or []):
+        bp.stop_all_session_jobs(None, reg, session_id="s_a")
+    assert stopped == ["term_1", "term_2"], "legacy unstamped items stay stoppable from either session"
+
+
 def test_stop_session_job_detached_records_stop_unknown_when_pid_stays_alive(tmp_path: Path) -> None:
     rec_path = tmp_path / "term_1.json"
     rec_path.write_text(

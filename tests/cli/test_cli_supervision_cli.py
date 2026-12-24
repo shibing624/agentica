@@ -103,7 +103,7 @@ def test_supervise_reports_unknown_id_and_empty_store(tmp_path, monkeypatch):
     empty = StringIO()
     monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(empty))
     supervise_cmd._cmd_supervise(ctx, "")
-    assert "No active supervision tasks." in empty.getvalue()
+    assert "No active supervision tasks" in empty.getvalue()
 
     task = _seed_task(tmp_path, monkeypatch)
     missing = StringIO()
@@ -115,25 +115,35 @@ def test_supervise_reports_unknown_id_and_empty_store(tmp_path, monkeypatch):
 
 
 def test_supervise_shows_the_status_and_survives_a_session_switch(tmp_path, monkeypatch):
-    """The panel's headline fact is the status, and a durable task is not scoped
-    to the session that created it (a restart must still show it)."""
+    """The panel shows the status; a task from another session stays reachable
+    through the explicit ``all`` view and by id, tagged with its origin session."""
     task = _seed_task(tmp_path, monkeypatch)
     from agentica.cli.commands import supervise_cmd
     from agentica.cli.commands.context import CommandContext
 
     ctx = CommandContext(agent_config={}, current_agent=_agent(session_id="s_another_session"))
 
+    scoped = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(scoped))
+    supervise_cmd._cmd_supervise(ctx, "")
+    scoped_text = scoped.getvalue()
+    assert task.id not in scoped_text, "other sessions' tasks stay out of the default view"
+    assert "/supervise all" in scoped_text
+
     listed = StringIO()
     monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(listed))
-    supervise_cmd._cmd_supervise(ctx, "")
+    supervise_cmd._cmd_supervise(ctx, "all")
     text = listed.getvalue()
     assert task.id in text
+    assert "[other session: s_sv]" in text
     assert "[running]" in text, "Rich eats [running] as a style tag unless it is escaped"
 
     detail = StringIO()
     monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(detail))
     supervise_cmd._cmd_supervise(ctx, task.id)
-    assert "[running]" in detail.getvalue()
+    detail_text = detail.getvalue()
+    assert "[running]" in detail_text
+    assert "other session: s_sv" in detail_text
 
 
 def test_supervise_detail_rereads_the_task_after_ingest(tmp_path, monkeypatch):
@@ -235,6 +245,46 @@ def test_ps_shows_settled_terminals_progress_and_supervision(tmp_path, monkeypat
     assert "Recently finished terminals (1)" in text
     assert "term_2" in text
     assert "Supervision (1)" in text and task.id in text
+
+
+def test_ps_defaults_to_current_session_and_tags_cross_session_in_all_view(tmp_path, monkeypatch):
+    task = _seed_task(tmp_path, monkeypatch)
+    from agentica.cli.commands import runtime as cli_runtime
+    from agentica.cli.commands.context import CommandContext
+
+    views = [
+        {
+            "id": "term_1", "num": 1, "pid": 123, "kind": "command", "status": "running",
+            "elapsed": "1m", "label": "mine", "command": "mine", "log_path": "/tmp/m.log",
+            "session_id": "s_other",
+        },
+        {
+            "id": "term_9", "num": 9, "pid": 456, "kind": "command", "status": "running",
+            "elapsed": "2m", "label": "foreign", "command": "foreign", "log_path": "/tmp/f.log",
+            "session_id": "s_sv",
+        },
+    ]
+    monkeypatch.setattr(cli_runtime, "_session_job_views", lambda ctx, include_finished=True: [views[0]])
+    monkeypatch.setattr(cli_runtime, "_all_session_job_views", lambda ctx, include_finished=True: views)
+    monkeypatch.setattr(cli_runtime, "_active_subagents", lambda ctx: [])
+
+    ctx = CommandContext(agent_config={}, current_agent=_agent(session_id="s_other"))
+
+    scoped = StringIO()
+    monkeypatch.setattr(cli_runtime, "get_console", lambda: _console(scoped))
+    cli_runtime._cmd_ps(ctx, "")
+    scoped_text = scoped.getvalue()
+    assert "term_1" in scoped_text and "term_9" not in scoped_text
+    assert "Other sessions:" in scoped_text and "/ps all" in scoped_text
+
+    every = StringIO()
+    monkeypatch.setattr(cli_runtime, "get_console", lambda: _console(every))
+    cli_runtime._cmd_ps(ctx, "all")
+    every_text = every.getvalue()
+    assert "term_1" in every_text and "term_9" in every_text
+    assert "[other session: s_sv]" in every_text
+    assert "[other session: s_other]" not in every_text
+    assert task.id in every_text
 
 
 def test_status_bar_reports_subagents_and_supervision():

@@ -612,6 +612,12 @@ const en = {
     bgStopWatch: "Stop watching only (leaves the external job running)",
     bgStale: "Refresh failed. Showing the last available data.",
     bgRunningCount: (n: number) => `${n} background terminal${n === 1 ? "" : "s"} running`,
+    bgWorkSummary: (terminals: number, subagents: number, supervision: number) =>
+      [
+        terminals ? `${terminals} terminal${terminals === 1 ? "" : "s"}` : "",
+        subagents ? `${subagents} subagent${subagents === 1 ? "" : "s"}` : "",
+        supervision ? `${supervision} supervision task${supervision === 1 ? "" : "s"}` : "",
+      ].filter(Boolean).join(" · "),
     bgLive: "Running",
     bgSupervision: "Supervision",
     svHistory: "History",
@@ -2055,6 +2061,12 @@ const zh: Strings = {
     bgStopWatch: "仅停止监控，不终止外部任务",
     bgStale: "刷新失败，当前显示上次获取的数据。",
     bgRunningCount: (n: number) => `${n} 个后台终端运行中`,
+    bgWorkSummary: (terminals: number, subagents: number, supervision: number) =>
+      [
+        terminals ? `${terminals} 个后台终端` : "",
+        subagents ? `${subagents} 个子智能体` : "",
+        supervision ? `${supervision} 个长程监控` : "",
+      ].filter(Boolean).join(" · "),
     bgLive: "进行中",
     bgSupervision: "长程监控",
     svHistory: "历史监控",

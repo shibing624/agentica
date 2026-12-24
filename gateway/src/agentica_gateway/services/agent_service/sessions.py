@@ -101,12 +101,33 @@ class AgentSessionsMixin:
             key[len(prefix):] for key, lock in self._session_locks.items()
             if key.startswith(prefix) and lock.locked()
         }
+        subagent_counts: Dict[str, int] = {}
+        for key, feed in self._subagent_feeds.items():
+            if not key.startswith(prefix):
+                continue
+            live_runs = sum(
+                1 for row in feed.runs.values()
+                if row.get("response") is None and row.get("status") in ("queued", "running", "stopping")
+            )
+            if live_runs:
+                subagent_counts[key[len(prefix):]] = live_runs
+        supervision_counts: Dict[str, int] = {}
+        try:
+            from agentica.supervision.store import list_tasks
+
+            for task in list_tasks(user_id=uid, include_done=False, limit=1000):
+                if task.session_id:
+                    supervision_counts[task.session_id] = supervision_counts.get(task.session_id, 0) + 1
+        except Exception as exc:  # noqa: BLE001 - a broken store must not hide sessions
+            logger.debug(f"supervision counts unavailable for catalog: {exc}")
         return LiveState(
             running=running,
             registries={k[len(prefix):]: v for k, v in self._session_background.items() if k.startswith(prefix)},
             approval_modes={k[len(prefix):]: v for k, v in self._session_approval_modes.items() if k.startswith(prefix)},
             pending_approvals=pending_approvals,
             pending_questions=pending_questions,
+            subagent_counts=subagent_counts,
+            supervision_counts=supervision_counts,
         )
 
     def session_catalog(
@@ -181,6 +202,8 @@ class AgentSessionsMixin:
                 "running": True,
                 "interrupted": False,
                 "background_jobs": 0,
+                "running_subagents": 0,
+                "active_supervision": 0,
                 "pending_approval": pending_approval,
                 "pending_question": pending_question,
                 "needs_attention": bool(pending_approval or pending_question),

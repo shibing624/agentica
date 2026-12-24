@@ -531,19 +531,20 @@ def _stop_session_jobs(ctx: CommandContext, target: str) -> tuple[int, list[dict
     user_id = getattr(registry, "user_id", None)
     if registry is None and records_dir is None:
         return 0, []
+    session_id = _current_session_id(ctx) or getattr(registry, "session_id", None)
     if target.strip().lower() in {"all", "*"}:
-        views = stop_all_session_jobs(records_dir, registry, user_id=user_id)
+        views = stop_all_session_jobs(records_dir, registry, user_id=user_id, session_id=session_id)
         unknown = [v for v in views if v.get("status") == "stop_unknown"]
         confirmed = len(views) - len(unknown)
         return confirmed, unknown
     running_before = {
         str(v.get("id"))
-        for v in load_session_job_views(records_dir, registry)
+        for v in load_session_job_views(records_dir, registry, session_id=session_id)
         if v.get("status") in ("running", "stop_unknown")
     }
     if not running_before:
         return 0, []
-    view = stop_session_job(records_dir, target, registry, user_id=user_id)
+    view = stop_session_job(records_dir, target, registry, user_id=user_id, session_id=session_id)
     if view is None:
         return 0, []
     if view.get("status") == "stop_unknown":
@@ -569,7 +570,8 @@ def _session_job_views(ctx: CommandContext, *, include_finished: bool = True):
     records_dir = getattr(registry, "records_dir", None)
     if registry is None and records_dir is None:
         return []
-    views = load_session_job_views(records_dir, registry)
+    session_id = _current_session_id(ctx) or getattr(registry, "session_id", None)
+    views = load_session_job_views(records_dir, registry, session_id=session_id)
     if include_finished:
         return views
     return [v for v in views if v.get("status") == "running"]
@@ -585,16 +587,74 @@ _LIVE_JOB_STATUSES = {"running", "unwatched", "stop_unknown"}
 _PS_MAX_SETTLED = 8
 
 
-def _supervision_tasks(ctx: CommandContext) -> list:
+def _current_session_id(ctx: CommandContext) -> str:
+    agent = ctx.current_agent
+    return str(getattr(agent, "session_id", "") or "") if agent is not None else ""
+
+
+def _session_tag(session_id: str, current_session_id: str) -> str:
+    """Tag for an item that belongs to another session (empty when current)."""
+    if session_id and current_session_id and session_id != current_session_id:
+        return f"[other session: {session_id}] "
+    if session_id and not current_session_id:
+        return f"[session: {session_id}] "
+    return ""
+
+
+def _all_session_job_views(ctx: CommandContext, *, include_finished: bool = True) -> list[dict]:
+    """Every session's background terminals, for the explicit ``/ps all`` view."""
+    from agentica.tools.background_processes import list_all_job_views
+
+    registry = ctx.background_processes
+    agent = ctx.current_agent
+    user_id = getattr(agent, "user_id", None) or getattr(registry, "user_id", None)
+    try:
+        views = list_all_job_views(user_id=user_id, registry=registry)
+    except Exception:
+        views = []
+    if not include_finished:
+        views = [v for v in views if v.get("status") in _LIVE_JOB_STATUSES]
+    return views
+
+
+def _supervision_tasks(ctx: CommandContext, *, all_sessions: bool = False) -> list:
     """This session's active supervision tasks (empty without an agent scope)."""
     if ctx.current_agent is None:
         return []
     try:
         from agentica.cli.commands.supervise_cmd import active_supervision_tasks
 
-        return active_supervision_tasks(ctx)
+        return active_supervision_tasks(ctx, all_sessions=all_sessions)
     except Exception:
         return []
+
+
+def _other_session_work(ctx: CommandContext) -> tuple[int, int, int]:
+    """Counts of live work owned by *other* sessions: (terminals, agents, supervision)."""
+    current = _current_session_id(ctx)
+    if not current:
+        return 0, 0, 0
+    other_terms = sum(
+        1 for v in _all_session_job_views(ctx, include_finished=False)
+        if str(v.get("session_id") or "") and str(v.get("session_id")) != current
+    )
+    other_agents = sum(
+        1 for _tid, info in ctx.bg_tasks.items()
+        if str(info.get("session_id") or "") and str(info.get("session_id")) != current
+    )
+    other_sv = 0
+    try:
+        from agentica.supervision.store import list_tasks
+
+        agent = ctx.current_agent
+        user_id = getattr(agent, "user_id", None)
+        other_sv = sum(
+            1 for task in list_tasks(user_id=user_id, include_done=False, limit=200)
+            if str(getattr(task, "session_id", "") or "") and task.session_id != current
+        )
+    except Exception:
+        pass
+    return other_terms, other_agents, other_sv
 
 
 def _job_progress_bits(view: dict) -> str:
@@ -618,19 +678,39 @@ def _job_progress_bits(view: dict) -> str:
 
 
 def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
-    """List subagents, background terminals (live + recently finished), supervision tasks."""
+    """List subagents, background terminals (live + recently finished), supervision tasks.
+
+    Defaults to the current session. ``/ps all`` adds every other session's
+    work; those rows are prefixed with their origin session so they can never
+    be mistaken for this session's context.
+    """
     con = get_console()
-    active_agents = list(ctx.bg_tasks.items())
-    all_terminals = _session_job_views(ctx, include_finished=True)
+    current_sid = _current_session_id(ctx)
+    want_all = any(tok.lower() in {"all", "--all"} for tok in (cmd_args or "").split())
+    active_agents = [
+        (tid, info) for tid, info in ctx.bg_tasks.items()
+        if want_all or not current_sid or not info.get("session_id") or info.get("session_id") == current_sid
+    ]
+    all_terminals = (
+        _all_session_job_views(ctx, include_finished=True) if want_all
+        else _session_job_views(ctx, include_finished=True)
+    )
     terminals = [v for v in all_terminals if v.get("status") in _LIVE_JOB_STATUSES]
     settled = [v for v in all_terminals if v.get("status") not in _LIVE_JOB_STATUSES]
     subagents = _active_subagents(ctx)
-    supervision = _supervision_tasks(ctx)
+    supervision = _supervision_tasks(ctx, all_sessions=want_all)
+    has_foreign = want_all and any(
+        _session_tag(str(v.get("session_id") or ""), current_sid) for v in all_terminals
+    )
 
     if not active_agents and not all_terminals and not subagents and not supervision:
-        con.print("  [dim]No active background tasks.[/dim]")
+        scope = "across all sessions" if want_all else "in this session"
+        con.print(f"  [dim]No active background tasks {scope}.[/dim]")
         con.print("  [dim]Use /background <prompt>, task(background=True) or execute(background=True).[/dim]")
         return
+
+    if has_foreign:
+        con.print("  [dim]All sessions — rows from other sessions are tagged [other session: <id>].[/dim]")
 
     if subagents:
         con.print(f"  [cyan]Subagents ({len(subagents)}):[/cyan]")
@@ -648,8 +728,9 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
         con.print(f"  [cyan]Background terminals ({len(terminals)}):[/cyan]")
         for view in terminals:
             kind = view.get("kind") or "command"
+            tag = _session_tag(str(view.get("session_id") or ""), current_sid) if want_all else ""
             con.print(
-                f"    #{view.get('num')} {view.get('id')} [{kind}/{view.get('status')}] "
+                f"    {tag}#{view.get('num')} {view.get('id')} [{kind}/{view.get('status')}] "
                 f"pid={view.get('pid')} elapsed={view.get('elapsed')}",
                 markup=False, highlight=False,
             )
@@ -671,8 +752,9 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
         con.print(f"  [dim]Recently finished terminals ({len(settled)}):[/dim]")
         for view in settled[:_PS_MAX_SETTLED]:
             kind = view.get("kind") or "command"
+            tag = _session_tag(str(view.get("session_id") or ""), current_sid) if want_all else ""
             con.print(
-                f"    #{view.get('num')} {view.get('id')} [{kind}/{view.get('status')}] "
+                f"    {tag}#{view.get('num')} {view.get('id')} [{kind}/{view.get('status')}] "
                 f"exit={view.get('exit_code')} elapsed={view.get('elapsed')}",
                 markup=False, highlight=False,
             )
@@ -682,8 +764,9 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
     if supervision:
         con.print(f"  [cyan]Supervision ({len(supervision)}):[/cyan]")
         for task in supervision:
+            tag = _session_tag(str(getattr(task, "session_id", "") or ""), current_sid) if want_all else ""
             con.print(
-                f"    {task.id} [{task.status}] {task.name} — monitors: {len(task.monitors)}",
+                f"    {tag}{task.id} [{task.status}] {task.name} — monitors: {len(task.monitors)}",
                 markup=False, highlight=False,
             )
         con.print("  [dim]Inspect with /supervise <task_id> (or /supervise all).[/dim]")
@@ -692,11 +775,27 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
         con.print(f"  [cyan]Background agents ({len(active_agents)}):[/cyan]")
         for tid, info in active_agents:
             prompt = info["prompt"] or ""
-            con.print(f"    #{info['num']} [dim]{escape(str(tid))}[/dim]")
+            tag = _session_tag(str(info.get("session_id") or ""), current_sid) if want_all else ""
+            con.print(f"    {tag}#{info['num']} [dim]{escape(str(tid))}[/dim]")
             for line in prompt.splitlines() or [""]:
                 con.print(f"      {line}", markup=False, highlight=False)
 
     con.print("  [dim]Stop one with /stop <sa_…|id|pid|#n>, or every one with /stop all.[/dim]")
+
+    if not want_all:
+        other_terms, other_agents, other_sv = _other_session_work(ctx)
+        bits = []
+        if other_terms:
+            bits.append(f"{other_terms} terminal(s)")
+        if other_agents:
+            bits.append(f"{other_agents} background agent(s)")
+        if other_sv:
+            bits.append(f"{other_sv} supervision task(s)")
+        if bits:
+            con.print(
+                f"  [dim]Other sessions: {', '.join(bits)} — /ps all to view "
+                "(rows are tagged with their session).[/dim]"
+            )
 
 
 
@@ -714,7 +813,10 @@ def _cmd_background(ctx: CommandContext, cmd_args: str = ""):
     task_num = ctx.bg_task_counter
     task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{task_num}"
 
-    ctx.bg_tasks[task_id] = {"thread": None, "agent": None, "prompt": prompt, "num": task_num}
+    ctx.bg_tasks[task_id] = {
+        "thread": None, "agent": None, "prompt": prompt, "num": task_num,
+        "session_id": _current_session_id(ctx),
+    }
 
     # Capture references needed by the background thread
     agent_config = ctx.agent_config
@@ -832,7 +934,11 @@ def _cmd_stop(ctx: CommandContext, cmd_args: str = ""):
         # "Is anything running" must agree with what /ps shows, so a task whose
         # agent object hasn't been constructed yet (the thread is still starting)
         # still counts — otherwise /ps lists one and /stop says there are none.
-        running_agents = list(ctx.bg_tasks)
+        current_sid = _current_session_id(ctx)
+        running_agents = [
+            tid for tid, info in ctx.bg_tasks.items()
+            if not current_sid or not info.get("session_id") or info.get("session_id") == current_sid
+        ]
         running_terms = _session_job_views(ctx, include_finished=False)
         if not running_agents and not running_terms and not _active_subagents(ctx):
             con.print("  [dim]No active background tasks.[/dim]")

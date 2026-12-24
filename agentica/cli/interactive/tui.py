@@ -51,7 +51,11 @@ from agentica.cli.display import (
     get_truncated_blocks,
 )
 from agentica.cli.display.live_blocks import LIVE_MAX_ROWS
-from agentica.cli.display.live_counts import active_subagent_count, active_supervision_count
+from agentica.cli.display.live_counts import (
+    active_subagent_count,
+    active_supervision_count,
+    active_terminal_count,
+)
 from agentica.cli.runtime import get_console, history_file
 from agentica.utils.log import logger
 from agentica.utils.string import replace_invalid_utf8
@@ -891,7 +895,11 @@ def _setup_tui(
             spinner_text=spinner,
             terminal_width=tw,
             agent_running=bool(spinner),
-            background_terminal_count=state.background_processes.running_count(),
+            background_terminal_count=active_terminal_count(
+                state.background_processes.records_dir,
+                state.background_processes,
+                session_id or None,
+            ),
             subagent_count=active_subagent_count(agent),
             supervision_task_count=active_supervision_count(session_id, user_id),
             goal_tokens_used=tui_state.get("goal_tokens_used"),

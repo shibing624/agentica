@@ -484,10 +484,19 @@ export function SessionTree() {
               <span>{formatSnoozeRemaining(session.snoozedUntil, liveNowMs, s.lang)}</span>
             </span>
           )}
-          {editingSession !== id && !session.running && (session.backgroundJobs || 0) > 0 && (
-            <span className="s-bg-badge" title={S.chat.bgRunningCount(session.backgroundJobs!)}>
+          {editingSession !== id && !session.running && (
+            (session.backgroundJobs || 0) + (session.runningSubagents || 0) + (session.activeSupervision || 0)
+          ) > 0 && (
+            <span
+              className="s-bg-badge"
+              title={S.chat.bgWorkSummary(
+                session.backgroundJobs || 0,
+                session.runningSubagents || 0,
+                session.activeSupervision || 0,
+              )}
+            >
               <IconLayers />
-              <span>{session.backgroundJobs}</span>
+              <span>{(session.backgroundJobs || 0) + (session.runningSubagents || 0) + (session.activeSupervision || 0)}</span>
             </span>
           )}
           {editingSession !== id && sourceBadge && (
@@ -559,19 +568,22 @@ export function SessionTree() {
     const triageState = resolveTriageState({ ...hoverSession, running }, live, liveNowMs);
     const hasApproval = !!(live?.pendingApprovals?.length || hoverSession.pendingApproval);
     const hasQuestion = !!(live?.pendingQuestions?.length || hoverSession.pendingQuestion);
+    const bgTerms = hoverSession.backgroundJobs || 0;
+    const bgSubs = hoverSession.runningSubagents || 0;
+    const bgSv = hoverSession.activeSupervision || 0;
     return resolveSessionHoverStatus({
       triageState,
       running,
       hasApproval,
       hasQuestion,
-      backgroundJobs: hoverSession.backgroundJobs || 0,
+      backgroundJobs: bgTerms + bgSubs + bgSv,
       unread: !!(hoverSession.unread && hoverCard.id !== s.curSess),
       archived: !!hoverSession.archived,
       labels: {
         waitingApproval: S.chat.statusWaitingApproval,
         waitingAnswer: S.chat.statusWaitingAnswer,
         running: S.chat.statusRunning,
-        bgCount: S.chat.bgRunningCount,
+        bgCount: () => S.chat.bgWorkSummary(bgTerms, bgSubs, bgSv),
         unread: S.chat.statusUnread,
         snoozed: S.chat.triageSnoozed,
         settled: S.chat.triageSettled,

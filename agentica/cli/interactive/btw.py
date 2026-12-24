@@ -127,13 +127,27 @@ def promote_late_steer(state: SessionState, pending_queue) -> List[str]:
 
 
 
-def _print_background_completion(event: BackgroundProcessCompleted) -> None:
+def _print_background_completion(
+    event: BackgroundProcessCompleted,
+    *,
+    current_session_id: Optional[str] = None,
+) -> None:
     """Print a background-terminal completion notice.
 
     The command and log body are shown in full (wrapped to the terminal width).
     Folding behind Ctrl+O hid the identity of long overnight jobs.
+    An event belonging to another session is prefixed with that session id so
+    a CLI process that outlived a /resume never presents a foreign result as
+    this session's work.
     """
     con = get_console()
+    origin = ""
+    if (
+        event.session_id
+        and current_session_id
+        and event.session_id != current_session_id
+    ):
+        origin = f"[other session: {event.session_id}] "
     status = _exit_status(event.returncode)
     outcome = _watch_outcome(event.kind, event.returncode, event.watch_outcome)
     if outcome is not None:
@@ -150,7 +164,7 @@ def _print_background_completion(event: BackgroundProcessCompleted) -> None:
     detail = _exit_detail(event.returncode)
     con.print()
     con.print(
-        f"{marker} Background terminal #{event.num} {display_status} in {event.elapsed} "
+        f"{marker} {rich_escape(origin)}Background terminal #{event.num} {display_status} in {event.elapsed} "
         f"({detail})"
     )
     raw_command = event.command or ""

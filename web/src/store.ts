@@ -180,6 +180,10 @@ export type Session = {
   pendingQuestion?: string;
   /** Number of running background jobs (`execute(background=True)`). */
   backgroundJobs?: number;
+  /** Running/queued background subagents (session catalog count). */
+  runningSubagents?: number;
+  /** Active supervision tasks (session catalog count). */
+  activeSupervision?: number;
   /** Live gateway snapshots, keyed by execution rather than child session. */
   subagents?: api.SubagentRun[];
   source?: string;

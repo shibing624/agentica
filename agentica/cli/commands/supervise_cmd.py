@@ -74,21 +74,43 @@ def _status_badge(status: str) -> str:
     return escape(f"[{status}]")
 
 
-def active_supervision_tasks(ctx: CommandContext, *, include_done: bool = False) -> List[Any]:
+def active_supervision_tasks(
+    ctx: CommandContext,
+    *,
+    include_done: bool = False,
+    all_sessions: bool = False,
+) -> List[Any]:
     """The user's supervision tasks.
 
-    Not session-scoped: a task is durable by design (it must survive a session
-    or gateway restart), so a task created in an earlier session stays visible
-    here — the same scope the agent's own ``supervise(action="list")`` uses.
+    Defaults to the current session. A task is durable by design (it must
+    survive a session or gateway restart), so tasks from other sessions stay
+    reachable — but only through an explicit cross-session view, tagged with
+    the session they came from.
     """
     from agentica.supervision.store import list_tasks
 
-    _agent, _session_id, user_id = _agent_scope(ctx)
+    _agent, session_id, user_id = _agent_scope(ctx)
+    if all_sessions or not session_id:
+        return list_tasks(
+            user_id=user_id,
+            include_done=include_done,
+            limit=50,
+        )
     return list_tasks(
         user_id=user_id,
         include_done=include_done,
         limit=50,
+        session_id=session_id,
     )
+
+
+def session_origin_tag(session_id: Any, current_session_id: Any) -> str:
+    """Tag for a task created in another session (empty when it is this session's)."""
+    sid = str(session_id or "")
+    cur = str(current_session_id or "")
+    if sid and cur and sid != cur:
+        return f"[other session: {sid}] "
+    return ""
 
 
 def render_task_detail(
@@ -98,6 +120,7 @@ def render_task_detail(
     agent: Any,
     *,
     user_id: Optional[str],
+    current_session_id: Optional[str] = None,
     events_limit: int = _MAX_EVENT_ROWS,
 ) -> None:
     """Print one supervision task: header, monitors (active/settled), recent events."""
@@ -106,6 +129,12 @@ def render_task_detail(
 
     rows, counts = _rows_and_counts(task, views, agent)
     con.print(f"  🛰 [bold]{escape(task.id)}[/bold] — {escape(task.name)}  {_status_badge(task.status)}")
+    origin = session_origin_tag(getattr(task, "session_id", ""), current_session_id)
+    if origin:
+        con.print(
+            f"    {origin.strip()} (created in another session)",
+            markup=False, highlight=False,
+        )
     goal = " ".join((task.goal or "").split())
     if goal:
         con.print(f"    goal: {goal[:300]}", markup=False, highlight=False)
@@ -145,12 +174,19 @@ def render_task_detail(
     )
 
 
-def _render_task_summary(con, task, views: Dict[str, Dict[str, Any]], agent: Any, *, user_id: Optional[str]) -> None:
+def _render_task_summary(
+    con, task, views: Dict[str, Dict[str, Any]], agent: Any, *,
+    user_id: Optional[str], current_session_id: Optional[str] = None,
+) -> None:
     from agentica.supervision.store import query_events
     from agentica.tools.supervise_tool import _fmt_counts, _fmt_event_line, _fmt_ts
 
     rows, counts = _rows_and_counts(task, views, agent)
-    con.print(f"    {escape(task.id)} {_status_badge(task.status)} {escape(task.name)} — {escape(_fmt_counts(counts))}")
+    origin = session_origin_tag(getattr(task, "session_id", ""), current_session_id)
+    con.print(
+        f"    {escape(origin)}{escape(task.id)} {_status_badge(task.status)} "
+        f"{escape(task.name)} — {escape(_fmt_counts(counts))}"
+    )
     goal = " ".join((task.goal or "").split())
     if goal:
         con.print(f"      goal: {goal[:180]}", markup=False, highlight=False)
@@ -172,6 +208,7 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
     raw = (cmd_args or "").strip()
     tokens = raw.split()
     include_done = False
+    cross_session = False
     events_mode = False
     kind_filter = ""
     search = ""
@@ -182,6 +219,7 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
         low = tok.lower()
         if low in {"all", "--all"}:
             include_done = True
+            cross_session = True
         elif low == "events":
             events_mode = True
         elif low in {"--kind", "kind"}:
@@ -203,11 +241,19 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
         idx += 1
 
     try:
-        tasks = list_tasks(
-            user_id=user_id,
-            include_done=include_done or bool(target),
-            limit=200,
-        )
+        if target or cross_session or not session_id:
+            tasks = list_tasks(
+                user_id=user_id,
+                include_done=include_done or bool(target),
+                limit=200,
+            )
+        else:
+            tasks = list_tasks(
+                user_id=user_id,
+                include_done=include_done,
+                limit=200,
+                session_id=session_id,
+            )
     except Exception as exc:  # noqa: BLE001 - a broken store must not kill the CLI
         con.print(f"  [red]Supervision store unavailable: {exc}[/red]")
         return
@@ -217,7 +263,10 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
             con.print(f"  [red]No supervision task matches '{escape(target)}'.[/red]")
             return
         scope = "all" if include_done else "active"
-        con.print(f"  [dim]No {scope} supervision tasks.[/dim]")
+        where = " in any session" if cross_session else " in this session"
+        con.print(f"  [dim]No {scope} supervision tasks{where}.[/dim]")
+        if not cross_session:
+            _print_other_session_hint(con, ctx, session_id, user_id)
         con.print("  [dim]The agent creates one with supervise(action=\"create\", name=..., goal=...).[/dim]")
         con.print(_USAGE)
         return
@@ -244,6 +293,12 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
                 f"  🛰 [bold]{escape(task.id)}[/bold] — {escape(task.name)}"
                 f"  events ({len(events)} of {total}):"
             )
+            origin = session_origin_tag(getattr(task, "session_id", ""), session_id)
+            if origin:
+                con.print(
+                    f"    {origin.strip()} (created in another session)",
+                    markup=False, highlight=False,
+                )
             for ev in events:
                 con.print("    " + _fmt_event_line(ev, max_summary=200), markup=False, highlight=False)
             if not events:
@@ -254,15 +309,44 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
         # the way the supervise tool does.
         views = _job_views(task.session_id or session_id, user_id, ingest=True)
         task = get_task(task.id, user_id) or task
-        render_task_detail(con, task, views, agent, user_id=user_id)
+        render_task_detail(
+            con, task, views, agent, user_id=user_id, current_session_id=session_id,
+        )
         con.print(_USAGE)
         return
 
     con.print(f"  [cyan]Supervision tasks ({len(tasks)}):[/cyan]")
+    if cross_session:
+        con.print("  [dim]All sessions — tasks from other sessions are tagged [other session: <id>].[/dim]")
     views_cache: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for task in tasks:
         sid = task.session_id or session_id
         if sid and sid not in views_cache:
             views_cache[sid] = _job_views(sid, user_id, ingest=False)
-        _render_task_summary(con, task, views_cache.get(sid, {}), agent, user_id=user_id)
+        _render_task_summary(
+            con, task, views_cache.get(sid, {}), agent,
+            user_id=user_id, current_session_id=session_id,
+        )
+    if not cross_session:
+        _print_other_session_hint(con, ctx, session_id, user_id)
     con.print(_USAGE)
+
+
+def _print_other_session_hint(con, ctx: CommandContext, session_id: str, user_id: Optional[str]) -> None:
+    """Point at other sessions' active supervision tasks without mixing them into this view."""
+    if not session_id:
+        return
+    try:
+        from agentica.supervision.store import list_tasks
+
+        others = [
+            t for t in list_tasks(user_id=user_id, include_done=False, limit=200)
+            if str(getattr(t, "session_id", "") or "") and t.session_id != session_id
+        ]
+    except Exception:
+        return
+    if others:
+        con.print(
+            f"  [dim]Other sessions: {len(others)} active supervision task(s) — "
+            "/supervise all to view (each tagged with its session).[/dim]"
+        )

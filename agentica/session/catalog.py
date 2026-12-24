@@ -150,6 +150,10 @@ class LiveState:
     approval_modes: Mapping[str, str] = field(default_factory=dict)
     pending_approvals: Mapping[str, str] = field(default_factory=dict)
     pending_questions: Mapping[str, str] = field(default_factory=dict)
+    #: Per-session live counts the sidebar badge needs beyond terminals:
+    #: running/queued subagents and active supervision tasks.
+    subagent_counts: Mapping[str, int] = field(default_factory=dict)
+    supervision_counts: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -176,6 +180,8 @@ def _row(
     live: LiveState,
     bg_running: int,
     *,
+    subagents_running: int = 0,
+    supervision_active: int = 0,
     now_ts: Optional[float] = None,
 ) -> Dict[str, Any]:
     sid = entry["session_id"]
@@ -194,7 +200,7 @@ def _row(
     pending_approval = str(live.pending_approvals.get(sid) or "")
     pending_question = str(live.pending_questions.get(sid) or "")
     needs_attention = bool(pending_approval or pending_question)
-    has_live_work = running or bg_running > 0 or needs_attention
+    has_live_work = running or bg_running > 0 or subagents_running > 0 or supervision_active > 0 or needs_attention
     settled_at = entry.get("settled_at")
     snoozed_until = entry.get("snoozed_until")
     marked_unread = bool(entry.get("marked_unread"))
@@ -202,7 +208,7 @@ def _row(
     settled = (not has_live_work) and bool(settled_at)
     if needs_attention:
         triage_state = "needs_you"
-    elif running or bg_running > 0:
+    elif running or bg_running > 0 or subagents_running > 0 or supervision_active > 0:
         triage_state = "working"
     elif snoozed:
         triage_state = "snoozed"
@@ -236,6 +242,8 @@ def _row(
         "running": running,
         "interrupted": (not running) and SessionLog.tail_interrupted(entry["path"]),
         "background_jobs": bg_running,
+        "running_subagents": subagents_running,
+        "active_supervision": supervision_active,
         "pending_approval": pending_approval,
         "pending_question": pending_question,
         "needs_attention": needs_attention,
@@ -319,9 +327,13 @@ def list_catalog(
         sid = entry["session_id"]
         bg_dir = Path(entry["path"]).parent / sid / "background"
         bg_running = count_running_session_jobs(bg_dir, live.registries.get(sid))
+        subagents_running = int(live.subagent_counts.get(sid) or 0)
+        supervision_active = int(live.supervision_counts.get(sid) or 0)
         has_live_work = (
             sid in live.running
             or bg_running > 0
+            or subagents_running > 0
+            or supervision_active > 0
             or bool(live.pending_approvals.get(sid))
             or bool(live.pending_questions.get(sid))
         )
@@ -354,6 +366,11 @@ def list_catalog(
                     "mtime": float(entry.get("mtime") or 0),
                 })
                 continue
-        rows.append(_row(entry, project_work_dir, live, bg_running, now_ts=now_ts))
+        rows.append(_row(
+            entry, project_work_dir, live, bg_running,
+            subagents_running=subagents_running,
+            supervision_active=supervision_active,
+            now_ts=now_ts,
+        ))
     rows.sort(key=lambda row: str(row.get("first_timestamp") or ""), reverse=True)
     return Catalog(rows=rows, folded=folded)

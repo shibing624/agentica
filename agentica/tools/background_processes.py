@@ -309,6 +309,12 @@ class BackgroundProcess:
     # inherit the turn's context. Empty means unmanaged — a job started outside
     # any turn, or before tickets existed.
     ticket_id: str = ""
+    # Session that started the job, captured at ``start()`` from the registry's
+    # current binding. The registry outlives a single session in the CLI, so
+    # without this stamp a job from a previous session leaks into the new
+    # session's /ps view. Empty means "unknown/legacy"; such items are shown in
+    # every view for backwards compatibility.
+    session_id: str = ""
     # Set by the watcher thread once the process is reaped. Callers that need to
     # block until the command is done wait on this instead of racing the watcher
     # for the same waitpid.
@@ -356,6 +362,7 @@ class BackgroundProcessCompleted:
     watch_outcome: str = ""
     supervision_task_id: str = ""
     user_id: str = ""
+    session_id: str = ""
 
     @property
     def elapsed(self) -> str:
@@ -406,6 +413,11 @@ class BackgroundProcessRegistry:
             self._records_dir = rdir
             if max_existing > self._counter:
                 self._counter = max_existing
+
+    @property
+    def session_id(self) -> Optional[str]:
+        with self._lock:
+            return self._session_id
 
     def set_on_change(self, on_change: Optional[Callable[[], None]]) -> None:
         with self._lock:
@@ -600,6 +612,7 @@ class BackgroundProcessRegistry:
             # turn, so the ambient ticket is readable; the watcher thread that
             # writes the completion record has no context of its own.
             ticket_id=current_ticket_id() or "",
+            session_id=session_id or "",
         )
         with self._lock:
             self._items[proc_id] = item
@@ -682,6 +695,7 @@ class BackgroundProcessRegistry:
                         watch_outcome=watch_outcome,
                         supervision_task_id=str(prior.get("supervision_task_id") or ""),
                         user_id=str(prior.get("user_id") or self._user_id or ""),
+                        session_id=str(prior.get("session_id") or item.session_id or session_id or ""),
                     )
                     payload = self._record_payload(item, session_id, self._user_id) if rec_path is not None else None
                 wrote_settled = True
@@ -1342,6 +1356,7 @@ def background_job_view_from_process(item: BackgroundProcess) -> Dict[str, Any]:
     return {
         "id": item.id,
         "num": item.num,
+        "session_id": item.session_id or "",
         "pid": item.pid,
         "kind": item.kind,
         "label": display_label,
@@ -1461,11 +1476,26 @@ def _view_from_disk_record(record_path: Path, rec: Dict[str, Any], *, mutate: bo
 def load_session_job_views(
     records_dir: Optional[Path],
     registry: Optional[BackgroundProcessRegistry] = None,
+    session_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Merge live in-memory jobs with durable per-session job records on disk."""
+    """Merge live in-memory jobs with durable per-session job records on disk.
+
+    ``session_id`` scopes the in-memory registry: the CLI keeps one registry
+    for the whole process, so after /resume it still holds jobs started by the
+    previous session. Items stamped with a different session are excluded;
+    unstamped legacy items stay visible.
+    """
+    target = (session_id or "").strip()
+    if not target and records_dir is not None:
+        rdir = Path(records_dir)
+        if rdir.name == "background":
+            target = rdir.parent.name
     by_id: Dict[str, Dict[str, Any]] = {}
     if registry is not None:
         for item in registry.list(include_finished=True):
+            item_sid = item.session_id or ""
+            if target and item_sid and item_sid != target:
+                continue
             by_id[item.id] = background_job_view_from_process(item)
     if records_dir is not None and records_dir.is_dir():
         for path in sorted(records_dir.glob("*.json")):
@@ -1474,6 +1504,8 @@ def load_session_job_views(
                 continue
             jid = str(rec.get("id") or path.stem)
             if jid in by_id:
+                if rec.get("session_id") and not by_id[jid].get("session_id"):
+                    by_id[jid]["session_id"] = str(rec["session_id"])
                 if rec.get("supervision_task_id"):
                     by_id[jid]["supervision_task_id"] = str(rec["supervision_task_id"])
                 if rec.get("kind") == "watch" or rec.get("supervision_task_id"):
@@ -1489,13 +1521,14 @@ def load_session_job_views(
 def count_running_session_jobs(
     records_dir: Optional[Path],
     registry: Optional[BackgroundProcessRegistry] = None,
+    session_id: Optional[str] = None,
 ) -> int:
     """Count active background jobs for a session (0-cost when no records exist)."""
     has_dir = records_dir is not None and records_dir.is_dir()
     if registry is None and not has_dir:
         return 0
     return sum(
-        1 for v in load_session_job_views(records_dir, registry)
+        1 for v in load_session_job_views(records_dir, registry, session_id=session_id)
         if v["status"] in ("running", "stop_unknown")
     )
 
@@ -1586,6 +1619,7 @@ def stop_session_job(
     target: str,
     registry: Optional[BackgroundProcessRegistry] = None,
     user_id: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Stop one background job by id / #num / pid across processes."""
     clean = target.strip()
@@ -1593,7 +1627,9 @@ def stop_session_job(
         return None
     if registry is not None:
         item = registry.get(clean)
-        if item is not None:
+        if item is not None and not (
+            session_id and item.session_id and item.session_id != session_id
+        ):
             registry.stop(item.id)
             touch_activity_stamp(user_id)
             return background_job_view_from_process(item)
@@ -1644,14 +1680,23 @@ def stop_all_session_jobs(
     records_dir: Optional[Path],
     registry: Optional[BackgroundProcessRegistry] = None,
     user_id: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Stop every running background job belonging to this session."""
     stopped_views: List[Dict[str, Any]] = []
     seen: set[str] = set()
     if registry is not None:
-        for item in registry.stop("all"):
-            stopped_views.append(background_job_view_from_process(item))
-            seen.add(item.id)
+        targets = [
+            item for item in registry.list(include_finished=False)
+            if not (session_id and item.session_id and item.session_id != session_id)
+        ]
+        for item in targets:
+            stopped_list = registry.stop(item.id)
+            if not stopped_list:
+                continue
+            stopped = stopped_list[0]
+            stopped_views.append(background_job_view_from_process(stopped))
+            seen.add(stopped.id)
     if records_dir is not None and records_dir.is_dir():
         for path in sorted(records_dir.glob("*.json")):
             live_jid: Optional[str] = None
@@ -1934,6 +1979,7 @@ def completed_from_record(rec: Dict[str, Any]) -> Optional[BackgroundProcessComp
             watch_outcome=str(rec.get("watch_outcome") or ""),
             supervision_task_id=str(rec.get("supervision_task_id") or ""),
             user_id=str(rec.get("user_id") or ""),
+            session_id=str(rec.get("session_id") or ""),
         )
     except (TypeError, ValueError):
         return None
@@ -2360,16 +2406,21 @@ def scan_orphaned_watch_records(
 def list_all_job_views(
     *,
     root: Optional[Path] = None,
+    user_id: Optional[str] = None,
     session_id: str = "",
     running_only: bool = False,
+    registry: Optional[BackgroundProcessRegistry] = None,
 ) -> List[Dict[str, Any]]:
     """Read-only scan of all persisted background jobs under ``projects_root``."""
+    from agentica.compression.tool_result_storage import safe_user_segment
+
     base = root if root is not None else _projects_root()
     if not base.is_dir():
         return []
+    user_part = f"{safe_user_segment(user_id)}/" if user_id is not None else "*"
     views: List[Dict[str, Any]] = []
     sid_filter = session_id.strip()
-    for path in sorted(base.glob("*/*/*/background/*.json")):
+    for path in sorted(base.glob(f"{user_part}*/*/background/*.json")):
         rec = _read_json_record(path)
         if rec is None:
             continue
@@ -2382,6 +2433,18 @@ def list_all_job_views(
         if running_only and view["status"] not in ("running", "unwatched"):
             continue
         views.append(view)
+    if registry is not None:
+        known = {str(v.get("id") or "") for v in views}
+        for item in registry.list(include_finished=True):
+            if item.id in known:
+                continue
+            item_sid = item.session_id or ""
+            if sid_filter and not item_sid.startswith(sid_filter):
+                continue
+            view = background_job_view_from_process(item)
+            if running_only and view["status"] not in ("running", "unwatched", "stop_unknown"):
+                continue
+            views.append(view)
     views.sort(key=lambda v: int(v.get("started_at_ms") or 0), reverse=True)
     return views
 

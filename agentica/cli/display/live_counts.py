@@ -64,6 +64,26 @@ def active_subagent_count(agent: Any) -> int:
     return _cached(("sub", str(id(agent))), compute, pin=agent)
 
 
+def active_terminal_count(records_dir: Any, registry: Any, session_id: Optional[str]) -> int:
+    """Running background terminals for one session (not the whole process)."""
+
+    def compute() -> int:
+        if registry is None and records_dir is None:
+            return 0
+        try:
+            from agentica.tools.background_processes import count_running_session_jobs
+
+            return count_running_session_jobs(records_dir, registry, session_id=session_id or None)
+        except Exception:
+            return 0
+
+    return _cached(
+        ("term", str(records_dir or ""), str(id(registry)) if registry is not None else "", session_id or ""),
+        compute,
+        pin=registry,
+    )
+
+
 def reset_cache() -> None:
     """Drop cached counts (tests, and /new-style session switches)."""
     _cache.clear()
