@@ -68,6 +68,14 @@ def workspace_agent(
             "tools": "pass additional tools via 'extra_tools=' instead.",
             "middleware": "pass additional middleware via 'extra_middleware=' instead.",
             "permission_mode": "use 'permission=' instead.",
+            "tool_config": (
+                "workspace_agent() configures CompactionMiddleware and PermissionMiddleware "
+                "on tool_config; pass custom middleware via 'extra_middleware=' instead."
+            ),
+            "sandbox_config": (
+                "workspace_agent() manages sandbox state via PermissionMiddleware; "
+                "do not pass 'sandbox_config=' directly."
+            ),
         },
     )
     if approval_handler is not None and "approve" in agent_kwargs:

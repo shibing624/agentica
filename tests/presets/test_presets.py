@@ -10,7 +10,7 @@ import pytest
 
 from agentica.agent import Agent
 from agentica.agent.deep import DeepAgent
-from agentica.agent.config import SandboxConfig
+from agentica.agent.config import SandboxConfig, ToolConfig
 from agentica.cli.runtime import active_tool_names, get_model
 from agentica.llm import Model
 from agentica.middleware import (
@@ -307,6 +307,8 @@ def test_coding_agent_sandbox_policy_and_conflict_validation(tmp_path):
         coding_agent(_PresetMockModel(), work_dir=str(tmp_path), permission_mode="auto")
     with pytest.raises(ValueError, match="sandbox_policy"):
         coding_agent(_PresetMockModel(), work_dir=str(tmp_path), sandbox_config=SandboxConfig())
+    with pytest.raises(ValueError, match="tool_config"):
+        coding_agent(_PresetMockModel(), work_dir=str(tmp_path), tool_config=ToolConfig())
     with pytest.raises(TypeError, match="SandboxPolicy"):
         coding_agent(_PresetMockModel(), work_dir=str(tmp_path), sandbox_policy="bad")  # type: ignore[arg-type]
 
@@ -386,6 +388,10 @@ def test_workspace_agent_extra_options_and_validation(tmp_path):
         workspace_agent(_PresetMockModel(), workspace=ws, tools=[])
     with pytest.raises(ValueError, match="extra_middleware"):
         workspace_agent(_PresetMockModel(), workspace=ws, middleware=[])
+    with pytest.raises(ValueError, match="tool_config"):
+        workspace_agent(_PresetMockModel(), workspace=ws, tool_config=ToolConfig())
+    with pytest.raises(ValueError, match="sandbox_config"):
+        workspace_agent(_PresetMockModel(), workspace=ws, sandbox_config=SandboxConfig())
 
 
 # ---------------------------------------------------------------------------
@@ -446,6 +452,22 @@ def test_deep_agent_conflict_validation(tmp_path):
             workspace=ws,
             sandbox_policy=SandboxPolicy.workspace_write([str(tmp_path)]),
             sandbox_config=SandboxConfig(),
+        )
+    with pytest.raises(ValueError, match="tool_config"):
+        deep_agent(
+            _PresetMockModel(),
+            work_dir=str(tmp_path),
+            workspace=ws,
+            approval_handler=lambda req: True,
+            tool_config=ToolConfig(),
+        )
+    with pytest.raises(ValueError, match="PermissionMiddleware"):
+        deep_agent(
+            _PresetMockModel(),
+            work_dir=str(tmp_path),
+            workspace=ws,
+            approval_handler=lambda req: True,
+            extra_middleware=[PermissionMiddleware(policy="auto")],
         )
 
 

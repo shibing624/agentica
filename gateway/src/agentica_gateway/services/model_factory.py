@@ -148,9 +148,14 @@ def create_model(
                 params["extra_body"] = extra
             logger.info(f"Reasoning effort: {effort} (provider={model_provider})")
 
-    # Delegate instantiation to SDK v2 agentica.llm (single source of truth for
-    # provider dispatch without legacy top-level provider aliases).
+    # Delegate instantiation:
+    # 1. OpenAI Responses wire_api uses OpenAIResponses via agentica.llm.
+    # 2. Explicit custom overrides registered via agentica.model.providers
+    #    (register_provider(..., overwrite=True) or agentica.providers entry points)
+    #    take precedence over built-in presets so deployments can override endpoints.
+    # 3. Built-in and OpenAI-compatible presets dispatch through agentica.llm.
     from agentica.llm import create_model as llm_create_model, list_llm_providers
+    from agentica.model.providers import get_custom_provider_factory
 
     normalized_provider = (model_provider or "").strip().lower()
     llm_slug = "anthropic" if normalized_provider == "claude" else normalized_provider
@@ -158,18 +163,19 @@ def create_model(
 
     if effective_wire_api == "responses":
         model = llm_create_model(f"openai-responses:{model_name}", **params)
-    elif llm_slug in supported_llm:
-        model = llm_create_model(f"{llm_slug}:{model_name}", **params)
     else:
-        # Fall back to third-party plugins registered via entry points / register_provider.
-        from agentica.model.providers import create_provider, get_provider_factory
-
-        if get_provider_factory(model_provider) is None:
+        custom_factory = get_custom_provider_factory(normalized_provider)
+        if custom_factory is None and llm_slug != normalized_provider:
+            custom_factory = get_custom_provider_factory(llm_slug)
+        if custom_factory is not None:
+            model = custom_factory(id=model_name, **params)
+        elif llm_slug in supported_llm:
+            model = llm_create_model(f"{llm_slug}:{model_name}", **params)
+        else:
             raise ValueError(
                 f"Unknown model_provider '{model_provider}'. "
                 f"Supported providers: {sorted(supported_llm)}"
             )
-        model = create_provider(model_provider, id=model_name, **params)
 
     fields = type(model).__dataclass_fields__ if dataclasses.is_dataclass(model) else {}
     if enable_cache_control is not None and "enable_cache_control" in fields:

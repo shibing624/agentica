@@ -160,9 +160,6 @@ _DIRECT_MODEL_IMPORTS = {
     "openai": ("agentica.model.openai.chat", "OpenAIChat"),
     "azure": ("agentica.model.azure.openai_chat", "AzureOpenAIChat"),
     "anthropic": ("agentica.model.anthropic.claude", "Claude"),
-    "ollama": ("agentica.model.ollama.chat", "Ollama"),
-    "litellm": ("agentica.model.litellm.chat", "LiteLLMChat"),
-    "kimi": ("agentica.model.kimi.chat", "KimiChat"),
 }
 
 _CLI_MODEL_PROVIDERS = (

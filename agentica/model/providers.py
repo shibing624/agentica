@@ -29,6 +29,8 @@ from agentica.utils.log import logger
 
 # slug -> factory callable(**kwargs) -> Model
 _REGISTRY: Dict[str, Callable] = {}
+# Slugs registered explicitly by callers (register_provider) or entry-point plugins.
+_EXPLICIT_PROVIDERS: set[str] = set()
 _LOCK = threading.RLock()
 _seeded = False
 
@@ -56,20 +58,33 @@ def register_provider(slug: str, factory: Callable, *, overwrite: bool = False) 
                 f"Provider '{slug}' already registered (pass overwrite=True to replace)"
             )
         _REGISTRY[slug] = factory
+        _EXPLICIT_PROVIDERS.add(slug)
     logger.debug(f"Registered LLM provider: {slug}")
     return factory
 
 
 def unregister_provider(slug: str) -> bool:
     """Remove a provider registration. Returns True if it existed."""
+    normalized = slug.strip().lower()
     with _LOCK:
-        return _REGISTRY.pop(slug.strip().lower(), None) is not None
+        _EXPLICIT_PROVIDERS.discard(normalized)
+        return _REGISTRY.pop(normalized, None) is not None
 
 
 def get_provider_factory(slug: str) -> Optional[Callable]:
     """Return the factory for a provider slug, or None if unknown."""
     _ensure_seeded()
     return _REGISTRY.get(slug.strip().lower())
+
+
+def get_custom_provider_factory(slug: str) -> Optional[Callable]:
+    """Return the factory for ``slug`` ONLY if explicitly registered or loaded via entry point."""
+    _ensure_seeded()
+    normalized = slug.strip().lower()
+    with _LOCK:
+        if normalized in _EXPLICIT_PROVIDERS:
+            return _REGISTRY.get(normalized)
+        return None
 
 
 def list_providers() -> List[str]:
@@ -156,7 +171,10 @@ def _load_entry_point_providers() -> None:
             group = eps.get("agentica.providers", [])
         for ep in group:
             try:
-                _REGISTRY.setdefault(ep.name.strip().lower(), ep.load())
+                ep_slug = ep.name.strip().lower()
+                if ep_slug not in _REGISTRY:
+                    _REGISTRY[ep_slug] = ep.load()
+                    _EXPLICIT_PROVIDERS.add(ep_slug)
                 logger.debug(f"Loaded provider plugin from entry point: {ep.name}")
             except Exception as e:
                 logger.warning(f"Failed to load provider plugin '{ep.name}': {e}")

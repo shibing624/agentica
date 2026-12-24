@@ -12,7 +12,7 @@ import inspect
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Optional, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Optional, Callable, get_args
 
 from agentica.acp.permissions import PermissionDecision, ToolPermissionPolicy
 from agentica.agent.permissions import migrate_permission_mode
@@ -31,12 +31,15 @@ from agentica.acp.types import (
 from agentica.acp.session import SessionManager, ACPSession, SessionStatus
 from agentica.run.config import RunConfig
 from agentica.run.events import (
+    Event,
     ReasoningDeltaEvent,
     TextDeltaEvent,
     ToolCallEndEvent,
     ToolCallStartEvent,
 )
 from agentica.run.response import AgentCancelledError, RunEvent
+
+_TYPED_EVENT_CLASSES = get_args(Event)
 from agentica.utils.log import logger
 from agentica.version import __version__
 
@@ -1008,6 +1011,11 @@ class ACPHandlers:
                     ),
                 },
             })
+            return
+        if isinstance(chunk, _TYPED_EVENT_CLASSES):
+            # Lifecycle / non-rendered typed Event (e.g. RunStartedEvent,
+            # RunFinishedEvent, CompactionStartEvent, SubagentEvent): ignore
+            # cleanly instead of falling through to legacy chunk.content access.
             return
         from agentica.run.response import RunResponse
 

@@ -140,6 +140,10 @@ def coding_agent(
             "middleware": "pass additional middleware via 'extra_middleware=' instead.",
             "permission_mode": "use 'permission=' instead.",
             "sandbox_config": "use 'sandbox_policy=' instead.",
+            "tool_config": (
+                "coding_agent() configures CompactionMiddleware and PermissionMiddleware "
+                "on tool_config; pass custom middleware via 'extra_middleware=' instead."
+            ),
         },
     )
     if approval_handler is not None and "approve" in agent_kwargs:
@@ -316,6 +320,19 @@ def deep_agent(
         if "approve" in kwargs:
             raise ValueError(
                 "deep_agent() received both 'approval_handler' and 'approve'; pass only one."
+            )
+        if "tool_config" in kwargs:
+            raise ValueError(
+                "deep_agent() cannot combine 'approval_handler' with 'tool_config': "
+                "PermissionMiddleware configures tool_config in place. Pass a "
+                "PermissionMiddleware via 'extra_middleware=' or omit 'tool_config'."
+            )
+        combined_mw = list(kwargs.get("middleware") or []) + list(extra_middleware or [])
+        if any(isinstance(m, PermissionMiddleware) for m in combined_mw):
+            raise ValueError(
+                "deep_agent() received 'approval_handler' together with a "
+                "PermissionMiddleware in middleware/extra_middleware; set handler "
+                "directly on that PermissionMiddleware instead."
             )
         # Wrap ApprovalHandler protocol via PermissionMiddleware or pass directly
         # when caller supplied an ApprovalHandler taking ToolCallRequest.
