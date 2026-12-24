@@ -58,16 +58,27 @@ agent = Agent(
 )
 
 await agent.run(message)              # async non-stream
-async for evt in agent.run_stream(message): ...  # async stream
+async for chunk in agent.run_stream(message): ...  # async stream (deltas)
 agent.run_sync(message)               # sync adapter (wraps run())
 ```
 
 关键方法：
 
 - `Agent.run(message, *, stream=False, ...) -> RunResponse`
-- `Agent.run_stream(message, ...) -> AsyncIterator[RunEvent]`
+- `Agent.run_stream(message, ...) -> AsyncIterator[RunResponse]`
 - `Agent.run_sync(message, ...) -> RunResponse`
-- `Agent.run_stream_sync(message, ...) -> Iterator[RunEvent]`
+- `Agent.run_stream_sync(message, ...) -> Iterator[RunResponse]`
+
+> **注意：`run_stream()` / `run_stream_sync()` 产出的是增量 delta，不是累积快照。**
+> `content` 与 `reasoning_content` 各自只带「自上一个 chunk 以来新增的文本」，
+> 消费方需要自己拼接（`"".join(...)`）才是完整回复；连续两个值相同的 delta
+> 完全正常（例如两个 `"\n"`），**不要按值去重**，否则会吞字。
+> `tools` 只在工具事件 / metadata 事件上携带，纯文本 chunk 上是 `None`，
+> 因此不能假设每个 chunk 都带完整工具列表。
+>
+> 这些 chunk 也不是 `RunEvent` 枚举值：`RunEvent` 只是 `RunResponse.event` 字段上的
+> 字符串标签（`RunResponse` 同时兼任流式 chunk 与终态结果，属 v1 历史包袱）。
+> v2 的 `agentica.run.stream()` 才返回判别联合 `Event`，两者不要混用。
 
 ### Model 基础
 
@@ -146,6 +157,44 @@ agent = DeepAgent()
 ---
 
 ## Tier 2：主仓可选能力（`agentica[xxx]`）
+
+### 终端渲染（独立函数，`agentica.agent.printer`）
+
+打印结果不属于核心 `Agent` 实体：改用模块级独立函数，先拿到结果/流再渲染，
+不需要 `PrinterMixin`，也不需要 `Agent` 子类。
+
+```python
+from agentica.agent.printer import print_result, print_stream, print_stream_sync
+from agentica.run.config import RunConfig
+
+# 1) 终态结果
+response = await agent.run("总结 README.md")
+print_result(response, work_dir=agent.work_dir)
+
+# 2) 异步流式：工具/思考事件要流出来，必须 stream_intermediate_steps=True
+await print_stream(
+    agent.run_stream("重构 parser.py", config=RunConfig(stream_intermediate_steps=True)),
+    work_dir=agent.work_dir,
+)
+
+# 3) 同步流式（run_stream_sync 已接受同样参数）
+print_stream_sync(
+    agent.run_stream_sync("...", config=RunConfig(stream_intermediate_steps=True)),
+)
+```
+
+- `print_result(response, *, show_reasoning=True, show_tool_calls=True, work_dir=None, model_resolver=None)`
+- `await print_stream(stream_iter, *, show_reasoning=True, show_tool_calls=True, work_dir=None, model_resolver=None)`
+- `print_stream_sync(stream_iter, ...)`：接受 `AsyncIterator` 或 `Iterator`；传入
+  coroutine 对象会直接 `TypeError`（`run()` 不是流）。
+
+> 注意：`stream_intermediate_steps` 默认是 `False`，此时 `run_stream()` 只吐文本 delta，
+> 工具调用与思考事件不会出现。要让 `print_stream` 打印 `🔧` 工具行，请在 `RunConfig` 里
+> 打开 `stream_intermediate_steps=True`。`print_stream` 只渲染，**不会**替你改配置。
+
+`Agent.print_response*` / `Agent.cli_app` 在 v1.x 保留为**过渡兼容层**，内部委托到上述函数，
+docstring 已标注 deprecated；完整 CLI 请用 `from agentica.cli import main`。
+删除计划见 [SDK v2 RFC](rfcs/sdk-v2-ai-agent-first-refactor.md) 第 2.3 节。
 
 ### Guardrails
 
@@ -281,6 +330,38 @@ from agentica.tools.builtin import BuiltinFileTool, BuiltinExecuteTool
 # ✅ 也可以（顶层快捷 import 作为 v1.x 稳定 API 长期支持）
 from agentica import Agent, OpenAIChat, BuiltinFileTool, BuiltinExecuteTool
 ```
+
+---
+
+
+## SDK v2 演进方向（AI-Agent-First）
+
+完整方案见 [SDK v2 RFC](rfcs/sdk-v2-ai-agent-first-refactor.md)。本文档描述**当下可用**的
+兼容面；下面是已经定下的方向性变更，供提前对齐：
+
+| 方向 | v1 现状 | v2 目标 |
+|---|---|---|
+| 扩展机制 | `AgentHooks` + `RunHooks` + Guardrails + `HistoryFilter` 四套 | 统一洋葱模型 `Middleware` |
+| 事件流 | `RunResponse` 兼任流式 chunk + `RunEvent` 字符串枚举 | `RunResult`（终态）+ `Event` 判别联合家族 |
+| 工具 | `Tool` 实为工具集、`Function` 为单工具 | `Tool`（单工具）/ `Toolset`（工具集）/ `HostedTool` |
+| 模型 | `OpenAIChat(id=...)` + 22 个 provider 别名 | `model="openai:gpt-4o"` / `OpenAIModel(model=...)` |
+| Preset | `DeepAgent`（64 参子类） | `agentica.presets.coding_agent()` / `deep_agent()` |
+| 终端渲染 | `Agent` 上的 `PrinterMixin` | 独立 `print_result()` / `print_stream()`（见上文） |
+
+两个新入口已在 RFC 中定型（v1.x 尚未提供，届时以本文件的 Tier 1 列表为准）：
+
+- `agent.subscribe(...)` / 统一事件总线 —— 取代 `agent._event_callback`，订阅一次即可
+  收到流式文本、工具调用、压缩、重试、审批、子代理等全部事件。
+- `agentica.run.stream(...)` —— 一等公民的 `AsyncIterator[Event]` 入口，与
+  `agentica.run.run(...)` 成对，替代 v1 的 `agent.run_stream()` / `run_stream_sync()`。
+
+### TypeScript 包：`@agentica-ai/sdk` 是 Gateway Client，不是 Agent SDK
+
+`@agentica-ai/sdk`（目录 `sdk-ts/`）是**运行中的 `agentica-gateway` 的 HTTP/SSE 客户端**，
+面向 Node/TypeScript 应用。模型、工具、记忆都留在 Python 进程里，浏览器/脚本只发起与
+Web UI 相同的 REST/SSE 调用。它与本文档描述的**进程内嵌入式 Python Agent Harness SDK**
+是两个不同的东西，请不要用 `@agentica-ai/sdk` 去找 `Agent` / `Middleware` / `stream()` 这些
+Python SDK 概念。RFC 建议 v2 将其品牌收拢为 `@agentica-ai/client`（代码层零破坏）。
 
 ---
 

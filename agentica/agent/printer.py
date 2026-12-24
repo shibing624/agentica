@@ -1,13 +1,33 @@
 # -*- coding: utf-8 -*-
 """
-@author:XuMing(xuming624@qq.com)
-@description: Print response methods for Agent (Async-First)
+@author: XuMing(xuming624@qq.com)
+@description: Terminal rendering for Agent results (Async-First)
 
-All core print methods are async. Synchronous wrappers use run_sync().
+This module hosts two layers:
+
+1. **Standalone helpers** (preferred, no ``Agent`` subclass required):
+
+   - :func:`print_result` — render a finished ``RunResponse`` to stdout.
+   - :func:`print_stream` — consume an ``AsyncIterator[RunResponse]`` and render
+     incremental thinking / tool calls / answer to stdout.
+
+   ``print_stream`` is keyed on the *stream* rather than on the ``Agent``, so it
+   works with ``agent.run_stream(...)`` and with any other producer of the same
+   ``RunResponse`` chunks (tests, custom runners, gateway replays).
+
+2. **``PrinterMixin``** — the legacy in-place API on ``Agent``
+   (``print_response*`` / ``cli_app``). Kept for backward compatibility only;
+   every method delegates to the standalone helpers above. New code should call
+   :func:`print_result` / :func:`print_stream` directly, or use the full CLI
+   (``from agentica.cli import main``).
+
+All core entry points are async. Synchronous wrappers use ``run_sync()``.
 """
 
+import inspect
 from typing import (
     Any,
+    AsyncIterator,
     Callable,
     cast,
     Dict,
@@ -28,10 +48,12 @@ from agentica.utils.message import get_text_from_message
 _HIDE_RESULT_TOOLS = frozenset({"read_file", "glob", "grep"})
 _RESULT_PREVIEW_CHARS = 200
 
+ModelResolver = Optional[Callable[[str, Dict[str, Any]], Optional[str]]]
+
 
 def _tool_call_line(
     tool_info, work_dir: Optional[str] = None,
-    model_resolver: Optional[Callable[[str, Dict[str, Any]], Optional[str]]] = None,
+    model_resolver: ModelResolver = None,
 ) -> str:
     """CLI ``format_tool_display`` copy on one stdout line.
 
@@ -82,10 +104,262 @@ def _tool_result_line(tool_info) -> Optional[str]:
     return f"     📤 {name}: {preview}"
 
 
-class PrinterMixin:
-    """Mixin class containing print response methods for Agent."""
+# ===========================================================================
+# Standalone helpers (the v2 surface; no Agent required)
+# ===========================================================================
 
-    def _tool_model_resolver(self) -> Optional[Callable[[str, Dict[str, Any]], Optional[str]]]:
+
+def _print_message_header(message: Union[List, Dict, str, Message]) -> None:
+    message_content = get_text_from_message(message)
+    print("=" * 80)
+    print("📝 MESSAGE")
+    print("=" * 80)
+    print(message_content)
+    print()
+
+
+def print_result(
+    response: Any,
+    *,
+    show_reasoning: bool = True,
+    show_tool_calls: bool = True,
+    work_dir: Optional[str] = None,
+    model_resolver: ModelResolver = None,
+) -> None:
+    """Print a finished ``RunResponse`` to stdout.
+
+    The standalone counterpart of ``Agent.print_response_sync()``: it takes the
+    *result* rather than the ``Agent``, so callers do not need ``PrinterMixin``.
+
+    Usage::
+
+        from agentica.agent.printer import print_result
+
+        response = await agent.run("Summarise README.md")
+        print_result(response, work_dir=agent.work_dir)
+
+    Args:
+        response: A ``RunResponse`` (or any object with the same attributes).
+        show_reasoning: Print ``reasoning_content`` when present.
+        show_tool_calls: Print tool call lines (and results).
+        work_dir: Root used to shorten tool display paths; the standalone
+            caller's cwd is used when omitted.
+        model_resolver: ``DescribeToolModel``-shaped callable so ``task`` lines
+            can name the model they run. Optional.
+    """
+    print("=" * 80)
+    print("🤖 RESPONSE")
+    print("=" * 80)
+
+    has_reasoning = (
+        show_reasoning
+        and hasattr(response, "reasoning_content")
+        and response.reasoning_content
+    )
+    if has_reasoning:
+        print("💭 THINKING")
+        print("-" * 40)
+        print(response.reasoning_content)
+
+    tools_shown = False
+    tools = getattr(response, "tools", None)
+    if show_tool_calls and tools:
+        print()
+        for tool in tools:
+            info = tool if isinstance(tool, ToolCallInfo) else ToolCallInfo.from_dict(tool)
+            print(_tool_call_line(info, work_dir, model_resolver=model_resolver))
+            result_line = _tool_result_line(info)
+            if result_line:
+                print(result_line)
+            tools_shown = True
+
+    if has_reasoning or tools_shown:
+        print()
+        print("-" * 40)
+        print("💬 ANSWER")
+        print("-" * 40)
+
+    content = getattr(response, "content", None)
+    if content:
+        print(content)
+
+
+async def print_stream(
+    stream_iter: AsyncIterator[Any],
+    *,
+    show_reasoning: bool = True,
+    show_tool_calls: bool = True,
+    work_dir: Optional[str] = None,
+    model_resolver: ModelResolver = None,
+) -> None:
+    """Consume a ``RunResponse`` stream and print it incrementally.
+
+    The standalone counterpart of ``Agent.print_response_stream()``: it is
+    keyed on the *iterator*, so ``agent`` is not part of the signature.
+
+    Chunks are **deltas**: ``content`` / ``reasoning_content`` carry only the
+    text produced since the previous chunk, and two consecutive identical
+    deltas are legitimate (``"\\n"`` then ``"\\n"``). Deltas are printed
+    verbatim and never deduped.
+
+    Usage::
+
+        from agentica.agent.printer import print_stream
+
+        await print_stream(agent.run_stream("Refactor parser.py"),
+                           work_dir=agent.work_dir)
+
+    Args:
+        stream_iter: An async iterator of ``RunResponse`` chunks, i.e. what
+            ``Agent.run_stream(...)`` yields.
+        show_reasoning: Stream ``reasoning_content`` deltas as ``THINKING``.
+        show_tool_calls: Print tool call lines and results.
+        work_dir: Root used to shorten tool display paths.
+        model_resolver: Optional ``task`` model label resolver, see
+            :func:`print_result`.
+    """
+    print("=" * 80)
+    print("🤖 RESPONSE")
+    print("=" * 80)
+
+    _in_thinking = False
+    _need_answer_header = False
+
+    async for run_response in stream_iter:
+        display_event = classify_run_response(run_response)
+        kind = display_event.kind
+
+        if kind in (
+            RunDisplayEventKind.METADATA_SKIP,
+            RunDisplayEventKind.TELEMETRY_ONLY,
+        ):
+            continue
+
+        if kind in (
+            RunDisplayEventKind.TOOL_STARTED,
+            RunDisplayEventKind.TOOL_COMPLETED,
+        ):
+            _in_thinking = False
+            if not show_tool_calls:
+                continue
+            tool_info = getattr(run_response, "tool_call", None)
+            if tool_info is None:
+                continue
+            if kind == RunDisplayEventKind.TOOL_STARTED:
+                call_line = _tool_call_line(tool_info, work_dir, model_resolver=model_resolver)
+                print(f"\n{call_line}", flush=True)
+                _need_answer_header = True
+            else:
+                result_line = _tool_result_line(tool_info)
+                if result_line:
+                    print(result_line, flush=True)
+                _need_answer_header = True
+            continue
+
+        reasoning = getattr(run_response, "reasoning_content", None)
+        if show_reasoning and reasoning:
+            if not _in_thinking:
+                print("💭 THINKING")
+                print("-" * 40)
+                _in_thinking = True
+            print(reasoning, end="", flush=True)
+            _need_answer_header = True
+
+        content = getattr(run_response, "content", None)
+        if content:
+            if _need_answer_header:
+                print()
+                print("-" * 40)
+                print("💬 ANSWER")
+                print("-" * 40)
+                _need_answer_header = False
+                _in_thinking = False
+            print(content, end="", flush=True)
+
+    print()  # final newline
+
+
+def print_stream_sync(
+    stream_iter: Any,
+    *,
+    show_reasoning: bool = True,
+    show_tool_calls: bool = True,
+    work_dir: Optional[str] = None,
+    model_resolver: ModelResolver = None,
+) -> None:
+    """Synchronous adapter for :func:`print_stream`.
+
+    Accepts either an async iterator (``agent.run_stream(...)``) or an already
+    synchronous iterator (``agent.run_stream_sync(...)``).
+
+    A coroutine object is rejected: ``agent.run()`` / a bare ``await``-able is
+    not a stream, and silently iterating it would hang.
+    """
+    if inspect.iscoroutine(stream_iter):
+        # Close it first so Python does not emit "coroutine was never awaited".
+        stream_iter.close()
+        raise TypeError(
+            "print_stream_sync() expects an iterator of RunResponse chunks, "
+            "got a coroutine object. Pass agent.run_stream(...) / "
+            "agent.run_stream_sync(...) (or any async/sync iterator), "
+            "and use print_result(await agent.run(...)) for a single result."
+        )
+
+    async def _drain() -> None:
+        await print_stream(
+            _as_async_iter(stream_iter),
+            show_reasoning=show_reasoning,
+            show_tool_calls=show_tool_calls,
+            work_dir=work_dir,
+            model_resolver=model_resolver,
+        )
+
+    run_sync(_drain())
+
+
+async def _as_async_iter(source: Any) -> AsyncIterator[Any]:
+    """Adapt a sync iterator to an async iterator; async ones pass through."""
+    if hasattr(source, "__aiter__"):
+        async for item in source:
+            yield item
+        return
+    for item in source:
+        yield item
+
+
+def _prepare_stream_kwargs(
+    kwargs: Dict[str, Any],
+    stream_intermediate_steps: bool,
+    show_tool_calls: bool,
+) -> Dict[str, Any]:
+    """Build ``run_stream`` kwargs so tool/thinking events actually arrive."""
+    from agentica.run.config import RunConfig
+
+    params = dict(kwargs)
+    _save = params.pop("save_response_to_file", None)
+    _cfg = params.pop("config", None) or RunConfig(
+        stream_intermediate_steps=stream_intermediate_steps or show_tool_calls,
+        save_response_to_file=_save,
+    )
+    if not _cfg.stream_intermediate_steps and (stream_intermediate_steps or show_tool_calls):
+        _cfg.stream_intermediate_steps = True
+    params["config"] = _cfg
+    return params
+
+
+class PrinterMixin:
+    """Legacy in-place print methods for ``Agent``.
+
+    .. deprecated::
+        Terminal rendering is not part of the core ``Agent`` entity in SDK v2.
+        Prefer the standalone :func:`print_result` / :func:`print_stream`
+        helpers in this module, or the full CLI surface
+        (``from agentica.cli import main``). These methods are kept in Phase 1
+        and delegate straight to the standalone helpers; they will be removed
+        in v2.0 (see ``docs/rfcs/sdk-v2-ai-agent-first-refactor.md``).
+    """
+
+    def _tool_model_resolver(self) -> ModelResolver:
         """The host Agent's ``describe_tool_model``, if it has one.
 
         Looked up rather than called directly so the mixin still works on a
@@ -106,53 +380,25 @@ class PrinterMixin:
     ) -> None:
         """Print the response from the Agent (non-streaming, async).
 
+        Deprecated: delegates to :func:`print_result`. Prefer::
+
+            print_result(await agent.run(message))
+
         For streaming output, use print_response_stream().
         For synchronous usage, use print_response_sync() / print_response_stream_sync().
         """
         if show_message and message is not None:
-            message_content = get_text_from_message(message)
-            print("=" * 80)
-            print("📝 MESSAGE")
-            print("=" * 80)
-            print(message_content)
-            print()
+            _print_message_header(message)
 
         run_response = await self.run(message=message, messages=messages, **kwargs)
 
-        print("=" * 80)
-        print("🤖 RESPONSE")
-        print("=" * 80)
-
-        has_reasoning = (
-            show_reasoning and hasattr(run_response, "reasoning_content") and run_response.reasoning_content
+        print_result(
+            run_response,
+            show_reasoning=show_reasoning,
+            show_tool_calls=show_tool_calls,
+            work_dir=getattr(self, "work_dir", None),
+            model_resolver=self._tool_model_resolver(),
         )
-        if has_reasoning:
-            print("💭 THINKING")
-            print("-" * 40)
-            print(run_response.reasoning_content)
-
-        tools_shown = False
-        if show_tool_calls and run_response.tools:
-            print()
-            for tool in run_response.tools:
-                info = tool if isinstance(tool, ToolCallInfo) else ToolCallInfo.from_dict(tool)
-                print(_tool_call_line(
-                    info, getattr(self, "work_dir", None),
-                    model_resolver=self._tool_model_resolver(),
-                ))
-                result_line = _tool_result_line(info)
-                if result_line:
-                    print(result_line)
-                tools_shown = True
-
-        if has_reasoning or tools_shown:
-            print()
-            print("-" * 40)
-            print("💬 ANSWER")
-            print("-" * 40)
-
-        if run_response.content:
-            print(run_response.content)
 
     async def print_response_stream(
         self,
@@ -167,11 +413,13 @@ class PrinterMixin:
     ) -> None:
         """Print the streaming response from the Agent (async).
 
+        Deprecated: delegates to :func:`print_stream`. Prefer::
+
+            await print_stream(agent.run_stream(message))
+
         Usage:
             await agent.print_response_stream("...")
         """
-        from agentica.run.config import RunConfig
-
         if self.response_model is not None:
             logger.warning("Structured output does not support streaming. Falling back to non-streaming.")
             return await self.print_response(
@@ -184,91 +432,21 @@ class PrinterMixin:
             )
 
         if show_message and message is not None:
-            message_content = get_text_from_message(message)
-            print("=" * 80)
-            print("📝 MESSAGE")
-            print("=" * 80)
-            print(message_content)
-            print()
+            _print_message_header(message)
 
-        print("=" * 80)
-        print("🤖 RESPONSE")
-        print("=" * 80)
-
-        _last_content = ""
-        _last_reasoning = ""
-        _in_thinking = False
-        _need_answer_header = False
-
-        _save = kwargs.pop("save_response_to_file", None)
-        _cfg = kwargs.pop("config", None) or RunConfig(
-            stream_intermediate_steps=stream_intermediate_steps or show_tool_calls,
-            save_response_to_file=_save,
+        stream_kwargs = _prepare_stream_kwargs(
+            kwargs,
+            stream_intermediate_steps=stream_intermediate_steps,
+            show_tool_calls=show_tool_calls,
         )
-        if not _cfg.stream_intermediate_steps and (stream_intermediate_steps or show_tool_calls):
-            _cfg.stream_intermediate_steps = True
 
-        async for run_response in self.run_stream(
-            message=message,
-            messages=messages,
-            config=_cfg,
-            **kwargs,
-        ):
-            display_event = classify_run_response(run_response)
-            kind = display_event.kind
-
-            if kind in (
-                RunDisplayEventKind.METADATA_SKIP,
-                RunDisplayEventKind.TELEMETRY_ONLY,
-            ):
-                continue
-
-            if kind in (
-                RunDisplayEventKind.TOOL_STARTED,
-                RunDisplayEventKind.TOOL_COMPLETED,
-            ):
-                _in_thinking = False
-                if not show_tool_calls:
-                    continue
-                tool_info = run_response.tool_call
-                if tool_info is None:
-                    continue
-                if kind == RunDisplayEventKind.TOOL_STARTED:
-                    call_line = _tool_call_line(
-                        tool_info, getattr(self, 'work_dir', None),
-                        model_resolver=self._tool_model_resolver(),
-                    )
-                    print(f"\n{call_line}", flush=True)
-                    _need_answer_header = True
-                else:
-                    result_line = _tool_result_line(tool_info)
-                    if result_line:
-                        print(result_line, flush=True)
-                    _need_answer_header = True
-                continue
-
-            if show_reasoning and run_response.reasoning_content:
-                if run_response.reasoning_content != _last_reasoning:
-                    if not _in_thinking:
-                        print("💭 THINKING")
-                        print("-" * 40)
-                        _in_thinking = True
-                    print(run_response.reasoning_content, end="", flush=True)
-                    _last_reasoning = run_response.reasoning_content
-                    _need_answer_header = True
-
-            if run_response.content and run_response.content != _last_content:
-                if _need_answer_header:
-                    print()
-                    print("-" * 40)
-                    print("💬 ANSWER")
-                    print("-" * 40)
-                    _need_answer_header = False
-                    _in_thinking = False
-                print(run_response.content, end="", flush=True)
-                _last_content = run_response.content
-
-        print()  # final newline
+        await print_stream(
+            self.run_stream(message=message, messages=messages, **stream_kwargs),
+            show_reasoning=show_reasoning,
+            show_tool_calls=show_tool_calls,
+            work_dir=getattr(self, "work_dir", None),
+            model_resolver=self._tool_model_resolver(),
+        )
 
     def print_response_sync(
         self,
@@ -280,7 +458,10 @@ class PrinterMixin:
         show_tool_calls: bool = True,
         **kwargs: Any,
     ) -> None:
-        """Synchronous wrapper for print_response() (non-streaming)."""
+        """Synchronous wrapper for print_response() (non-streaming).
+
+        Deprecated: use :func:`print_result` with ``agent.run_sync()``.
+        """
         run_sync(
             self.print_response(
                 message=message,
@@ -303,7 +484,11 @@ class PrinterMixin:
         stream_intermediate_steps: bool = False,
         **kwargs: Any,
     ) -> None:
-        """Synchronous wrapper for print_response_stream()."""
+        """Synchronous wrapper for print_response_stream().
+
+        Deprecated: use :func:`print_stream_sync` with
+        ``agent.run_stream_sync()``.
+        """
         run_sync(
             self.print_response_stream(
                 message=message,
@@ -328,8 +513,10 @@ class PrinterMixin:
     ) -> None:
         """Command line interface for the Agent.
 
-        A simple REPL for quick agent testing. For full-featured CLI with tools,
-        skills, and session management, use `from agentica.cli import main`.
+        .. deprecated::
+            A REPL for quick agent testing only. For the full-featured CLI
+            (tools, skills, session management, permissions) use
+            ``from agentica.cli import main``.
 
         Args:
             message: Initial message to send (optional)
@@ -361,3 +548,11 @@ class PrinterMixin:
                 self.print_response_stream_sync(message=user_input, show_message=show_message, **kwargs)
             else:
                 self.print_response_sync(message=user_input, show_message=show_message, **kwargs)
+
+
+__all__ = [
+    "PrinterMixin",
+    "print_result",
+    "print_stream",
+    "print_stream_sync",
+]
