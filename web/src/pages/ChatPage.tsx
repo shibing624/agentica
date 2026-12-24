@@ -46,7 +46,7 @@ import {
 } from "../icons";
 import {
   applyCuaActivity, bump, clearInterruptedState, dequeueApproval, dequeueQuestion,
-  closeShareSelect, dismissInterruptedBanner, enqueueApproval, enqueueQuestion, getState,
+  dismissInterruptedBanner, enqueueApproval, enqueueQuestion, getState,
   isStreamResuming, markStreamResuming, normDir, openShareDialog, projectNameForDir, saveSessions,
   sessionViews, setShareSelection, setState, toggleShareTurn, updateTerminalDrawer,
   showToast, useAppState, type ApprovalDecision, type ApprovalRequest, type ChatMsg, type QueuedMessage,
@@ -671,13 +671,6 @@ export function ChatPage() {
     }
     return set;
   }, [shareSelectOn, cur?.msgs, workspace]);
-  const sharePickedCount = useMemo(() => {
-    if (!shareTurnStarts || !shareSelect) return 0;
-    const selected = shareSelect.selected ?? [];
-    let n = 0;
-    for (const i of shareTurnStarts) if (selected.includes(i)) n += 1;
-    return n;
-  }, [shareTurnStarts, shareSelect]);
   useEffect(() => {
     const sel = getState().shareSelect;
     if (!sel || sel.sessionId !== s.curSess || sel.selected !== null) return;
@@ -695,18 +688,6 @@ export function ChatPage() {
     });
     return () => { cancelled = true; };
   }, [s.shareSelect, s.curSess]);
-  const shareSelectedTurns = () => {
-    const sid = s.curSess;
-    const sess = sid ? getState().sessions[sid] : null;
-    if (!sid || !sess || !shareSelect) return;
-    const turns = extractShareTurns(sess.msgs, sess.dir || "");
-    const selected = shareSelect.selected ?? [];
-    const picked = turns.filter((t) => t.userMsgIdx == null || selected.includes(t.userMsgIdx));
-    if (!picked.length) return;
-    const all = picked.length === turns.length;
-    const partial = Boolean(sess.hasOlder || sess.hasNewer);
-    openShareDialog({ sessionId: sid, mode: "selection", turns: all && partial ? undefined : picked });
-  };
   const files = useFilesPanel(s.curSess, workspace);
   const fileContext = useMemo<ChatFileContext | undefined>(() => s.curSess ? {
     sessionId: s.curSess, workspace, canOpenHost: true, scope: files.scope,
@@ -1146,29 +1127,6 @@ export function ChatPage() {
             </button>
           )}
           <div className="input-area" ref={inputAreaRef}>
-          {shareSelect && shareTurnStarts && (
-            <div className="share-select-bar" role="region" aria-label={S.chat.shareTitle}>
-              <div className="share-select-info">
-                <IconShare />
-                <span className="share-select-count">{S.chat.shareSelectedCount(sharePickedCount, shareTurnStarts.size)}</span>
-                <span className="share-select-hint">{S.chat.shareSelectHint}</span>
-              </div>
-              <div className="share-select-actions">
-                <button type="button" className="dp-btn" onClick={() => setShareSelection(shareSelect.sessionId, [...shareTurnStarts])}>
-                  {S.chat.shareSelectAll}
-                </button>
-                <button type="button" className="dp-btn" onClick={() => setShareSelection(shareSelect.sessionId, [])}>
-                  {S.chat.shareSelectNone}
-                </button>
-                <button type="button" className="dp-btn primary" disabled={!sharePickedCount} onClick={shareSelectedTurns}>
-                  {S.chat.shareSelectShare}
-                </button>
-                <button type="button" className="dp-btn" onClick={closeShareSelect}>
-                  {S.chat.shareSelectCancel}
-                </button>
-              </div>
-            </div>
-          )}
           {pendingReq && (
             <ApprovalCard
               key={pendingReq.toolCallId}

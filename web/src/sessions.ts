@@ -434,7 +434,7 @@ export function awaitSessionHydration(id: string | null | undefined): Promise<vo
  *  stays on) the session and every loaded turn gets a checkbox in front of it. */
 export function openShareSelect(id: string) {
   if (getState().curSess !== id) switchTo(id);
-  setState({ shareSelect: { sessionId: id, selected: null } });
+  setState({ shareSelect: { sessionId: id, selected: null }, shareTarget: null });
 }
 
 /** Replay a session's transcript from the server log so a reload (or another

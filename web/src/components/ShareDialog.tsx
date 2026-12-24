@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconCheck, IconClose, IconCopyOutline, IconDownload, IconExternal, IconLink, IconShare, IconSpinner, Logo,
+  IconBook, IconCheck, IconClose, IconCopyOutline, IconDownload, IconExternal, IconFile, IconLink, IconShare, IconSpinner, Logo,
 } from "../icons";
 import { eventsToChatMsgs } from "../lib/hydrateMessages";
 import {
@@ -18,11 +18,12 @@ import {
   resolvePngPixelRatio,
   sanitizeShareText,
   shareFilename,
-  type ShareFormat,
   type ShareLabels,
   type ShareTurn,
 } from "../lib/shareExport";
-import { closeShareDialog, resolvedTheme, showToast, useAppState, type ChatMsg } from "../store";
+import {
+  closeShareDialog, closeShareSelect, resolvedTheme, setShareSelection, showToast, useAppState, type ChatMsg,
+} from "../store";
 
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
 
@@ -46,17 +47,6 @@ async function fetchFullSessionMessages(sessionId: string): Promise<ChatMsg[] | 
   return eventsToChatMsgs(allEvents);
 }
 
-function triggerDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function formatCardDate(ts: number): string {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return "";
@@ -66,18 +56,24 @@ function formatCardDate(ts: number): string {
 
 export function ShareDialog() {
   const s = useAppState();
-  const target = s.shareTarget;
-  if (!target) return null;
-  return <ShareDialogInner key={`${target.sessionId}:${target.mode}:${target.msgIdx ?? ""}`} />;
+  if (s.shareTarget) {
+    const t = s.shareTarget;
+    return <ShareDock key={`${t.sessionId}:${t.mode}:${t.msgIdx ?? ""}`} mode="turn" />;
+  }
+  if (s.shareSelect) {
+    return <ShareDock key={`select:${s.shareSelect.sessionId}`} mode="selection" />;
+  }
+  return null;
 }
 
-function ShareDialogInner() {
+function ShareDock({ mode }: { mode: "turn" | "selection" }) {
   const s = useAppState();
   const S = useStrings();
-  const target = s.shareTarget!;
-  const sess = s.sessions[target.sessionId];
+  const target = s.shareTarget;
+  const sel = s.shareSelect;
+  const sessionId = mode === "turn" ? target?.sessionId : sel?.sessionId;
+  const sess = sessionId ? s.sessions[sessionId] : undefined;
 
-  const [format, setFormat] = useState<ShareFormat>("png");
   const [fullMsgs, setFullMsgs] = useState<ChatMsg[] | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -88,7 +84,6 @@ function ShareDialogInner() {
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= MOBILE_BREAKPOINT);
 
   const cardRef = useRef<HTMLDivElement>(null);
-  const downOnBackdrop = useRef(false);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= MOBILE_BREAKPOINT);
@@ -104,6 +99,22 @@ function ShareDialogInner() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      if (mode === "turn") closeShareDialog();
+      else closeShareSelect();
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [mode]);
+
+  useEffect(() => {
+    document.body.classList.add("share-dock-open");
+    return () => document.body.classList.remove("share-dock-open");
+  }, []);
+
   const workspaceDir = sess?.dir || s.serverDir || "";
   const rawTitle = sess?.title || "Agentica";
 
@@ -112,50 +123,41 @@ function ShareDialogInner() {
     [sess?.msgs, workspaceDir],
   );
 
-  const anchorUuid = target.msgIdx != null ? sess?.msgs[target.msgIdx]?.uuid : undefined;
-  const loadedTurn = target.mode === "turn"
+  const anchorUuid = target?.msgIdx != null ? sess?.msgs[target.msgIdx]?.uuid : undefined;
+  const loadedTurn = target?.mode === "turn"
     ? loadedTurns.find((t) => t.assistantMsgIdx === target.msgIdx)
     : undefined;
-  const needsFullTranscript = !target.turns && (target.mode === "selection" || !loadedTurn);
+  const needsFullTranscript = mode === "turn" && !loadedTurn;
 
   useEffect(() => {
-    if (!needsFullTranscript || fullMsgs !== null) return;
+    if (!needsFullTranscript || fullMsgs !== null || !sessionId) return;
     let active = true;
     setLoadingFull(true);
-    void fetchFullSessionMessages(target.sessionId).then((msgs) => {
+    void fetchFullSessionMessages(sessionId).then((msgs) => {
       if (!active) return;
       setLoadingFull(false);
       if (msgs) setFullMsgs(msgs);
     });
     return () => { active = false; };
-  }, [needsFullTranscript, fullMsgs, target.sessionId]);
+  }, [needsFullTranscript, fullMsgs, sessionId]);
 
   const chosenTurns = useMemo<ShareTurn[]>(() => {
-    if (target.turns) return target.turns;
-    if (target.mode === "turn") {
-      if (loadedTurn) return [loadedTurn];
-      const full = extractShareTurns(fullMsgs ?? [], workspaceDir);
-      const byUuid = anchorUuid
-        ? full.find((t) => t.assistantMsgIdx != null && fullMsgs?.[t.assistantMsgIdx]?.uuid === anchorUuid)
-        : undefined;
-      if (byUuid) return [byUuid];
-      const anchorText = target.msgIdx != null ? sess?.msgs[target.msgIdx]?.content : undefined;
-      const byText = anchorText ? full.find((t) => t.assistantText === anchorText) : undefined;
-      return byText ? [byText] : [];
+    if (mode === "selection") {
+      if (!sel) return [];
+      const selected = sel.selected ?? [];
+      return loadedTurns.filter((t) => t.userMsgIdx == null || selected.includes(t.userMsgIdx));
     }
-    return extractShareTurns(fullMsgs ?? [], workspaceDir);
-  }, [target, loadedTurn, fullMsgs, workspaceDir, anchorUuid, sess]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopImmediatePropagation();
-        closeShareDialog();
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
-  }, []);
+    if (!target) return [];
+    if (loadedTurn) return [loadedTurn];
+    const full = extractShareTurns(fullMsgs ?? [], workspaceDir);
+    const byUuid = anchorUuid
+      ? full.find((t) => t.assistantMsgIdx != null && fullMsgs?.[t.assistantMsgIdx]?.uuid === anchorUuid)
+      : undefined;
+    if (byUuid) return [byUuid];
+    const anchorText = target.msgIdx != null ? sess?.msgs[target.msgIdx]?.content : undefined;
+    const byText = anchorText ? full.find((t) => t.assistantText === anchorText) : undefined;
+    return byText ? [byText] : [];
+  }, [mode, sel, loadedTurns, target, loadedTurn, fullMsgs, workspaceDir, anchorUuid, sess]);
 
   const displayTurns = useMemo(
     () => applyShareSanitization(chosenTurns, SHARE_SANITIZE, workspaceDir),
@@ -168,9 +170,9 @@ function ShareDialogInner() {
   );
 
   const modelName = useMemo(() => {
-    const fallback = (s.sessionModel?.id === target.sessionId ? s.sessionModel.model : "") || s.serverModel || "";
+    const fallback = (s.sessionModel && s.sessionModel.id === sessionId ? s.sessionModel.model : "") || s.serverModel || "";
     return primaryShareModel(chosenTurns, fallback);
-  }, [chosenTurns, s.sessionModel, s.serverModel, target.sessionId]);
+  }, [chosenTurns, s.sessionModel, s.serverModel, sessionId]);
 
   const effectiveTheme: "light" | "dark" = resolvedTheme(s.theme) as "light" | "dark";
   const widthPreset = isMobile ? "mobile" : "desktop";
@@ -206,7 +208,6 @@ function ShareDialogInner() {
     [shareDoc, shareOpts, labels],
   );
 
-  // A published link must never outlive the content it points at.
   useEffect(() => { setPublished(null); }, [chosenTurns]);
 
   useEffect(() => {
@@ -218,7 +219,7 @@ function ShareDialogInner() {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [displayTurns, format, widthPreset]);
+  }, [displayTurns, widthPreset]);
 
   const pngSizing = resolvePngPixelRatio(cardHeight);
 
@@ -255,6 +256,30 @@ function ShareDialogInner() {
     return blob;
   }, [effectiveTheme]);
 
+  const saveBlob = useCallback(async (blob: Blob, filename: string) => {
+    const { ok, data } = await api.saveDownloadApi(blob, filename);
+    if (ok && data?.path) {
+      showToast(S.chat.shareSavedLocal(data.path), 6000, {
+        label: S.chat.shareRevealInFinder,
+        onClick: () => {
+          void api.revealPathApi(data.path).then(({ ok: revealed }) => {
+            if (!revealed) showToast(S.chat.shareExportFailed("reveal failed"), 2500);
+          });
+        },
+      });
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(S.chat.shareSavedLocal(filename), 5000);
+  }, [S]);
+
   const handleCopyPng = async () => {
     if (!displayTurns.length || busy) return;
     setBusy("copy-png");
@@ -267,11 +292,10 @@ function ShareDialogInner() {
           showToast(S.chat.shareImageCopied);
           return;
         } catch {
-          // Fall through to PNG download when browser/context blocks image clipboard.
+          // Fall through to local save when browser/context blocks image clipboard.
         }
       }
-      triggerDownload(blob, shareFilename(displayTitle, "png"));
-      showToast(S.chat.shareImageCopyFallback, 3000);
+      await saveBlob(blob, shareFilename(displayTitle, "png"));
     } catch (err: any) {
       showToast(S.chat.shareExportFailed(String(err?.message || err)), 3500);
     } finally {
@@ -284,8 +308,7 @@ function ShareDialogInner() {
     setBusy("download-png");
     try {
       const blob = await renderCardToPngBlob();
-      triggerDownload(blob, shareFilename(displayTitle, "png"));
-      showToast(S.chat.sharePngDownloaded);
+      await saveBlob(blob, shareFilename(displayTitle, "png"));
     } catch (err: any) {
       showToast(S.chat.shareExportFailed(String(err?.message || err)), 3500);
     } finally {
@@ -293,28 +316,30 @@ function ShareDialogInner() {
     }
   };
 
-  const handleDownloadHtml = () => {
+  const handleDownloadHtml = async () => {
     if (!displayTurns.length || busy) return;
-    const blob = new Blob([buildHtmlDocument()], { type: "text/html;charset=utf-8" });
-    triggerDownload(blob, shareFilename(displayTitle, "html"));
-    showToast(S.chat.shareHtmlDownloaded);
-  };
-
-  const handleCopyMd = async () => {
-    if (!displayTurns.length || busy) return;
+    setBusy("download-html");
     try {
-      await navigator.clipboard.writeText(markdownText);
-      showToast(S.chat.shareMdCopied);
+      const blob = new Blob([buildHtmlDocument()], { type: "text/html;charset=utf-8" });
+      await saveBlob(blob, shareFilename(displayTitle, "html"));
     } catch (err: any) {
       showToast(S.chat.shareExportFailed(String(err?.message || err)), 3500);
+    } finally {
+      setBusy(null);
     }
   };
 
-  const handleDownloadMd = () => {
+  const handleDownloadMd = async () => {
     if (!displayTurns.length || busy) return;
-    const blob = new Blob([markdownText], { type: "text/markdown;charset=utf-8" });
-    triggerDownload(blob, shareFilename(displayTitle, "md"));
-    showToast(S.chat.shareMdDownloaded);
+    setBusy("download-md");
+    try {
+      const blob = new Blob([markdownText], { type: "text/markdown;charset=utf-8" });
+      await saveBlob(blob, shareFilename(displayTitle, "md"));
+    } catch (err: any) {
+      showToast(S.chat.shareExportFailed(String(err?.message || err)), 3500);
+    } finally {
+      setBusy(null);
+    }
   };
 
   const handlePublishOnline = async () => {
@@ -339,188 +364,187 @@ function ShareDialogInner() {
     }
   };
 
+  const close = () => (mode === "turn" ? closeShareDialog() : closeShareSelect());
+
   const ready = displayTurns.length > 0 && !loadingFull;
   const stampText = formatCardDate(generatedAt);
+  const allTurnStarts = useMemo(
+    () => loadedTurns.map((t) => t.userMsgIdx).filter((i): i is number => i != null),
+    [loadedTurns],
+  );
+  const selectedSet = new Set(sel?.selected ?? []);
+  const allChecked = allTurnStarts.length > 0 && allTurnStarts.every((i) => selectedSet.has(i));
+  const selectedCount = sel?.selected ? allTurnStarts.filter((i) => selectedSet.has(i)).length : 0;
 
   return (
-    <div
-      className="dlg-overlay open share-overlay"
-      onMouseDown={(e) => { downOnBackdrop.current = e.target === e.currentTarget; }}
-      onClick={(e) => { if (downOnBackdrop.current && e.target === e.currentTarget) closeShareDialog(); }}
-    >
-      <div className="dlg share-dlg" role="dialog" aria-label={S.chat.shareTitle} onClick={(e) => e.stopPropagation()}>
-        <div className="dlg-head">
-          <h3 className="share-dlg-title"><IconShare /><span>{S.chat.shareTitle}</span></h3>
-          <button type="button" className="ib" onClick={closeShareDialog} aria-label={S.common.close}><IconClose /></button>
-        </div>
+    <>
+      <div className="share-dock" role="dialog" aria-label={S.chat.shareTitle}>
+        {published && (
+          <div className="share-dock-link">
+            <span className="share-dock-link-label">{S.chat.shareOnlineLink}</span>
+            <input
+              type="text"
+              readOnly
+              value={published.url}
+              className="share-cos-url"
+              onFocus={(e) => e.currentTarget.select()}
+            />
+            <button type="button" className="dp-btn" onClick={() => {
+              void navigator.clipboard.writeText(published.url).then(() => showToast(S.chat.shareLinkCopied));
+            }}>
+              <IconCheck /><span>{S.chat.shareCopyLink}</span>
+            </button>
+            <a className="dp-btn" href={published.url} target="_blank" rel="noopener noreferrer">
+              <IconExternal /><span>{S.chat.shareOpenLink}</span>
+            </a>
+          </div>
+        )}
+        {published && !published.pages_open_in_browser && (
+          <div className="share-cos-hint">{S.chat.shareCosDownloadHint}</div>
+        )}
+        {pngSizing.tooTall && ready && <div className="share-dock-warn">{S.chat.shareTooTallWarn}</div>}
 
-        <div className="share-layout">
-          <div className="share-preview-pane">
-            {loadingFull ? (
-              <div className="share-empty-state"><IconSpinner /><span>{S.chat.shareLoadingSession}</span></div>
-            ) : !displayTurns.length ? (
-              <div className="share-empty-state"><span>{S.chat.shareEmpty}</span></div>
-            ) : (
-              <>
-                {format === "markdown" && <pre className="share-md-pre">{markdownText}</pre>}
-                <div className={"share-stage" + (format === "markdown" ? " share-stage-hidden" : "")}>
-                  <div
-                    ref={cardRef}
-                    className={"share-card w-" + widthPreset}
-                    data-share-theme={effectiveTheme}
-                    data-theme={effectiveTheme}
-                  >
-                    <header className="share-card-head">
-                      <div className="share-card-title">{displayTitle}</div>
-                      <div className="share-card-meta">
-                        {modelName && <span className="share-card-pill">{modelName}</span>}
-                        {stampText && <span>{stampText}</span>}
-                      </div>
-                    </header>
+        <div className="share-dock-row">
+          {mode === "selection" ? (
+            <label className="share-dock-all">
+              <input
+                type="checkbox"
+                checked={allChecked}
+                disabled={!allTurnStarts.length}
+                onChange={() => {
+                  if (!sel) return;
+                  setShareSelection(sel.sessionId, allChecked ? [] : [...allTurnStarts]);
+                }}
+              />
+              <span>{S.chat.shareSelectAll}</span>
+              <span className="share-dock-count">{S.chat.shareSelectedCount(selectedCount, allTurnStarts.length)}</span>
+            </label>
+          ) : (
+            <div className="share-dock-title">
+              <IconShare />
+              <span>{S.chat.shareTurn}</span>
+            </div>
+          )}
 
-                    <div className="share-card-body">
-                      {displayTurns.map((turn) => (
-                        <section className="share-turn" key={turn.id}>
-                          {turn.userText && <div className="share-user-bubble">{turn.userText}</div>}
-                          {turn.assistantText && (
-                            <div className="share-asst-block">
-                              <div className="share-asst-head">
-                                <span className="share-asst-label">{S.chat.shareAssistantLabel}</span>
-                                {turn.model && turn.model !== modelName && (
-                                  <span className="share-card-pill">{turn.model}</span>
-                                )}
-                              </div>
-                              <div className="share-md md" data-share-turn-id={turn.id}>
-                                <Suspense fallback={<pre className="markdown-fallback">{turn.assistantText}</pre>}>
-                                  <ChatMarkdown text={turn.assistantText} streaming={false} />
-                                </Suspense>
-                              </div>
-                            </div>
-                          )}
-                        </section>
-                      ))}
-                    </div>
-
-                    {SHARE_SHOW_BRAND && (
-                      <footer className="share-card-foot">
-                        <div className="share-brand-left">
-                          <Logo className="share-brand-logo" />
-                          <div className="share-brand-meta">
-                            <span className="share-brand-name">Agentica</span>
-                            <span className="share-brand-sub">{S.chat.shareBrandTagline}</span>
-                            <span className="share-brand-repo">{AGENTICA_REPO_SHORT}</span>
-                          </div>
-                        </div>
-                        <div className="share-qr-wrap">
-                          <span className="share-qr-cap">{S.chat.shareScanRepo}</span>
-                          <span className="share-qr-box" title={AGENTICA_REPO_URL}>
-                            <svg
-                              viewBox={`0 0 ${AGENTICA_REPO_QR_VIEWBOX} ${AGENTICA_REPO_QR_VIEWBOX}`}
-                              shapeRendering="crispEdges"
-                              role="img"
-                              aria-label={AGENTICA_REPO_URL}
-                            >
-                              <rect width={AGENTICA_REPO_QR_VIEWBOX} height={AGENTICA_REPO_QR_VIEWBOX} fill="#ffffff" />
-                              <path d={AGENTICA_REPO_QR_PATH} fill="#111827" />
-                            </svg>
-                          </span>
-                        </div>
-                      </footer>
-                    )}
-                  </div>
-                </div>
-              </>
+          <div className="share-dock-actions">
+            {loadingFull && (
+              <span className="share-dock-loading"><IconSpinner /><span>{S.chat.shareLoadingSession}</span></span>
             )}
+            <button type="button" className="share-tile" disabled={!ready || !!busy}
+                    onClick={() => void handleCopyPng()}>
+              <span className="share-tile-ico">
+                {busy === "copy-png" ? <IconSpinner /> : <IconCopyOutline />}
+              </span>
+              <span className="share-tile-label">{S.chat.shareCopyImage}</span>
+            </button>
+            <button type="button" className="share-tile" disabled={!ready || !!busy}
+                    onClick={() => void handleDownloadPng()}>
+              <span className="share-tile-ico">
+                {busy === "download-png" ? <IconSpinner /> : <IconDownload />}
+              </span>
+              <span className="share-tile-label">{S.chat.shareDownloadPng}</span>
+            </button>
+            <button type="button" className="share-tile" disabled={!ready || !!busy}
+                    onClick={() => void handleDownloadHtml()}>
+              <span className="share-tile-ico">
+                {busy === "download-html" ? <IconSpinner /> : <IconFile />}
+              </span>
+              <span className="share-tile-label">{S.chat.shareDownloadHtml}</span>
+            </button>
+            {onlineCap?.cos_enabled && (
+              <button type="button" className="share-tile" disabled={!ready || !!busy}
+                      onClick={() => void handlePublishOnline()}>
+                <span className="share-tile-ico">
+                  {busy === "publish" ? <IconSpinner /> : <IconLink />}
+                </span>
+                <span className="share-tile-label">
+                  {busy === "publish" ? S.chat.sharePublishing : S.chat.shareOnlineLink}
+                </span>
+              </button>
+            )}
+            <button type="button" className="share-tile" disabled={!ready || !!busy}
+                    onClick={() => void handleDownloadMd()}>
+              <span className="share-tile-ico">
+                {busy === "download-md" ? <IconSpinner /> : <IconBook />}
+              </span>
+              <span className="share-tile-label">{S.chat.shareDownloadMd}</span>
+            </button>
           </div>
 
-          <aside className="share-controls">
-            <div className="share-tabs" role="tablist">
-              {(["png", "html", "markdown"] as ShareFormat[]).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  role="tab"
-                  aria-selected={format === f}
-                  className={"share-tab" + (format === f ? " on" : "")}
-                  onClick={() => setFormat(f)}
-                >
-                  {f === "png" ? S.chat.shareFormatPng : f === "html" ? S.chat.shareFormatHtml : S.chat.shareFormatMd}
-                </button>
+          <button type="button" className="share-dock-close" onClick={close} aria-label={S.common.close}>
+            <IconClose />
+          </button>
+        </div>
+      </div>
+
+      {displayTurns.length > 0 && (
+        <div className="share-offscreen" aria-hidden="true">
+          <div
+            ref={cardRef}
+            className={"share-card w-" + widthPreset}
+            data-share-theme={effectiveTheme}
+            data-theme={effectiveTheme}
+          >
+            <header className="share-card-head">
+              <div className="share-card-title">{displayTitle}</div>
+              <div className="share-card-meta">
+                {modelName && <span className="share-card-pill">{modelName}</span>}
+                {stampText && <span>{stampText}</span>}
+              </div>
+            </header>
+
+            <div className="share-card-body">
+              {displayTurns.map((turn) => (
+                <section className="share-turn" key={turn.id}>
+                  {turn.userText && <div className="share-user-bubble">{turn.userText}</div>}
+                  {turn.assistantText && (
+                    <div className="share-asst-block">
+                      <div className="share-asst-head">
+                        <span className="share-asst-label">{S.chat.shareAssistantLabel}</span>
+                        {turn.model && turn.model !== modelName && (
+                          <span className="share-card-pill">{turn.model}</span>
+                        )}
+                      </div>
+                      <div className="share-md md" data-share-turn-id={turn.id}>
+                        <Suspense fallback={<pre className="markdown-fallback">{turn.assistantText}</pre>}>
+                          <ChatMarkdown text={turn.assistantText} streaming={false} />
+                        </Suspense>
+                      </div>
+                    </div>
+                  )}
+                </section>
               ))}
             </div>
 
-            {format === "png" && pngSizing.tooTall && (
-              <div className="share-warn">{S.chat.shareTooTallWarn}</div>
+            {SHARE_SHOW_BRAND && (
+              <footer className="share-card-foot">
+                <div className="share-brand-left">
+                  <Logo className="share-brand-logo" />
+                  <div className="share-brand-meta">
+                    <span className="share-brand-name">Agentica</span>
+                    <span className="share-brand-sub">{S.chat.shareBrandTagline}</span>
+                    <span className="share-brand-repo">{AGENTICA_REPO_SHORT}</span>
+                  </div>
+                </div>
+                <div className="share-qr-wrap">
+                  <span className="share-qr-cap">{S.chat.shareScanRepo}</span>
+                  <span className="share-qr-box" title={AGENTICA_REPO_URL}>
+                    <svg
+                      viewBox={`0 0 ${AGENTICA_REPO_QR_VIEWBOX} ${AGENTICA_REPO_QR_VIEWBOX}`}
+                      shapeRendering="crispEdges"
+                      role="img"
+                      aria-label={AGENTICA_REPO_URL}
+                    >
+                      <rect width={AGENTICA_REPO_QR_VIEWBOX} height={AGENTICA_REPO_QR_VIEWBOX} fill="#ffffff" />
+                      <path d={AGENTICA_REPO_QR_PATH} fill="#111827" />
+                    </svg>
+                  </span>
+                </div>
+              </footer>
             )}
-
-            <div className="share-actions">
-              {format === "png" && (
-                <>
-                  <button type="button" className="dp-btn primary share-act-btn" disabled={!ready || !!busy}
-                          onClick={() => void handleCopyPng()}>
-                    {busy === "copy-png" ? <IconSpinner /> : <IconCopyOutline />}
-                    <span>{S.chat.shareCopyImage}</span>
-                  </button>
-                  <button type="button" className="dp-btn share-act-btn" disabled={!ready || !!busy}
-                          onClick={() => void handleDownloadPng()}>
-                    {busy === "download-png" ? <IconSpinner /> : <IconDownload />}
-                    <span>{S.chat.shareDownloadPng}</span>
-                  </button>
-                </>
-              )}
-              {format === "html" && (
-                <>
-                  <button type="button" className="dp-btn primary share-act-btn" disabled={!ready || !!busy}
-                          onClick={handleDownloadHtml}>
-                    <IconDownload />
-                    <span>{S.chat.shareDownloadHtml}</span>
-                  </button>
-                  {onlineCap?.cos_enabled && (
-                    <button type="button" className="dp-btn share-act-btn" disabled={!ready || !!busy}
-                            onClick={() => void handlePublishOnline()}>
-                      {busy === "publish" ? <IconSpinner /> : <IconLink />}
-                      <span>{busy === "publish" ? S.chat.sharePublishing : S.chat.shareOnlineLink}</span>
-                    </button>
-                  )}
-                  {published && (
-                    <div className="share-cos-result">
-                      <input type="text" readOnly value={published.url} className="share-cos-url"
-                             onFocus={(e) => e.currentTarget.select()} />
-                      <div className="share-cos-btns">
-                        <button type="button" className="dp-btn" onClick={() => {
-                          void navigator.clipboard.writeText(published.url).then(() => showToast(S.chat.shareLinkCopied));
-                        }}>
-                          <IconCheck /><span>{S.chat.shareCopyLink}</span>
-                        </button>
-                        <a className="dp-btn" href={published.url} target="_blank" rel="noopener noreferrer">
-                          <IconExternal /><span>{S.chat.shareOpenLink}</span>
-                        </a>
-                      </div>
-                      {!published.pages_open_in_browser && (
-                        <div className="share-cos-hint">{S.chat.shareCosDownloadHint}</div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-              {format === "markdown" && (
-                <>
-                  <button type="button" className="dp-btn primary share-act-btn" disabled={!ready || !!busy}
-                          onClick={() => void handleCopyMd()}>
-                    <IconCopyOutline />
-                    <span>{S.chat.shareCopyMd}</span>
-                  </button>
-                  <button type="button" className="dp-btn share-act-btn" disabled={!ready || !!busy}
-                          onClick={handleDownloadMd}>
-                    <IconDownload />
-                    <span>{S.chat.shareDownloadMd}</span>
-                  </button>
-                </>
-              )}
-            </div>
-          </aside>
+          </div>
         </div>
-      </div>
-    </div>
+      )}
+    </>
   );
 }
