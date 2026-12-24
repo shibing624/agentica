@@ -67,7 +67,7 @@ import {
 } from "../lib/streamFollow";
 import { resolveSubmitMode, type SubmitGesture } from "../lib/composerSubmission";
 import { applyChatSearchHighlights } from "../lib/sessionRows";
-import { extractShareTurns } from "../lib/shareExport";
+import { extractShareTurns, shareTurnKey } from "../lib/shareExport";
 import { BackgroundJobs } from "../components/BackgroundJobs";
 import { PreviewableImage } from "../components/ImageLightbox";
 import { FilesPanel } from "../workspace/FilesPanel";
@@ -663,14 +663,20 @@ export function ChatPage() {
   // shareable Q&A gets a checkbox in front of it (WorkBuddy style).
   const shareSelect = s.shareSelect && s.shareSelect.sessionId === s.curSess ? s.shareSelect : null;
   const shareSelectOn = !!shareSelect;
+  /** Loaded-window index -> identity of the user message that starts a turn. */
   const shareTurnStarts = useMemo(() => {
     if (!shareSelectOn) return null;
-    const set = new Set<number>();
-    for (const t of extractShareTurns(cur?.msgs ?? [], workspace)) {
-      if (t.userMsgIdx != null) set.add(t.userMsgIdx);
+    const msgs = cur?.msgs ?? [];
+    const starts = new Map<number, string>();
+    for (const t of extractShareTurns(msgs, workspace)) {
+      if (t.userMsgIdx != null) starts.set(t.userMsgIdx, shareTurnKey(msgs[t.userMsgIdx]));
     }
-    return set;
+    return starts;
   }, [shareSelectOn, cur?.msgs, workspace]);
+  const knownShareKeys = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!shareSelectOn) knownShareKeys.current = new Set();
+  }, [shareSelectOn]);
   useEffect(() => {
     const sel = getState().shareSelect;
     if (!sel || sel.sessionId !== s.curSess || sel.selected !== null) return;
@@ -681,13 +687,24 @@ export function ChatPage() {
       if (!now || now.sessionId !== sel.sessionId || now.selected !== null) return;
       const sess = getState().sessions[sel.sessionId];
       if (!sess) return;
-      const idxs = extractShareTurns(sess.msgs, sess.dir || "")
-        .map((t) => t.userMsgIdx)
-        .filter((i): i is number => i != null);
-      setShareSelection(sel.sessionId, idxs);
+      const keys = extractShareTurns(sess.msgs, sess.dir || "")
+        .map((t) => (t.userMsgIdx != null ? shareTurnKey(sess.msgs[t.userMsgIdx]) : ""))
+        .filter((k) => !!k);
+      knownShareKeys.current = new Set(keys);
+      setShareSelection(sel.sessionId, keys);
     });
     return () => { cancelled = true; };
   }, [s.shareSelect, s.curSess]);
+  // Turns that page in or hydrate after the pre-selection were never seen, so
+  // tick them too; a turn the user unchecked stays unchecked because its key
+  // is already known.
+  useEffect(() => {
+    if (!shareSelect || shareSelect.selected === null || !shareTurnStarts) return;
+    const fresh = [...new Set(shareTurnStarts.values())].filter((k) => !knownShareKeys.current.has(k));
+    if (!fresh.length) return;
+    fresh.forEach((k) => knownShareKeys.current.add(k));
+    setShareSelection(shareSelect.sessionId, [...shareSelect.selected, ...fresh]);
+  }, [shareSelect, shareTurnStarts]);
   const files = useFilesPanel(s.curSess, workspace);
   const fileContext = useMemo<ChatFileContext | undefined>(() => s.curSess ? {
     sessionId: s.curSess, workspace, canOpenHost: true, scope: files.scope,
@@ -1049,8 +1066,8 @@ export function ChatPage() {
                           live={isLiveMsg}
                           pendingToolCallId={isLiveMsg ? pendingToolCallId : undefined}
                           sharePick={shareTurnStarts?.has(idx) ? {
-                            checked: shareSelect?.selected?.includes(idx) ?? false,
-                            onToggle: () => { if (s.curSess) toggleShareTurn(s.curSess, idx); },
+                            checked: shareSelect?.selected?.includes(shareTurnStarts.get(idx)!) ?? false,
+                            onToggle: () => { if (s.curSess) toggleShareTurn(s.curSess, shareTurnStarts.get(idx)!); },
                           } : undefined} />
                         {cur.forkedFrom && idx === forkAfterIdx && (
                           <div className="m m-divider">
@@ -2214,7 +2231,7 @@ function MessageFooter({ m, live, sessionId, idx, copyText }: {
             <IconFork />
           </button>
           <button type="button" className="msg-act" title={S.chat.shareTurn} aria-label={S.chat.shareTurn}
-                  onClick={() => openShareDialog({ sessionId: sessionId!, mode: "turn", msgIdx: idx })}>
+                  onClick={() => openShareDialog({ sessionId: sessionId!, msgKey: shareTurnKey(m) })}>
             <IconShare />
           </button>
         </>

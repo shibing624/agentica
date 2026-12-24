@@ -12,7 +12,6 @@ import { normalizeApprovalMode } from "./lib/approvalMode";
 import type { QuestionRequest } from "./lib/questionComposer";
 import type { SubagentNoticeReport } from "./lib/automatedReport";
 import { hasDraftContent, type TriageFilter } from "./lib/sessionTriage";
-import type { ShareTurn } from "./lib/shareExport";
 
 /** Ordered stream of one assistant turn (text interleaves with tool groups). */
 export type MsgPart =
@@ -239,18 +238,16 @@ export type FoldedReplies = "all" | "final";
 
 export type ShareTarget = {
   sessionId: string;
-  /** `turn`: the single Q&A at `msgIdx`; `selection`: `turns`, or the whole
-   *  session when the caller selected everything. */
-  mode: "turn" | "selection";
-  /** Assistant message index inside the loaded window (mode `turn`). */
-  msgIdx?: number;
-  /** Turns picked in the chat (mode `selection`); absent = whole session. */
-  turns?: ShareTurn[];
+  /** Identity (`shareTurnKey`) of the assistant message whose turn is shared.
+   *  Not an index: the loaded window is prepended / replaced while the dock is
+   *  open, and an index would then name a different turn. */
+  msgKey: string;
 };
 
-/** In-chat turn picking: `selected` holds user-message indices, `null` until
- *  the session finished hydrating and every loaded turn was pre-selected. */
-export type ShareSelectState = { sessionId: string; selected: number[] | null };
+/** In-chat turn picking: `selected` holds the keys of the user messages that
+ *  start each shareable turn, `null` until the session finished hydrating and
+ *  every loaded turn was pre-selected. */
+export type ShareSelectState = { sessionId: string; selected: string[] | null };
 
 export type ProfileForm = {
   name: string;
@@ -741,15 +738,15 @@ export function closeShareSelect() {
   setState({ shareSelect: null });
 }
 
-export function setShareSelection(sessionId: string, selected: number[] | null) {
+export function setShareSelection(sessionId: string, selected: string[] | null) {
   setState({ shareSelect: { sessionId, selected } });
 }
 
-export function toggleShareTurn(sessionId: string, idx: number) {
+export function toggleShareTurn(sessionId: string, key: string) {
   const cur = state.shareSelect;
   if (!cur || cur.sessionId !== sessionId) return;
   const base = cur.selected ?? [];
-  const next = base.includes(idx) ? base.filter((i) => i !== idx) : [...base, idx];
+  const next = base.includes(key) ? base.filter((k) => k !== key) : [...base, key];
   setState({ shareSelect: { sessionId, selected: next } });
 }
 

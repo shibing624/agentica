@@ -6,6 +6,7 @@ import {
   IconShareMarkdown, IconShareOnline, IconSpinner, Logo,
 } from "../icons";
 import { eventsToChatMsgs } from "../lib/hydrateMessages";
+import { hasMathDelimiters } from "../lib/markdownMath";
 import {
   AGENTICA_REPO_QR_PATH,
   AGENTICA_REPO_QR_VIEWBOX,
@@ -19,14 +20,53 @@ import {
   resolvePngPixelRatio,
   sanitizeShareText,
   shareFilename,
+  shareTurnKey,
   type ShareLabels,
   type ShareTurn,
 } from "../lib/shareExport";
 import {
-  askConfirm, closeShareDialog, closeShareSelect, resolvedTheme, setShareSelection, showToast, useAppState, type ChatMsg,
+  askConfirm, closeConfirm, closeShareDialog, closeShareSelect, getState, resolvedTheme, setShareSelection,
+  showToast, useAppState, type ChatMsg,
 } from "../store";
 
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
+
+let katexCssInFlight: Promise<string> | null = null;
+
+/** KaTeX ships its CSS with ~60 relative font URLs, so the cloned markup is
+ *  unstyled in an offline page. Inline the stylesheet and embed each woff2 face
+ *  as a data URI (the woff/ttf fallbacks are dropped: every browser that can
+ *  open the share supports woff2). Cached: the fonts are fetched once. */
+function inlineKatexCss(): Promise<string> {
+  if (!katexCssInFlight) {
+    katexCssInFlight = (async () => {
+      try {
+        const mod = await import("katex/dist/katex.min.css?inline");
+        let css: string = mod.default || "";
+        const faces = css.match(/@font-face\s*\{[^}]*\}/g) ?? [];
+        for (const face of faces) {
+          const hit = /url\(\s*["']?([^"')]+\.woff2)["']?\s*\)\s*format\(\s*["']woff2["']\s*\)/.exec(face);
+          if (!hit) continue;
+          const res = await fetch(hit[1]);
+          if (!res.ok) continue;
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          let binary = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          }
+          const dataUri = `data:font/woff2;base64,${btoa(binary)}`;
+          // `src` is the last declaration in the minified sheet, so there is
+          // no trailing semicolon to anchor on.
+          css = css.replace(face, face.replace(/src:[^;}]*/, `src:url(${dataUri}) format("woff2")`));
+        }
+        return css;
+      } catch {
+        return "";
+      }
+    })();
+  }
+  return katexCssInFlight;
+}
 
 /** Sharing is deliberately opinionated: privacy redaction on, no process steps,
  *  brand badge + repo QR always shown, current app theme, width by device. */
@@ -59,7 +99,7 @@ export function ShareDialog() {
   const s = useAppState();
   if (s.shareTarget) {
     const t = s.shareTarget;
-    return <ShareDock key={`${t.sessionId}:${t.mode}:${t.msgIdx ?? ""}`} mode="turn" />;
+    return <ShareDock key={`${t.sessionId}:${t.msgKey}`} mode="turn" />;
   }
   if (s.shareSelect) {
     return <ShareDock key={`select:${s.shareSelect.sessionId}`} mode="selection" />;
@@ -77,6 +117,8 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
 
   const [fullMsgs, setFullMsgs] = useState<ChatMsg[] | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [cardHeight, setCardHeight] = useState(0);
   const [onlineCap, setOnlineCap] = useState<api.ShareCapabilities | null>(null);
@@ -85,6 +127,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= MOBILE_BREAKPOINT);
 
   const cardRef = useRef<HTMLDivElement>(null);
+  const confirmOwned = useRef(false);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= MOBILE_BREAKPOINT);
@@ -100,16 +143,24 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     return () => { active = false; };
   }, []);
 
+  const close = useCallback(() => (mode === "turn" ? closeShareDialog() : closeShareSelect()), [mode]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // A confirm raised from this dock owns Escape: closing the dock under it
+      // would strand the dialog with a callback whose card is already gone.
+      if (getState().confirm.open) return;
       e.stopImmediatePropagation();
-      if (mode === "turn") closeShareDialog();
-      else closeShareSelect();
+      close();
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [mode]);
+  }, [close]);
+
+  useEffect(() => () => {
+    if (confirmOwned.current && getState().confirm.open) closeConfirm();
+  }, []);
 
   useEffect(() => {
     document.body.classList.add("share-dock-open");
@@ -124,9 +175,13 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     [sess?.msgs, workspaceDir],
   );
 
-  const anchorUuid = target?.msgIdx != null ? sess?.msgs[target.msgIdx]?.uuid : undefined;
-  const loadedTurn = target?.mode === "turn"
-    ? loadedTurns.find((t) => t.assistantMsgIdx === target.msgIdx)
+  const msgs = sess?.msgs;
+  const keyAt = useCallback((i?: number) => (i == null ? "" : shareTurnKey(msgs?.[i])), [msgs]);
+
+  // Identity, not index: older pages are prepended to `msgs` while the dock is
+  // open, which would make an index name a different turn.
+  const loadedTurn = mode === "turn"
+    ? loadedTurns.find((t) => t.assistantMsgIdx != null && keyAt(t.assistantMsgIdx) === target?.msgKey)
     : undefined;
   const needsFullTranscript = mode === "turn" && !loadedTurn;
 
@@ -137,28 +192,33 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     void fetchFullSessionMessages(sessionId).then((msgs) => {
       if (!active) return;
       setLoadingFull(false);
-      if (msgs) setFullMsgs(msgs);
+      if (msgs) {
+        setFullMsgs(msgs);
+        setLoadFailed(false);
+      } else {
+        setLoadFailed(true);
+      }
     });
     return () => { active = false; };
-  }, [needsFullTranscript, fullMsgs, sessionId]);
+  }, [needsFullTranscript, fullMsgs, sessionId, retryNonce]);
 
   const chosenTurns = useMemo<ShareTurn[]>(() => {
     if (mode === "selection") {
-      if (!sel) return [];
-      const selected = sel.selected ?? [];
-      return loadedTurns.filter((t) => t.userMsgIdx == null || selected.includes(t.userMsgIdx));
+      if (!sel || sel.selected === null) return [];
+      const selected = new Set(sel.selected);
+      // Only turns a person can tick: an assistant turn with no shareable user
+      // message has no checkbox, so exporting it would ignore the selection.
+      return loadedTurns.filter((t) => t.userMsgIdx != null && selected.has(keyAt(t.userMsgIdx)));
     }
     if (!target) return [];
     if (loadedTurn) return [loadedTurn];
-    const full = extractShareTurns(fullMsgs ?? [], workspaceDir);
-    const byUuid = anchorUuid
-      ? full.find((t) => t.assistantMsgIdx != null && fullMsgs?.[t.assistantMsgIdx]?.uuid === anchorUuid)
-      : undefined;
-    if (byUuid) return [byUuid];
-    const anchorText = target.msgIdx != null ? sess?.msgs[target.msgIdx]?.content : undefined;
-    const byText = anchorText ? full.find((t) => t.assistantText === anchorText) : undefined;
-    return byText ? [byText] : [];
-  }, [mode, sel, loadedTurns, target, loadedTurn, fullMsgs, workspaceDir, anchorUuid, sess]);
+    if (!fullMsgs) return [];
+    const full = extractShareTurns(fullMsgs, workspaceDir);
+    const hit = full.find(
+      (t) => t.assistantMsgIdx != null && shareTurnKey(fullMsgs[t.assistantMsgIdx]) === target.msgKey,
+    );
+    return hit ? [hit] : [];
+  }, [mode, sel, loadedTurns, target, loadedTurn, fullMsgs, workspaceDir, keyAt]);
 
   const displayTurns = useMemo(
     () => applyShareSanitization(chosenTurns, SHARE_SANITIZE, workspaceDir),
@@ -202,7 +262,8 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     showBrand: SHARE_SHOW_BRAND,
     theme: effectiveTheme,
     workspaceDir,
-  }), [effectiveTheme, workspaceDir]);
+    lang: s.lang,
+  }), [effectiveTheme, workspaceDir, s.lang]);
 
   const markdownText = useMemo(
     () => renderShareMarkdown(shareDoc, shareOpts, labels),
@@ -227,25 +288,50 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
   const collectRenderedTurnHtml = useCallback((): Map<string, string> | undefined => {
     const root = cardRef.current;
     if (!root) return undefined;
+    // The lazy markdown chunk (or KaTeX) has not painted yet: the fallback
+    // renderer is better than shipping raw markdown source.
+    if (root.querySelector(".markdown-fallback")) return undefined;
     const map = new Map<string, string>();
     root.querySelectorAll<HTMLElement>("[data-share-turn-id]").forEach((node) => {
       const id = node.dataset.shareTurnId;
       if (!id) return;
       const clone = node.cloneNode(true) as HTMLElement;
-      clone.querySelectorAll(".code-frame-copy").forEach((btn) => btn.remove());
+      // React's copy button and the custom scrollbars have no stylesheet here.
+      clone.querySelectorAll(".code-frame-copy, .sb").forEach((btn) => btn.remove());
       map.set(id, clone.innerHTML);
     });
     return map.size ? map : undefined;
   }, []);
 
+  /** Markdown and KaTeX load lazily, so the card can hold a Suspense fallback
+   *  or unrendered math for a moment after the tiles turn enabled. */
+  const waitForCardRendered = useCallback(async () => {
+    const needsMath = displayTurns.some((t) => hasMathDelimiters(t.assistantText));
+    const deadline = Date.now() + 2500;
+    for (;;) {
+      const root = cardRef.current;
+      if (!root) return;
+      const mdPending = !!root.querySelector(".markdown-fallback");
+      const mathPending = needsMath && !root.querySelector(".katex");
+      if ((!mdPending && !mathPending) || Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+  }, [displayTurns]);
+
   const buildHtmlDocument = useCallback(
-    () => renderShareHtml(shareDoc, shareOpts, labels, collectRenderedTurnHtml()),
-    [shareDoc, shareOpts, labels, collectRenderedTurnHtml],
+    async () => {
+      await waitForCardRendered();
+      const needsMath = displayTurns.some((t) => hasMathDelimiters(t.assistantText));
+      const extraCss = needsMath ? await inlineKatexCss() : "";
+      return renderShareHtml(shareDoc, shareOpts, labels, collectRenderedTurnHtml(), extraCss);
+    },
+    [shareDoc, shareOpts, labels, collectRenderedTurnHtml, waitForCardRendered, displayTurns],
   );
 
   const renderCardToPngBlob = useCallback(async (): Promise<Blob> => {
     const el = cardRef.current;
     if (!el) throw new Error("Preview not ready");
+    await waitForCardRendered();
     const { domToBlob } = await import("modern-screenshot");
     const { ratio } = resolvePngPixelRatio(el.scrollHeight);
     const blob = await domToBlob(el, {
@@ -255,7 +341,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     });
     if (!blob) throw new Error("Failed to render image");
     return blob;
-  }, [effectiveTheme]);
+  }, [effectiveTheme, waitForCardRendered]);
 
   const saveBlob = useCallback(async (blob: Blob, filename: string) => {
     const { ok, data } = await api.saveDownloadApi(blob, filename);
@@ -282,15 +368,23 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
   }, [S]);
 
   const guardLargePng = (run: () => Promise<void>) => {
+    // One question at a time: a second tile would overwrite the pending
+    // confirm and orphan its callback.
+    if (getState().confirm.open) return;
     if (!pngSizing.tooTall) {
       void run();
       return;
     }
+    confirmOwned.current = true;
     askConfirm({
       title: S.chat.shareLargePngTitle,
       msg: S.chat.shareLargePngConfirm(displayTurns.length, Math.round(cardHeight)),
       okLabel: S.chat.shareLargePngContinue,
-      onOk: () => { void run(); },
+      onOk: () => {
+        confirmOwned.current = false;
+        if (!cardRef.current) return;
+        void run();
+      },
     });
   };
 
@@ -340,7 +434,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     if (!displayTurns.length || busy) return;
     setBusy("download-html");
     try {
-      const blob = new Blob([buildHtmlDocument()], { type: "text/html;charset=utf-8" });
+      const blob = new Blob([await buildHtmlDocument()], { type: "text/html;charset=utf-8" });
       await saveBlob(blob, shareFilename(displayTitle, "html"));
     } catch (err: any) {
       showToast(S.chat.shareExportFailed(String(err?.message || err)), 3500);
@@ -366,7 +460,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     if (!displayTurns.length || busy) return;
     setBusy("publish");
     try {
-      const { ok, data, error } = await api.publishShareHtml(buildHtmlDocument(), displayTitle);
+      const { ok, data, error } = await api.publishShareHtml(await buildHtmlDocument(), displayTitle);
       if (!ok || !data?.url) {
         const msg = (data as any)?.detail || String(error || "unknown error");
         showToast(S.chat.sharePublishFailed(msg), 4000);
@@ -384,14 +478,14 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     }
   };
 
-  const close = () => (mode === "turn" ? closeShareDialog() : closeShareSelect());
-
-  const ready = displayTurns.length > 0 && !loadingFull;
+  const selectionPending = mode === "selection" && !!sel && sel.selected === null;
+  const ready = displayTurns.length > 0 && !loadingFull && !selectionPending;
+  const empty = !loadingFull && !selectionPending && !displayTurns.length;
   const longCard = ready && (displayTurns.length >= 20 || cardHeight >= 9000 || pngSizing.tooTall);
   const stampText = formatCardDate(generatedAt);
   const allTurnStarts = useMemo(
-    () => loadedTurns.map((t) => t.userMsgIdx).filter((i): i is number => i != null),
-    [loadedTurns],
+    () => [...new Set(loadedTurns.map((t) => keyAt(t.userMsgIdx)).filter((k) => !!k))],
+    [loadedTurns, keyAt],
   );
   const selectedSet = new Set(sel?.selected ?? []);
   const allChecked = allTurnStarts.length > 0 && allTurnStarts.every((i) => selectedSet.has(i));
@@ -433,6 +527,18 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
             {pngSizing.tooTall
               ? S.chat.shareTooTallWarn(displayTurns.length, Math.round(cardHeight))
               : S.chat.shareLongContentWarn(displayTurns.length, Math.round(cardHeight))}
+          </div>
+        )}
+        {empty && (
+          <div className="share-dock-empty">
+            <span>{loadFailed ? S.chat.shareLoadFailed : S.chat.shareEmpty}</span>
+            {loadFailed && (
+              <button type="button" className="dp-btn" onClick={() => {
+                setFullMsgs(null);
+                setLoadFailed(false);
+                setRetryNonce((n) => n + 1);
+              }}>{S.common.refresh}</button>
+            )}
           </div>
         )}
 

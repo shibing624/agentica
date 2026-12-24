@@ -51,6 +51,8 @@ export type ShareRenderOptions = {
   showBrand: boolean;
   theme: ShareTheme;
   workspaceDir?: string;
+  /** BCP-47 tag for the exported page's `<html lang>` (the UI language). */
+  lang?: string;
 };
 
 export type ShareLabels = {
@@ -68,13 +70,26 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Stable identity of one message while the loaded window shifts underneath an
+ *  open share dock (older pages prepended, re-hydration replacing the array).
+ *  The row uuid when the server gave one, else a content signature — never the
+ *  array index, which points at a different message after a prepend. */
+export function shareTurnKey(m: ChatMsg | undefined): string {
+  if (!m) return "";
+  if (m.uuid) return `uuid:${m.uuid}`;
+  return `sig:${m.role}|${m.ts ?? ""}|${(m.content || "").slice(0, 80)}`;
+}
+
 /** Mask local workspace/home paths and common high-confidence credentials. */
 export function sanitizeShareText(text: string, workspaceDir?: string): string {
   if (!text) return "";
   let out = text;
   const ws = (workspaceDir || "").trim().replace(/[/\\]+$/, "");
-  if (ws.length >= 2) {
-    out = out.replace(new RegExp(escapeRegExp(ws), "g"), "<workspace>");
+  // A very short directory ("/a") would otherwise rewrite that substring
+  // everywhere, so require a real path and match it only on path boundaries
+  // (`<workspace>/src` yes, `proj-old` no).
+  if (ws.length >= 4) {
+    out = out.replace(new RegExp(String.raw`(?<![\w/\\-])${escapeRegExp(ws)}(?![\w-])`, "g"), "<workspace>");
   }
   out = out
     .replace(/\/Users\/[^/\s"'`<>)]+/g, "~")
@@ -431,6 +446,8 @@ body{margin:0;padding:28px 16px 56px;background:var(--bg);color:var(--fg);font:1
 .md th{background:var(--bg2);font-weight:600}
 .md img{max-width:100%;border-radius:8px}
 .md hr{border:none;border-top:1px solid var(--border);margin:1.2em 0}
+.katex-mathml{position:absolute;clip:rect(1px,1px,1px,1px);padding:0;border:0;height:1px;width:1px;overflow:hidden}
+.katex-display{margin:1em 0;overflow-x:auto;overflow-y:hidden}
 .hljs-keyword,.hljs-selector-tag{color:#cf222e}.hljs-string,.hljs-attr{color:#0a3069}.hljs-comment{color:#6e7781;font-style:italic}.hljs-number,.hljs-literal{color:#0550ae}.hljs-title,.hljs-function{color:#8250df}
 :root[data-theme="dark"] .hljs-keyword,:root[data-theme="dark"] .hljs-selector-tag{color:#ff7b72}
 :root[data-theme="dark"] .hljs-string,:root[data-theme="dark"] .hljs-attr{color:#a5d6ff}
@@ -456,6 +473,7 @@ export function renderShareHtml(
   opts: ShareRenderOptions,
   labels: ShareLabels,
   renderedAssistantHtmlByTurnId?: ReadonlyMap<string, string>,
+  extraCss?: string,
 ): string {
   const title = opts.sanitize ? sanitizeShareText(doc.title, opts.workspaceDir) : doc.title;
   const turns = applyShareSanitization(doc.turns, opts.sanitize, opts.workspaceDir);
@@ -520,16 +538,16 @@ export function renderShareHtml(
   const copyScript = `<script>
 (function(){
   document.querySelectorAll('.md pre').forEach(function(pre){
-    if (pre.closest('.code-frame')) return;
-    var wrap = document.createElement('div');
-    wrap.className = 'code-frame';
-    var bar = document.createElement('div');
-    bar.className = 'code-frame-bar';
+    // App-rendered code blocks already carry a .code-frame (its React copy
+    // button is stripped from the clone), so reuse that frame and only add the
+    // standalone button; a bare <pre> (fallback renderer) gets a frame built
+    // around it.
+    var frame = pre.closest('.code-frame');
+    var bar = frame ? frame.querySelector('.code-frame-bar') : null;
+    if (bar && bar.querySelector('.code-copy-btn')) return;
     var code = pre.querySelector('code');
     var lang = ((code && code.className) || '').replace(/.*language-([\\w+-]+).*/, '$1');
     if (lang === ((code && code.className) || '')) lang = '';
-    var label = document.createElement('span');
-    label.textContent = lang || 'code';
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'code-copy-btn';
@@ -543,6 +561,16 @@ export function renderShareHtml(
         });
       }
     };
+    if (bar) {
+      bar.appendChild(btn);
+      return;
+    }
+    var wrap = document.createElement('div');
+    wrap.className = 'code-frame';
+    bar = document.createElement('div');
+    bar.className = 'code-frame-bar';
+    var label = document.createElement('span');
+    label.textContent = lang || 'code';
     bar.appendChild(label);
     bar.appendChild(btn);
     pre.parentNode.insertBefore(wrap, pre);
@@ -553,12 +581,13 @@ export function renderShareHtml(
 </script>`;
 
   return `<!doctype html>
-<html lang="zh" data-theme="${opts.theme}">
+<html lang="${escapeHtml(opts.lang || "en")}" data-theme="${opts.theme}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeHtml(title || "Agentica Share")}</title>
 <style>${STANDALONE_SHARE_CSS}</style>
+${extraCss ? `<style>${extraCss}</style>` : ""}
 </head>
 <body>
 <article class="sheet">

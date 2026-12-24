@@ -285,6 +285,7 @@ const en = {
     shareMdCopied: "Markdown copied",
     shareMdDownloaded: "Markdown downloaded",
     shareEmpty: "Nothing to share yet.",
+    shareLoadFailed: "Could not load this conversation.",
     shareLoadingSession: "Loading conversation…",
     shareLongContentWarn: (turns: number, height: number) =>
       `${turns} turns · about ${height} px tall. A long image may be large (tens of MB) and slow to export; consider HTML or .md instead.`,
@@ -1712,6 +1713,7 @@ const zh: Strings = {
     shareMdCopied: "已复制 Markdown",
     shareMdDownloaded: "已下载 Markdown 文件",
     shareEmpty: "暂无可分享的内容。",
+    shareLoadFailed: "无法加载这个会话。",
     shareLoadingSession: "正在加载会话…",
     shareLongContentWarn: (turns: number, height: number) =>
       `共 ${turns} 轮、约 ${height.toLocaleString()} px 高，长图体积可能较大（可达数十 MB）且生成较慢，建议改用 HTML 或 .md。`,

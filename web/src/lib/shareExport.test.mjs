@@ -160,3 +160,75 @@ test("shareFilename produces safe cross-platform filenames", () => {
   assert.equal(S.shareFilename("Fix: /api/share?v=1", "png"), "agentica-Fix-api-share-v=1.png");
   assert.equal(S.shareFilename("", "html"), "agentica-share.html");
 });
+
+test("shareTurnKey anchors on identity, never on the array index", () => {
+  assert.equal(S.shareTurnKey({ role: "assistant", content: "A", uuid: "u-1", ts: 5 }), "uuid:u-1");
+  const noUuid = { role: "user", content: "hello", ts: 7 };
+  assert.equal(S.shareTurnKey(noUuid), S.shareTurnKey({ ...noUuid }));
+  assert.notEqual(S.shareTurnKey(noUuid), S.shareTurnKey({ ...noUuid, content: "other" }));
+  assert.equal(S.shareTurnKey(undefined), "");
+});
+
+test("sanitizeShareText keeps short directories and partial path names intact", () => {
+  assert.equal(S.sanitizeShareText("a /a/b and banana", "/a"), "a /a/b and banana");
+  const clean = S.sanitizeShareText("/repo/src and /repo-old and x/repo", "/repo");
+  assert.match(clean, /<workspace>\/src/);
+  assert.match(clean, /\/repo-old/);
+  assert.match(clean, /x\/repo/);
+});
+
+test("exported HTML escapes hostile text and honours lang / extraCss", () => {
+  const doc = {
+    title: "<script>alert(1)</script>",
+    generatedAt: Date.UTC(2026, 11, 23),
+    turns: [{
+      id: "turn-0",
+      index: 1,
+      userText: "<img src=x onerror=alert(1)>",
+      assistantText: "[click](javascript:alert(1)) <b>bold</b>",
+      thinking: "</style><script>alert(2)</script>",
+      tools: [{ name: "execute", category: "shell", summary: "<iframe src=//evil>", isError: true }],
+    }],
+  };
+  const html = S.renderShareHtml(doc, {
+    includeProcess: true,
+    sanitize: false,
+    showBrand: true,
+    theme: "light",
+    lang: "en",
+  }, LABELS, undefined, ".katex{font-size:1em}");
+
+  assert.match(html, /<html lang="en"/);
+  assert.match(html, /<style>\.katex\{font-size:1em\}<\/style>/);
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(html, /<script>alert/);
+  assert.doesNotMatch(html, /<img/);
+  assert.doesNotMatch(html, /<iframe/);
+  assert.doesNotMatch(html, /href="javascript:/);
+  assert.doesNotMatch(html, /<\/style><script>/);
+});
+
+test("the standalone copy script reuses an app-rendered code frame", () => {
+  const rendered = new Map([[
+    "turn-0",
+    '<div class="code-frame"><div class="code-frame-bar"><span class="code-frame-lang">py</span></div>'
+    + '<div class="code-scroll"><pre class="code-frame-pre"><code class="hljs">print(1)</code></pre></div></div>',
+  ]]);
+  const html = S.renderShareHtml({
+    title: "t",
+    generatedAt: 0,
+    turns: [{ id: "turn-0", index: 1, assistantText: "```py\nprint(1)\n```", tools: [] }],
+  }, { includeProcess: false, sanitize: false, showBrand: false, theme: "light" }, LABELS, rendered);
+
+  assert.match(html, /class="code-frame-bar"/);
+  assert.match(html, /var frame = pre\.closest\('\.code-frame'\)/);
+  assert.match(html, /bar\.appendChild\(btn\)/);
+});
+
+test("fallbackMarkdownToHtml renders headings, fences and inline marks safely", () => {
+  const html = S.fallbackMarkdownToHtml("# Title\n\ntext `code` **bold**\n\n```py\nprint('<x>')\n```");
+  assert.match(html, /<h1>Title<\/h1>/);
+  assert.match(html, /<code>code<\/code>/);
+  assert.match(html, /<strong>bold<\/strong>/);
+  assert.match(html, /<pre><code class="language-py">print\(&#39;&lt;x&gt;&#39;\)<\/code><\/pre>/);
+});
