@@ -259,7 +259,9 @@ async def demo_agentica_agent():
 
     你只需一行：await agent.run("...")
     """
-    from agentica import Agent, OpenAIChat, RunEvent
+    from agentica import Agent
+    from agentica.model.openai.chat import OpenAIChat
+    from agentica.run.response import RunEvent
 
     print("\n" + "=" * 70)
     print("方式 2: Agentica Agent (Runner 自动驱动 agentic loop)")

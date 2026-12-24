@@ -1723,10 +1723,10 @@ class TestModelFactory:
         assert resp["reasoning"]["effort"] == "low"
 
     def test_openai_compat_provider(self):
-        """Providers in PROVIDER_FACTORIES (e.g. deepseek) should be created via the factory dispatch."""
+        """OpenAI-compatible providers (e.g. deepseek) should be created via the factory dispatch."""
         from agentica_gateway.services.model_factory import create_model
-        from agentica import PROVIDER_FACTORIES
-        provider_name = next(iter(PROVIDER_FACTORIES))
+        from agentica.llm.factory import _OPENAI_COMPAT_PRESETS
+        provider_name = next(iter(_OPENAI_COMPAT_PRESETS))
         model = create_model(provider_name, "test-model")
         assert model is not None
 

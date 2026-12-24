@@ -466,14 +466,15 @@ class TestPrinterMixinDelegation:
 
 
 # ===========================================================================
-# Agent integration — the legacy surface still works on a real Agent
+# Agent v2 surface — PrinterMixin removed from Agent; standalone helpers used
 # ===========================================================================
 
 
 class TestAgentPrintSurface:
-    def test_agent_still_exposes_mixin_methods(self):
+    def test_agent_no_longer_inherits_printer_mixin(self):
         from agentica.agent import Agent
 
+        assert not issubclass(Agent, PrinterMixin)
         agent = Agent(name="A", model=_make_model())
         for name in (
             "print_response",
@@ -482,11 +483,9 @@ class TestAgentPrintSurface:
             "print_response_stream_sync",
             "cli_app",
         ):
-            assert callable(getattr(agent, name))
-        assert inspect.iscoroutinefunction(agent.print_response)
-        assert not inspect.iscoroutinefunction(agent.print_response_sync)
+            assert not hasattr(agent, name), f"Agent must not expose legacy {name} in v2.0"
 
-    def test_agent_print_response_stream_renders(self, capsys):
+    def test_standalone_print_stream_renders_agent_stream(self, capsys):
         from agentica.agent import Agent
 
         async def _stream(*args, **kwargs):
@@ -502,7 +501,7 @@ class TestAgentPrintSurface:
 
         agent = Agent(name="A", model=_make_model())
         agent.run_stream = _stream
-        asyncio.run(agent.print_response_stream("go", show_message=False))
+        asyncio.run(print_stream(agent.run_stream("go")))
         out = capsys.readouterr().out
         assert "🔧 execute ls" in out
         assert "📤 execute: BETA_CONTENT" in out

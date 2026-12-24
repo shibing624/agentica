@@ -20,8 +20,9 @@ from tqdm import tqdm
 import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentica import Agent, OpenAIChat, ZhipuAIChat, Message, PromptConfig
-from agentica import ArkChat
+from agentica import Agent, Message, create_model
+from agentica.agent.config import PromptConfig
+from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.builtin import get_builtin_tools
 from prompt import JUDGE_PROMPT_GAIA, JUDGE_PROMPT_BC, JUDGE_PROMPT_QA, SYSTEM_PROMPT_MULTI
 
@@ -269,7 +270,7 @@ async def evaluate_instance(
     try:
         # Create Agent with built-in tools
         agent = Agent(
-            model=ArkChat(id=model_name),
+            model=create_model(f"ark:{model_name}"),
             debug=debug,
             tools=get_builtin_tools(
                 include_web_search=True,

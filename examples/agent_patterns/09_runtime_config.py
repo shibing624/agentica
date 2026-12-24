@@ -7,7 +7,8 @@ Demonstrates three levels of tool/skill control:
 2. Workspace-level: .agentica/runtime_config.yaml
 3. Query-level: run(config=RunConfig(enabled_tools=[...]))
 """
-from agentica import Agent, RunConfig
+from agentica import Agent
+from agentica.run.config import RunConfig
 from agentica.tools.builtin import get_builtin_tools
 
 

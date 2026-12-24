@@ -9,7 +9,8 @@ agentica core. A provider is just a factory ``(**kwargs) -> Model``.
 Two ways to register:
 
 1. In-process:
-       from agentica import register_provider, OpenAIChat
+       from agentica.model.providers import register_provider, create_provider
+       from agentica.model.openai import OpenAIChat
        register_provider("myllm", lambda **kw: OpenAIChat(
            base_url="https://my-llm/v1", **kw))
        model = create_provider("myllm", id="my-model", api_key="...")
@@ -20,7 +21,7 @@ Two ways to register:
        myllm = "my_pkg.providers:make_model"
 
 Built-in providers (openai/kimi/anthropic/azure + every OpenAI-compatible
-factory in ``PROVIDER_FACTORIES``) are seeded automatically.
+preset in ``agentica.llm.factory``) are seeded automatically.
 """
 import threading
 from typing import Callable, Dict, List, Optional
@@ -141,10 +142,22 @@ def _ensure_seeded() -> None:
             "azure": _azure,
         }
         try:
-            from agentica import PROVIDER_FACTORIES
-            builtins.update(PROVIDER_FACTORIES)
+            from agentica.llm.factory import _OPENAI_COMPAT_PRESETS, create_model
+            from agentica.model.defaults import default_model_id_for_provider
+
+            def _make_compat_factory(provider_slug: str) -> Callable:
+                def _factory(**kw):
+                    params = dict(kw)
+                    model_id = params.pop("id", None) or params.pop("model", None)
+                    if not model_id:
+                        model_id = default_model_id_for_provider(provider_slug)
+                    return create_model(f"{provider_slug}:{model_id}", **params)
+                return _factory
+
+            for slug in _OPENAI_COMPAT_PRESETS:
+                builtins[slug] = _make_compat_factory(slug)
         except Exception as e:  # pragma: no cover - import-time safety only
-            logger.debug(f"PROVIDER_FACTORIES seeding skipped: {e}")
+            logger.debug(f"OpenAI-compatible preset seeding skipped: {e}")
 
         # setdefault: never clobber a user registration done before first use.
         for slug, factory in builtins.items():

@@ -70,8 +70,8 @@ class TestProviderRegistry(unittest.TestCase):
 
 
 class TestPublicExport(unittest.TestCase):
-    def test_importable_from_agentica(self):
-        from agentica import (
+    def test_importable_from_providers_module(self):
+        from agentica.model.providers import (
             register_provider, create_provider, list_providers,
             get_provider_factory, unregister_provider,
         )

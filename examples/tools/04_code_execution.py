@@ -13,8 +13,17 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, BuiltinExecuteTool
-from agentica.tools.code_tool import CodeTool
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
+from agentica.agent.printer import print_result
+
+try:
+    from agentica_contrib_tools import CodeTool
+except ModuleNotFoundError as exc:
+    raise SystemExit(
+        "Install optional contrib tools: pip install agentica-contrib-tools"
+    ) from exc
 
 
 async def main():
@@ -31,7 +40,7 @@ async def main():
         ],
     )
 
-    await agent.print_response("用python计算斐波那契数列的前20个数，直接用shell执行python -c命令")
+    print_result(await agent.run('用python计算斐波那契数列的前20个数，直接用shell执行python -c命令'))
 
     print("\n" + "=" * 60)
     print("Example 2: Code Analysis")
@@ -42,7 +51,7 @@ async def main():
         tools=[CodeTool()],
     )
 
-    await agent2.print_response("分析当前目录下的 setup.py 文件结构")
+    print_result(await agent2.run('分析当前目录下的 setup.py 文件结构'))
 
 
 if __name__ == "__main__":

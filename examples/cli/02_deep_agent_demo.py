@@ -10,8 +10,11 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
-from agentica import DeepAgent, RunConfig, pprint_run_response
+from agentica.agent.deep import DeepAgent
+from agentica.run.config import RunConfig
+from agentica.run.response import pprint_run_response
 from agentica.agent.config import ExperienceConfig, SkillUpgradeConfig
+from agentica.agent.printer import print_stream
 
 
 async def main():
@@ -47,7 +50,7 @@ async def main():
         query = input("Enter your query: ")
         if query.lower() in ["exit", "quit", "bye"]:
             break
-        await agent.print_response_stream(query)
+        await print_stream(agent.run_stream(query))
 
     print("Goodbye!")
 if __name__ == "__main__":

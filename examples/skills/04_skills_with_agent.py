@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, ZhipuAIChat
+from agentica import Agent, create_model
 from agentica.tools.skill_tool import SkillTool
 from agentica.tools.builtin import BuiltinExecuteTool
 from agentica.skills import (
@@ -40,7 +40,7 @@ def demo_skill_injection():
 
     # Create a basic agent
     agent = Agent(
-        model=ZhipuAIChat(model="glm-4-flash"),
+        model=create_model("zhipuai:glm-4-flash"),
         instructions="You are a helpful coding assistant.",
         tools=[BuiltinExecuteTool()],
     )
@@ -116,7 +116,7 @@ def normalize_name(value: str) -> str:
         skill_tool.initialize()
 
         agent = Agent(
-            model=ZhipuAIChat(model="glm-4-flash"),
+            model=create_model("zhipuai:glm-4-flash"),
             instructions="You are a Python coding assistant.",
             tools=[skill_tool, BuiltinExecuteTool()],
         )
@@ -144,7 +144,7 @@ def demo_skill_based_agent():
 
     # Create agent with skills awareness
     agent = Agent(
-        model=ZhipuAIChat(model="glm-4-flash"),
+        model=create_model("zhipuai:glm-4-flash"),
         instructions=[
             "You are a helpful coding assistant with skill capabilities.",
             "When users use trigger commands (like /commit or /github), "
@@ -210,7 +210,7 @@ def demo_custom_skill_with_agent():
 
             # Create agent with custom skill prompt
             agent = Agent(
-                model=ZhipuAIChat(model="glm-4.7-flash"),
+                model=create_model("zhipuai:glm-4.7-flash"),
                 instructions=[
                     "You are a Python library expert.",
                     "",

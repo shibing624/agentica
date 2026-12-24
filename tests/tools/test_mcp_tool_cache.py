@@ -240,7 +240,7 @@ class TestBackgroundRefresh(unittest.TestCase):
 class TestNoMcpImportOnTheCachedPath(unittest.TestCase):
     def test_import_agentica_and_mcp_tool_do_not_load_the_mcp_sdk(self):
         code = ("import sys, agentica, agentica.tools.mcp_tool, agentica.mcp.config; "
-                "from agentica import Agent, DeepAgent; "
+                "from agentica import Agent; from agentica.agent.deep import DeepAgent; "
                 "print(sorted(k for k in ('mcp', 'bs4', 'requests', 'markdownify') if k in sys.modules))")
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                              env={**os.environ, "OPENAI_API_KEY": "fake"}, timeout=60)

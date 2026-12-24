@@ -27,10 +27,12 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, DeepSeekChat
+from agentica import Agent, create_model
+from agentica.model.openai.chat import OpenAIChat
 from agentica.agent.config import WorkspaceMemoryConfig
 from agentica.memory import WorkingMemory
 from agentica.workspace import Workspace
+from agentica.agent.printer import print_result
 
 
 def _create_agent(workspace: Workspace, **kwargs) -> Agent:
@@ -74,15 +76,9 @@ async def demo_auto_memory():
     agent1 = _create_agent(ws1)
 
     # The LLM will detect personal info and call save_memory automatically
-    await agent1.print_response(
-        "Hi! I'm Alice, a machine learning researcher at Stanford. "
-        "I prefer Python and PyTorch. Please remember my info."
-    )
+    print_result(await agent1.run("Hi! I'm Alice, a machine learning researcher at Stanford. I prefer Python and PyTorch. Please remember my info."))
 
-    await agent1.print_response(
-        "I'm working on a multimodal LLM project using Vision Transformers. "
-        "Please note this for our future conversations."
-    )
+    print_result(await agent1.run("I'm working on a multimodal LLM project using Vision Transformers. Please note this for our future conversations."))
 
     # Show what the LLM saved (without manual intervention)
     print("\n--- What LLM auto-saved to workspace ---")
@@ -100,9 +96,7 @@ async def demo_auto_memory():
     agent2 = _create_agent(ws2)
 
     # This agent has NEVER seen Session 1 messages, but knows about Alice
-    await agent2.print_response(
-        "What do you know about me? What am I working on?"
-    )
+    print_result(await agent2.run('What do you know about me? What am I working on?'))
 
 
 async def demo_multi_user():
@@ -120,24 +114,20 @@ async def demo_multi_user():
     ws_alice = Workspace(str(workspace_path), user_id="alice@example.com")
     ws_alice.initialize()
     agent_alice = _create_agent(ws_alice)
-    await agent_alice.print_response(
-        "I'm Alice, a Python developer. I love FastAPI and async programming. Remember this."
-    )
+    print_result(await agent_alice.run("I'm Alice, a Python developer. I love FastAPI and async programming. Remember this."))
 
     # User 2: Bob
     print("\n--- User: Bob ---")
     ws_bob = Workspace(str(workspace_path), user_id="bob@test.com")
     ws_bob.initialize()
     agent_bob = _create_agent(ws_bob)
-    await agent_bob.print_response(
-        "I'm Bob, a frontend engineer using React and TypeScript. Remember my info."
-    )
+    print_result(await agent_bob.run("I'm Bob, a frontend engineer using React and TypeScript. Remember my info."))
 
     # Verify isolation: Alice's agent should NOT know about Bob
     print("\n--- Verify isolation: Alice's agent ---")
     ws_alice2 = Workspace(str(workspace_path), user_id="alice@example.com")
     agent_alice2 = _create_agent(ws_alice2)
-    await agent_alice2.print_response("What do you know about me?")
+    print_result(await agent_alice2.run('What do you know about me?'))
 
     # List all users
     print("\n--- All registered users ---")
@@ -159,9 +149,9 @@ async def demo_session_summary():
         add_history_to_context=True,
     )
 
-    await agent.print_response("Hi, I need help with Python decorators")
-    await agent.print_response("Can you show me a decorator with arguments?")
-    await agent.print_response("How do I stack multiple decorators?")
+    print_result(await agent.run('Hi, I need help with Python decorators'))
+    print_result(await agent.run('Can you show me a decorator with arguments?'))
+    print_result(await agent.run('How do I stack multiple decorators?'))
 
     print("\n--- Auto-generated session summary ---")
     summary = agent.working_memory.summary
@@ -202,7 +192,7 @@ async def demo_combined():
     # auxiliary_model: only used by MemoryExtractHooks for the extraction
     # sub-call. Falls back to the main model when DEEPSEEK_API_KEY is missing.
     auxiliary_model = (
-        DeepSeekChat(id='deepseek-v4-flash', extra_body={'thinking': {'type': 'disabled'}}) if os.getenv("DEEPSEEK_API_KEY") else None
+        create_model("deepseek:deepseek-v4-flash", extra_body={'thinking': {'type': 'disabled'}}) if os.getenv("DEEPSEEK_API_KEY") else None
     )
 
     agent = Agent(
@@ -227,12 +217,9 @@ async def demo_combined():
         "extract_every_n_turns=2)"
     )
 
-    await agent.print_response(
-        "I'm a senior engineer building a RAG system with LangChain and Qdrant. "
-        "I prefer type-annotated Python code with detailed docstrings. Please remember."
-    )
+    print_result(await agent.run("I'm a senior engineer building a RAG system with LangChain and Qdrant. I prefer type-annotated Python code with detailed docstrings. Please remember."))
 
-    await agent.print_response("What are the best practices for chunking strategies?")
+    print_result(await agent.run('What are the best practices for chunking strategies?'))
 
     # Turn 3: drop a side-note that does NOT say "remember" but contains a
     # reference-type fact (external tool URL). The LLM will not call
@@ -241,10 +228,7 @@ async def demo_combined():
     # the conversation and emits a reference memory, which gets written to
     # workspace via write_memory_entry. This is the path you should see in
     # the logs (Auto-extracted memory + write_memory_entry).
-    await agent.print_response(
-        "By the way, my team tracks everything in Notion at notion.so/our-team. "
-        "Anyway, back to chunking — does fixed-size or recursive splitter work better for code?"
-    )
+    print_result(await agent.run('By the way, my team tracks everything in Notion at notion.so/our-team. Anyway, back to chunking — does fixed-size or recursive splitter work better for code?'))
 
     # With extract_every_n_turns=2 the second turn above already flushed the
     # buffer synchronously, so the extracted memory is on disk by now. If the

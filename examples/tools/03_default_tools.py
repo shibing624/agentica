@@ -14,9 +14,18 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat
-from agentica import WeatherTool, BuiltinExecuteTool, JinaTool
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
 from agentica.agent.config import PromptConfig
+from agentica.agent.printer import print_result
+
+try:
+    from agentica_contrib_tools import JinaTool
+except ModuleNotFoundError as exc:
+    raise SystemExit(
+        "Install optional contrib tools: pip install agentica-contrib-tools"
+    ) from exc
 
 
 async def main():
@@ -32,12 +41,12 @@ async def main():
     print("\n" + "=" * 60)
     print("Example: Execute")
     print("=" * 60)
-    await agent.print_response("列出当前目录下的文件")
+    print_result(await agent.run('列出当前目录下的文件'))
 
     print("\n" + "=" * 60)
     print("Example: Jina Tool (Web Reading)")
     print("=" * 60)
-    await agent.print_response("读取 https://httpbin.org/get 的内容摘要")
+    print_result(await agent.run('读取 https://httpbin.org/get 的内容摘要'))
 
 
 if __name__ == "__main__":

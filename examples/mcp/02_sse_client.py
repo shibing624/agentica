@@ -15,11 +15,14 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, logger
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.utils.log import logger
 from agentica.agent.config import PromptConfig
 from agentica.mcp.server import MCPServerSse
 from agentica.mcp.client import MCPClient
 from agentica.tools.mcp_tool import McpTool
+from agentica.agent.printer import print_result
 
 
 async def low_level_sse_demo():
@@ -64,8 +67,8 @@ async def agent_with_sse_demo():
         for tool in agent.get_tools():
             print(f"  - {tool.name}: {list(tool.functions.keys())}")
 
-        await agent.print_response("计算 (123 + 456) * 789 的结果，分步使用工具完成")
-        await agent.print_response("把字符串 'Agentica' 反转，并计算反转后的长度")
+        print_result(await agent.run('计算 (123 + 456) * 789 的结果，分步使用工具完成'))
+        print_result(await agent.run("把字符串 'Agentica' 反转，并计算反转后的长度"))
 
 
 async def main():

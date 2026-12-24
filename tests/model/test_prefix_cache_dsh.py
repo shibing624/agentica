@@ -18,7 +18,9 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 from openai.types.completion_usage import CompletionUsage
 
-from agentica import Agent, OpenAIChat, RunConfig
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.run.config import RunConfig
 from agentica.agent.config import PromptConfig, ToolConfig
 from agentica.compression.manager import CompressionManager
 from agentica.session.log import SessionLog, tool_policy_key

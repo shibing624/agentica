@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, DeepSeekChat
+from agentica import Agent, create_model
 from agentica.run.events import RunEventType
 
 
@@ -64,8 +64,8 @@ async def example_1_one_liner() -> None:
     # Auxiliary is called every turn by the judge, so splitting saves 5–10x cost.
     agent = Agent(
         session_id="goal-demo-basic",
-        model=DeepSeekChat(id="deepseek-v4-pro"),
-        auxiliary_model=DeepSeekChat(id="deepseek-v4-flash", max_completion_tokens=4096),
+        model=create_model("deepseek:deepseek-v4-pro"),
+        auxiliary_model=create_model("deepseek:deepseek-v4-flash", max_completion_tokens=4096),
         instructions="You are terse. One step per turn. State 'done' when finished.",
     )
 
@@ -87,8 +87,8 @@ async def example_2_token_budget() -> None:
 
     agent = Agent(
         session_id="goal-demo-budget",
-        model=DeepSeekChat(id="deepseek-v4-pro"),
-        auxiliary_model=DeepSeekChat(id="deepseek-v4-flash", max_completion_tokens=4096),
+        model=create_model("deepseek:deepseek-v4-pro"),
+        auxiliary_model=create_model("deepseek:deepseek-v4-flash", max_completion_tokens=4096),
     )
 
     # Real-world recipe (commented out — would cost real $$):
@@ -120,8 +120,8 @@ async def example_2b_turn_budget_opt_in() -> None:
 
     agent = Agent(
         session_id="goal-demo-turns",
-        model=DeepSeekChat(id="deepseek-v4-pro"),
-        auxiliary_model=DeepSeekChat(id="deepseek-v4-flash", max_completion_tokens=4096),
+        model=create_model("deepseek:deepseek-v4-pro"),
+        auxiliary_model=create_model("deepseek:deepseek-v4-flash", max_completion_tokens=4096),
         instructions="Refine one small detail per turn. Do not rush to finish.",
     )
 
@@ -151,8 +151,8 @@ async def example_3_events() -> None:
 
     agent = Agent(
         session_id="goal-demo-events",
-        model=DeepSeekChat(id="deepseek-v4-pro"),
-        auxiliary_model=DeepSeekChat(id="deepseek-v4-flash", max_completion_tokens=4096),
+        model=create_model("deepseek:deepseek-v4-pro"),
+        auxiliary_model=create_model("deepseek:deepseek-v4-flash", max_completion_tokens=4096),
         instructions="Be terse. State 'done' clearly when finished.",
     )
 
@@ -177,8 +177,8 @@ async def example_4_manual_control() -> None:
 
     agent = Agent(
         session_id="goal-demo-manual",
-        model=DeepSeekChat(id="deepseek-v4-pro"),
-        auxiliary_model=DeepSeekChat(id="deepseek-v4-flash", max_completion_tokens=4096),
+        model=create_model("deepseek:deepseek-v4-pro"),
+        auxiliary_model=create_model("deepseek:deepseek-v4-flash", max_completion_tokens=4096),
         instructions="You are terse. State 'done' clearly when finished.",
     )
     # default_token_budget applies to every goal this manager sets; a per-goal

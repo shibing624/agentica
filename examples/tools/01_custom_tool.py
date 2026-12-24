@@ -14,7 +14,18 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, WeatherTool, BuiltinExecuteTool, Tool
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.tools.base import Tool
+from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
+from agentica.agent.printer import print_result
+
+try:
+    from agentica_contrib_tools import WeatherTool
+except ModuleNotFoundError as exc:
+    raise SystemExit(
+        "Install optional contrib tools: pip install agentica-contrib-tools"
+    ) from exc
 
 
 # Simple function-based tools
@@ -95,25 +106,22 @@ async def main():
     print("=" * 60)
     print("Example 1: Multiplication")
     print("=" * 60)
-    await agent.print_response("3乘以10000005是啥?")
+    print_result(await agent.run('3乘以10000005是啥?'))
     
     print("\n" + "=" * 60)
     print("Example 2: Complex calculation")
     print("=" * 60)
-    await agent.print_response(
-        "将3的五次方乘以(12和3的和). step by step to show the result. "
-        "最后统计一下结果的字符长度。"
-    )
+    print_result(await agent.run('将3的五次方乘以(12和3的和). step by step to show the result. 最后统计一下结果的字符长度。'))
     
     print("\n" + "=" * 60)
     print("Example 3: Weather + calculation")
     print("=" * 60)
-    await agent.print_response("明天北京天气多少度？温度 乘以 2333 = ？")
+    print_result(await agent.run('明天北京天气多少度？温度 乘以 2333 = ？'))
     
     print("\n" + "=" * 60)
     print("Example 4: File operations")
     print("=" * 60)
-    await agent.print_response("查询当前目录最大的py文件")
+    print_result(await agent.run('查询当前目录最大的py文件'))
 
 
 if __name__ == "__main__":

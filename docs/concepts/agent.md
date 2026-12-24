@@ -151,7 +151,7 @@ asyncio.run(example_async())
 | `run_stream(msg)` | `async generator` | 实时流式响应 |
 | `run_sync(msg)` | `sync` | 脚本、Jupyter、CLI |
 | `run_stream_sync(msg)` | `sync iterator` | 同步代码中的流式输出 |
-| `print_response(msg)` | `async` | 快速测试（自带格式化打印） |
+| `print_result(await agent.run(msg))` | `agentica.agent.printer` 独立函数 | 快速测试（自带格式化打印） |
 
 ## Instructions（指令）
 
@@ -218,7 +218,7 @@ agent = Agent(
 from agentica.agent.config import PromptConfig
 
 agent = Agent(
-    model=ZhipuAI(),
+    model="zhipuai:glm-4.7-flash",
     prompt_config=PromptConfig(
         # 内容补充（追加到 instructions 后）
         task="分析用户提供的数据并给出洞察",
@@ -231,11 +231,6 @@ agent = Agent(
         output_language="中文",       # 强制中文输出
         add_datetime_to_instructions=True,  # 首条用户消息带当天日期（不进 system prompt）
 
-        # 安全开关
-        prevent_hallucinations=True,  # 注入"不确定时说不知道"指令
-        prevent_prompt_leakage=True,  # 注入"不泄露 system prompt"指令
-        limit_tool_access=True,       # 注入"只使用已提供的工具"指令
-
         # Agentic Prompt 模式（见下文）
         enable_agentic_prompt=False,  # 默认关闭
 
@@ -244,6 +239,8 @@ agent = Agent(
     ),
 )
 ```
+
+> 如需注入防幻觉、防提示词泄露或工具约束策略，请直接在 `Agent(instructions=...)` 中显式声明，或通过 `agentica.middleware.Middleware` / `GuardrailMiddleware` 统一控制。
 
 ### `enable_agentic_prompt`：自主 Agent 模式
 

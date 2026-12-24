@@ -11,7 +11,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from agentica import DeepAgent
+from agentica.agent.deep import DeepAgent
 from agentica.agent.approvals import SessionGrants
 from agentica.agent.base import SteerItem
 from agentica.tools.background_processes import BackgroundProcessRegistry

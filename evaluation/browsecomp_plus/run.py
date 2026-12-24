@@ -46,7 +46,7 @@ from tqdm import tqdm
 
 # ── agentica imports ──
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-from agentica import OpenAIChat
+from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.base import Tool
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

@@ -23,7 +23,8 @@ import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 
-from agentica import DeepAgent, RunConfig
+from agentica.agent.deep import DeepAgent
+from agentica.run.config import RunConfig
 
 
 async def main():

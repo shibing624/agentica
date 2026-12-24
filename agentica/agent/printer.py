@@ -16,10 +16,11 @@ This module hosts two layers:
    ``RunResponse`` chunks (tests, custom runners, gateway replays).
 
 2. **``PrinterMixin``** — the legacy in-place API on ``Agent``
-   (``print_response*`` / ``cli_app``). Kept for backward compatibility only;
-   every method delegates to the standalone helpers above. New code should call
-   :func:`print_result` / :func:`print_stream` directly, or use the full CLI
-   (``from agentica.cli import main``).
+   (``print_response*`` / ``cli_app``). Removed from ``Agent``'s base classes
+   in SDK v2.0; retained here only as an opt-in helper class delegating to the
+   standalone functions above. New code should call :func:`print_result` /
+   :func:`print_stream` / :func:`print_stream_sync` directly, or use the full
+   CLI (``from agentica.cli import main``).
 
 All core entry points are async. Synchronous wrappers use ``run_sync()``.
 """
