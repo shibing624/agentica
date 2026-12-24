@@ -9,8 +9,9 @@ integrations. Install `agentica-contrib-tools` when you want ready-made wrappers
 for academic databases, finance, media generation, SQL, cloud sandboxes, or
 other third-party APIs.
 
-> **Versioning**: `agentica-contrib-tools` starts at `2.0.0` (aligned with the
-> Agentica v2 refactor) and is compatible with `agentica>=1.6.0`.
+> **Versioning**: `agentica-contrib-tools` is versioned in lockstep with
+> `agentica` via `scripts/versions.py` (released from the same tag) and is
+> compatible with `agentica>=1.6.1`.
 
 ## Installation
 

@@ -1,6 +1,8 @@
 [project]
 name = "agentica-contrib-tools"
-version = "2.0.0"
+# Lockstep with agentica: scripts/versions.py keeps this, __init__.__version__,
+# and agentica/version.py identical, and CI fails when they drift.
+version = "1.6.6"
 description = "Community & third-party integration tools for the agentica AI agent SDK"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,7 +23,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "agentica>=1.6.0",
+    "agentica>=1.6.1",
 ]
 
 [project.optional-dependencies]

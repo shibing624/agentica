@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import importlib
+import os
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -28,6 +28,7 @@ def test_top_level_import_is_lazy():
     """Importing agentica_contrib_tools must not eagerly load any tool submodule."""
     contrib_src = str(Path(__file__).resolve().parents[1] / "src")
     repo_root = str(Path(__file__).resolve().parents[2])
+    pythonpath = os.pathsep.join([contrib_src, repo_root])
     code = (
         "import sys, agentica_contrib_tools; "
         "loaded = [m for m in sys.modules if m.startswith('agentica_contrib_tools.')]; "
@@ -35,7 +36,7 @@ def test_top_level_import_is_lazy():
     )
     res = subprocess.run(
         [sys.executable, "-c", code],
-        env={"PYTHONPATH": f"{contrib_src}:{repo_root}"},
+        env={**os.environ, "PYTHONPATH": pythonpath},
         capture_output=True,
         text=True,
         check=False,
@@ -63,12 +64,21 @@ def test_lazy_export_resolves_for_core_dep_tools(symbol: str):
 
 
 def test_contrib_pyproject_is_valid_toml():
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        tomllib = pytest.importorskip("tomli")
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     assert data["project"]["name"] == "agentica-contrib-tools"
     extras = data["project"]["optional-dependencies"]
     for group in ("search", "research", "finance", "crawl", "media", "sandbox", "sql", "all"):
         assert group in extras
+
+
+def test_py_typed_marker_exists():
+    marker = Path(__file__).resolve().parents[1] / "src" / "agentica_contrib_tools" / "py.typed"
+    assert marker.is_file()
 
 
 def _build(module_name: str, class_name: str, kwargs: dict):
