@@ -1,8 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconBook, IconCheck, IconClose, IconCopyOutline, IconDownload, IconExternal, IconFile, IconLink, IconShare, IconSpinner, Logo,
+  IconCheck, IconClose, IconExternal, IconShare, IconShareHtml, IconShareImageCopy, IconShareImageDownload,
+  IconShareMarkdown, IconShareOnline, IconSpinner, Logo,
 } from "../icons";
 import { eventsToChatMsgs } from "../lib/hydrateMessages";
 import {
@@ -22,7 +23,7 @@ import {
   type ShareTurn,
 } from "../lib/shareExport";
 import {
-  closeShareDialog, closeShareSelect, resolvedTheme, setShareSelection, showToast, useAppState, type ChatMsg,
+  askConfirm, closeShareDialog, closeShareSelect, resolvedTheme, setShareSelection, showToast, useAppState, type ChatMsg,
 } from "../store";
 
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
@@ -280,8 +281,22 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     showToast(S.chat.shareSavedLocal(filename), 5000);
   }, [S]);
 
+  const guardLargePng = (run: () => Promise<void>) => {
+    if (!pngSizing.tooTall) {
+      void run();
+      return;
+    }
+    askConfirm({
+      title: S.chat.shareLargePngTitle,
+      msg: S.chat.shareLargePngConfirm(displayTurns.length, Math.round(cardHeight)),
+      okLabel: S.chat.shareLargePngContinue,
+      onOk: () => { void run(); },
+    });
+  };
+
   const handleCopyPng = async () => {
     if (!displayTurns.length || busy) return;
+    const run = async () => {
     setBusy("copy-png");
     try {
       const blob = await renderCardToPngBlob();
@@ -301,10 +316,13 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     } finally {
       setBusy(null);
     }
+    };
+    guardLargePng(() => run());
   };
 
   const handleDownloadPng = async () => {
     if (!displayTurns.length || busy) return;
+    const run = async () => {
     setBusy("download-png");
     try {
       const blob = await renderCardToPngBlob();
@@ -314,6 +332,8 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
     } finally {
       setBusy(null);
     }
+    };
+    guardLargePng(() => run());
   };
 
   const handleDownloadHtml = async () => {
@@ -367,6 +387,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
   const close = () => (mode === "turn" ? closeShareDialog() : closeShareSelect());
 
   const ready = displayTurns.length > 0 && !loadingFull;
+  const longCard = ready && (displayTurns.length >= 20 || cardHeight >= 9000 || pngSizing.tooTall);
   const stampText = formatCardDate(generatedAt);
   const allTurnStarts = useMemo(
     () => loadedTurns.map((t) => t.userMsgIdx).filter((i): i is number => i != null),
@@ -378,7 +399,12 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
 
   return (
     <>
-      <div className="share-dock" role="dialog" aria-label={S.chat.shareTitle}>
+      <div
+        className="share-dock"
+        role="dialog"
+        aria-label={S.chat.shareTitle}
+        style={{ "--share-sidebar": `${s.sidebarCollapsed ? 0 : s.sidebarWidth}px` } as CSSProperties}
+      >
         {published && (
           <div className="share-dock-link">
             <span className="share-dock-link-label">{S.chat.shareOnlineLink}</span>
@@ -402,7 +428,13 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
         {published && !published.pages_open_in_browser && (
           <div className="share-cos-hint">{S.chat.shareCosDownloadHint}</div>
         )}
-        {pngSizing.tooTall && ready && <div className="share-dock-warn">{S.chat.shareTooTallWarn}</div>}
+        {longCard && (
+          <div className="share-dock-warn">
+            {pngSizing.tooTall
+              ? S.chat.shareTooTallWarn(displayTurns.length, Math.round(cardHeight))
+              : S.chat.shareLongContentWarn(displayTurns.length, Math.round(cardHeight))}
+          </div>
+        )}
 
         <div className="share-dock-row">
           {mode === "selection" ? (
@@ -433,21 +465,21 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
             <button type="button" className="share-tile" disabled={!ready || !!busy}
                     onClick={() => void handleCopyPng()}>
               <span className="share-tile-ico">
-                {busy === "copy-png" ? <IconSpinner /> : <IconCopyOutline />}
+                {busy === "copy-png" ? <IconSpinner /> : <IconShareImageCopy />}
               </span>
               <span className="share-tile-label">{S.chat.shareCopyImage}</span>
             </button>
             <button type="button" className="share-tile" disabled={!ready || !!busy}
                     onClick={() => void handleDownloadPng()}>
               <span className="share-tile-ico">
-                {busy === "download-png" ? <IconSpinner /> : <IconDownload />}
+                {busy === "download-png" ? <IconSpinner /> : <IconShareImageDownload />}
               </span>
               <span className="share-tile-label">{S.chat.shareDownloadPng}</span>
             </button>
             <button type="button" className="share-tile" disabled={!ready || !!busy}
                     onClick={() => void handleDownloadHtml()}>
               <span className="share-tile-ico">
-                {busy === "download-html" ? <IconSpinner /> : <IconFile />}
+                {busy === "download-html" ? <IconSpinner /> : <IconShareHtml />}
               </span>
               <span className="share-tile-label">{S.chat.shareDownloadHtml}</span>
             </button>
@@ -455,7 +487,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
               <button type="button" className="share-tile" disabled={!ready || !!busy}
                       onClick={() => void handlePublishOnline()}>
                 <span className="share-tile-ico">
-                  {busy === "publish" ? <IconSpinner /> : <IconLink />}
+                  {busy === "publish" ? <IconSpinner /> : <IconShareOnline />}
                 </span>
                 <span className="share-tile-label">
                   {busy === "publish" ? S.chat.sharePublishing : S.chat.shareOnlineLink}
@@ -465,7 +497,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
             <button type="button" className="share-tile" disabled={!ready || !!busy}
                     onClick={() => void handleDownloadMd()}>
               <span className="share-tile-ico">
-                {busy === "download-md" ? <IconSpinner /> : <IconBook />}
+                {busy === "download-md" ? <IconSpinner /> : <IconShareMarkdown />}
               </span>
               <span className="share-tile-label">{S.chat.shareDownloadMd}</span>
             </button>

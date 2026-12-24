@@ -286,7 +286,14 @@ const en = {
     shareMdDownloaded: "Markdown downloaded",
     shareEmpty: "Nothing to share yet.",
     shareLoadingSession: "Loading conversation…",
-    shareTooTallWarn: "This card is very tall — an image may be downscaled. Try the web page instead.",
+    shareLongContentWarn: (turns: number, height: number) =>
+      `${turns} turns · about ${height} px tall. A long image may be large (tens of MB) and slow to export; consider HTML or .md instead.`,
+    shareTooTallWarn: (turns: number, height: number) =>
+      `${turns} turns · about ${height} px tall — this is too tall for a single image and may fail or be compressed. Use HTML / .md, or select fewer turns.`,
+    shareLargePngTitle: "Long image may be too large",
+    shareLargePngConfirm: (turns: number, height: number) =>
+      `${turns} turns (about ${height} px tall). The PNG can reach tens of MB, may exceed browser canvas limits, and takes a while to generate. Continue anyway?`,
+    shareLargePngContinue: "Generate anyway",
     shareCosDownloadHint: "Your browser may download this link instead of opening it inline.",
     sharePublishFailed: (err: string) => `Publish failed: ${err}`,
     shareExportFailed: (err: string) => `Export failed: ${err}`,
@@ -1706,7 +1713,14 @@ const zh: Strings = {
     shareMdDownloaded: "已下载 Markdown 文件",
     shareEmpty: "暂无可分享的内容。",
     shareLoadingSession: "正在加载会话…",
-    shareTooTallWarn: "内容较长，长图可能会被压缩，建议改用网页分享。",
+    shareLongContentWarn: (turns: number, height: number) =>
+      `共 ${turns} 轮、约 ${height.toLocaleString()} px 高，长图体积可能较大（可达数十 MB）且生成较慢，建议改用 HTML 或 .md。`,
+    shareTooTallWarn: (turns: number, height: number) =>
+      `共 ${turns} 轮、约 ${height.toLocaleString()} px 高，超出单张长图建议高度，可能失败或被压缩，建议改用 HTML / .md 或减少勾选轮次。`,
+    shareLargePngTitle: "长图可能过大",
+    shareLargePngConfirm: (turns: number, height: number) =>
+      `当前共 ${turns} 轮，卡片约 ${height.toLocaleString()} px 高，生成的 PNG 可能达到数十 MB，甚至超出浏览器画布上限，且耗时较长。仍要继续吗？`,
+    shareLargePngContinue: "仍然生成",
     shareCosDownloadHint: "浏览器打开该链接时可能会直接下载文件，而不是在线预览。",
     sharePublishFailed: (err: string) => `发布失败：${err}`,
     shareExportFailed: (err: string) => `导出失败：${err}`,

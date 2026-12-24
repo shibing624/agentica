@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Read-only session log endpoints: paginated events, whole-file analysis, raw export."""
 import asyncio
+import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,6 +16,16 @@ from ..services.agent_service import AgentService
 router = APIRouter()
 
 MAX_SHARE_HTML_BYTES = 10 * 1024 * 1024  # 10 MB
+
+def _reload_agentica_env():
+    """Pick up COS_* added to ~/.agentica/.env after the gateway booted."""
+    try:
+        from dotenv import load_dotenv
+        path = os.path.expanduser(os.environ.get("AGENTICA_DOTENV_PATH", "~/.agentica/.env"))
+        load_dotenv(path, override=False)
+    except Exception:
+        pass
+
 
 
 class SharePublishRequest(BaseModel):
@@ -150,6 +161,7 @@ async def share_capabilities():
     """Whether optional self-hosted public-link publishing (COS) is configured."""
     from agentica.tools.cos_tool import cos_configured, cos_pages_open_in_browser
 
+    _reload_agentica_env()
     return {
         "cos_enabled": cos_configured(),
         "pages_open_in_browser": cos_pages_open_in_browser(),
@@ -161,6 +173,7 @@ async def publish_share(body: SharePublishRequest):
     """Publish a self-contained share HTML page to user-configured COS."""
     from agentica.tools.cos_tool import cos_configured, cos_pages_open_in_browser, upload
 
+    _reload_agentica_env()
     if not cos_configured():
         raise HTTPException(
             status_code=503,

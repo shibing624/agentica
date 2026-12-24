@@ -732,6 +732,54 @@ export const IconShare = () => (
     <path d="M3 12.75V9.5A2.5 2.5 0 015.5 7H13" />
   </S>
 );
+
+/** Share-dock format icons: a small, crisp 20px family with consistent stroke weight. */
+function ShareGlyph({ children }: { children: ReactNode }) {
+  return (
+    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor"
+         strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
+      {children}
+    </svg>
+  );
+}
+export const IconShareImageCopy = () => (
+  <ShareGlyph>
+    <rect x="6" y="2.25" width="11.5" height="10.5" rx="2.25" />
+    <path d="M15.25 6.5H5.5A2.25 2.25 0 003.25 8.75v6.5A2.25 2.25 0 005.5 17.5h7.75a2.25 2.25 0 002.25-2.25V12" />
+    <circle cx="7.1" cy="9.6" r="1.15" />
+    <path d="M4.25 15.75l3.4-3.15a1.2 1.2 0 011.6 0l4.6 4.1" />
+  </ShareGlyph>
+);
+export const IconShareImageDownload = () => (
+  <ShareGlyph>
+    <rect x="2.25" y="3" width="15.5" height="12.5" rx="2.5" />
+    <circle cx="6.6" cy="7" r="1.2" />
+    <path d="M3.25 13.4l4.15-4a1.3 1.3 0 011.75 0l3.6 3.5" />
+    <path d="M14.3 9.4v4.7M12.2 12.3l2.1 2.1 2.1-2.1" />
+  </ShareGlyph>
+);
+export const IconShareHtml = () => (
+  <ShareGlyph>
+    <path d="M4.5 2.5h7l4 4v10.25a1.25 1.25 0 01-1.25 1.25h-9.75A1.25 1.25 0 013.25 16.75V3.75A1.25 1.25 0 014.5 2.5z" />
+    <path d="M11.5 2.5v4h4" />
+    <path d="M7.6 10.2L6 11.8l1.6 1.6M12.4 10.2L14 11.8l-1.6 1.6M10.9 9.4l-1.8 4.8" />
+  </ShareGlyph>
+);
+export const IconShareMarkdown = () => (
+  <ShareGlyph>
+    <rect x="2.25" y="4.5" width="15.5" height="11" rx="2.5" />
+    <path d="M5 12.6V8l2.7 2.7L10.4 8v4.6" />
+    <path d="M14.5 8v4.4M12.7 10.6l1.8 1.8 1.8-1.8" />
+  </ShareGlyph>
+);
+export const IconShareOnline = () => (
+  <ShareGlyph>
+    <path d="M8.5 11.5l3-3" />
+    <path d="M11.3 12.7l1.7-1.7a2.6 2.6 0 10-3.7-3.7L7.75 8.9" />
+    <path d="M8.7 7.3L7 9a2.6 2.6 0 103.7 3.7l1.65-1.65" />
+  </ShareGlyph>
+);
+
 export const IconLink = () => (
   <S strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
     <path d="M6.75 9.25l2.5-2.5" />
