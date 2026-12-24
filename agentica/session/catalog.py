@@ -146,6 +146,10 @@ class LiveState:
     """
 
     running: Collection[str] = ()
+    #: Sessions a live CLI peer is mid-turn on. Kept apart from ``running``
+    #: because a surface polls ``running`` for a reattachable run, and a turn
+    #: owned by another process is not one.
+    busy_peers: Collection[str] = ()
     registries: Mapping[str, Any] = field(default_factory=dict)
     approval_modes: Mapping[str, str] = field(default_factory=dict)
     pending_approvals: Mapping[str, str] = field(default_factory=dict)
@@ -176,10 +180,12 @@ def _row(
     live: LiveState,
     bg_running: int,
     *,
+    subagents_running: int = 0,
     now_ts: Optional[float] = None,
 ) -> Dict[str, Any]:
     sid = entry["session_id"]
     running = sid in live.running
+    cli_busy = sid in live.busy_peers
     source = source_of(entry)
     preview = session_preview(entry)
     first_user = strip_image_markers(preview.get("first_user", "") or "")
@@ -194,7 +200,11 @@ def _row(
     pending_approval = str(live.pending_approvals.get(sid) or "")
     pending_question = str(live.pending_questions.get(sid) or "")
     needs_attention = bool(pending_approval or pending_question)
-    has_live_work = running or bg_running > 0 or needs_attention
+    # Work that is still producing rows: a turn here, a turn in a CLI peer, a
+    # background job, or a child subagent run. While any of them is in flight
+    # "unread" is noise — the dot would re-light on every row the work writes.
+    work_in_flight = running or cli_busy or bg_running > 0 or subagents_running > 0
+    has_live_work = work_in_flight or needs_attention
     settled_at = entry.get("settled_at")
     snoozed_until = entry.get("snoozed_until")
     marked_unread = bool(entry.get("marked_unread"))
@@ -202,7 +212,7 @@ def _row(
     settled = (not has_live_work) and bool(settled_at)
     if needs_attention:
         triage_state = "needs_you"
-    elif running or bg_running > 0:
+    elif work_in_flight:
         triage_state = "working"
     elif snoozed:
         triage_state = "snoozed"
@@ -220,7 +230,7 @@ def _row(
         "last_timestamp": last_ts,
         "last_read_at": last_read_at,
         "mtime": float(entry.get("mtime") or 0),
-        "unread": marked_unread or ((not running) and is_session_unread(last_ts, last_read_at)),
+        "unread": marked_unread or ((not work_in_flight) and is_session_unread(last_ts, last_read_at)),
         "marked_unread": marked_unread,
         "size_bytes": int(entry.get("size_bytes") or 0),
         "archived": bool(entry.get("archived")),
@@ -234,6 +244,8 @@ def _row(
         "work_dir": entry.get("workspace_dir") or entry.get("work_dir") or project_work_dir,
         "git_branch": str(preview.get("git_branch") or ""),
         "running": running,
+        "cli_busy": cli_busy,
+        "subagents_running": subagents_running,
         "interrupted": (not running) and SessionLog.tail_interrupted(entry["path"]),
         "background_jobs": bg_running,
         "pending_approval": pending_approval,
@@ -315,13 +327,28 @@ def list_catalog(
 
     rows: List[Dict[str, Any]] = []
     folded: List[Dict[str, Any]] = []
+    # Imported here: ``agentica.subagents`` pulls in the whole agent runtime,
+    # which a catalog read must not pay for.
+    from agentica.subagents.session import child_meta_index, inflight_child_runs
+
+    child_indexes: Dict[Path, Dict[str, List[Path]]] = {}
+
     for entry, project_work_dir in _candidates(user_id, work_dir, fallback_base_dir, workspace_dir):
         sid = entry["session_id"]
-        bg_dir = Path(entry["path"]).parent / sid / "background"
+        session_dir = Path(entry["path"]).parent
+        bg_dir = session_dir / sid / "background"
         bg_running = count_running_session_jobs(bg_dir, live.registries.get(sid))
+        child_dir = session_dir / "subagents"
+        if child_dir not in child_indexes:
+            child_indexes[child_dir] = child_meta_index(child_dir)
+        subagents_running = inflight_child_runs(
+            child_dir, sid, now=now_ts, index=child_indexes[child_dir],
+        )
         has_live_work = (
             sid in live.running
+            or sid in live.busy_peers
             or bg_running > 0
+            or subagents_running > 0
             or bool(live.pending_approvals.get(sid))
             or bool(live.pending_questions.get(sid))
         )
@@ -354,6 +381,7 @@ def list_catalog(
                     "mtime": float(entry.get("mtime") or 0),
                 })
                 continue
-        rows.append(_row(entry, project_work_dir, live, bg_running, now_ts=now_ts))
+        rows.append(_row(entry, project_work_dir, live, bg_running,
+                         subagents_running=subagents_running, now_ts=now_ts))
     rows.sort(key=lambda row: str(row.get("first_timestamp") or ""), reverse=True)
     return Catalog(rows=rows, folded=folded)

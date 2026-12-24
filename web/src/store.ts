@@ -172,6 +172,12 @@ export type Session = {
   forkedAtUuid?: string;
   /** Server says a run is in flight (refresh can reattach). */
   running?: boolean;
+  /** A live CLI peer is mid-turn on this session (server `cli_busy`): rows keep
+   *  arriving from another process, so the row reads as working, not unread. */
+  cliBusy?: boolean;
+  /** Child subagent runs that started and have not ended (server
+   *  `subagents_running`); a background subagent keeps its parent working. */
+  subagentsRunning?: number;
   /** True when the session's tail was sealed after an unexpected interruption. */
   interrupted?: boolean;
   /** Pending tool approval name (cross-session "Needs you"). */

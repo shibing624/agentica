@@ -2,13 +2,14 @@
 """The one session list: which sessions exist, which the default view shows, and what each row says."""
 import os
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from agentica.session import catalog as catalog_mod
 from agentica.session.catalog import LiveState, list_catalog
-from agentica.session.log import SessionLog
+from agentica.session.log import SessionLog, iso_timestamp
 
 DAY = 86400
 
@@ -148,3 +149,57 @@ class TestRow:
             log.append("user", "more")
             list_catalog(user_id="default", scope="all")
             assert preview.call_count == 2
+
+
+class TestWorkInFlightIsNotUnread:
+    """A row that keeps growing must not light the unread dot: it would re-light
+    on every row the work writes, so opening the session never clears it."""
+
+    def _row(self, sid, **kwargs):
+        rows = list_catalog(user_id="default", scope="all", **kwargs).rows
+        return next(r for r in rows if r["session_id"] == sid)
+
+    def _unread(self, proj, sid="s1"):
+        log = _session(sid, proj)
+        log.set_last_read_at(iso_timestamp(time.time() - 60))
+        log.append("assistant", "written after the read stamp")
+        return log
+
+    def test_a_busy_cli_peer_reads_as_working(self, proj):
+        self._unread(proj)
+        assert self._row("s1")["unread"] is True
+
+        row = self._row("s1", live=LiveState(busy_peers={"s1"}))
+        assert row["cli_busy"] is True
+        assert row["running"] is False
+        assert row["unread"] is False
+        assert row["triage_state"] == "working"
+
+    def test_an_in_flight_child_subagent_keeps_the_parent_working(self, proj):
+        log = self._unread(proj)
+        child = SessionLog("s1.subagent.sa_1", base_dir=str(Path(log.base_dir) / "subagents"),
+                           work_dir=str(proj), user_id="default")
+        child._write_meta({"source": "subagent", "parent_session_id": "s1", "inflight_run_id": "r1"})
+        child.append_event("subagent.start", run_id="r1")
+
+        row = self._row("s1")
+        assert row["subagents_running"] == 1
+        assert row["unread"] is False
+        assert row["triage_state"] == "working"
+
+        child._write_meta({"inflight_run_id": ""})
+        assert self._row("s1")["subagents_running"] == 0
+        assert self._row("s1")["unread"] is True
+
+    def test_a_flag_left_by_a_dead_process_expires(self, proj):
+        log = self._unread(proj)
+        child = SessionLog("s1.subagent.sa_1", base_dir=str(Path(log.base_dir) / "subagents"),
+                           work_dir=str(proj), user_id="default")
+        child._write_meta({"source": "subagent", "parent_session_id": "s1", "inflight_run_id": "r1"})
+        child.append_event("subagent.start", run_id="r1")
+        stale = time.time() - 3600
+        os.utime(child.path, (stale, stale))
+
+        row = self._row("s1")
+        assert row["subagents_running"] == 0
+        assert row["unread"] is True

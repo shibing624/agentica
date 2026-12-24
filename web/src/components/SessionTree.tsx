@@ -367,6 +367,7 @@ export function SessionTree() {
   const renderSessionRow = ({ id, session, state, workspaceName }: EnrichedRow) => {
     const side = sessionSideStatus({
       id, curSess: s.curSess, unread: session.unread, running: session.running,
+      busy: !!session.cliBusy || (session.subagentsRunning || 0) > 0,
     });
     const sourceBadge = sessionSourceBadge(session.source, S.chat.sourceLabels);
     const hits = q ? contentHits[id] : undefined;

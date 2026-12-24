@@ -125,6 +125,8 @@ export function loadSessions(
         forkedFrom: sv.forked_from || mem?.forkedFrom || "",
         forkedAtUuid: sv.forked_at_uuid || mem?.forkedAtUuid || "",
         running: sessionIsLive(id) || !!sv.running,
+        cliBusy: !!sv.cli_busy,
+        subagentsRunning: Number(sv.subagents_running) || 0,
         interrupted: !sessionIsLive(id) && !sv.running && !!sv.interrupted,
         pendingApproval: sv.pending_approval || "",
         pendingQuestion: sv.pending_question || "",

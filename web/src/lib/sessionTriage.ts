@@ -28,7 +28,8 @@ export function isSnoozeActive(snoozedUntil?: string | null, nowMs = Date.now())
 export function resolveTriageState(
   sess: Pick<
     Session,
-    "running" | "backgroundJobs" | "pendingApproval" | "pendingQuestion" | "settledAt" | "snoozedUntil"
+    "running" | "backgroundJobs" | "cliBusy" | "subagentsRunning"
+    | "pendingApproval" | "pendingQuestion" | "settledAt" | "snoozedUntil"
   >,
   live?: StreamLike,
   nowMs = Date.now(),
@@ -38,7 +39,7 @@ export function resolveTriageState(
   if (hasLiveApproval || hasLiveQuestion || sess.pendingApproval || sess.pendingQuestion) {
     return "needs_you";
   }
-  if (sess.running || (sess.backgroundJobs || 0) > 0 || live) {
+  if (sess.running || (sess.backgroundJobs || 0) > 0 || sess.cliBusy || (sess.subagentsRunning || 0) > 0 || live) {
     return "working";
   }
   if (isSnoozeActive(sess.snoozedUntil, nowMs)) {

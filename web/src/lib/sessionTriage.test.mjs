@@ -17,6 +17,8 @@ test("resolveTriageState prioritizes live needs_you > working > snoozed > settle
   assert.equal(mod.resolveTriageState({ settledAt: past, pendingApproval: "execute" }, undefined, now), "needs_you");
   assert.equal(mod.resolveTriageState({ snoozedUntil: future, running: true }, undefined, now), "working");
   assert.equal(mod.resolveTriageState({ snoozedUntil: future, backgroundJobs: 2 }, undefined, now), "working");
+  assert.equal(mod.resolveTriageState({ snoozedUntil: future, cliBusy: true }, undefined, now), "working");
+  assert.equal(mod.resolveTriageState({ snoozedUntil: future, subagentsRunning: 1 }, undefined, now), "working");
   assert.equal(mod.resolveTriageState({ snoozedUntil: future }, undefined, now), "snoozed");
   assert.equal(mod.resolveTriageState({ snoozedUntil: past }, undefined, now), "active");
   assert.equal(mod.resolveTriageState({ settledAt: past }, undefined, now), "settled");

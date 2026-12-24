@@ -240,7 +240,12 @@ class SubagentRun:
             error=self.error, tool_calls_summary=self.tool_calls_summary, token_usage=self.token_usage,
             latest_report=self.latest_report, unavailable_tools=self.unavailable_tools,
         )
-        log._write_meta({"last_finished_run_id": self.run_id})
+        updates = {"last_finished_run_id": self.run_id}
+        # Only this run's own flag: a successor may already have started in the
+        # same child, and clearing its marker would hide live work.
+        if log._read_meta(log.meta_path).get("inflight_run_id") == self.run_id:
+            updates["inflight_run_id"] = ""
+        log._write_meta(updates)
 
 
 def _collect_child_usage(child: Any) -> tuple[Optional[Any], Optional[Dict[str, Any]]]:
