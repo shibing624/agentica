@@ -179,6 +179,54 @@ def test_supervise_flag_without_a_value_is_reported(tmp_path, monkeypatch):
     assert "needs a value" in out.getvalue()
 
 
+def test_supervise_events_accepts_quoted_search_phrase(tmp_path, monkeypatch):
+    task = _seed_task(tmp_path, monkeypatch)
+    from agentica.cli.commands import supervise_cmd
+    from agentica.cli.commands.context import CommandContext
+    from agentica.supervision.store import record_event
+
+    record_event(task.id, kind="progress", summary="epoch twelve done", user_id="u")
+    out = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(out))
+    supervise_cmd._cmd_supervise(
+        CommandContext(agent_config={}, current_agent=_agent()),
+        f'events {task.id} --search "epoch twelve"',
+    )
+    assert "epoch twelve done" in out.getvalue()
+
+    bad = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(bad))
+    supervise_cmd._cmd_supervise(
+        CommandContext(agent_config={}, current_agent=_agent()),
+        f'events {task.id} --search "unterminated',
+    )
+    assert "Invalid arguments" in bad.getvalue()
+
+    eq_out = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(eq_out))
+    supervise_cmd._cmd_supervise(
+        CommandContext(agent_config={}, current_agent=_agent()),
+        f'events {task.id} --kind=progress --search="epoch twelve"',
+    )
+    assert "epoch twelve done" in eq_out.getvalue()
+
+    no_target = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(no_target))
+    supervise_cmd._cmd_supervise(
+        CommandContext(agent_config={}, current_agent=_agent()),
+        "events",
+    )
+    assert "events needs a <task_id>" in no_target.getvalue()
+
+    flag_val = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(flag_val))
+    supervise_cmd._cmd_supervise(
+        CommandContext(agent_config={}, current_agent=_agent()),
+        f"events {task.id} --kind --search foo",
+    )
+    assert "needs a value" in flag_val.getvalue()
+
+
 # ── supervise tool rendering ─────────────────────────────────────────────────
 
 

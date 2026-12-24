@@ -284,6 +284,57 @@ class TestCLIAwareness(unittest.TestCase):
         first.cancel.assert_not_called()
         second.cancel.assert_called_once_with()
 
+    def test_cmd_stop_all_does_not_cancel_other_session_bg_agents(self):
+        """`/stop all` stays scoped to the current session's background agents."""
+        from types import SimpleNamespace
+
+        mine, other = MagicMock(), MagicMock()
+        current_agent = SimpleNamespace(session_id="sess_a", user_id="default")
+        ctx = CommandContext(
+            agent_config={},
+            current_agent=current_agent,
+            bg_tasks={
+                "bg_a": {"thread": None, "agent": mine, "prompt": "a", "num": 1, "session_id": "sess_a"},
+                "bg_b": {"thread": None, "agent": other, "prompt": "b", "num": 2, "session_id": "sess_b"},
+            },
+        )
+        fake_console = MagicMock()
+        with (
+            patch.object(cli_runtime_commands, "get_console", return_value=fake_console),
+            patch.object(cli_runtime_commands, "_active_subagents", return_value=[]),
+        ):
+            cli_runtime_commands._cmd_stop(ctx, "all")
+        mine.cancel.assert_called_once_with()
+        other.cancel.assert_not_called()
+
+    def test_create_agent_without_bind_background_session_preserves_registry(self):
+        """`/background` shares the registry without hijacking the main session binding."""
+        from agentica.cli.runtime import create_agent
+        from agentica.tools.background_processes import BackgroundProcessRegistry
+
+        with tempfile.TemporaryDirectory() as td:
+            main_records = Path(td) / "main_bg"
+            registry = BackgroundProcessRegistry(
+                session_id="s_main", user_id="default", records_dir=main_records,
+            )
+            create_agent(
+                {
+                    "model_provider": "openai",
+                    "model_name": "gpt-4o-mini",
+                    "api_key": "sk-test-fake",
+                    "session_id": "s_bg_ephemeral",
+                    "session_base_dir": td,
+                    "work_dir": td,
+                    "debug": False,
+                    "auto_load_mcp": False,
+                },
+                include_ask_user_question=False,
+                background_process_registry=registry,
+                bind_background_session=False,
+            )
+            self.assertEqual(registry.session_id, "s_main")
+            self.assertEqual(registry.records_dir, main_records)
+
     def test_cmd_stop_with_nothing_running_points_at_ctrl_c(self):
         """With no background work, /stop explains it is not the run's stop key."""
         ctx = CommandContext(agent_config={}, current_agent=None)

@@ -156,7 +156,7 @@ agentica --profile gpt_responses
 | `reasoning` | `str` | Responses API 思考强度（仅 `wire_api: responses` 时生效） |
 | `max_tokens` | `int` | 单次回复的最大输出 token 数 |
 | `context_window` | `int` | 模型上下文窗口大小（用于状态栏显示和压缩水位计算，覆盖内置目录默认值） |
-| `compact_token_limit` | `int` | 压缩工作阈值（见 [上下文压缩](../advanced/compression.md)） |
+| `compact_token_limit` | `int \| str` | 压缩工作阈值；`>= 900K` 窗口默认 `400000`，传 `"off"` / `"max"` / `"unlimited"` 关闭软上限（见 [上下文压缩](../advanced/compression.md)） |
 | `temperature` / `top_p` | `float` | 采样温度与 top_p |
 | `extra_body` | `dict` | 原样透传给请求体的额外 JSON 字段 |
 | `extra_headers` | `dict` | 原样透传的 HTTP 请求头（非 `anthropic` 提供商使用） |

@@ -37,7 +37,12 @@ from agentica.mcp.config import (
     AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD,
     AUTO_DEFER_MCP_TOOL_THRESHOLD,
 )
-from agentica.mcp.importer import SUPPORTED_SOURCES, discover_external_mcp_servers, import_mcp_servers
+from agentica.mcp.importer import (
+    SUPPORTED_SOURCES,
+    discover_external_mcp_servers,
+    import_mcp_servers,
+    write_mcp_servers,
+)
 from agentica.skills.skill import Skill
 from agentica.skills.skill_loader import SkillLoader
 from agentica.tools.builtin import get_builtin_tools
@@ -88,10 +93,19 @@ def _legacy_mcp_config_path() -> Path:
     return Path(AGENTICA_HOME).expanduser() / "mcp_config.json"
 
 
+def _active_mcp_config_path() -> Path:
+    """Write back to legacy mcp_config.json when it exists and mcp.json does not."""
+    primary = _mcp_config_path()
+    if primary.exists():
+        return primary
+    legacy = _legacy_mcp_config_path()
+    if legacy.exists():
+        return legacy
+    return primary
+
+
 def _load_mcp_servers() -> dict:
-    p = _mcp_config_path()
-    if not p.exists():
-        p = _legacy_mcp_config_path()
+    p = _active_mcp_config_path()
     if not p.exists():
         return {}
     try:
@@ -102,20 +116,7 @@ def _load_mcp_servers() -> dict:
 
 
 def _save_mcp_servers(servers: dict) -> None:
-    p = _mcp_config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps({"mcpServers": servers}, indent=2, ensure_ascii=False)
-    fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=".mcp-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        os.replace(tmp_name, p)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    write_mcp_servers(_active_mcp_config_path(), servers)
 
 
 def _merge_env(existing: Optional[dict], updates: Optional[dict], unset: Optional[list]) -> dict:
@@ -144,7 +145,7 @@ async def list_mcp_servers():
     try:
         from agentica.tools.mcp_tool import McpTool, load_cached_tool_specs
 
-        cfg_path = _mcp_config_path() if _mcp_config_path().exists() else _legacy_mcp_config_path()
+        cfg_path = _active_mcp_config_path()
         for name in servers:
             try:
                 tool = McpTool.from_config(server_names=[name], config_path=str(cfg_path))
@@ -265,7 +266,9 @@ async def update_mcp_server(
 
 @router.get("/mcp/import/preview")
 async def preview_mcp_import():
-    preview = await asyncio.to_thread(discover_external_mcp_servers, SUPPORTED_SOURCES)
+    preview = await asyncio.to_thread(
+        discover_external_mcp_servers, SUPPORTED_SOURCES, target_path=_active_mcp_config_path(),
+    )
     sanitized_servers = [
         {k: v for k, v in item.items() if k != "config"}
         for item in preview["servers"]
@@ -290,6 +293,7 @@ async def run_mcp_import(
         names=body.names,
         overwrite=body.overwrite,
         defer_loading=body.defer_loading,
+        target_path=_active_mcp_config_path(),
     )
     if result["imported"]:
         await svc._invalidate_cache()

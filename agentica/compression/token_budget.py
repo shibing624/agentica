@@ -46,19 +46,25 @@ def _format_window_toc(
 ) -> List[str]:
     if not window_toc:
         return []
-    recent = list(window_toc)[-20:]
-    lines = ["Window index (oldest -> newest):"]
-    used = len(lines[0])
-    for wid, topic in recent:
+    header = "Window index (oldest -> newest):"
+    used = len(header)
+    selected: List[str] = []
+    # Walk newest-first so trimming to max_chars drops the oldest windows, not the latest.
+    for wid, topic in reversed(window_toc):
+        if len(selected) >= 20:
+            break
         clean = " ".join((topic or "").split())[:100]
         if not clean:
             continue
         item = f"- W{wid}: {clean}"
         if used + len(item) + 1 > max_chars:
             break
-        lines.append(item)
+        selected.append(item)
         used += len(item) + 1
-    return lines if len(lines) > 1 else []
+    if not selected:
+        return []
+    selected.reverse()
+    return [header, *selected]
 
 
 def full_window_text(
@@ -79,9 +85,9 @@ def full_window_text(
     #29256 carries ``Previous context window id`` for the same reason). Every
     fragment used to say only ``Current context window N``, so after a cut the
     model could not tell a first window from a fifth and read the recovery
-    advice below as boilerplate. ``window_id`` is per-process — it restarts at
-    1 on resume, where the turns are *not* gone (they replay from the log), so
-    staying quiet there is correct as well.
+    advice below as boilerplate. When a session log is attached, ``window_id``
+    advances monotonically past prior ``compact_boundary`` entries on resume;
+    without a log, it is per-process and starts at 1.
     """
     lines = [f"Current context window {window_id}."]
     if window_id > 1 and notes_path:

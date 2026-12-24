@@ -91,7 +91,7 @@ _tail_interrupted_cache: "OrderedDict[str, tuple[int, int, bool]]" = OrderedDict
 _tail_interrupted_lock = threading.Lock()
 
 _WINDOW_TOC_CACHE_MAX = 64
-_window_toc_cache: "OrderedDict[str, tuple[int, int, List[tuple]]]" = OrderedDict()
+_window_toc_cache: "OrderedDict[str, tuple[int, int, int, List[tuple]]]" = OrderedDict()
 _window_toc_lock = threading.Lock()
 
 
@@ -737,21 +737,23 @@ class SessionLog:
         self._last_request_model_id = None
         return entry_uuid
 
-    def window_toc(self, limit: int = 20) -> List[tuple]:
-        """Return ``[(window_id, topic), ...]`` for past compact boundaries."""
+    def _scan_compact_boundaries(self) -> tuple[int, List[tuple]]:
+        """Return ``(max_window_id, [(window_id, topic), ...])``, cached by stat."""
         if not self.path.exists():
-            return []
+            return 0, []
         path_str = str(self.path)
         try:
             stat = self.path.stat()
         except OSError:
-            return []
+            return 0, []
         with _window_toc_lock:
             cached = _window_toc_cache.get(path_str)
             if cached is not None and cached[0] == stat.st_size and cached[1] == stat.st_mtime_ns:
                 _window_toc_cache.move_to_end(path_str)
-                return list(cached[2][-max(1, limit):])
+                return cached[2], list(cached[3])
         items: List[tuple] = []
+        max_wid = 0
+        boundary_count = 0
         try:
             with open(self.path, "rb") as f:
                 for raw in f:
@@ -763,17 +765,35 @@ class SessionLog:
                         continue
                     if entry.get("type") != "compact_boundary":
                         continue
+                    boundary_count += 1
                     wid = entry.get("window_id")
+                    if wid is not None:
+                        wid_int = int(wid)
+                        if wid_int > max_wid:
+                            max_wid = wid_int
+                    else:
+                        if boundary_count > max_wid:
+                            max_wid = boundary_count
                     topic = entry.get("window_topic") or entry.get("summary") or ""
                     if wid is not None and topic:
                         items.append((int(wid), str(topic)[:100]))
         except OSError:
-            return []
+            return 0, []
         with _window_toc_lock:
-            _window_toc_cache[path_str] = (stat.st_size, stat.st_mtime_ns, items)
+            _window_toc_cache[path_str] = (stat.st_size, stat.st_mtime_ns, max_wid, items)
             _window_toc_cache.move_to_end(path_str)
             while len(_window_toc_cache) > _WINDOW_TOC_CACHE_MAX:
                 _window_toc_cache.popitem(last=False)
+        return max_wid, items
+
+    def last_window_id(self) -> int:
+        """Highest ``window_id`` recorded on past compact boundaries (0 if none)."""
+        max_wid, _ = self._scan_compact_boundaries()
+        return max_wid
+
+    def window_toc(self, limit: int = 20) -> List[tuple]:
+        """Return ``[(window_id, topic), ...]`` for past compact boundaries."""
+        _, items = self._scan_compact_boundaries()
         return items[-max(1, limit):]
 
     def lineage_key(self, model: Optional[str] = None) -> str:

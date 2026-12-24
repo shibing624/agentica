@@ -22,7 +22,7 @@ uv tool install --force "agentica[gateway]"
 agentica-gateway
 ```
 
-默认监听 `http://127.0.0.1:8881`。启动日志会打印首次免密打开的地址（`http://127.0.0.1:8881/chat?token=...`），或者初始管理员账号 `default` 的随机登录密码（用于 `/login`）。
+默认监听 `http://127.0.0.1:8881`。首次启动会自动创建 `default` 账号并生成初始随机密码（打印在启动日志里，同时保存在 `0600` 权限的 `$AGENTICA_HOME/gateway/initial-password` 中，用于 `/login` 登录；改密后明文文件会自动删除）。本机桌面版与 CLI/脚本走机器令牌（`POST /api/auth/redeem` 兑换 Cookie，或 `Authorization: Bearer` / `X-Agentica-Token`），不再使用 `?token=` URL 登录。
 
 ```bash
 agentica-gateway --set-password      # 设置或修改网页登录密码
@@ -67,17 +67,26 @@ brew upgrade --cask shibing624/tap/agentica
 
 ### 会话侧栏
 
-- 侧栏默认只列 **gateway 会话**（Web、桌面端、IM）。设置 › 常规「显示 CLI 会话」打开后才加入 CLI 会话；SDK 脚本和没有记录来源的旧日志不进这个列表。正在运行的会话始终列出。接口是 `GET /api/sessions?scope=recent|all&recent_days=30`，默认 `recent`；响应含 `hidden`（被折叠的较早/归档会话数），会话行由 `agentica.session.catalog` 产出。
+- 侧栏默认同时显示 **gateway 会话与 CLI 会话**（设置 › 常规「显示 CLI 会话」`show_cli_sessions` 默认开启，可随时关闭）；SDK 脚本和没有记录来源的旧日志不进这个列表。正在运行、有子代理或 CLI 进程忙碌的会话显示为工作态（而非未读），并始终列出。接口是 `GET /api/sessions?scope=recent|all&recent_days=30`，默认 `recent`；响应含 `hidden`（被折叠的较早/归档会话数），会话行由 `agentica.session.catalog` 产出。
+- 置顶会话固定显示在对应工作区顶部（标题前带置顶图标），归档会话按状态分组，支持工作区一键归档；新建会话与 CLI、IM 统一使用 `s_*` ID 格式，兼容历史 uuid4 会话。
+- 左侧大纲 `ChatNav` 与消息分页解耦：全局轮次索引与大纲缓存在 SQLite `session_read_cache.db` 中，支持双向窗口分页跳转；右侧文件预览切换标签、会话或面板时会保留滚动位置。
 - `recent` 由 `agentica.session.catalog.list_catalog` 统一折叠超过 `recent_days` 天的会话（计入 `hidden`），不再按来源豁免；在跑、有后台任务、置顶的不折叠，归档的只在归档视图。`all` 去掉天窗口，仍不含 SDK 和无来源的旧日志。
 - 来源、可见性和标题统一由 `agentica.session.catalog` 读取 `<session_id>.meta.json`：识别 `gateway` / `cli` / 各 IM 渠道 / `cron`，无字段时按 CLI 偏好、`last_read_at`、旧 channel id 推断 `source` 与 `origin`，标题走 `SessionLog.display_title`。
 - 每个项目分组默认显示 5 条，当前会话和运行中的会话不会被折叠；搜索同时匹配标题、项目名和首条消息。
 - 实测 5000 个会话：默认请求约 0.4 秒、12KB（原来约 5.5 秒、1.9MB）。
 
+### 近期新增能力
+
+- **会话分享（Share Dock）**：支持单轮与多轮/整会话分享，导出 PNG 图片（长图预警）、离线 HTML（自动内联 KaTeX 样式与 woff2 字体）、Markdown，或上传 COS 生成在线链接；开启隐私脱敏，基于消息身份锚定轮次。
+- **Computer Use 悬浮预览与独立窗口（`/cua-pip`）**：CUA 工具截图经有界帧缓存（持久化到 `$AGENTICA_CACHE_DIR/cua/`）通过 HTTP/SSE 旁路推送，不进入 LLM 上下文或 JSONL；支持页面内悬浮窗、记忆尺寸位置，以及独立 `/cua-pip` 画中画窗口。
+- **插件、MCP、Skills 与 CLI 工具管理**：插件页统一提供内置工具浏览、MCP 服务增删改与外部导入（Claude Code / Codex，支持切换 `defer_loading`）、用户自有 Skills 增删改与上传（打包内置技能只读），以及本地 CLI 工具管理（`$AGENTICA_HOME/cli_tools.json`）；编辑器以对话框打开并附完整字段标签。
+- **中断一键续跑与轨迹联动**：因重启/中断停下的会话展示一键续跑横幅；Trace 页面提供精简的 CLI 恢复命令 `agentica resume <id>`。
+
 ---
 
-## 多账号
+## 账号与数据分区
 
-管理员（`default`）登录后，点击网页右侧 **「用户管理」**（`/users`）即可新增普通账号、重置密码或删除账号。
+个人助理默认固定共用 `default` 分区（Web / CLI / IM 一致，不再通过 `DEFAULT_USER_ID` 环境变量覆盖）。管理员（`default`）登录后，点击网页右侧 **「用户管理」**（`/users`）可新增普通账号、重置密码或删除账号。
 
 每个账号有自己的会话列表、记忆（`MEMORY.md` / `AGENTS.md`）和定时任务，互相不可见。
 

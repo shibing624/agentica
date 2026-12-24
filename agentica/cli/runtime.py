@@ -414,6 +414,7 @@ def create_agent(
     worktree_binder=None,
     approve=None,
     enable_session_log: bool = True,
+    bind_background_session: bool = True,
 ):
     """Helper to create or recreate an Agent with built-in tools and current config.
 
@@ -558,7 +559,7 @@ def create_agent(
             session_id = forked.session_id
             agent_config["session_id"] = session_id
 
-    if background_process_registry is not None and enable_session_log:
+    if background_process_registry is not None and enable_session_log and bind_background_session:
         from agentica.session.log import SessionLog as _BgSessionLog
 
         _bg_log = _BgSessionLog(

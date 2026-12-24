@@ -66,7 +66,7 @@ would surface as a blank window.
 
 The gateway's cookie holds a *session*, not the machine token: the token is per
 process, so a cookie holding it would expire on every gateway restart. The
-shell redeems the token from `runtime.json` against `/api/status?token=…` and
+shell redeems the token from `runtime.json` via `POST /api/auth/redeem` and
 copies the session it gets back into Electron's cookie jar, so the page loads
 already signed in and the renderer never sees the token. That round trip is
 also the check that a stale `runtime.json` token still belongs to whatever is

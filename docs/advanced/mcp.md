@@ -65,23 +65,59 @@ async def stdio_example():
         print(client.extract_result_text(result))
 ```
 
-### JSON 配置
+### JSON 配置文件与自动发现
+
+Agentica 按当前目录向上查找，最后兜底用户目录 `$AGENTICA_HOME`（默认 `~/.agentica/`），支持的文件名优先级为：
+
+`mcp.json` → `mcp_config.json` → `mcp_config.yaml` → `mcp_config.yml`
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@anthropic/mcp-filesystem", "/path/to/dir"],
+      "defer_loading": false
+    }
+  }
+}
+```
 
 ```python
-from agentica import MCPConfig
+from agentica import Agent, MCPConfig
 
-config = MCPConfig(
-    servers=[
-        {
-            "name": "filesystem",
-            "command": "npx",
-            "args": ["-y", "@anthropic/mcp-filesystem", "/path/to/dir"],
-        }
-    ]
-)
-
+config = MCPConfig(config_path="/path/to/mcp.json")
 agent = Agent(mcp_config=config)
 ```
+
+### 从 Claude Code / Codex 导入
+
+可以直接把外部工具里已配置的 MCP 服务导入 Agentica（也可在 Web 插件页预览并一键导入）：
+
+```bash
+agentica mcp list
+agentica mcp import --dry-run
+agentica mcp import claude-code --defer-loading   # 支持 claude-code / codex / all
+agentica mcp import --overwrite
+```
+
+### 延迟加载（`defer_loading`）与 `use_capability` 代理
+
+为避免动态增删大型 MCP 服务破坏 Prompt Cache 前缀，可以将单个 server 设为 `"defer_loading": true`；未显式设置时，满足以下任一预算阈值也会自动延迟加载：
+
+- 单服务工具数阈值：`AUTO_DEFER_MCP_TOOL_THRESHOLD = 8`
+- 单服务 schema 字符阈值：`AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD = 6000`
+- 总 schema 字符阈值：`AUTO_DEFER_MCP_TOTAL_SCHEMA_CHARS_THRESHOLD = 12000`
+
+被延迟的 MCP 工具不会直接展开到顶层 tools schema，而是通过固定三字段的 `use_capability` 代理工具按需访问：
+
+| `action` | 作用 |
+|---|---|
+| `search` | 按关键词检索匹配的 deferred 工具 |
+| `list` | 列出所有 deferred 工具名与简介 |
+| `inspect` | 查看单个 deferred 工具的完整 JSON schema |
+| `call` | 按名称与参数调用（仍走原有审批与护栏） |
+| `decline` | 显式拒绝调用某个工具 |
 
 ## 工具过滤
 

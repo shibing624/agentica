@@ -335,7 +335,17 @@ class CompressionManager:
                 )
                 self.last_notes_authored = await _write_notes(model)
 
-        self.window_id += 1
+        toc_entries: List[Tuple[int, str]] = []
+        if slog is not None:
+            toc_entries = slog.window_toc(limit=20)
+        elif self._window_toc:
+            toc_entries = list(self._window_toc[-20:])
+
+        # Resume creates a fresh CompressionManager starting at 0; advance past
+        # every prior compact_boundary (including untitled ones) so window_id is
+        # monotonic across resumes.
+        max_log_wid = slog.last_window_id() if slog is not None else 0
+        self.window_id = max(self.window_id, max_log_wid) + 1
         self.reminder_claimed = False
 
         tokens_left = working if working else context_window
@@ -357,11 +367,6 @@ class CompressionManager:
         # across subsequent window cuts after they age out of <recent_context>.
         notes_text, dropped_span = rollover_handover(covered, notes_path)
         window_topic = _derive_window_topic(notes_text, covered)
-        toc_entries: List[Tuple[int, str]] = []
-        if slog is not None:
-            toc_entries = slog.window_toc(limit=20)
-        elif self._window_toc:
-            toc_entries = list(self._window_toc[-20:])
         if window_topic:
             self._window_toc.append((self.window_id, window_topic))
             if len(self._window_toc) > 20:

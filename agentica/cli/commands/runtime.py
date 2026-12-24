@@ -699,8 +699,10 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
     settled = [v for v in all_terminals if v.get("status") not in _LIVE_JOB_STATUSES]
     subagents = _active_subagents(ctx)
     supervision = _supervision_tasks(ctx, all_sessions=want_all)
-    has_foreign = want_all and any(
-        _session_tag(str(v.get("session_id") or ""), current_sid) for v in all_terminals
+    has_foreign = want_all and (
+        any(_session_tag(str(v.get("session_id") or ""), current_sid) for v in all_terminals)
+        or any(_session_tag(str(getattr(t, "session_id", "") or ""), current_sid) for t in supervision)
+        or any(_session_tag(str(info.get("session_id") or ""), current_sid) for _, info in active_agents)
     )
 
     if not active_agents and not all_terminals and not subagents and not supervision:
@@ -864,6 +866,10 @@ def _cmd_background(ctx: CommandContext, cmd_args: str = ""):
             # would park the thread with no owner to answer it.
             include_ask_user_question=False,
             background_process_registry=ctx.background_processes,
+            # Keep the shared registry bound to the main interactive session;
+            # rebinding it to this ephemeral /bg session_id would mis-stamp all
+            # subsequent main-session background terminals.
+            bind_background_session=False,
         )
         bg_tasks[task_id]["agent"] = bg_agent
 
@@ -968,7 +974,11 @@ def _cmd_stop(ctx: CommandContext, cmd_args: str = ""):
     for view in subagents:
         _stop_subagent(view["agent_id"], view["run_id"])
 
+    current_sid = _current_session_id(ctx)
+
     def _matches_agent(tid: str, info: dict) -> bool:
+        if current_sid and info.get("session_id") and info.get("session_id") != current_sid:
+            return False
         if target.lower() in {"all", "*"}:
             return True
         return target in {tid, str(info.get("num")), f"#{info.get('num')}"}

@@ -11,6 +11,7 @@ two surfaces cannot drift.
 
 from __future__ import annotations
 
+import shlex
 from typing import Any, Dict, List, Optional, Tuple
 
 from rich.markup import escape
@@ -206,7 +207,12 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
     agent, session_id, user_id = _agent_scope(ctx)
 
     raw = (cmd_args or "").strip()
-    tokens = raw.split()
+    try:
+        tokens = shlex.split(raw)
+    except ValueError as exc:
+        con.print(f"  [red]Invalid arguments: {escape(str(exc))}[/red]")
+        con.print(_USAGE)
+        return
     include_done = False
     cross_session = False
     events_mode = False
@@ -222,15 +228,27 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
             cross_session = True
         elif low == "events":
             events_mode = True
+        elif low.startswith("--kind=") or low.startswith("kind="):
+            kind_filter = tok.split("=", 1)[1]
+            if not kind_filter:
+                con.print(f"  [red]{escape(tok)} needs a value.[/red]")
+                con.print(_USAGE)
+                return
         elif low in {"--kind", "kind"}:
-            if idx + 1 >= len(tokens):
+            if idx + 1 >= len(tokens) or tokens[idx + 1].lower() in {"--search", "--kind", "--all"}:
                 con.print(f"  [red]{escape(tok)} needs a value.[/red]")
                 con.print(_USAGE)
                 return
             kind_filter = tokens[idx + 1]
             idx += 1
+        elif low.startswith("--search=") or low.startswith("search="):
+            search = tok.split("=", 1)[1]
+            if not search:
+                con.print(f"  [red]{escape(tok)} needs a value.[/red]")
+                con.print(_USAGE)
+                return
         elif low in {"--search", "search"}:
-            if idx + 1 >= len(tokens):
+            if idx + 1 >= len(tokens) or tokens[idx + 1].lower() in {"--search", "--kind", "--all"}:
                 con.print(f"  [red]{escape(tok)} needs a value.[/red]")
                 con.print(_USAGE)
                 return
@@ -239,6 +257,11 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
         elif not target:
             target = tok
         idx += 1
+
+    if events_mode and not target:
+        con.print("  [red]events needs a <task_id>.[/red]")
+        con.print(_USAGE)
+        return
 
     try:
         if target or cross_session or not session_id:

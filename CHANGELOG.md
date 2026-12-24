@@ -10,6 +10,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **修复压缩、CLI 与 Web 插件多处 bug**：
+  1. **`_format_window_toc` 截断方向反转**（`agentica/compression/token_budget.py`）：此前正序遍历并在超出 2000 字符时 `break`，导致超长时丢掉**最新**窗口而非最旧窗口。改为倒序直接遍历挑选最多 20 条最新非空条目，再反转回 `oldest -> newest` 显示。
+  2. **`/resume` 后换窗 `window_id` 重复写 `W1`**（`agentica/session/log.py`、`agentica/compression/manager.py`）：新进程里 `CompressionManager.window_id` 从 0 重启，续聊首次换窗时向已有边界的日志再写入重复 `W1`。新增共享 stat 缓存扫描的 `SessionLog.last_window_id()`（涵盖无 `window_topic` 与旧日志边界），按 `max(self.window_id, slog.last_window_id()) + 1` 单调递增。
+  3. **`/background` 劫持主会话后台进程注册表**（`agentica/cli/runtime.py`、`agentica/cli/commands/runtime.py`）：此前 `/background` 传入共享的 `ctx.background_processes` 并触发 `bind_session` 改写成临时后台会话 ID，导致之后主会话启动的 `execute(background=True)` 全部被标成后台会话并从 `/ps` 消失。现为 `create_agent` 增加 `bind_background_session=False` 保持主会话绑定不变。
+  4. **`/stop all` 跨会话误杀后台代理 & `/ps all` 漏打跨会话提示**（`agentica/cli/commands/runtime.py`）：补齐 `_cmd_stop` 遍历 `ctx.bg_tasks` 时的 `session_id` 过滤，以及 `/ps all` 在仅有跨会话监督任务或后台代理时的横幅提示。
+  5. **`/supervise` 参数解析健壮性**（`agentica/cli/commands/supervise_cmd.py`）：改用 `shlex.split` 支持带引号短语，支持 `--kind=K` / `--search=S` 写法，拦截缺失值与 `events` 缺少 `<task_id>` 的用法。
+  6. **Web MCP 配置路径与写入统一**（`agentica/mcp/importer.py`、`gateway/src/agentica_gateway/routes/plugins.py`）：导出共享的 `write_mcp_servers` 原子写回当前生效文件（避免仅存旧 `mcp_config.json` 时新建 `mcp.json` 将其遮蔽，并保留额外顶层字段），并统一 `list_mcp_servers` / 导入路由的路径来源。
+  7. 同步修复 `tests/core/test_ticket_identity.py::test_the_command_context_reads_the_shared_job_view` 中 mock `SimpleNamespace` 缺少 `current_agent=None` 导致的 `AttributeError`。
+
+- **压缩与长会话管理升级（V1/V2）**：
+  - 1M 及以上超长窗口（`>= 900_000` token）默认启用 `compact_token_limit = 400_000` 软上限（可用 `"off"` / `"max"` / `"unlimited"` / `UNLIMITED_COMPACT_LIMIT` 显式关闭）。
+  - Layer 1 修剪优先保护最近 `PRUNE_PROTECT_RECENT_TOKENS`（`16_000` token）的已读工具输出。
+  - Layer 2 换窗引入两段式交接笔记（`## Standing Facts & Constraints` / `## Active Working State`）、覆盖前快照（`.notes.history.json`，保留 20 份）、5 级降级压缩重试（`flatten_transcript_for_notes`）、原文近期上下文 `<recent_context>`（默认 `15_000` token、上限工作窗口 12%）、实时活跃任务快照 `<active_work>`、历史窗口索引 Window TOC，以及 `search_session` 的窗口/轮次标签与近窗加权（支持 `recent_windows`）。
+
+- **CLI 监督与会话隔离对齐**：
+  - 新增只读 `/supervise`（别名 `/sv`）命令（`/supervise [all]`、`/supervise <task_id>`、`/supervise events <task_id> [--kind K] [--search S]`），状态栏显示实时后台/子代理/监督计数。
+  - `/ps` 默认仅展示当前会话工作，`/ps all` 跨会话显示并加 `[other session: <id>]` 标签；统一新建会话 ID 为 `s_*` 格式（兼容历史 uuid4）。
+  - 新增 `agentica mcp list` 与 `agentica mcp import [claude-code|codex|all]`；MCP 按服务延迟加载配置项 `defer_loading`（支持 schema 预算自动延迟与 `use_capability` 的 `search` 动作）。
+
+- **Web / Gateway / Desktop 更新**：
+  - 侧栏「显示 CLI 会话」（`show_cli_sessions`）默认开启；置顶会话固定于工作区顶部；CLI 忙碌或子代理运行中的会话显示为工作态而非未读。
+  - 新增会话底部 Share Dock（单轮/多轮导出 PNG、内联 KaTeX 的离线 HTML、Markdown 及 COS 在线链接）；新增 CUA 悬浮预览与 `/cua-pip` 独立窗口（截图持久化于 `$AGENTICA_CACHE_DIR/cua/`）；新增插件/MCP/Skills/CLI 工具管理页与对话框编辑。
+  - 全局大纲 `ChatNav` 解耦并迁入 SQLite `session_read_cache.db`，支持双向分页跳转；右侧文件预览保留滚动位置；中断会话支持一键续跑横幅。
+
 - **Gateway 去掉 `DEFAULT_USER_ID` 环境变量覆盖**：个人助理只有一个人，Web / CLI / IM 固定共用
   `default` 分区（`gateway/src/agentica_gateway/accounts.py::DEFAULT_ACCOUNT_ID`）。
   **升级注意**：若此前用 `DEFAULT_USER_ID=<其他值>` 启动过网关，`auth.json` 里那条旧账号不再被

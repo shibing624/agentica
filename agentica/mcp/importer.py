@@ -148,7 +148,8 @@ def _load_target_servers(path: Path) -> Dict[str, Any]:
     return dict(servers) if isinstance(servers, dict) else {}
 
 
-def _write_target_servers(path: Path, servers: Dict[str, Any]) -> None:
+def write_mcp_servers(path: Path, servers: Dict[str, Any]) -> None:
+    """Atomically write ``mcpServers`` to ``path``, preserving other top-level JSON keys."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: Dict[str, Any] = {}
     if path.exists():
@@ -260,7 +261,7 @@ def import_mcp_servers(
         imported.append({"name": name, "source": item["source"]})
 
     if imported and not dry_run:
-        _write_target_servers(dest, target_servers)
+        write_mcp_servers(dest, target_servers)
 
     return {
         "target_path": str(dest),

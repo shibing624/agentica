@@ -386,11 +386,22 @@ class TestMcpCrud:
     def test_legacy_mcp_config_json_is_still_listed(self, client):
         c, _, home = client
         (home / "mcp_config.json").write_text(
-            json.dumps({"mcpServers": {"legacy": {"command": "echo", "args": ["ok"]}}}),
+            json.dumps({
+                "meta": {"keep": True},
+                "mcpServers": {"legacy": {"command": "echo", "args": ["ok"]}},
+            }),
             encoding="utf-8",
         )
         rows = c.get("/api/mcp/servers").json()["servers"]
         assert [r["name"] for r in rows] == ["legacy"]
+        # Mutating while only legacy mcp_config.json exists writes back in place
+        # (never shadowing it with a new mcp.json) and preserves extra top-level keys.
+        added = c.post("/api/mcp/servers", json={"name": "extra", "command": "echo", "args": ["hi"]})
+        assert added.status_code == 200
+        assert not (home / "mcp.json").exists()
+        saved = json.loads((home / "mcp_config.json").read_text(encoding="utf-8"))
+        assert saved["meta"] == {"keep": True}
+        assert set(saved["mcpServers"]) == {"legacy", "extra"}
 
     def test_url_server_is_sse(self, client):
         c, _, _ = client

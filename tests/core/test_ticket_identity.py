@@ -194,7 +194,7 @@ def test_the_command_context_reads_the_shared_job_view(tmp_path):
     registry = BackgroundProcessRegistry(
         session_id="s1", records_dir=records,
     )
-    ctx = types.SimpleNamespace(background_processes=registry)
+    ctx = types.SimpleNamespace(background_processes=registry, current_agent=None)
 
     # The old read path saw nothing: the job was never started in this process.
     assert registry.list(include_finished=True) == []

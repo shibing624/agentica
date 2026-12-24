@@ -17,11 +17,16 @@ agentica
 agentica --query "用 Python 写一个快速排序"
 agentica --query "检查当前目录的 git diff 有没有明显 bug" --print
 
-# 3. 恢复上一次的会话（支持传入序号、会话名或 ID 前缀）
-agentica resume a8c3f217
+# 3. 恢复上一次的会话（统一为 s_* ID 格式；支持传入序号、会话名或 ID 前缀，兼容历史 uuid4）
+agentica resume s_a8c3f217
 
 # 4. 临时指定某个已配置的模型 profile 启动
 agentica --profile deepseek_pro
+
+# 5. 查看或导入外部 MCP 服务（Claude Code / Codex）
+agentica mcp list
+agentica mcp import --dry-run
+agentica mcp import claude-code --defer-loading
 ```
 
 ---
@@ -83,7 +88,8 @@ agentica --profile deepseek_pro
 | `/steer <指令>` / `/queue <指令>` | 运行中途立刻纠偏当前轮次（`/steer`），或把新任务排进下一轮队列（`/queue`） |
 | `/worktree [new\|merge\|remove] <名>` | 为任务创建独立的 Git 分支与目录，改完一键合回（详见 [Worktree](../multi-agent/worktrees.md)） |
 | `/list-agents`（或 `/peers`） | 查看本机正在运行的其他 CLI 会话、所在分支与正在修改的文件 |
-| `/ps` / `/stop <id\|all>` | 查看后台运行中的命令与子代理（`sa_…`）；用 `/stop <id>`（如 `/stop sa_…`）或 `/stop all` 停止 |
+| `/ps [all]` / `/stop <id\|all>` | 默认查看**当前会话**的后台命令、子代理（`sa_…`）与长程监督任务；`/ps all` 跨会话查看并给其他会话条目加 `[other session: <id>]` 标签。`/stop <id>` 或 `/stop all` 也默认仅作用当前会话 |
+| `/supervise [all]`（或 `/sv`） | 只读长程监督面板：列出监督任务、查看单个任务监控器与最近事件（`/supervise <task_id>`），或按类型/关键词查事件（`/supervise events <task_id> [--kind K] [--search "S"]`）；`/supervise all` 包含已结束与其他会话任务 |
 
 ### 后台命令完成后怎么通知
 
@@ -175,7 +181,7 @@ settings:
 | `--worktree <名称>` | — | 启动在独立的 `.worktrees/<名称>` 分支目录中 |
 | `--permissions` | `allow-all` | 初始权限档位：`read-only` / `auto` / `allow-all` |
 | `--sandbox` | `off` | 设为 `workspace-write` 开启系统级沙箱 |
-| `--compact-token-limit` | — | 设置当前会话的上下文压缩工作上限 |
+| `--compact-token-limit` | 自动解析 | 设置当前会话的上下文压缩工作上限（1M 及以上窗口默认 `400000`，传 `off` / `max` / `unlimited` 可关闭软上限） |
 | `--no-evict` / `--no-auto-compact` | — | 关闭「到换窗线先修剪旧工具结果」/「修剪不够时空窗换窗」 |
 | `--tools` | — | 追加额外工具（如 `--tools duckduckgo arxiv wikipedia`） |
 | `--enable-diagnostics` | 开 | 编辑文件后自动运行 Pyright/LSP 语法诊断（`--no-enable-diagnostics` 关闭） |
