@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 """The gateway's personal-assistant owner partition is fixed to ``default``."""
+import pytest
+
+pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
 
 
 def test_default_account_is_fixed_and_ignores_env_override(monkeypatch):
