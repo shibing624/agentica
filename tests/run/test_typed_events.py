@@ -542,12 +542,21 @@ async def test_stream_delivers_cross_thread_bus_event_before_sentinel_with_zero_
 
 
 def test_run_package_stream_not_shadowed_by_submodule():
-    import agentica.run
-    import agentica.run.streaming
+    import importlib
+    import agentica
+    from agentica import Agent, run as top_level_run
 
-    assert agentica.run.stream is stream
-    assert agentica.run.stream is agentica.run.streaming.stream
-    assert callable(agentica.run.stream)
+    run_pkg = importlib.import_module("agentica.run")
+    streaming_mod = importlib.import_module("agentica.run.streaming")
+
+    assert run_pkg.stream is stream
+    assert run_pkg.stream is streaming_mod.stream
+    assert callable(run_pkg.stream)
+    # Top-level `agentica.run` stays the callable coroutine function even after
+    # importing `Agent` and `agentica.run.*`.
+    assert top_level_run is streaming_mod.run
+    assert agentica.run is streaming_mod.run
+    assert callable(agentica.run)
 
 
 @pytest.mark.asyncio

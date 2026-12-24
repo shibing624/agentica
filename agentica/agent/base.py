@@ -6,7 +6,7 @@
 Architecture:
 - Agent defines identity and capabilities ("who I am, what I can do")
 - Runner handles execution (LLM calls, tool calls, streaming, memory updates)
-- Mixins: PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin
+- Mixins: PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin
 - Session state: in-memory WorkingMemory (serializable via to_dict/from_dict)
 - Multi-modal: images/videos/audio passed as run() parameters, not stored on Agent
 
@@ -102,7 +102,6 @@ _EXPERIENCE_SNAPSHOT_NOTE = (
 from agentica.agent.prompts import PromptsMixin
 from agentica.agent.as_tool import AsToolMixin
 from agentica.agent.tools import ToolsMixin
-from agentica.agent.printer import PrinterMixin
 from agentica.agent.goal_mixin import GoalMixin
 
 
@@ -119,7 +118,7 @@ class SteerItem(NamedTuple):
 
 
 @dataclass(init=False)
-class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
+class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
     """AI Agent — defines identity and capabilities.
 
     Agent only describes "who I am, what I can do".

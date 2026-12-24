@@ -62,7 +62,8 @@ class TestMemoryLeak(TestCase):
 
     def test_model_functions_agent_weakref(self):
         """Test Model.functions holding Agent references via Function._agent weakref."""
-        from agentica import Agent, OpenAIChat
+        from agentica import Agent
+        from agentica.model.openai.chat import OpenAIChat
 
         def my_tool(query: str) -> str:
             """Search tool."""

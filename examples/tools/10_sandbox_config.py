@@ -24,7 +24,9 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, SandboxConfig
+from agentica import Agent
+from agentica.agent.config import SandboxConfig
+from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.builtin import BuiltinFileTool, BuiltinExecuteTool
 
 

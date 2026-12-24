@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes (SDK v2.0 Surface Convergence)
+
+- **顶层 `agentica/__init__.py` 收敛至 24 个 Tier 1 核心符号**（冷启动 <20ms，零重型依赖导入）：
+  - 仅保留 `__version__`、`Agent`、`run` / `stream` / `run_sync` / `stream_sync`、`agent_loop` / `iter_run` / `TurnStep`、`Tool` / `Toolset` / `HostedTool` / `tool` / `ToolContext`、`Middleware`、`Event`、`RunResult` / `RunOptions` / `RunMetadata` / `RunBreakReason`、`Session`、`Model` / `Message` / `create_model`。
+  - **移除 13 个顶层厂商别名工厂**（`DeepSeekChat`、`MoonshotChat`、`ArkChat`、`TogetherChat`、`GrokChat`、`YiChat`、`QwenChat`、`ZhipuAIChat`、`NvidiaChat`、`SambanovaChat`、`OpenRouterChat`、`FireworksChat`、`InternLMChat`、短别名及 `PROVIDER_FACTORIES`）→ 统一迁移至 `create_model("provider:model_id", ...)` 或 `agentica.llm.*`。
+  - **移除 ~197 个非 Tier 1 顶层导出**（`OpenAIChat`、`DeepAgent`、`Builtin*Tool`、`Workspace`、`RunResponse`、`RunConfig`、`InputGuardrail` 等）→ 改为从规范子模块导入（`agentica.llm`、`agentica.presets`、`agentica.toolsets`、`agentica.run`、`agentica.middleware`、`agentica.workspace`、`agentica.guardrails`）。
+  - **语义纠正**：顶层 `agentica.Tool` 现在指向单工具 `agentica.tools.base.Function`（与 `@tool` 一致），工具集合基类为 `agentica.Toolset`；顶层 `agentica.ToolContext` 现在指向泛型依赖注入上下文 `agentica.tools.context.ToolContext`（Guardrail 用 `ToolContext` 请从 `agentica.guardrails` 导入）。
+- **从 `Agent` 继承链中移除 `PrinterMixin`**：`Agent` 不再暴露 `print_response` / `print_response_stream` / `print_response_sync` / `print_response_stream_sync` / `cli_app` 方法 → 迁移至独立函数 `from agentica.agent.printer import print_result, print_stream, print_stream_sync`。
+- **移除 `PromptConfig` 中的 4 个早期 phidata 遗留布尔开关**：删除 `use_default_user_message`、`prevent_hallucinations`、`prevent_prompt_leakage`、`limit_tool_access` 及其死代码分支 → 改用显式 `Agent(instructions=...)` 或自定义 `Middleware`。
+- **22 个第三方集成工具拆分至独立子包 `agentica-contrib-tools`**：`DalleTool`、`WeatherTool`、`JinaTool`、`CodeTool`、`ArxivTool`、`YFinanceTool` 等移出核心包，需 `pip install agentica-contrib-tools` 并 `from agentica_contrib_tools import ...`。
+
+### New in SDK v2
+
+- **AI-Agent-First 四层正交架构（Layer 0–3）**：
+  - Layer 0：`agentica.llm` 纯无状态协议层（`create_model`、clean 构造器 `OpenAIModel`/`AnthropicModel`/`OllamaModel`/`LiteLLMModel`/`KimiModel`、`complete`/`stream_llm`/`complete_sync`）。
+  - Layer 1：`agentica.run` 强类型 15 变体判别联合 `Event`、`run`/`stream`/`run_sync`/`stream_sync`、无状态 `agent_loop()` 与单步控制 `iter_run()`/`TurnStep`。
+  - Layer 2：统一洋葱模型 `agentica.middleware`（`Middleware`、`PermissionMiddleware`、`CompactionMiddleware`、`MemoryMiddleware`、`GuardrailMiddleware`、`SkillMiddleware`、`EvolutionMiddleware`、`GitSnapshotMiddleware`、`ShellHookMiddleware`）、标准化 `agentica.toolsets`（16 个 `*Toolset`）、`agentica.sessions`（`Session` + `InMemorySessionStore`/`JsonlSessionStore`）、`agentica.sandbox`（`SandboxPolicy`/`OSSandboxPolicy`）、泛型 `ToolContext[DepsT]` DI。
+  - Layer 3：`agentica.presets` 薄工厂函数（`coding_agent()`、`workspace_agent()`、`deep_agent()`）。
+- **单页 AI-Agent-First 规范文档**：新增 [`docs/SDK_V2_SPEC.md`](docs/SDK_V2_SPEC.md)（严格 ≤2,000 tokens）并全面更新 [`docs/API.md`](docs/API.md)。
+
 - **修复压缩、CLI 与 Web 插件多处 bug**：
   1. **`_format_window_toc` 截断方向反转**（`agentica/compression/token_budget.py`）：此前正序遍历并在超出 2000 字符时 `break`，导致超长时丢掉**最新**窗口而非最旧窗口。改为倒序直接遍历挑选最多 20 条最新非空条目，再反转回 `oldest -> newest` 显示。
   2. **`/resume` 后换窗 `window_id` 重复写 `W1`**（`agentica/session/log.py`、`agentica/compression/manager.py`）：新进程里 `CompressionManager.window_id` 从 0 重启，续聊首次换窗时向已有边界的日志再写入重复 `W1`。新增共享 stat 缓存扫描的 `SessionLog.last_window_id()`（涵盖无 `window_topic` 与旧日志边界），按 `max(self.window_id, slog.last_window_id()) + 1` 单调递增。

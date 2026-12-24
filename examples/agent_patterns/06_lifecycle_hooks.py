@@ -28,7 +28,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 import asyncio
 from typing import Any, Dict, List, Optional
 
-from agentica import Agent, AgentHooks, RunHooks, ConversationArchiveHooks, OpenAIChat
+from agentica import Agent
+from agentica.agent.hooks import AgentHooks, RunHooks, ConversationArchiveHooks
+from agentica.model.openai.chat import OpenAIChat
 from agentica.agent.config import WorkspaceMemoryConfig
 from agentica.run.config import RunConfig
 from agentica.workspace import Workspace

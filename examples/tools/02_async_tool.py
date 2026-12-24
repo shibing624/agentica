@@ -14,7 +14,10 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, Tool
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.tools.base import Tool
+from agentica.agent.printer import print_result
 
 
 # ============================================================================
@@ -150,26 +153,22 @@ async def main():
     print("=" * 60)
     print("Example 1: Async fetch tool")
     print("=" * 60)
-    await agent.print_response("Fetch data from https://api.example.com/users")
+    print_result(await agent.run('Fetch data from https://api.example.com/users'))
 
     print("\n" + "=" * 60)
     print("Example 2: Async calculation tool")
     print("=" * 60)
-    await agent.print_response("Calculate 100 add 200 using async_calculate")
+    print_result(await agent.run('Calculate 100 add 200 using async_calculate'))
 
     print("\n" + "=" * 60)
     print("Example 3: Mix of async and sync tools")
     print("=" * 60)
-    await agent.print_response(
-        "Use sync_multiply to multiply 5 and 10, then use async_calculate to add 100 to the result"
-    )
+    print_result(await agent.run('Use sync_multiply to multiply 5 and 10, then use async_calculate to add 100 to the result'))
 
     print("\n" + "=" * 60)
     print("Example 4: Async class-based tool")
     print("=" * 60)
-    await agent.print_response(
-        "Use AsyncDataTool to fetch and process data from https://example.com with uppercase transform"
-    )
+    print_result(await agent.run('Use AsyncDataTool to fetch and process data from https://example.com with uppercase transform'))
 
 
 if __name__ == "__main__":

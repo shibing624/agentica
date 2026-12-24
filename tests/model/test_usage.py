@@ -236,7 +236,7 @@ class TestUsageImports(unittest.TestCase):
     """Test that Usage is properly exported from agentica package."""
 
     def test_import_from_package(self):
-        from agentica import Usage, RequestUsage, TokenDetails
+        from agentica.model.usage import Usage, RequestUsage, TokenDetails
         self.assertIsNotNone(Usage)
         self.assertIsNotNone(RequestUsage)
         self.assertIsNotNone(TokenDetails)

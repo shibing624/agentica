@@ -236,19 +236,20 @@ def build_model(
     if timeout is not None:
         kwargs["timeout"] = timeout
     if wire_api == "responses":
-        from agentica import OpenAIResponses
+        from agentica.model.openai.responses import OpenAIResponses
 
         kwargs.pop("extra_body", None)
         kwargs["reasoning"] = resolve_responses_reasoning(extra_body)
         return OpenAIResponses(**kwargs)
-    from agentica import OpenAIChat
+    from agentica.model.openai.chat import OpenAIChat
 
     return OpenAIChat(**kwargs)
 
 
 def build_coding_agent(model, work_dir: Path, isolated_home_dir: Path, *, tool_call_limit: int = 40):
     """DeepAgent with file + execute only — the Polyglot / agent-loop surface."""
-    from agentica import DeepAgent, Workspace
+    from agentica.agent.deep import DeepAgent
+    from agentica.workspace import Workspace
     from agentica.agent.config import PromptConfig, ToolConfig, WorkspaceMemoryConfig
 
     workspace = Workspace(str(isolated_home_dir / "workspace"), user_id="eval")

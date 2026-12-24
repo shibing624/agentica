@@ -31,7 +31,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
 
 from pydantic import BaseModel, Field
 
-from agentica import Agent, OpenAIChat
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.search_bocha_tool import SearchBochaTool
 
 

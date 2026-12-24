@@ -21,7 +21,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import asyncio
 
-from agentica import Agent, OpenAIChat
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.agent.printer import print_result
 
 
 async def main():
@@ -96,12 +98,12 @@ async def main():
     print("=" * 60)
     print("示例1: 简单翻译成中文")
     print("=" * 60)
-    await orchestrator.print_response("请将 'Hello, how are you today?' 翻译成中文")
+    print_result(await orchestrator.run("请将 'Hello, how are you today?' 翻译成中文"))
     
     print("\n" + "=" * 60)
     print("示例2: 翻译成法语")
     print("=" * 60)
-    await orchestrator.print_response("请将 'The weather is beautiful today' 翻译成法语")
+    print_result(await orchestrator.run("请将 'The weather is beautiful today' 翻译成法语"))
     
     print("\n" + "=" * 60)
     print("示例3: 文本摘要")
@@ -113,14 +115,12 @@ async def main():
     which refers to any system that perceives its environment and takes actions 
     that maximize its chance of achieving its goals.
     """
-    await orchestrator.print_response(f"请总结以下文本：\n{long_text}")
+    print_result(await orchestrator.run(f'请总结以下文本：\n{long_text}'))
     
     print("\n" + "=" * 60)
     print("示例4: 链式操作 - 先摘要再翻译成中文")
     print("=" * 60)
-    await orchestrator.print_response(
-        f"请先总结这段文本，然后将摘要翻译成中文：\n{long_text}"
-    )
+    print_result(await orchestrator.run(f'请先总结这段文本，然后将摘要翻译成中文：\n{long_text}'))
 
 
 if __name__ == "__main__":

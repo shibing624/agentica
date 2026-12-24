@@ -12,7 +12,8 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, Message
+from agentica import Agent, Message
+from agentica.model.openai.chat import OpenAIChat
 from agentica.agent.config import ToolConfig
 from agentica.utils.tokens import (
     count_tokens,

@@ -15,8 +15,7 @@ import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import (
-    Tool,
+from agentica.guardrails import (
     ToolGuardrailFunctionOutput,
     ToolInputGuardrailData,
     ToolOutputGuardrailData,
@@ -24,6 +23,7 @@ from agentica import (
     tool_input_guardrail,
     tool_output_guardrail,
 )
+from agentica.tools.base import Tool
 
 
 # ============================================================================

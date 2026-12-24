@@ -1,6 +1,6 @@
 # RFC: Agentica SDK v2 重构方案 — 面向 AI-Agent-First 的极简正交 Harness 架构
 
-- **状态**：Draft（方案评审中）
+- **状态**：Implemented（Phases 1–4 全部落地，单页契约见 `docs/SDK_V2_SPEC.md`）
 - **基线**：`agentica` v1.6.x（`main` 分支，337 个 Python 文件 / 122,946 行）
 - **范围**：`agentica` Python SDK 内核、模块分层与命名规范、工具包裁剪、下游产品面（CLI / Gateway / IM / Web / Desktop / ACP / Cron / TS SDK）影响评估与迁移路线
 - **关联文档**：`docs/API.md`、`docs/rfcs/dependency-layering.md`、`docs/rfcs/thin-gateway-common-backend-api.md`

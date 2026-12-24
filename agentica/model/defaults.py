@@ -47,10 +47,10 @@ def provider_env_var(provider_key: str) -> Optional[str]:
     return pair[0] if pair else None
 
 
-# Model class name → provider key. Only the base classes appear: the
-# agentica.DeepSeekChat / MoonshotChat / ... factories all return plain
-# OpenAIChat instances (with their own base_url), so every OpenAI-compatible
-# provider lands on "openai". AzureOpenAIChat subclasses OpenAIChat but stands
+# Model class name → provider key. Only the base classes appear: OpenAI-compatible
+# providers created via agentica.llm.create_model(...) return plain OpenAIChat
+# instances (with their own base_url), so every OpenAI-compatible provider lands
+# on "openai". AzureOpenAIChat subclasses OpenAIChat but stands
 # EARLIER in the MRO, so it is detected first. A third-party Model class
 # agentica does not know maps to nothing.
 _MODEL_CLASS_PROVIDERS = {
@@ -88,6 +88,35 @@ def model_display_label(model: Optional[Model]) -> Optional[str]:
     return model_id
 
 
+_DEFAULT_PROVIDER_MODEL_IDS: dict[str, Tuple[str, Optional[str]]] = {
+    # provider_key -> (default_model_id, optional env_var override)
+    "deepseek": ("deepseek-v4-flash", "DEEPSEEK_MODEL_NAME"),
+    "ark": ("doubao-1.5-pro-32k", "ARK_MODEL_NAME"),
+    "zhipuai": ("glm-4.7-flash", None),
+    "zai": ("glm-4.7-flash", None),
+    "qwen": ("qwen-max", None),
+    "moonshot": ("kimi-k2.5", None),
+    "yi": ("yi-lightning", None),
+    "xai": ("grok-beta", None),
+    "grok": ("grok-beta", None),
+    "openrouter": ("gpt-4o", None),
+    "together": ("meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo", None),
+    "fireworks": ("accounts/fireworks/models/firefunction-v2", None),
+    "sambanova": ("Meta-Llama-3.1-8B-Instruct", None),
+    "nvidia": ("deepseek-ai/deepseek-v4-flash", "NVIDIA_MODEL_NAME"),
+    "internlm": ("internlm2.5-latest", None),
+}
+
+
+def default_model_id_for_provider(provider_key: str) -> str:
+    """Return the default model ID for an OpenAI-compatible provider key."""
+    pair = _DEFAULT_PROVIDER_MODEL_IDS.get(provider_key)
+    if pair is None:
+        return "gpt-4o"
+    default_id, env_var = pair
+    return (getenv(env_var) or default_id) if env_var else default_id
+
+
 def _create_model(provider_key: str) -> Model:
     if provider_key == "openai":
         from agentica.model.openai import OpenAIChat
@@ -95,8 +124,8 @@ def _create_model(provider_key: str) -> Model:
     if provider_key == "anthropic":
         from agentica.model.anthropic.claude import Claude
         return Claude(api_key=getenv("ANTHROPIC_API_KEY"))
-    from agentica import PROVIDER_FACTORIES
-    return PROVIDER_FACTORIES[provider_key]()
+    from agentica.llm.factory import create_model
+    return create_model(f"{provider_key}:{default_model_id_for_provider(provider_key)}")
 
 
 def create_default_model() -> Model:

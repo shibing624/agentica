@@ -124,7 +124,8 @@ async def demo_tool_parallelism():
 
 async def demo_agent_parallel():
     """Show Agent parallel tool execution with tool_calls convenience API."""
-    from agentica import Agent, OpenAIChat
+    from agentica import Agent
+    from agentica.model.openai.chat import OpenAIChat
 
     print("=" * 60)
     print("Demo 2: Agent Parallel Tool Calling")

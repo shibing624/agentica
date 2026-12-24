@@ -15,11 +15,14 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, logger
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.utils.log import logger
 from agentica.agent.config import PromptConfig
 from agentica.mcp.server import MCPServerStreamableHttp
 from agentica.mcp.client import MCPClient
 from agentica.tools.mcp_tool import McpTool
+from agentica.agent.printer import print_result
 
 
 async def low_level_http_demo():
@@ -69,8 +72,8 @@ async def agent_with_http_demo():
         for tool in agent.get_tools():
             print(f"  - {tool.name}: {list(tool.functions.keys())}")
 
-        await agent.print_response("计算 2 的 20 次方，再对结果开平方，使用工具分步完成")
-        await agent.print_response("获取当前时间，并统计 'Hello World from Agentica MCP' 有多少个单词")
+        print_result(await agent.run('计算 2 的 20 次方，再对结果开平方，使用工具分步完成'))
+        print_result(await agent.run("获取当前时间，并统计 'Hello World from Agentica MCP' 有多少个单词"))
 
 
 async def main():

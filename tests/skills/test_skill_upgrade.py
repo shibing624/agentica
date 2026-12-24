@@ -2176,7 +2176,8 @@ class TestSkillUpgradeImports(unittest.TestCase):
         self.assertIsNotNone(SkillUpgradeConfig)
 
     def test_import_from_top_level(self):
-        from agentica import SkillUpgradeConfig, SkillEvolutionManager
+        from agentica.agent.config import SkillUpgradeConfig
+        from agentica.experience import SkillEvolutionManager
         self.assertIsNotNone(SkillUpgradeConfig)
         self.assertIsNotNone(SkillEvolutionManager)
 

@@ -20,12 +20,12 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # ===========================================================================
 
 class TestProviderFactory(unittest.TestCase):
-    """Tests for top-level OpenAI-compatible provider factories."""
+    """Tests for v2 create_model() OpenAI-compatible provider factory."""
 
     def test_deepseek_factory(self):
-        from agentica import DeepSeekChat
-        from agentica import OpenAIChat
-        model = DeepSeekChat(api_key="fake_key")
+        from agentica import create_model
+        from agentica.model.openai.chat import OpenAIChat
+        model = create_model("deepseek:deepseek-v4-flash", api_key="fake_key")
         self.assertIsInstance(model, OpenAIChat)
         self.assertIn("deepseek", model.base_url)
         self.assertEqual(model.id, "deepseek-v4-flash")
@@ -34,10 +34,10 @@ class TestProviderFactory(unittest.TestCase):
         self.assertIsNone(model.extra_body)
 
     def test_deepseek_factory_allows_overrides(self):
-        from agentica import DeepSeekChat
+        from agentica import create_model
 
-        model = DeepSeekChat(
-            id="deepseek-v4-flash",
+        model = create_model(
+            "deepseek:deepseek-v4-flash",
             api_key="fake_key",
             reasoning_effort="low",
             extra_body={"thinking": {"type": "disabled"}},
@@ -48,14 +48,16 @@ class TestProviderFactory(unittest.TestCase):
         self.assertEqual(model.extra_body, {"thinking": {"type": "disabled"}})
 
     def test_qwen_factory(self):
-        from agentica import QwenChat, OpenAIChat
-        model = QwenChat(api_key="fake_key")
+        from agentica import create_model
+        from agentica.model.openai.chat import OpenAIChat
+        model = create_model("qwen:qwen-max", api_key="fake_key")
         self.assertIsInstance(model, OpenAIChat)
 
     def test_nvidia_factory_defaults(self):
-        from agentica import NvidiaChat, OpenAIChat
+        from agentica import create_model
+        from agentica.model.openai.chat import OpenAIChat
 
-        model = NvidiaChat(api_key="fake_key")
+        model = create_model("nvidia:deepseek-ai/deepseek-v4-flash", api_key="fake_key")
 
         self.assertIsInstance(model, OpenAIChat)
         self.assertEqual(model.id, "deepseek-ai/deepseek-v4-flash")
@@ -65,14 +67,16 @@ class TestProviderFactory(unittest.TestCase):
         self.assertIsNone(model.extra_body)
 
     def test_provider_factories_registry(self):
-        from agentica import PROVIDER_FACTORIES
-        self.assertIn("deepseek", PROVIDER_FACTORIES)
-        self.assertIn("qwen", PROVIDER_FACTORIES)
-        self.assertIn("nvidia", PROVIDER_FACTORIES)
+        from agentica.llm.factory import list_llm_providers
+        providers = list_llm_providers()
+        self.assertIn("deepseek", providers)
+        self.assertIn("qwen", providers)
+        self.assertIn("nvidia", providers)
 
     def test_legacy_short_aliases(self):
-        from agentica import DeepSeek, Qwen, ZhipuAI, DeepSeekChat
-        self.assertIs(DeepSeek, DeepSeekChat)
+        import agentica
+        for removed in ("DeepSeek", "Qwen", "ZhipuAI", "DeepSeekChat", "PROVIDER_FACTORIES"):
+            self.assertFalse(hasattr(agentica, removed))
 
 
 # ===========================================================================
@@ -370,26 +374,28 @@ class TestInitLazyLoading(unittest.TestCase):
     """Verify __init__.py lazy loading works correctly."""
 
     def test_eager_imports_available(self):
-        """Core classes should be importable directly."""
-        from agentica import Agent, OpenAIChat, Model, Message, RunResponse, Tool
+        """Core Tier 1 symbols should be importable from top-level agentica."""
+        from agentica import Agent, create_model, Model, Message, RunResult, Tool, Toolset
         self.assertIsNotNone(Agent)
-        self.assertIsNotNone(OpenAIChat)
+        self.assertIsNotNone(create_model)
+        self.assertIsNotNone(RunResult)
+        self.assertIsNotNone(Tool)
+        self.assertIsNotNone(Toolset)
 
     def test_lazy_guardrail_import(self):
-        """Guardrails should be accessible via lazy loading."""
-        from agentica import InputGuardrail, OutputGuardrail
+        """Guardrails should be accessible from agentica.guardrails."""
+        from agentica.guardrails import InputGuardrail, OutputGuardrail
         self.assertIsNotNone(InputGuardrail)
 
     def test_lazy_tool_import(self):
-        """Tool classes should be accessible via lazy loading."""
-        from agentica import BuiltinExecuteTool
+        """Tool classes should be accessible from their canonical module."""
+        from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
         self.assertIsNotNone(BuiltinExecuteTool)
 
     def test_provider_alias_functions(self):
-        """Provider alias functions should be callable."""
-        from agentica import DeepSeekChat, QwenChat
-        self.assertTrue(callable(DeepSeekChat))
-        self.assertTrue(callable(QwenChat))
+        """create_model should be callable for provider specs."""
+        from agentica import create_model
+        self.assertTrue(callable(create_model))
 
 
 # ===========================================================================

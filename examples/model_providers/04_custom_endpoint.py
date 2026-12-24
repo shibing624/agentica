@@ -11,7 +11,9 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, Message
+from agentica import Agent, Message
+from agentica.agent.printer import print_stream
+from agentica.model.openai.chat import OpenAIChat
 
 
 async def main():
@@ -38,7 +40,7 @@ async def main():
         debug=True,
     )
     
-    await agent.print_response_stream("你是谁？详细介绍自己")
+    await print_stream(agent.run_stream("你是谁？详细介绍自己"))
     
     # Example 3: Local model (e.g., Ollama)
     print("\n" + "=" * 60)
@@ -48,15 +50,13 @@ async def main():
     print("""
 To use a local Ollama model:
 
-    from agentica import OllamaChat
+    from agentica import Agent, create_model
+    from agentica.agent.printer import print_result
     
-    model = OllamaChat(
-        id="llama2",
-        host="http://localhost:11434"
-    )
+    model = create_model("ollama:llama3.2", host="http://localhost:11434")
     
     agent = Agent(model=model)
-    await agent.print_response("Hello!")
+    print_result(await agent.run("Hello!"))
     """)
 
 

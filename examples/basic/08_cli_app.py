@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: CLI App demo - Demonstrates using agent.cli_app() for quick interactive testing
+@description: CLI App demo - Demonstrates a simple interactive REPL with standalone print_stream_sync
 
 This example shows how to use the simple built-in CLI for quick agent testing.
 
@@ -18,7 +18,9 @@ import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat
+from agentica import Agent
+from agentica.agent.printer import print_stream_sync
+from agentica.model.openai.chat import OpenAIChat
 
 
 def main():
@@ -35,8 +37,15 @@ def main():
     print("=" * 60)
     print()
 
-    # Start CLI with streaming (default)
-    agent.cli_app() # LLM chat only
+    # Simple interactive REPL using standalone print_stream_sync
+    while True:
+        try:
+            user_input = input("😎 User: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not user_input or user_input.lower() in {"exit", "quit", "bye"}:
+            break
+        print_stream_sync(agent.run_stream_sync(user_input))
 
 
 if __name__ == "__main__":

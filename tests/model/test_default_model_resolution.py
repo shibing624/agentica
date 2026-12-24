@@ -59,12 +59,12 @@ class TestDefaultModelResolution(unittest.TestCase):
         Without this wiring the tool cannot tell a vision-capable agent (hand it
         the pixels) from a text-only one (describe or OCR instead).
         """
-        from agentica import DeepSeekChat
+        from agentica import create_model
         from agentica.agent import Agent
         from agentica.tools.builtin.vision_tool import BuiltinVisionTool
 
         with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "fake_deepseek_key"}, clear=True):
-            model = DeepSeekChat()
+            model = create_model("deepseek:deepseek-v4-flash")
             tool = BuiltinVisionTool()
             Agent(model=model, tools=[tool])
 

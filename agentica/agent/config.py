@@ -45,7 +45,6 @@ class PromptConfig:
     system_message_role: str = "system"
     user_message_role: str = "user"
     user_prompt_template: Optional[Any] = None  # PromptTemplate
-    use_default_user_message: bool = True
 
     # System message building details
     task: Optional[str] = None
@@ -67,9 +66,6 @@ class PromptConfig:
     # work_dir (branch, `git status --short`, last 3 commits). Not the system
     # prompt, so the cached prefix is untouched. DeepAgent turns it on.
     add_git_snapshot: bool = False
-    prevent_hallucinations: bool = False
-    prevent_prompt_leakage: bool = False
-    limit_tool_access: bool = False
     enable_agentic_prompt: bool = False
     # Minimal mode: skip all section assembly, use a one-line system prompt.
     # Mirrors CC's CLAUDE_CODE_SIMPLE for minimum token consumption.

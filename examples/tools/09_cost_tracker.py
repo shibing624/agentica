@@ -72,7 +72,8 @@ def demo_cost_tracker_unit():
 
 async def demo_cost_in_response():
     """通过 Agent.run() 返回的 RunResponse 访问成本摘要。"""
-    from agentica import Agent, OpenAIChat
+    from agentica import Agent
+    from agentica.model.openai.chat import OpenAIChat
 
     print("=" * 60)
     print("Demo 2: RunResponse.cost_summary（需要 API Key）")

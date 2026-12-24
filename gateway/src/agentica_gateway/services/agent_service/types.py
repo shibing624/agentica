@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from agentica import DeepAgent
+from agentica.agent.deep import DeepAgent
 from agentica.compression.new_window import notes_path_for
 from agentica.config.context_window import resolve_context_window
 from agentica.run.display import RunDisplayEventKind, classify_run_response

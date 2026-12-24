@@ -121,7 +121,8 @@ class TestAgentWithVisionHistory(unittest.TestCase):
         if self.base64_image_with_prefix is None:
             self.skipTest("Test image not found")
         
-        from agentica import Agent, OpenAIChat
+        from agentica import Agent
+        from agentica.model.openai.chat import OpenAIChat
         
         # Setup mock
         mock_response.return_value = self._create_mock_model_response("这是一张中文图片。")
@@ -159,7 +160,8 @@ class TestAgentWithVisionHistory(unittest.TestCase):
         if self.base64_image_with_prefix is None:
             self.skipTest("Test image not found")
         
-        from agentica import Agent, OpenAIChat
+        from agentica import Agent
+        from agentica.model.openai.chat import OpenAIChat
         
         # Create agent with history enabled
         agent = Agent(

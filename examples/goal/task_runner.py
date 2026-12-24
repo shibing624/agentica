@@ -31,7 +31,8 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent.parent))
 
-from agentica import DeepAgent, DeepSeekChat
+from agentica import create_model
+from agentica.agent.deep import DeepAgent
 
 HERE = Path(__file__).parent
 TASKS_FILE = HERE / "tasks.jsonl"
@@ -98,7 +99,7 @@ async def main() -> None:
     print(f"Found {len(tasks)} task(s) in {TASKS_FILE}\n")
 
     agent = DeepAgent(
-        model=DeepSeekChat(id="deepseek-chat", api_key=key),
+        model=create_model("deepseek:deepseek-chat", api_key=key),
         instructions=(
             "Answer concisely. When done, call update_goal(status='complete', "
             "final_answer=<your full answer>). Put the complete answer in "

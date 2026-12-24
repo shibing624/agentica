@@ -22,7 +22,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 
 
 class TestCoreImports:
-    """Test that core modules are imported eagerly."""
+    """Test that Tier 1 core symbols are importable from top-level agentica."""
 
     def test_agent_importable(self):
         from agentica import Agent
@@ -32,32 +32,42 @@ class TestCoreImports:
         from agentica import Model
         assert Model is not None
 
-    def test_openai_chat_importable(self):
-        from agentica import OpenAIChat
-        assert OpenAIChat is not None
+    def test_create_model_importable(self):
+        from agentica import create_model
+        assert create_model is not None
 
     def test_message_importable(self):
         from agentica import Message
         assert Message is not None
 
-    def test_run_response_importable(self):
-        from agentica import RunResponse
-        assert RunResponse is not None
+    def test_run_result_importable(self):
+        from agentica import RunResult
+        assert RunResult is not None
 
     def test_tool_importable(self):
-        from agentica import Tool
+        from agentica import Tool, Toolset, HostedTool, tool, ToolContext
         assert Tool is not None
+        assert Toolset is not None
+        assert HostedTool is not None
+        assert tool is not None
+        assert ToolContext is not None
 
-    def test_function_importable(self):
-        from agentica import Function
-        assert Function is not None
+    def test_run_and_loop_apis_importable(self):
+        from agentica import run, stream, run_sync, stream_sync, agent_loop, iter_run, TurnStep
+        assert all(x is not None for x in (run, stream, run_sync, stream_sync, agent_loop, iter_run, TurnStep))
 
-    def test_workspace_importable(self):
-        from agentica import Workspace
+    def test_session_and_middleware_importable(self):
+        from agentica import Session, Middleware, Event
+        assert Session is not None
+        assert Middleware is not None
+        assert Event is not None
+
+    def test_submodules_importable_from_canonical_paths(self):
+        from agentica.model.openai.chat import OpenAIChat
+        from agentica.workspace import Workspace
+        from agentica.memory import WorkingMemory
+        assert OpenAIChat is not None
         assert Workspace is not None
-
-    def test_working_memory_importable(self):
-        from agentica import WorkingMemory
         assert WorkingMemory is not None
 
 
@@ -143,7 +153,8 @@ class TestThreadSafety:
             try:
                 import agentica
                 _ = agentica.Agent
-                _ = agentica.OpenAIChat
+                _ = agentica.create_model
+                _ = agentica.Tool
             except Exception as e:
                 errors.append(e)
 

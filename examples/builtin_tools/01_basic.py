@@ -16,9 +16,11 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.builtin import get_builtin_tools
 from agentica.agent.config import ToolConfig, PromptConfig
+from agentica.agent.printer import print_result, print_stream
 
 
 async def basic_example():
@@ -35,10 +37,7 @@ async def basic_example():
 
     print(f"Total tools: {len(agent.tools)}")
 
-    await agent.print_response_stream(
-        "List all Python files in the current directory",
-        show_tool_calls=True,
-    )
+    await print_stream(agent.run_stream('List all Python files in the current directory'), show_tool_calls=True)
 
 
 async def selective_tools_example():
@@ -85,7 +84,7 @@ async def add_custom_tools_example():
 
     print(f"Total tools: {len(agent.tools)}")
 
-    await agent.print_response("What is 123 * 456? What's the weather in Tokyo?")
+    print_result(await agent.run("What is 123 * 456? What's the weather in Tokyo?"))
 
 
 async def web_research_example():
@@ -99,10 +98,7 @@ async def web_research_example():
         tools=get_builtin_tools(include_todos=False),
     )
 
-    await agent.print_response(
-        "Research the latest developments in AI agents in 2025",
-        show_tool_calls=True,
-    )
+    print_result(await agent.run('Research the latest developments in AI agents in 2025'), show_tool_calls=True)
 
 
 async def full_config_example():
@@ -127,7 +123,7 @@ async def full_config_example():
 
     print(f"Tools count: {len(agent.tools)}")
 
-    await agent.print_response("List current directory files")
+    print_result(await agent.run('List current directory files'))
 
 
 async def parallel_subagent_example():
@@ -142,15 +138,7 @@ async def parallel_subagent_example():
     )
 
     # The model can launch multiple subagents in parallel
-    await agent.print_response(
-        """I need you to do three things in parallel:
-        1. Use explore subagent to find all .py files in examples/
-        2. Use research subagent to search for "LLM agents 2025"
-        3. Use code subagent to create a simple hello.py file
-
-        Launch all three at once using the task tool.""",
-        show_tool_calls=True,
-    )
+    print_result(await agent.run('I need you to do three things in parallel:\n        1. Use explore subagent to find all .py files in examples/\n        2. Use research subagent to search for "LLM agents 2025"\n        3. Use code subagent to create a simple hello.py file\n\n        Launch all three at once using the task tool.'), show_tool_calls=True)
 
 
 if __name__ == '__main__':
