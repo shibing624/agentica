@@ -137,6 +137,7 @@ TOOL_ICONS = {
     "stop_task": "■",
     "report_to_parent": "↳",
     "analyze_image": "👁️",
+    "supervise": "🛰",
     "default": "🔧",
 }
 

@@ -150,6 +150,8 @@ def build_status_bar_fragments(
     terminal_width: int = 80,
     agent_running: bool = False,
     background_terminal_count: int = 0,
+    subagent_count: int = 0,
+    supervision_task_count: int = 0,
     goal_tokens_used: Optional[int] = None,
     goal_token_budget: Optional[int] = None,
 ):
@@ -197,13 +199,28 @@ def build_status_bar_fragments(
     total_str = f"Σ {format_duration_compact(active_seconds)}" if active_seconds > 0 else ""
     bg_full = ""
     bg_short = ""
+    full_parts: list[str] = []
+    short_parts: list[str] = []
     if background_terminal_count > 0:
         noun = "terminal" if background_terminal_count == 1 else "terminals"
-        bg_full = (
-            f"{background_terminal_count} background {noun} running"
-            " · /ps to view · /stop <id> to close"
-        )
-        bg_short = f"{background_terminal_count} bg · /ps"
+        full_parts.append(f"{background_terminal_count} background {noun} running")
+        short_parts.append(f"{background_terminal_count} bg")
+    if subagent_count > 0:
+        noun = "subagent" if subagent_count == 1 else "subagents"
+        full_parts.append(f"{subagent_count} {noun} running")
+        short_parts.append(f"{subagent_count} sub")
+    if supervision_task_count > 0:
+        noun = "task" if supervision_task_count == 1 else "tasks"
+        full_parts.append(f"{supervision_task_count} supervision {noun} active")
+        short_parts.append(f"{supervision_task_count} sv")
+    if full_parts:
+        hints = ["/ps to view"]
+        if background_terminal_count > 0:
+            hints.append("/stop <id> to close")
+        if supervision_task_count > 0:
+            hints.append("/supervise for details")
+        bg_full = " · ".join(full_parts + hints)
+        bg_short = " · ".join(short_parts + ["/ps"])
     goal_text = ""
     if goal_token_budget is not None:
         used_s = _format_tokens_short(int(goal_tokens_used or 0))

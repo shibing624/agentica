@@ -51,6 +51,7 @@ from agentica.cli.display import (
     get_truncated_blocks,
 )
 from agentica.cli.display.live_blocks import LIVE_MAX_ROWS
+from agentica.cli.display.live_counts import active_subagent_count, active_supervision_count
 from agentica.cli.runtime import get_console, history_file
 from agentica.utils.log import logger
 from agentica.utils.string import replace_invalid_utf8
@@ -871,6 +872,9 @@ def _setup_tui(
         # presence is the "working" signal for the bar. The exit hint is
         # the exception: it occupies the slot (and the active style) without
         # a live run, for the confirm window only.
+        agent = state.current_agent
+        session_id = str(agent.session_id or "") if agent is not None else ""
+        user_id = agent.user_id if agent is not None else None
         return build_status_bar_fragments(
             model_name=tui_state.get("model_name", ""),
             model_provider=tui_state.get("model_provider", ""),
@@ -888,6 +892,8 @@ def _setup_tui(
             terminal_width=tw,
             agent_running=bool(spinner),
             background_terminal_count=state.background_processes.running_count(),
+            subagent_count=active_subagent_count(agent),
+            supervision_task_count=active_supervision_count(session_id, user_id),
             goal_tokens_used=tui_state.get("goal_tokens_used"),
             goal_token_budget=tui_state.get("goal_token_budget"),
         )

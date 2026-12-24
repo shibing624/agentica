@@ -579,14 +579,53 @@ def _active_subagents(ctx: CommandContext) -> list[dict]:
     return SubagentRegistry().list_active(ctx.current_agent)
 
 
+_LIVE_JOB_STATUSES = {"running", "unwatched", "stop_unknown"}
+_PS_MAX_SETTLED = 8
+
+
+def _supervision_tasks(ctx: CommandContext) -> list:
+    """This session's active supervision tasks (empty without an agent scope)."""
+    if ctx.current_agent is None:
+        return []
+    try:
+        from agentica.cli.commands.supervise_cmd import active_supervision_tasks
+
+        return active_supervision_tasks(ctx)
+    except Exception:
+        return []
+
+
+def _job_progress_bits(view: dict) -> str:
+    """Watch telemetry (completed/total, ETA, health) or the last log line."""
+    from agentica.tools.supervise_tool import _fmt_eta
+
+    bits: list[str] = []
+    telem = view.get("telemetry") or {}
+    if "completed" in telem:
+        total = telem.get("total")
+        bits.append(f"{telem['completed']}/{total}" if total else str(telem["completed"]))
+    if telem.get("eta_seconds"):
+        eta = _fmt_eta(telem["eta_seconds"])
+        if eta:
+            bits.append(f"eta {eta}")
+    if telem.get("health") and telem["health"] != "running":
+        bits.append(f"health {telem['health']}")
+    if not bits and view.get("progress"):
+        bits.append(" ".join(str(view["progress"]).split())[:120])
+    return " | ".join(bits)
+
+
 def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
-    """List background agent tasks and background terminal commands."""
+    """List subagents, background terminals (live + recently finished), supervision tasks."""
     con = get_console()
     active_agents = list(ctx.bg_tasks.items())
-    terminals = _session_job_views(ctx, include_finished=False)
+    all_terminals = _session_job_views(ctx, include_finished=True)
+    terminals = [v for v in all_terminals if v.get("status") in _LIVE_JOB_STATUSES]
+    settled = [v for v in all_terminals if v.get("status") not in _LIVE_JOB_STATUSES]
     subagents = _active_subagents(ctx)
+    supervision = _supervision_tasks(ctx)
 
-    if not active_agents and not terminals and not subagents:
+    if not active_agents and not all_terminals and not subagents and not supervision:
         con.print("  [dim]No active background tasks.[/dim]")
         con.print("  [dim]Use /background <prompt>, task(background=True) or execute(background=True).[/dim]")
         return
@@ -595,18 +634,22 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
         con.print(f"  [cyan]Subagents ({len(subagents)}):[/cyan]")
         for view in subagents:
             tool = f" · {view['current_tool']}" if view["current_tool"] else ""
+            model = f" · {view['model']}" if view.get("model") else ""
+            tools = f" · {view['tool_count']} tools" if view.get("tool_count") else ""
             con.print(
                 f"    {view['agent_id']} ({view['run_id']}) · {view['subagent_type']} · "
-                f"{view['status']} · {view['elapsed_seconds']:.1f}s{tool}\n      {view['task']}",
+                f"{view['status']} · {view['elapsed_seconds']:.1f}s{tool}{tools}{model}\n      {view['task']}",
                 markup=False, highlight=False,
             )
 
     if terminals:
         con.print(f"  [cyan]Background terminals ({len(terminals)}):[/cyan]")
         for view in terminals:
+            kind = view.get("kind") or "command"
             con.print(
-                f"    #{view.get('num')} [dim]{view.get('id')}[/dim] pid={view.get('pid')} "
-                f"elapsed={view.get('elapsed')}"
+                f"    #{view.get('num')} {view.get('id')} [{kind}/{view.get('status')}] "
+                f"pid={view.get('pid')} elapsed={view.get('elapsed')}",
+                markup=False, highlight=False,
             )
             # Full command on its own lines — /ps is the inspection surface,
             # so never truncate here (preview is only for one-line status UI).
@@ -616,7 +659,32 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
                 con.print(f"      [bold]{label}[/bold]")
             for line in command.splitlines() or [""]:
                 con.print(f"      {line}")
+            progress = _job_progress_bits(view)
+            if progress:
+                con.print(f"      [dim]progress: {progress}[/dim]", markup=False, highlight=False)
             con.print(f"      [dim]log: {view.get('log_path')}[/dim]")
+
+    if settled:
+        settled.sort(key=lambda v: v.get("finished_at_ms") or 0, reverse=True)
+        con.print(f"  [dim]Recently finished terminals ({len(settled)}):[/dim]")
+        for view in settled[:_PS_MAX_SETTLED]:
+            kind = view.get("kind") or "command"
+            con.print(
+                f"    #{view.get('num')} {view.get('id')} [{kind}/{view.get('status')}] "
+                f"exit={view.get('exit_code')} elapsed={view.get('elapsed')}",
+                markup=False, highlight=False,
+            )
+        if len(settled) > _PS_MAX_SETTLED:
+            con.print(f"    [dim]... and {len(settled) - _PS_MAX_SETTLED} older finished job(s)[/dim]")
+
+    if supervision:
+        con.print(f"  [cyan]Supervision ({len(supervision)}):[/cyan]")
+        for task in supervision:
+            con.print(
+                f"    {task.id} [{task.status}] {task.name} — monitors: {len(task.monitors)}",
+                markup=False, highlight=False,
+            )
+        con.print("  [dim]Inspect with /supervise <task_id> (or /supervise all).[/dim]")
 
     if active_agents:
         con.print(f"  [cyan]Background agents ({len(active_agents)}):[/cyan]")

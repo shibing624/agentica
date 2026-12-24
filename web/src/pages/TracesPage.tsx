@@ -5,7 +5,7 @@ import * as api from "../api";
 import { useStrings, type Strings } from "../i18n";
 import { fmtCost, fmtDurationMs, fmtFileSize, fmtN, fmtTps } from "../lib/format";
 import { IconChevronDown, IconLayers, IconSearch } from "../icons";
-import { getState, normDir, projectNameForDir, sessionViews, useAppState } from "../store";
+import { getState, normDir, projectNameForDir, sessionViews, showToast, useAppState } from "../store";
 import { CopyIconButton } from "../components/CopyButton";
 import { newChatInDir, renameSession, switchTo } from "../sessions";
 import { ProjectBadge } from "../components/ProjectBadge";
@@ -331,6 +331,8 @@ export function TracesPage() {
 function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
   const S = useStrings();
   const t = a.totals;
+  // Web and the CLI read the same session log, so this command continues it.
+  const resumeCmd = `agentica resume ${a.session_id}`;
   // An explicit call from the chat wins; otherwise the call the user had
   // selected when they last left this trace.
   const saved = useMemo(() => sessionViews.get(a.session_id)?.trace, [a.session_id]);
@@ -425,6 +427,32 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
         <span className="trace-meta-path" title={a.file.path}>
           <code>{a.file.path}</code>
           <CopyIconButton className="trace-cwd-copy" title={S.traces.copyPath} text={a.file.path} />
+        </span>
+      </div>
+      {/* The session id is always shown (a trace may have no title), because it
+          is the one thing the CLI needs to pick this session back up. */}
+      <div className="trace-meta-bar">
+        <span className="trace-meta-item">{S.traces.sessionId}</span>
+        <span className="trace-meta-path" title={a.session_id}>
+          <code>{a.session_id}</code>
+          <CopyIconButton
+            className="trace-cwd-copy"
+            title={S.traces.copySessionId}
+            text={a.session_id}
+            onCopied={() => showToast(S.chat.sessionIdCopied)}
+          />
+        </span>
+      </div>
+      <div className="trace-meta-bar">
+        <span>{S.traces.resumeHint}</span>
+        <span className="trace-meta-path" title={resumeCmd}>
+          <code>{resumeCmd}</code>
+          <CopyIconButton
+            className="trace-cwd-copy"
+            title={S.traces.copyResumeCommand}
+            text={resumeCmd}
+            onCopied={() => showToast(S.traces.copiedResumeCommand)}
+          />
         </span>
       </div>
       <div className="tr-stats">

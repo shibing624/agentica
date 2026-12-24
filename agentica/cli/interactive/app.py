@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from prompt_toolkit.application import run_in_terminal
@@ -145,14 +145,61 @@ from .stream_loop import (
 from .tui import IDLE_COUNTDOWN_SECONDS, _setup_tui
 
 
-def _ingest_cli_supervision(state: SessionState) -> None:
-    """Ingest live watch telemetry/events for the current CLI session."""
+def _print_supervision_changes(state: SessionState, seen_status: Dict[str, str]) -> None:
+    """Print one line per supervision task whose status changed since the last pass.
+
+    Web shows this through the supervision pane's live polling; the CLI used to
+    write the store and stay silent, so a multi-day task could fail without the
+    terminal ever saying so. Only transitions print — the first pass records the
+    baseline, so resuming a session with old tasks cannot flood the screen.
+    """
+    from agentica.cli.runtime import get_console
+    from agentica.supervision.store import list_tasks, query_events
+
+    agent = state.current_agent
+    if agent is None:
+        return
+    session_id = str(agent.session_id or "")
+    if not session_id:
+        return
+    user_id = agent.user_id
+    try:
+        tasks = list_tasks(user_id=user_id, include_done=True, limit=50, session_id=session_id)
+    except Exception:
+        return
+    con = get_console()
+    for task in tasks:
+        previous = seen_status.get(task.id)
+        seen_status[task.id] = task.status
+        if previous is None or previous == task.status:
+            continue
+        detail = ""
+        latest, _ = query_events(task.id, user_id, limit=1)
+        if latest:
+            summary = " ".join((latest[0].summary or "").split())
+            if summary:
+                detail = f" — {latest[0].kind}: {summary[:160]}"
+        con.print()
+        con.print(
+            f"🛰 Supervision {task.id} ({task.name}): {previous} → {task.status}{detail}",
+            markup=False, highlight=False,
+        )
+
+
+def _ingest_cli_supervision(state: SessionState, *, seen_status: Optional[Dict[str, str]] = None) -> None:
+    """Ingest live watch telemetry/events for the current CLI session.
+
+    ``seen_status`` (task_id → last printed status) additionally turns task
+    status transitions into one printed notice line.
+    """
     from agentica.tools.background_processes import delivery_owner, ingest_supervision_records
 
     ingest_supervision_records(
         state.background_processes.records_dir,
         owner=delivery_owner("cli"),
     )
+    if seen_status is not None:
+        _print_supervision_changes(state, seen_status)
 
 
 # How many finished-job reports a quiet session holds for its next prompt.
@@ -1552,6 +1599,8 @@ def run_interactive(
         )
 
         idle_ticks = 0
+        # task_id → status printed last, so only transitions produce a notice.
+        supervision_seen: Dict[str, str] = {}
         # One renderer on this thread, with its own Rich buffer. No access to
         # live blocks (or a console buffer) owned by a foreground turn.
         subagent_display = StreamDisplayManager(
@@ -1600,7 +1649,7 @@ def run_interactive(
                 # otherwise to adopt jobs that finished while no terminal was
                 # watching.
                 if idle_ticks and idle_ticks % 25 == 0:
-                    _ingest_cli_supervision(state)
+                    _ingest_cli_supervision(state, seen_status=supervision_seen)
                 if idle_ticks == 0 or idle_ticks % 25 == 0:
                     delivered += _deliver_finished_jobs()
             if delivered and app.is_running:

@@ -321,6 +321,21 @@ def format_tool_display(
             meta_keys=("agent_id", "run_id", "wait", "timeout"),
         )
 
+    # supervise: one compact line (action + the ids it acts on). The generic
+    # branch below would print the first three args verbatim, which for
+    # ``create`` means a whole goal paragraph on the call line.
+    if tool_name == "supervise":
+        parts = [str(tool_args.get("action") or "")]
+        for key in ("task_id", "monitor_id", "name", "monitor_filter", "kind", "search"):
+            value = tool_args.get(key)
+            if value in (None, ""):
+                continue
+            text = " ".join(str(value).split())
+            if len(text) > 60:
+                text = text[:57] + "..."
+            parts.append(f"{key}={text}")
+        return " ".join(part for part in parts if part)
+
     # Human-in-the-loop: the question and its options are rendered in full by
     # the TUI's prompt widget the moment this call parks. Repeating a clipped
     # copy on the call line shows the same question twice, neither in full.

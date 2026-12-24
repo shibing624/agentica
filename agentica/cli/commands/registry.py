@@ -33,6 +33,7 @@ from agentica.cli.commands.runtime import (
     _cmd_steer,
     _cmd_stop,
 )
+from agentica.cli.commands.supervise_cmd import _cmd_supervise
 from agentica.cli.commands.worktree_cmd import _cmd_worktree
 from agentica.cli.commands.session import (
     _cmd_clear,
@@ -85,6 +86,8 @@ COMMAND_REGISTRY = {
     "/background": (_cmd_background, "Run NOW in a parallel independent agent (own session)"),
     "/bg": (_cmd_background, "Run now in a parallel independent agent (alias)"),
     "/ps": (_cmd_ps, "List subagents, background agents and terminal commands"),
+    "/supervise": (_cmd_supervise, "Long-running task supervision: list | <task_id> | events <task_id> [--kind K] [--search S]"),
+    "/sv": (_cmd_supervise, "Supervision panel (alias for /supervise)"),
     "/stop": (_cmd_stop, "Stop background tasks: /stop <sa_…|id|#n|pid> | all (Ctrl+C stops the current run)"),
     "/steer": (_cmd_steer, "Course-correct the CURRENT run mid-task (plain text typed mid-run steers by default)"),
     "/list-agents": (_cmd_list_agents, "List your other live CLI sessions"),

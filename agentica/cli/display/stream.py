@@ -1033,6 +1033,10 @@ class StreamDisplayManager:
             if cwd in result_str:
                 result_str = result_str.replace(cwd + "/", "").replace(cwd, ".")
 
+        if tool_name == "supervise":
+            self._display_supervise_result(result_str, is_error=is_error, elapsed_str=elapsed_str)
+            return
+
         lines = result_str.splitlines()
 
         # execute: foreground uses a tail-only window; background start text is
@@ -1117,6 +1121,45 @@ class StreamDisplayManager:
                 f"Tool output · {tool_name}",
                 f"{header}\n\n{result_str}" if header else result_str,
             )
+        if elapsed_str:
+            self._assistant_console.print(f"{cont_prefix}{elapsed_str.lstrip()}", style="dim")
+
+    # supervise digests are ordered panels (header → status → active monitors →
+    # settled → recent events → file paths). The generic path folds them to four
+    # clipped lines, which hides every monitor row — the whole point of the call.
+    _SUPERVISE_MAX_LINES = 60
+    _SUPERVISE_MAX_WIDTH = 160
+
+    def _display_supervise_result(self, result_str: str, *, is_error: bool, elapsed_str: str) -> None:
+        """Render a supervise digest as a panel, folding only beyond 60 lines."""
+        lines = result_str.splitlines()
+        if is_error:
+            self._display_full_result_lines(lines, is_error=True, elapsed_str=elapsed_str)
+            return
+        prefix = "    ⎿ "
+        cont_prefix = "      "
+        shown = lines[: self._SUPERVISE_MAX_LINES]
+        for i, line in enumerate(shown):
+            if len(line) > self._SUPERVISE_MAX_WIDTH:
+                line = line[: self._SUPERVISE_MAX_WIDTH - 3] + "..."
+            stripped = line.strip()
+            style = "dim"
+            if stripped.startswith("## "):
+                style = "bold"
+                line = stripped[3:]
+            elif stripped.startswith("### "):
+                style = "dim bold"
+                line = stripped[4:]
+            p = prefix if i == 0 else cont_prefix
+            self._assistant_console.print(
+                f"{p}{line}", style=style, highlight=False, markup=False
+            )
+        remaining = len(lines) - len(shown)
+        if remaining > 0:
+            self._assistant_console.print(
+                f"{cont_prefix}... ({remaining} more lines · Ctrl+O to expand)", style="dim italic"
+            )
+            remember_truncated("Tool output · supervise", result_str)
         if elapsed_str:
             self._assistant_console.print(f"{cont_prefix}{elapsed_str.lstrip()}", style="dim")
 

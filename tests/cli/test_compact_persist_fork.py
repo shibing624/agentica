@@ -159,7 +159,7 @@ class TestCompactShowsNotes(unittest.TestCase):
         return con.export_text(), notes_path
 
     def test_rewritten_notes_are_shown_as_diff_with_path(self):
-        async def author(messages, model, path):
+        async def author(messages, model, path, **_kwargs):
             Path(path).write_text("# Notes\n- new fact\n", encoding="utf-8")
             return "written"
 
@@ -175,7 +175,7 @@ class TestCompactShowsNotes(unittest.TestCase):
         self.assertNotIn("New context window", out)
 
     def test_unwritten_notes_show_path_without_diff(self):
-        async def author(messages, model, path):
+        async def author(messages, model, path, **_kwargs):
             return None
 
         out, notes_path = self._compact(author)
