@@ -52,6 +52,8 @@ class _FakeAsyncModel(Model):
     provider: str = "Fake"
     temperature: Optional[float] = None
     delay_s: float = 0.0
+    http_client: Optional[Any] = None
+    client: Optional[Any] = None
     # Shared log list across detached_copy() clones to observe every call.
     call_log: List[Dict[str, Any]] = field(default_factory=list)
     closed_count: List[int] = field(default_factory=list)
@@ -80,13 +82,24 @@ class _FakeAsyncModel(Model):
             "functions": sorted(self.functions.keys()) if self.functions else None,
             "run_tools": self.run_tools,
             "temperature": self.temperature,
+            "http_client": self.http_client,
+            "cost_tracker": self._cost_tracker,
             "instance_id": id(self),
         }
         self.call_log.append(snapshot)
         # Mutate self.metrics / messages to prove caller's Model & list are untouched.
         self.metrics["calls"] = self.metrics.get("calls", 0) + 1
+        # Simulate real provider usage & cost recording.
+        from agentica.model.metrics import Metrics
+
+        metrics = Metrics()
+        metrics.input_tokens = 100
+        metrics.output_tokens = 25
+        metrics.total_tokens = 125
         last_user = next((m.content for m in reversed(messages) if m.role == "user"), "")
-        messages.append(AssistantMessage(f"echo:{last_user}"))
+        assistant_msg = AssistantMessage(f"echo:{last_user}")
+        self._record_usage_entry(assistant_msg, metrics)
+        messages.append(assistant_msg)
         return ModelResponse(content=f"echo:{last_user}")
 
     async def response_stream(self, messages: List[Message]) -> AsyncIterator[ModelResponse]:
@@ -95,9 +108,18 @@ class _FakeAsyncModel(Model):
             "tools": list(self.tools) if self.tools is not None else None,
             "run_tools": self.run_tools,
             "temperature": self.temperature,
+            "http_client": self.http_client,
+            "cost_tracker": self._cost_tracker,
             "instance_id": id(self),
         }
         self.call_log.append(snapshot)
+        from agentica.model.metrics import Metrics
+
+        metrics = Metrics()
+        metrics.input_tokens = 50
+        metrics.output_tokens = 10
+        metrics.total_tokens = 60
+        self._record_usage_entry(AssistantMessage(""), metrics)
         last_user = next((m.content for m in reversed(messages) if m.role == "user"), "")
         for part in ("part1:", str(last_user), ":end"):
             if self.delay_s:
@@ -526,3 +548,149 @@ def test_complete_sync_and_validation_errors():
     # Unknown option on Model instance fails loud
     with pytest.raises(ValueError, match="Unknown option"):
         complete_sync(shared, ["hi"], totally_fake_option=123)
+
+    # Read-only property on Model instance fails loud with ValueError (not AttributeError)
+    with pytest.raises(ValueError, match="read-only property"):
+        complete_sync(shared, ["hi"], request_kwargs={"x": 1})
+
+
+# ── 5. Review regressions: Tool/Function immutability, CostTracker, http_client ─
+
+
+def test_complete_and_stream_do_not_mutate_caller_owned_tools_or_functions():
+    """Important #1: passing caller-owned Function / Tool must never wipe _agent or mutate parameters."""
+    from agentica.tools.base import Function, Tool
+
+    class _AgentSentinel:
+        pass
+
+    sentinel_agent = _AgentSentinel()
+
+    def lookup(item: str) -> str:
+        """Lookup item."""
+        return item
+
+    fn = Function.from_callable(lookup)
+    fn._agent = sentinel_agent
+    orig_fn_params = dict(fn.parameters)
+
+    class _DummyToolset(Tool):
+        def __init__(self):
+            super().__init__(name="dummy_toolset")
+            self.register(self.ping)
+
+        def ping(self, target: str) -> str:
+            """Ping target."""
+            return f"pong:{target}"
+
+    toolset = _DummyToolset()
+    toolset.functions["ping"]._agent = sentinel_agent
+    orig_tool_func = toolset.functions["ping"]
+    orig_tool_params = dict(orig_tool_func.parameters)
+
+    shared = _FakeAsyncModel(id="tool-immutability")
+
+    async def _run():
+        await complete(shared, ["check"], tools=[fn, toolset])
+        async for _ in stream_llm(shared, ["check2"], tools=[fn, toolset]):
+            pass
+
+    asyncio.run(_run())
+
+    # Caller's Function & Tool must keep their _agent, identity, and parameters untouched.
+    assert fn._agent is sentinel_agent
+    assert fn.parameters == orig_fn_params
+    assert toolset.functions["ping"] is orig_tool_func
+    assert toolset.functions["ping"]._agent is sentinel_agent
+    assert toolset.functions["ping"].parameters == orig_tool_params
+
+
+def test_complete_and_stream_detach_cost_tracker_and_usage():
+    """Important #2: standalone complete()/stream_llm() must never bill caller's CostTracker."""
+    shared = _FakeAsyncModel(id="gpt-4o")
+    tracker = CostTracker()
+    shared._cost_tracker = tracker
+
+    async def _run():
+        await complete(shared, ["one"])
+        async for _ in stream_llm(shared, ["two"]):
+            pass
+
+    asyncio.run(_run())
+
+    # Caller's CostTracker and Usage must remain completely untouched (0 turns / 0 tokens).
+    assert tracker.turns == 0
+    assert tracker.total_input_tokens == 0
+    assert tracker.total_output_tokens == 0
+    assert tracker.total_cost_usd == 0.0
+    assert shared.usage.requests == 0
+    assert shared.usage.total_tokens == 0
+    assert shared._cost_tracker is tracker
+    assert all(entry["cost_tracker"] is None for entry in shared.call_log)
+
+
+def test_complete_and_stream_preserve_caller_http_client_without_closing_it():
+    """Important #3: caller-configured http_client is preserved and never closed by complete/stream_llm."""
+
+    class _FakeHttpClient:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class _FakeSDKClient:
+        def __init__(self, http_client: _FakeHttpClient) -> None:
+            self._client = http_client
+
+        async def close(self) -> None:
+            await self._client.aclose()
+
+    @dataclass
+    class _HttpTrackingModel(_FakeAsyncModel):
+        async def response(self, messages: List[Message]) -> ModelResponse:
+            # Simulate AsyncOpenAI(http_client=self.http_client)
+            if self.http_client is not None:
+                self.client = _FakeSDKClient(self.http_client)
+            return await super().response(messages)
+
+        async def response_stream(self, messages: List[Message]) -> AsyncIterator[ModelResponse]:
+            if self.http_client is not None:
+                self.client = _FakeSDKClient(self.http_client)
+            async for chunk in super().response_stream(messages):
+                yield chunk
+
+    caller_http = _FakeHttpClient()
+    shared = _HttpTrackingModel(id="custom-http", http_client=caller_http)
+
+    async def _run():
+        await complete(shared, ["via-proxy"])
+        async for _ in stream_llm(shared, ["via-proxy-stream"]):
+            pass
+
+    asyncio.run(_run())
+
+    # Working copies received caller's http_client, and caller's http_client was NOT closed.
+    assert len(shared.call_log) == 2
+    assert shared.call_log[0]["http_client"] is caller_http
+    assert shared.call_log[1]["http_client"] is caller_http
+    assert caller_http.closed is False
+    assert shared.http_client is caller_http
+
+    # Explicit http_client= passed via kwargs is also preserved and not closed.
+    kw_http = _FakeHttpClient()
+    shared_no_http = _HttpTrackingModel(id="kw-http")
+    asyncio.run(complete(shared_no_http, ["kw"], http_client=kw_http))
+    assert shared_no_http.call_log[0]["http_client"] is kw_http
+    assert kw_http.closed is False
+
+
+def test_unregister_llm_provider_validates_name_and_deepseek_catalog_window():
+    with pytest.raises(ValueError, match="non-empty string"):
+        unregister_llm_provider("")
+    with pytest.raises(ValueError, match="non-empty string"):
+        unregister_llm_provider(123)  # type: ignore[arg-type]
+
+    # DeepSeek preset resolves catalog context_window (1M) consistently via Model.__post_init__
+    ds = create_model("deepseek:deepseek-chat", api_key="ds-test")
+    assert ds.context_window == 1_000_000

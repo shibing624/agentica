@@ -26,6 +26,10 @@ class _OpenAICompatPreset:
 
     Supplies only endpoint / metadata / API-key env-var fallbacks; callers
     always provide ``<model_id>`` explicitly (no stale hardcoded model names).
+    Per-model capabilities such as ``context_window`` and ``supports_images``
+    are resolved from the central catalog in ``agentica.model.cost`` via
+    ``Model.__post_init__`` (e.g. DeepSeek models resolve their catalog window
+    automatically) unless explicitly overridden by caller kwargs.
     """
 
     name: str
@@ -233,6 +237,8 @@ def register_llm_provider(
 
 def unregister_llm_provider(name: str) -> bool:
     """Remove a custom LLM provider registration. Returns True if it existed."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Provider name must be a non-empty string.")
     slug = name.strip().lower()
     with _REGISTRY_LOCK:
         return _CUSTOM_PROVIDERS.pop(slug, None) is not None
@@ -279,6 +285,10 @@ def _instantiate_openai_compat(
     return _make_openai(model_id, **params)
 
 
+def _providers_help() -> str:
+    return ", ".join(list_llm_providers())
+
+
 def create_model(spec: Union[str, Model], **kwargs: Any) -> Model:
     """Create a ``Model`` from a ``"provider:model_id"`` spec, or pass through a ``Model``.
 
@@ -316,11 +326,10 @@ def create_model(spec: Union[str, Model], **kwargs: Any) -> Model:
             "'provider:model_id'."
         )
 
-    providers_str = ", ".join(list_llm_providers())
     if ":" not in spec:
         raise ValueError(
             f"Invalid model spec {spec!r}: expected 'provider:model_id' "
-            f"(example: 'openai:gpt-4o'). Supported providers: {providers_str}."
+            f"(example: 'openai:gpt-4o'). Supported providers: {_providers_help()}."
         )
 
     raw_provider, raw_model_id = spec.split(":", 1)
@@ -330,7 +339,7 @@ def create_model(spec: Union[str, Model], **kwargs: Any) -> Model:
     if not provider or not model_id:
         raise ValueError(
             f"Invalid model spec {spec!r}: both provider and model_id must be non-empty "
-            f"(example: 'openai:gpt-4o'). Supported providers: {providers_str}."
+            f"(example: 'openai:gpt-4o'). Supported providers: {_providers_help()}."
         )
 
     with _REGISTRY_LOCK:
@@ -348,7 +357,7 @@ def create_model(spec: Union[str, Model], **kwargs: Any) -> Model:
 
     raise ValueError(
         f"Unknown LLM provider {provider!r} in model spec {spec!r}. "
-        f"Supported providers: {providers_str}. Example: 'openai:gpt-4o'."
+        f"Supported providers: {_providers_help()}. Example: 'openai:gpt-4o'."
     )
 
 

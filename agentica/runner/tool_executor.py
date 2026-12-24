@@ -670,7 +670,7 @@ class ToolExecutor:
                     error = str(failure)
             tool_event_callback(event, fc, ok, timers[idx].elapsed, error)
 
-        async def _call_execute(idx: int, fc: FunctionCall) -> bool:
+        async def _call_execute(idx: int, fc: FunctionCall) -> Any:
             started_indices.add(idx)
             _notify_tool_event("started", idx)
             token = approved_by_user.set(fc.skip_hard_safety)
