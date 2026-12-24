@@ -1294,6 +1294,12 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .pf-close svg{width:12px;height:12px}
 .pf-close:hover{background:var(--bg3);color:var(--fg)}
 .settings-form{position:relative}
+.pf-overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:24px;z-index:260}
+.pf-dialog{position:relative;width:min(560px,100%);max-height:calc(100vh - 48px);overflow:auto;margin:0;padding:16px}
+.pf-dialog-close{position:absolute;top:8px;right:8px;width:26px;height:26px;border:none;border-radius:6px;background:transparent;color:var(--fg3);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.pf-dialog-close:hover{background:var(--bg3);color:var(--fg)}
+.pf-dialog-close svg{width:14px;height:14px}
+.pf-dialog .skill-form,.pf-dialog .mcp-form,.pf-dialog .cli-form{border:none;background:transparent;padding:0;margin:0}
 
 
 /* ===== PLUGINS PANEL ===== */

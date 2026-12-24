@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import * as api from "../api";
 import { loadPlugins } from "../data";
 import { getStrings, useStrings, type Strings } from "../i18n";
@@ -30,6 +31,84 @@ function patchMcp(p: Partial<McpForm>) {
   if (f) setState({ mcpForm: { ...f, ...p } });
 }
 
+/** A field keeps its name on screen: a placeholder disappears as soon as a
+ *  value is typed, and then "60" says nothing about which limit it is. */
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="pf-field">
+      <span className="pf-label">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+/** Editors open over the list instead of inside it. An inline form pushed the
+ *  rows down, so the next click landed on whatever slid under the cursor —
+ *  a different server's row, or a control of the form that had just opened. */
+function EditorDialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const S = useStrings();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusables = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
+      "input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])",
+    ) ?? []);
+    // The first field, not the close button that comes first in the DOM.
+    const firstField = dialogRef.current?.querySelector<HTMLElement>(
+      "input:not([disabled]), textarea:not([disabled]), select:not([disabled])",
+    );
+    (firstField ?? focusables()[0])?.focus({ preventScroll: true });
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (e.isComposing || getState().confirm.open) return;
+        // Escape inside a field stays a no-op (as it was before the editor
+        // became a dialog): closing here would throw away whatever was typed.
+        if ((e.target as HTMLElement | null)?.closest?.("input, textarea, select")) return;
+        // window capture: runs before the settings modal's document listener, so
+        // Escape closes this editor and not the whole settings window.
+        e.stopPropagation();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const items = focusables();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      previouslyFocused?.focus?.({ preventScroll: true });
+    };
+  }, []);
+
+  // Portalled to <body>: the settings modal animates with a transform, which
+  // would otherwise make it the containing block of this fixed overlay.
+  return createPortal(
+    <div className="pf-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={dialogRef} className="settings-form pf-dialog" role="dialog" aria-modal="true" aria-label={title}>
+        <button type="button" className="pf-dialog-close" onClick={onClose} aria-label={S.common.close}>
+          <IconClose />
+        </button>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 async function editSkill(name: string) {
   const { ok, data } = await api.fetchSkillDetail(name);
   if (!ok || !data) { showToast(getStrings().plugins.readSkillFailed, 2500); return; }
@@ -41,7 +120,7 @@ async function editSkill(name: string) {
       description: d.description || "",
       content: d.content || "",
       sourcePath: d.path || "",
-      inAgenticaHome: d.in_agentica_home !== false,
+      writeMode: d.write_mode || "in_place",
     },
   });
 }
@@ -65,10 +144,14 @@ async function saveSkill() {
   if (!res.ok) { showToast((res.data as any)?.detail || S.common.saveFailed, 3000); return; }
   setState({ skillForm: null });
   await loadPlugins();
-  const copied = !!(res.data as any)?.copied_to_home;
+  const writeMode = (res.data as any)?.write_mode;
   showToast(
     f.editing
-      ? (copied ? S.plugins.skillSavedToHome : S.plugins.skillUpdated)
+      ? (writeMode === "copy_to_home"
+        ? S.plugins.skillSavedToHome
+        : writeMode === "copy_in_place"
+          ? S.plugins.skillCopiedInPlace
+          : S.plugins.skillUpdated)
       : S.plugins.skillCreated,
   );
 }
@@ -417,7 +500,7 @@ export function PluginsPanel() {
                 )}
               </div>
             )}
-            {s.skillForm && <SkillFormView />}
+            {s.skillForm && <SkillFormView onClose={() => setState({ skillForm: null })} />}
             {!skills.length && <div className="settings-empty">{S.plugins.noSkills}</div>}
             {groupedSkills.map(({ group, label, rows }) => (
               <div className="plugins-group" key={group}>
@@ -486,7 +569,7 @@ export function PluginsPanel() {
                   </button>
                 </div>
               </div>
-              {s.mcpForm && <McpFormView />}
+              {s.mcpForm && <McpFormView onClose={() => setState({ mcpForm: null })} />}
               {importOpen && (
                 <div className="settings-form mcp-import-box">
                   <div className="mcp-import-head">
@@ -683,14 +766,25 @@ function CliToolsSection({ cliTools }: { cliTools: any[] }) {
         </div>
       </div>
       {formOpen && (
-        <div className="settings-form cli-form">
+        <EditorDialog title={editing ? S.plugins.editCliTitle(name) : S.plugins.addCliTitle} onClose={reset}>
+        <div className="cli-form">
           <h4>{editing ? S.plugins.editCliTitle(name) : S.plugins.addCliTitle}</h4>
-          <input className="pf-input" placeholder={S.plugins.cliName} value={name} disabled={editing}
-                 onChange={(e) => setName(e.target.value)} />
-          <input className="pf-input" placeholder={S.plugins.cliDescription} value={description} onChange={(e) => setDescription(e.target.value)} />
-          <input className="pf-input" placeholder={S.plugins.cliCommand} value={command} onChange={(e) => setCommand(e.target.value)} />
-          <input className="pf-input" placeholder={S.plugins.cliArgs} value={args} onChange={(e) => setArgs(e.target.value)} />
-          <input className="pf-input" placeholder={S.plugins.cliTimeout} value={cliTimeout} onChange={(e) => setCliTimeout(e.target.value)} />
+          <Field label={S.plugins.cliNameLabel}>
+            <input className="pf-input" placeholder={S.plugins.cliName} value={name} disabled={editing}
+                   onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label={S.plugins.cliDescriptionLabel}>
+            <input className="pf-input" placeholder={S.plugins.cliDescription} value={description} onChange={(e) => setDescription(e.target.value)} />
+          </Field>
+          <Field label={S.plugins.cliCommandLabel}>
+            <input className="pf-input" placeholder={S.plugins.cliCommand} value={command} onChange={(e) => setCommand(e.target.value)} />
+          </Field>
+          <Field label={S.plugins.cliArgsLabel}>
+            <input className="pf-input" placeholder={S.plugins.cliArgs} value={args} onChange={(e) => setArgs(e.target.value)} />
+          </Field>
+          <Field label={S.plugins.cliTimeoutLabel}>
+            <input className="pf-input" placeholder={S.plugins.cliTimeout} value={cliTimeout} onChange={(e) => setCliTimeout(e.target.value)} />
+          </Field>
           <div className="pf-section">{S.plugins.cliEnv}</div>
           {envRows.map((row, i) => (
             <div className="pf-env-row" key={i}>
@@ -720,6 +814,7 @@ function CliToolsSection({ cliTools }: { cliTools: any[] }) {
             </button>
           </div>
         </div>
+        </EditorDialog>
       )}
       <div className="plugin-list">
         {!cliTools.length && <div className="settings-empty">{S.plugins.noCliTools}</div>}
@@ -746,84 +841,109 @@ function CliToolsSection({ cliTools }: { cliTools: any[] }) {
   );
 }
 
-function SkillFormView() {
+function SkillFormView({ onClose }: { onClose: () => void }) {
   const f = useAppState().skillForm!;
   const S = useStrings();
+  const title = f.editing ? S.plugins.editSkill(f.name) : S.plugins.newSkillTitle;
   return (
-    <div className="settings-form skill-form">
-      <h4>{f.editing ? S.plugins.editSkill(f.name) : S.plugins.newSkillTitle}</h4>
-      {f.editing && f.inAgenticaHome === false && f.sourcePath && (
-        <div className="dm-desc">{S.plugins.skillCopyOnWriteHint(shortenPath(f.sourcePath))}</div>
-      )}
-      <input className="pf-input" placeholder={S.plugins.skillNamePlaceholder} value={f.name} disabled={f.editing}
-             onChange={(e) => patchSkill({ name: e.target.value })} />
-      <input className="pf-input" placeholder={S.plugins.skillDescPlaceholder} value={f.description}
-             onChange={(e) => patchSkill({ description: e.target.value })} />
-      <textarea className="pf-input pf-textarea" rows={10} placeholder={S.plugins.skillBodyPlaceholder} value={f.content}
-                onChange={(e) => patchSkill({ content: e.target.value })} />
-      <div className="pf-actions">
-        <button className="dp-btn" onClick={() => setState({ skillForm: null })}>{S.common.cancel}</button>
-        <button className="dp-btn primary" onClick={() => void saveSkill()}>{f.editing ? S.common.save : S.common.create}</button>
+    <EditorDialog title={title} onClose={onClose}>
+      <div className="skill-form">
+        <h4>{title}</h4>
+        {f.editing && f.writeMode === "copy_to_home" && f.sourcePath && (
+          <div className="dm-desc">{S.plugins.skillCopyOnWriteHint(shortenPath(f.sourcePath))}</div>
+        )}
+        {f.editing && f.writeMode === "copy_in_place" && f.sourcePath && (
+          <div className="dm-desc">{S.plugins.skillCopyInPlaceHint(shortenPath(f.sourcePath))}</div>
+        )}
+        <Field label={S.plugins.skillNameLabel}>
+          <input className="pf-input" placeholder={S.plugins.skillNamePlaceholder} value={f.name} disabled={f.editing}
+                 onChange={(e) => patchSkill({ name: e.target.value })} />
+        </Field>
+        <Field label={S.plugins.skillDescLabel}>
+          <input className="pf-input" placeholder={S.plugins.skillDescPlaceholder} value={f.description}
+                 onChange={(e) => patchSkill({ description: e.target.value })} />
+        </Field>
+        <Field label={S.plugins.skillBodyLabel}>
+          <textarea className="pf-input pf-textarea" rows={10} placeholder={S.plugins.skillBodyPlaceholder} value={f.content}
+                    onChange={(e) => patchSkill({ content: e.target.value })} />
+        </Field>
+        <div className="pf-actions">
+          <button className="dp-btn" onClick={onClose}>{S.common.cancel}</button>
+          <button className="dp-btn primary" onClick={() => void saveSkill()}>{f.editing ? S.common.save : S.common.create}</button>
+        </div>
       </div>
-    </div>
+    </EditorDialog>
   );
 }
 
-function McpFormView() {
+function McpFormView({ onClose }: { onClose: () => void }) {
   const f = useAppState().mcpForm!;
   const S = useStrings();
   const existingSet = new Set(f.existingEnvKeys || []);
+  const title = f.editing ? S.plugins.editMcp(f.name) : S.plugins.addMcp;
   return (
-    <div className="settings-form mcp-form">
-      <h4>{f.editing ? S.plugins.editMcp(f.name) : S.plugins.addMcp}</h4>
-      <input className="pf-input" placeholder={S.plugins.mcpName} value={f.name} disabled={f.editing}
-             onChange={(e) => patchMcp({ name: e.target.value })} />
-      <div className="pf-toggle">
-        {(["stdio", "sse"] as const).map((k) => (
-          <button key={k} className={"pf-toggle-btn" + (f.kind === k ? " active" : "")} onClick={() => patchMcp({ kind: k })}>
-            {k === "stdio" ? S.plugins.mcpStdio : S.plugins.mcpSse}
-          </button>
-        ))}
-      </div>
-      {f.kind === "stdio" ? (
-        <>
-          <input className="pf-input" placeholder={S.plugins.mcpCommandPlaceholder} value={f.command} onChange={(e) => patchMcp({ command: e.target.value })} />
-          <input className="pf-input" placeholder={S.plugins.mcpArgsPlaceholder} value={f.args} onChange={(e) => patchMcp({ args: e.target.value })} />
-        </>
-      ) : (
-        <input className="pf-input" placeholder="url" value={f.url} onChange={(e) => patchMcp({ url: e.target.value })} />
-      )}
-      <input className="pf-input" placeholder={S.plugins.mcpTimeoutPlaceholder} value={f.timeout} onChange={(e) => patchMcp({ timeout: e.target.value })} />
-      <div className="pf-section">{S.plugins.mcpEnv}</div>
-      {f.envRows.map((row, i) => (
-        <div className="pf-env-row" key={i}>
-          <input className="pf-input pf-env-k" placeholder="KEY" value={row.key} onChange={(e) => {
-            const envRows = f.envRows.slice();
-            envRows[i] = { ...row, key: e.target.value };
-            patchMcp({ envRows });
-          }} />
-          <input
-            className="pf-input pf-env-v"
-            placeholder={f.editing && existingSet.has(row.key.trim()) ? S.plugins.envKeepPlaceholder : "value"}
-            value={row.value}
-            onChange={(e) => {
-              const envRows = f.envRows.slice();
-              envRows[i] = { ...row, value: e.target.value };
-              patchMcp({ envRows });
-            }}
-          />
-          <button className="pf-env-del" onClick={() => patchMcp({ envRows: f.envRows.filter((_, j) => j !== i) })}><IconClose /></button>
+    <EditorDialog title={title} onClose={onClose}>
+      <div className="mcp-form">
+        <h4>{title}</h4>
+        <Field label={S.plugins.mcpNameLabel}>
+          <input className="pf-input" placeholder={S.plugins.mcpName} value={f.name} disabled={f.editing}
+                 onChange={(e) => patchMcp({ name: e.target.value })} />
+        </Field>
+        <div className="pf-toggle">
+          {(["stdio", "sse"] as const).map((k) => (
+            <button key={k} className={"pf-toggle-btn" + (f.kind === k ? " active" : "")} onClick={() => patchMcp({ kind: k })}>
+              {k === "stdio" ? S.plugins.mcpStdio : S.plugins.mcpSse}
+            </button>
+          ))}
         </div>
-      ))}
-      <button className="pf-add-env" onClick={() => patchMcp({ envRows: [...f.envRows, { key: "", value: "" }] })}>{S.common.addVar}</button>
-      <label className="mcp-defer-check">
-        <input type="checkbox" checked={f.deferLoading} onChange={(e) => patchMcp({ deferLoading: e.target.checked })} />
-        <span>{S.plugins.mcpDeferLabel}</span>
-      </label>
-      <div className="pf-actions">
-        <button className="dp-btn" onClick={() => setState({ mcpForm: null })}>{S.common.cancel}</button>
-        <button className="dp-btn primary" onClick={() => void saveMcp()}>{f.editing ? S.common.save : S.common.add}</button>
+        {f.kind === "stdio" ? (
+          <>
+            <Field label={S.plugins.mcpCommandLabel}>
+              <input className="pf-input" placeholder={S.plugins.mcpCommandPlaceholder} value={f.command} onChange={(e) => patchMcp({ command: e.target.value })} />
+            </Field>
+            <Field label={S.plugins.mcpArgsLabel}>
+              <input className="pf-input" placeholder={S.plugins.mcpArgsPlaceholder} value={f.args} onChange={(e) => patchMcp({ args: e.target.value })} />
+            </Field>
+          </>
+        ) : (
+          <Field label={S.plugins.mcpUrlLabel}>
+            <input className="pf-input" placeholder={S.plugins.mcpUrlPlaceholder} value={f.url} onChange={(e) => patchMcp({ url: e.target.value })} />
+          </Field>
+        )}
+        <Field label={S.plugins.mcpTimeoutLabel}>
+          <input className="pf-input" placeholder={S.plugins.mcpTimeoutPlaceholder} value={f.timeout} onChange={(e) => patchMcp({ timeout: e.target.value })} />
+        </Field>
+        <div className="pf-section">{S.plugins.mcpEnv}</div>
+        {f.envRows.map((row, i) => (
+          <div className="pf-env-row" key={i}>
+            <input className="pf-input pf-env-k" placeholder="KEY" value={row.key} onChange={(e) => {
+              const envRows = f.envRows.slice();
+              envRows[i] = { ...row, key: e.target.value };
+              patchMcp({ envRows });
+            }} />
+            <input
+              className="pf-input pf-env-v"
+              placeholder={f.editing && existingSet.has(row.key.trim()) ? S.plugins.envKeepPlaceholder : "value"}
+              value={row.value}
+              onChange={(e) => {
+                const envRows = f.envRows.slice();
+                envRows[i] = { ...row, value: e.target.value };
+                patchMcp({ envRows });
+              }}
+            />
+            <button className="pf-env-del" onClick={() => patchMcp({ envRows: f.envRows.filter((_, j) => j !== i) })}><IconClose /></button>
+          </div>
+        ))}
+        <button className="pf-add-env" onClick={() => patchMcp({ envRows: [...f.envRows, { key: "", value: "" }] })}>{S.common.addVar}</button>
+        <label className="mcp-defer-check">
+          <input type="checkbox" checked={f.deferLoading} onChange={(e) => patchMcp({ deferLoading: e.target.checked })} />
+          <span>{S.plugins.mcpDeferLabel}</span>
+        </label>
+        <div className="pf-actions">
+          <button className="dp-btn" onClick={onClose}>{S.common.cancel}</button>
+          <button className="dp-btn primary" onClick={() => void saveMcp()}>{f.editing ? S.common.save : S.common.add}</button>
+        </div>
       </div>
-    </div>
+    </EditorDialog>
   );
 }

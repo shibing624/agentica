@@ -278,7 +278,8 @@ export type SkillForm = {
   description: string;
   content: string;
   sourcePath?: string;
-  inAgenticaHome?: boolean;
+  /** `in_place` | `copy_in_place` | `copy_to_home` — where a save lands. */
+  writeMode?: string;
 };
 
 export type McpForm = {
