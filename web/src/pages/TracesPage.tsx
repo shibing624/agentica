@@ -430,22 +430,8 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
           <CopyIconButton className="trace-cwd-copy" title={S.traces.copyPath} text={a.file.path} />
         </span>
       </div>
-      {/* The session id is always shown (a trace may have no title), because it
-          is the one thing the CLI needs to pick this session back up. */}
+      {/* One copyable line: the resume command already carries the session id. */}
       <div className="trace-meta-bar">
-        <span className="trace-meta-item">{S.traces.sessionId}</span>
-        <span className="trace-meta-path" title={a.session_id}>
-          <code>{a.session_id}</code>
-          <CopyIconButton
-            className="trace-cwd-copy"
-            title={S.traces.copySessionId}
-            text={a.session_id}
-            onCopied={() => showToast(S.chat.sessionIdCopied)}
-          />
-        </span>
-      </div>
-      <div className="trace-meta-bar">
-        <span>{S.traces.resumeHint}</span>
         <span className="trace-meta-path" title={resumeCmd}>
           <code>{resumeCmd}</code>
           <CopyIconButton
