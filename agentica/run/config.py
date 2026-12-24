@@ -22,6 +22,7 @@ from typing import (
 )
 
 from agentica.run.context import RunSource
+from agentica.run.state import resolve_model_spec
 
 if TYPE_CHECKING:
     from agentica.agent.hooks import RunHooks
@@ -111,3 +112,71 @@ class RunConfig:
     # mark a job delivered right after the report lands on disk without polling
     # the transcript or waiting for the full model turn.
     on_user_logged: Optional[Callable[[], None]] = None
+
+
+@dataclass
+class RunMetadata:
+    """Product-surface provenance and dispatch metadata for a single run.
+
+    Keeps Gateway/CLI/IM/Cron plumbing out of the general-purpose ``RunOptions``
+    surface so SDK users see only clean execution controls.
+    """
+
+    source: RunSource = RunSource.sdk
+    channel: Optional[str] = None
+    automated_input: bool = False
+    input_meta: Optional[Dict[str, Any]] = None
+    ticket_id: Optional[str] = None
+    on_user_logged: Optional[Callable[[], None]] = None
+
+
+@dataclass
+class RunOptions:
+    """Compact per-run execution overrides for SDK v2 (<=10 focused fields).
+
+    Converts cleanly into ``RunConfig`` via ``to_run_config()`` so existing
+    Runner internals work seamlessly during the v1 -> v2 transition.
+    """
+
+    max_turns: Optional[int] = None
+    max_cost_usd: Optional[float] = None
+    timeout: Optional[float] = None
+    first_token_timeout: Optional[float] = None
+    idle_timeout: Optional[float] = None
+    output_type: Optional[Type[Any]] = None
+    tool_choice: Optional[Union[str, Dict[str, Any]]] = None
+    enabled_tools: Optional[List[str]] = None
+    fallback_models: List[Union["Model", str]] = field(default_factory=list)
+    metadata: Optional[RunMetadata] = None
+
+    def to_run_config(self) -> RunConfig:
+        """Convert ``RunOptions`` into a legacy ``RunConfig``."""
+        meta = self.metadata
+        resolved_fallbacks: List[Any] = [
+            resolve_model_spec(m) for m in (self.fallback_models or [])
+        ]
+        return RunConfig(
+            response_model=self.output_type,
+            use_structured_outputs=None,
+            tool_choice=self.tool_choice,
+            run_timeout=self.timeout,
+            first_token_timeout=self.first_token_timeout,
+            idle_timeout=self.idle_timeout,
+            enabled_tools=list(self.enabled_tools) if self.enabled_tools is not None else None,
+            max_cost_usd=self.max_cost_usd,
+            max_turns=self.max_turns,
+            fallback_models=resolved_fallbacks,
+            source=meta.source if meta is not None else RunSource.sdk,
+            channel=meta.channel if meta is not None else None,
+            automated_input=meta.automated_input if meta is not None else False,
+            input_meta=dict(meta.input_meta) if (meta is not None and meta.input_meta is not None) else None,
+            ticket_id=meta.ticket_id if meta is not None else None,
+            on_user_logged=meta.on_user_logged if meta is not None else None,
+        )
+
+
+__all__ = [
+    "RunConfig",
+    "RunMetadata",
+    "RunOptions",
+]

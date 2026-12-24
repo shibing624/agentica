@@ -193,6 +193,10 @@ class PersistMixin:
         # ``getattr``: this method is also exercised with duck-typed agents in
         # tests and by callers that predate the field.
         ticket_id = getattr(agent, "_run_ticket_id", None)
+        if not ticket_id:
+            active_state = getattr(agent, "_active_run_state", None)
+            if active_state is not None:
+                ticket_id = active_state.run_ticket_id
         if ticket_id:
             session_log.set_ticket_id(ticket_id)
         session_log._turn_user_uuid = session_log.append("user", text, **meta)

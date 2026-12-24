@@ -396,3 +396,7 @@ def pprint_run_response(run_response: Union[RunResponse, Iterable[RunResponse], 
 class AgentCancelledError(Exception):
     """Raised when an agent run is cancelled by the user via agent.cancel()."""
     pass
+
+
+# SDK v2 canonical terminal result alias
+RunResult = RunResponse
