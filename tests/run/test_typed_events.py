@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import json
+import gc
+import threading
+import weakref
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List
@@ -170,6 +173,49 @@ def test_event_from_dict_bridges_legacy_bus_payloads():
     assert event_from_dict({}) is None
 
 
+def test_event_from_dict_hardening_against_none_and_malformed_numbers():
+    retry_none = event_from_dict({"type": "retry", "attempt": None, "reason": None})
+    assert isinstance(retry_none, RetryEvent)
+    assert retry_none.attempt == 1
+    assert retry_none.reason == ""
+
+    retry_bad = event_from_dict({"type": "retry", "attempt": "bad", "reason": None})
+    assert isinstance(retry_bad, RetryEvent)
+    assert retry_bad.attempt == 1
+    assert retry_bad.reason == ""
+
+    tool_bad = event_from_dict({"type": "tool.end", "elapsed_s": "abc", "exit_code": "nope", "name": None})
+    assert isinstance(tool_bad, ToolCallEndEvent)
+    assert tool_bad.elapsed_s == 0.0
+    assert tool_bad.exit_code is None
+    assert tool_bad.name == ""
+
+    text_none = event_from_dict({"type": "text.delta", "delta": None})
+    assert isinstance(text_none, TextDeltaEvent)
+    assert text_none.delta == ""
+
+    reasoning_none = event_from_dict({"type": "reasoning.delta", "delta": None})
+    assert isinstance(reasoning_none, ReasoningDeltaEvent)
+    assert reasoning_none.delta == ""
+
+    comp_bad = event_from_dict(
+        {"type": "compaction.end", "summary": None, "tokens_before": "bad", "tokens_after": "bad"}
+    )
+    assert isinstance(comp_bad, CompactionEndEvent)
+    assert comp_bad.summary == ""
+    assert comp_bad.tokens_before is None
+    assert comp_bad.tokens_after is None
+
+    sub_none = event_from_dict({"type": "subagent.event", "subagent_run_id": None, "kind": None})
+    assert isinstance(sub_none, SubagentEvent)
+    assert sub_none.subagent_run_id == ""
+    assert sub_none.kind == ""
+
+    goal_none = event_from_dict({"type": "goal.event", "kind": None})
+    assert isinstance(goal_none, GoalEvent)
+    assert goal_none.kind == ""
+
+
 def test_legacy_run_event_record_backward_compat():
     rec = RunEventRecord(
         run_id="r_legacy",
@@ -230,6 +276,21 @@ def test_subscribe_unsubscribe_channels_and_validation():
         agent.subscribe(main_seen.append, channel="invalid")
     with pytest.raises(ValueError):
         agent.unsubscribe(main_seen.append, channel="invalid")
+    with pytest.raises(TypeError):
+        agent.subscribe("not-callable")  # type: ignore[arg-type]
+
+
+def test_subscribe_unsub_closure_does_not_pin_agent():
+    agent = _make_bare_agent()
+    agent_ref = weakref.ref(agent)
+    seen: List[Any] = []
+    unsub = agent.subscribe(seen.append, channel="all")
+
+    del agent
+    gc.collect()
+    assert agent_ref() is None
+    # Calling unsub after the agent has been collected is a safe no-op.
+    unsub()
 
 
 def test_subscriber_exception_isolation_and_legacy_coexistence():
@@ -443,6 +504,50 @@ async def test_stream_unsubscribes_on_early_break():
 
     assert len(seen) == 1
     assert not agent._has_bus_listeners(channel="all")
+
+
+@pytest.mark.asyncio
+async def test_stream_delivers_cross_thread_bus_event_before_sentinel_with_zero_delay():
+    for iteration in range(20):
+        agent_holder: Dict[str, Agent] = {}
+
+        class _CrossThreadModel(_MockToolStreamModel):
+            async def response_stream(self, messages: List[Message]) -> AsyncIterator[ModelResponse]:
+                messages.append(Message(role="assistant", content="done"))
+                yield ModelResponse(content="done")
+                yield ModelResponse(finish_reason="stop")
+                # Emit from a background thread right before the generator returns (0 delay).
+                t = threading.Thread(
+                    target=lambda: agent_holder["agent"]._emit_bus_event(
+                        {
+                            "type": "subagent.message",
+                            "run_id": f"child_{iteration}",
+                            "message": f"bg-{iteration}",
+                            "background": True,
+                        },
+                        channel="subagent",
+                    )
+                )
+                t.start()
+                t.join()
+
+        agent = Agent(model=_CrossThreadModel(), enable_session_log=False)
+        agent_holder["agent"] = agent
+
+        events = [ev async for ev in stream(agent, "go")]
+        sub_events = [ev for ev in events if isinstance(ev, SubagentEvent)]
+        assert len(sub_events) == 1, f"missed cross-thread event on iteration {iteration}: {events}"
+        assert sub_events[0].subagent_run_id == f"child_{iteration}"
+        assert isinstance(events[-1], RunFinishedEvent)
+
+
+def test_run_package_stream_not_shadowed_by_submodule():
+    import agentica.run
+    import agentica.run.streaming
+
+    assert agentica.run.stream is stream
+    assert agentica.run.stream is agentica.run.streaming.stream
+    assert callable(agentica.run.stream)
 
 
 @pytest.mark.asyncio

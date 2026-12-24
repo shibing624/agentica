@@ -2191,6 +2191,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             raise ValueError(
                 f"Invalid event channel {channel!r}; expected one of {self._VALID_EVENT_CHANNELS}"
             )
+        if not callable(handler):
+            raise TypeError(f"Event handler must be callable, got {type(handler).__name__}")
         with self._event_lock:
             if channel in ("main", "all"):
                 if handler not in self._event_subscribers_main:
@@ -2199,8 +2201,12 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
                 if handler not in self._event_subscribers_subagent:
                     self._event_subscribers_subagent.append(handler)
 
+        agent_ref = weakref.ref(self)
+
         def _unsubscribe() -> None:
-            self.unsubscribe(handler, channel=channel)
+            target = agent_ref()
+            if target is not None:
+                target.unsubscribe(handler, channel=channel)
 
         return _unsubscribe
 

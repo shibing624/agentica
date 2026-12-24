@@ -388,9 +388,19 @@ def _bind_subagent_callbacks(
     if parent is None:
         return
     session_id = parent.session_id
+    try:
+        parent_ref = weakref.ref(parent)
+    except TypeError:
+        parent_ref = lambda: parent  # type: ignore[assignment]
 
     def _selected() -> bool:
-        return not state.should_exit and state.current_agent is parent and parent.session_id == session_id
+        target = parent_ref()
+        return (
+            target is not None
+            and not state.should_exit
+            and state.current_agent is target
+            and target.session_id == session_id
+        )
 
     async def _idle_approve(fc):
         from agentica.agent.approvals import classify
@@ -401,16 +411,17 @@ def _bind_subagent_callbacks(
         return "allow" if route == "allow" else "deny"
 
     def _event(event: dict) -> None:
-        if event.get("background") and _selected():
+        target = parent_ref()
+        if target is not None and event.get("background") and _selected():
             try:
-                state.subagent_events.put_nowait((parent, event))
+                state.subagent_events.put_nowait((target, event))
             except queue.Full:
                 try:
                     state.subagent_events.get_nowait()
                 except queue.Empty:
                     pass
                 try:
-                    state.subagent_events.put_nowait((parent, event))
+                    state.subagent_events.put_nowait((target, event))
                 except queue.Full:
                     pass
 

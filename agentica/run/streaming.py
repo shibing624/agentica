@@ -309,6 +309,15 @@ async def stream(
                     continue
 
             if not state["terminal_emitted"]:
+                # Unsubscribe and yield one loop turn so any cross-thread bus
+                # events already scheduled via call_soon_threadsafe drain into
+                # event_queue before the terminal RunFinishedEvent.
+                if unsub is not None:
+                    try:
+                        unsub()
+                    except Exception:
+                        pass
+                await asyncio.sleep(0)
                 state["terminal_emitted"] = True
                 final_resp = getattr(agent, "run_response", None) or last_completed_chunk
                 rid = state["run_id"] or str(
@@ -338,9 +347,14 @@ async def stream(
                     unsub()
                 except Exception:
                     pass
-            # Always wake the consumer with the sentinel.
+            # Schedule the sentinel through call_soon_threadsafe so any
+            # cross-thread bus event already queued via call_soon_threadsafe
+            # before unsub() is strictly FIFO-ordered ahead of the sentinel.
             try:
-                event_queue.put_nowait(sentinel)
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(event_queue.put_nowait, sentinel)
+                else:
+                    event_queue.put_nowait(sentinel)
             except Exception:
                 pass
 

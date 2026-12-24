@@ -26,7 +26,7 @@ from agentica.run.events import (
     ToolCallStartEvent,
     event_from_dict,
 )
-from agentica.run.stream import (
+from agentica.run.streaming import (
     run,
     run_sync,
     stream,

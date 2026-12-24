@@ -433,6 +433,30 @@ def _as_dict(value: Any) -> Dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _safe_str(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    return str(value)
+
+
+def _safe_int(value: Any, default: Optional[int] = None) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Event]:
     """Bridge a flat dict bus event (v2 or legacy Runner/Subagent/Goal shape) into a typed ``Event``.
 
@@ -444,7 +468,7 @@ def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Ev
     if not isinstance(kind, str) or not kind:
         return None
 
-    rid = str(payload.get("run_id") or run_id or "")
+    rid = _safe_str(payload.get("run_id") or run_id, "")
     ts = _extract_timestamp(payload)
 
     if kind == "run.started":
@@ -456,20 +480,20 @@ def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Ev
         )
     if kind == "text.delta":
         return TextDeltaEvent(
-            delta=str(payload.get("delta", "")),
+            delta=_safe_str(payload.get("delta"), ""),
             run_id=rid,
             timestamp=ts,
         )
     if kind == "reasoning.delta":
         return ReasoningDeltaEvent(
-            delta=str(payload.get("delta", "")),
+            delta=_safe_str(payload.get("delta"), ""),
             run_id=rid,
             timestamp=ts,
         )
     if kind in ("tool.start", "tool.started"):
         return ToolCallStartEvent(
             call_id=payload.get("call_id") or payload.get("tool_call_id"),
-            name=str(payload.get("name") or payload.get("tool_name") or ""),
+            name=_safe_str(payload.get("name") or payload.get("tool_name"), ""),
             args=_as_dict(payload.get("args") if "args" in payload else payload.get("tool_args")),
             run_id=rid,
             timestamp=ts,
@@ -480,19 +504,19 @@ def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Ev
             elapsed = payload.get("elapsed", 0.0)
         return ToolCallEndEvent(
             call_id=payload.get("call_id") or payload.get("tool_call_id"),
-            name=str(payload.get("name") or payload.get("tool_name") or ""),
+            name=_safe_str(payload.get("name") or payload.get("tool_name"), ""),
             args=_as_dict(payload.get("args") if "args" in payload else payload.get("tool_args")),
             result=payload.get("result") if "result" in payload else payload.get("content"),
             is_error=bool(payload.get("is_error", False)),
-            elapsed_s=float(elapsed or 0.0),
-            exit_code=payload.get("exit_code"),
+            elapsed_s=_safe_float(elapsed, 0.0),
+            exit_code=_safe_int(payload.get("exit_code"), None),
             display_meta=payload.get("display_meta") or payload.get("tool_display_meta"),
             run_id=rid,
             timestamp=ts,
         )
     if kind in ("compaction.start", "compact.start"):
         return CompactionStartEvent(
-            reason=str(payload.get("reason") or ("auto" if kind == "compact.start" else "")),
+            reason=_safe_str(payload.get("reason") or ("auto" if kind == "compact.start" else ""), ""),
             run_id=rid,
             timestamp=ts,
         )
@@ -514,16 +538,16 @@ def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Ev
         if summary is None:
             summary = "" if kind in ("compaction.end", "compact.end") else kind
         return CompactionEndEvent(
-            summary=str(summary),
-            tokens_before=tokens_before,
-            tokens_after=tokens_after,
+            summary=_safe_str(summary, ""),
+            tokens_before=_safe_int(tokens_before, None),
+            tokens_after=_safe_int(tokens_after, None),
             run_id=rid,
             timestamp=ts,
         )
     if kind == "approval.requested":
         return ApprovalRequestedEvent(
             call_id=payload.get("call_id") or payload.get("tool_call_id"),
-            tool_name=str(payload.get("tool_name") or payload.get("name") or ""),
+            tool_name=_safe_str(payload.get("tool_name") or payload.get("name"), ""),
             args=_as_dict(payload.get("args") if "args" in payload else payload.get("tool_args")),
             run_id=rid,
             timestamp=ts,
@@ -531,7 +555,7 @@ def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Ev
     if kind in ("steer.injected", "steer.subagent"):
         is_subagent = kind == "steer.subagent"
         return SteerInjectedEvent(
-            text=str(payload.get("text", "")),
+            text=_safe_str(payload.get("text"), ""),
             automated=bool(payload.get("automated", is_subagent)),
             source=payload.get("source") if "source" in payload else ("subagent" if is_subagent else None),
             run_id=rid,
@@ -539,23 +563,23 @@ def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Ev
         )
     if kind == "subagent.event":
         return SubagentEvent(
-            subagent_run_id=str(payload.get("subagent_run_id", "")),
-            kind=str(payload.get("kind", "")),
+            subagent_run_id=_safe_str(payload.get("subagent_run_id"), ""),
+            kind=_safe_str(payload.get("kind"), ""),
             payload=_as_dict(payload.get("payload")),
             run_id=rid,
             timestamp=ts,
         )
     if kind.startswith("subagent."):
         return SubagentEvent(
-            subagent_run_id=str(payload.get("run_id") or payload.get("subagent_run_id") or ""),
+            subagent_run_id=_safe_str(payload.get("run_id") or payload.get("subagent_run_id"), ""),
             kind=kind.split(".", 1)[1],
             payload=dict(payload),
-            run_id=run_id or str(payload.get("parent_run_id") or ""),
+            run_id=_safe_str(run_id or payload.get("parent_run_id"), ""),
             timestamp=ts,
         )
     if kind == "goal.event":
         return GoalEvent(
-            kind=str(payload.get("kind", "")),
+            kind=_safe_str(payload.get("kind"), ""),
             payload=_as_dict(payload.get("payload")),
             run_id=rid,
             timestamp=ts,
@@ -569,19 +593,19 @@ def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Ev
         )
     if kind in ("retry", "fallback.recovered", "fallback.on_break"):
         if kind == "retry":
-            attempt = int(payload.get("attempt", 1))
-            reason = str(payload.get("reason", ""))
+            attempt = _safe_int(payload.get("attempt"), 1)
+            reason = _safe_str(payload.get("reason"), "")
             fallback_model = payload.get("fallback_model")
         elif kind == "fallback.recovered":
-            attempt = int(payload.get("fallback_index", 1))
-            reason = str(payload.get("trigger", "fallback"))
+            attempt = _safe_int(payload.get("fallback_index"), 1)
+            reason = _safe_str(payload.get("trigger"), "fallback")
             fallback_model = payload.get("used_model")
         else:
             attempt = 1
-            reason = str(payload.get("break_reason", "fallback_on_break"))
+            reason = _safe_str(payload.get("break_reason"), "fallback_on_break")
             fallback_model = payload.get("used_model")
         return RetryEvent(
-            attempt=attempt,
+            attempt=attempt if attempt is not None else 1,
             reason=reason,
             fallback_model=fallback_model,
             run_id=rid,
@@ -589,7 +613,7 @@ def event_from_dict(payload: Dict[str, Any], *, run_id: str = "") -> Optional[Ev
         )
     if kind == "run.failed":
         return RunFailedEvent(
-            error=str(payload.get("error", "")),
+            error=_safe_str(payload.get("error"), ""),
             run_id=rid,
             timestamp=ts,
         )
