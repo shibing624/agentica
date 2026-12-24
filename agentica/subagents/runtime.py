@@ -41,6 +41,7 @@ from agentica.subagents.session import Execution, Owner, ParentQueue, SubagentSe
 from agentica.utils import background_loop
 from agentica.run.config import RunConfig
 from agentica.run.context import RunSource
+from agentica.run.events import emit_agent_event, has_agent_event_listeners
 from agentica.run.response import AgentCancelledError
 from agentica.compression.tool_result_storage import (
     PREVIEW_CHARS,
@@ -769,8 +770,13 @@ class SubagentRegistry:
         session = self._sessions[run.agent_id]
         execution = session.active
         cb = self._events(execution)
+        unsub_child = None
         if cb is not None:
-            child._event_callback = cb
+            subscribe = getattr(child, "subscribe", None)
+            if callable(subscribe):
+                unsub_child = subscribe(cb, channel="main")
+            else:
+                child._event_callback = cb
             cb({
                 "type": "subagent.start",
                 "run_id": run_id,
@@ -821,82 +827,86 @@ class SubagentRegistry:
             enabled.append("report_to_parent")
         config = RunConfig(source=RunSource.subagent, stream_intermediate_steps=True, automated_input=True,
                            enabled_tools=enabled, enabled_skills=execution.enabled_skills)
-        async for chunk in child.run_stream(task, config=config):
-            if chunk is None:
-                continue
-            if chunk.event in ("ToolCallStarted", "ToolCallCompleted") and chunk.tools:
-                for tool_info in chunk.tools:
-                    tool_name = tool_info.get("tool_name") or tool_info.get("name", "")
-                    if not tool_name:
-                        continue
-                    call_id = tool_info.get("tool_call_id") or tool_info.get("id")
-                    tool_args = tool_info.get("tool_args") or tool_info.get("arguments", {})
-                    content = tool_info.get("content")
-                    brief = BuiltinTaskTool._format_tool_brief(tool_name, tool_args, content)[:300]
-                    if chunk.event == "ToolCallStarted":
-                        if call_id and call_id in seen_started:
+        try:
+            async for chunk in child.run_stream(task, config=config):
+                if chunk is None:
+                    continue
+                if chunk.event in ("ToolCallStarted", "ToolCallCompleted") and chunk.tools:
+                    for tool_info in chunk.tools:
+                        tool_name = tool_info.get("tool_name") or tool_info.get("name", "")
+                        if not tool_name:
                             continue
-                        if call_id:
-                            seen_started.add(call_id)
-                            log_index_by_id[call_id] = len(tool_calls_log)
-                        tool_calls_log.append({
-                            "name": tool_name,
-                            "info": brief,
-                        })
-                        execution.progress["current_tool"] = f"{tool_name}: {brief[:160]}"
-                        _mirror_to_sink()
-                        if cb is not None:
-                            cb({
-                                "type": "subagent.tool_started",
-                                "tool_call_id": call_id,
-                                "run_id": run_id,
-                                "agent_name": child.name,
-                                "tool_name": tool_name,
+                        call_id = tool_info.get("tool_call_id") or tool_info.get("id")
+                        tool_args = tool_info.get("tool_args") or tool_info.get("arguments", {})
+                        content = tool_info.get("content")
+                        brief = BuiltinTaskTool._format_tool_brief(tool_name, tool_args, content)[:300]
+                        if chunk.event == "ToolCallStarted":
+                            if call_id and call_id in seen_started:
+                                continue
+                            if call_id:
+                                seen_started.add(call_id)
+                                log_index_by_id[call_id] = len(tool_calls_log)
+                            tool_calls_log.append({
+                                "name": tool_name,
                                 "info": brief,
-                                "args": tool_args if isinstance(tool_args, dict) else {},
                             })
-                    else:  # ToolCallCompleted
-                        # Ignore entries that have not actually completed in
-                        # this chunk (no content / metrics yet).
-                        if content is None and not (tool_info.get("metrics") or {}).get("time"):
-                            continue
-                        if call_id and call_id in seen_completed:
-                            continue
-                        if call_id:
-                            seen_completed.add(call_id)
-                            execution.progress["completed"] = len(seen_completed)
-                            execution.progress["current_tool"] = ""
-                            idx = log_index_by_id.get(call_id)
-                            if idx is not None:
-                                tool_calls_log[idx]["info"] = brief
-                                if isinstance(content, str) and content:
-                                    output_path = self._write_child_tool_output(
-                                        run_id=run_id or "subagent",
-                                        child_session_id=child_session_id,
-                                        tool_call_id=call_id,
-                                        tool_name=tool_name,
-                                        content=content,
-                                        cwd=child.work_dir,
-                                        user_id=child.user_id,
-                                    )
-                                    if output_path:
-                                        tool_calls_log[idx]["output_path"] = output_path
-                                _mirror_to_sink()
-                        if cb is not None:
-                            elapsed_t = (tool_info.get("metrics") or {}).get("time")
-                            cb({
-                                "type": "subagent.tool_completed",
-                                "tool_call_id": call_id,
-                                "run_id": run_id,
-                                "agent_name": child.name,
-                                "tool_name": tool_name,
-                                "info": brief,
-                                "elapsed": elapsed_t,
-                                "is_error": tool_info.get("tool_call_error", False),
-                            })
-            if chunk.event == "RunResponse" and chunk.content:
-                final_content += str(chunk.content)
-                _mirror_to_sink()
+                            execution.progress["current_tool"] = f"{tool_name}: {brief[:160]}"
+                            _mirror_to_sink()
+                            if cb is not None:
+                                cb({
+                                    "type": "subagent.tool_started",
+                                    "tool_call_id": call_id,
+                                    "run_id": run_id,
+                                    "agent_name": child.name,
+                                    "tool_name": tool_name,
+                                    "info": brief,
+                                    "args": tool_args if isinstance(tool_args, dict) else {},
+                                })
+                        else:  # ToolCallCompleted
+                            # Ignore entries that have not actually completed in
+                            # this chunk (no content / metrics yet).
+                            if content is None and not (tool_info.get("metrics") or {}).get("time"):
+                                continue
+                            if call_id and call_id in seen_completed:
+                                continue
+                            if call_id:
+                                seen_completed.add(call_id)
+                                execution.progress["completed"] = len(seen_completed)
+                                execution.progress["current_tool"] = ""
+                                idx = log_index_by_id.get(call_id)
+                                if idx is not None:
+                                    tool_calls_log[idx]["info"] = brief
+                                    if isinstance(content, str) and content:
+                                        output_path = self._write_child_tool_output(
+                                            run_id=run_id or "subagent",
+                                            child_session_id=child_session_id,
+                                            tool_call_id=call_id,
+                                            tool_name=tool_name,
+                                            content=content,
+                                            cwd=child.work_dir,
+                                            user_id=child.user_id,
+                                        )
+                                        if output_path:
+                                            tool_calls_log[idx]["output_path"] = output_path
+                                    _mirror_to_sink()
+                            if cb is not None:
+                                elapsed_t = (tool_info.get("metrics") or {}).get("time")
+                                cb({
+                                    "type": "subagent.tool_completed",
+                                    "tool_call_id": call_id,
+                                    "run_id": run_id,
+                                    "agent_name": child.name,
+                                    "tool_name": tool_name,
+                                    "info": brief,
+                                    "elapsed": elapsed_t,
+                                    "is_error": tool_info.get("tool_call_error", False),
+                                })
+                if chunk.event == "RunResponse" and chunk.content:
+                    final_content += str(chunk.content)
+                    _mirror_to_sink()
+        finally:
+            if unsub_child is not None:
+                unsub_child()
 
         return {
             "content": final_content,
@@ -1080,15 +1090,26 @@ class SubagentRegistry:
     @staticmethod
     def _events(execution):
         parent, run = execution.parent, execution.run
-        cb = parent._subagent_event_callback if execution.background else parent._event_callback
-        if cb is None:
+        channel = "subagent" if execution.background else "main"
+        if not has_agent_event_listeners(parent, channel=channel):
             return None
 
         def emit(event):
             if event.get("type", "").startswith("subagent."):
-                cb(dict(event, agent_id=run.agent_id, run_id=run.run_id, subagent_type=run.subagent_type,
-                        parent_call_id=run.parent_call_id, label=run.display_label or run.task_label,
-                        parent_run_id=run.parent_run_id, background=execution.background))
+                emit_agent_event(
+                    parent,
+                    dict(
+                        event,
+                        agent_id=run.agent_id,
+                        run_id=run.run_id,
+                        subagent_type=run.subagent_type,
+                        parent_call_id=run.parent_call_id,
+                        label=run.display_label or run.task_label,
+                        parent_run_id=run.parent_run_id,
+                        background=execution.background,
+                    ),
+                    channel=channel,
+                )
         return emit
 
     def _reserve(self, session, execution):

@@ -30,6 +30,7 @@ from agentica.model.base import Model
 from agentica.model.loop_state import LoopState
 from agentica.model.message import Message
 from agentica.model.response import ModelResponse
+from agentica.run.events import emit_agent_event, has_agent_event_listeners
 from agentica.utils.tokens import count_tokens
 
 if TYPE_CHECKING:
@@ -118,7 +119,6 @@ class CompressMixin:
         Sets ``loop_state.context_collapsed`` whenever a stage drops messages,
         so the caller knows the ``num_input_messages`` prefix boundary is gone.
         """
-        cb = agent._event_callback
         agent_name = agent.name or "Agent"
         is_main_agent = agent._parent_run_id is None
 
@@ -201,19 +201,20 @@ class CompressMixin:
                     f"prefix break at message {break_index} "
                     f"({invalidated_tokens} tokens to re-cache)"
                 )
-                if cb is not None:
-                    cb(
-                        {
-                            "type": "compact.prune",
-                            "agent_name": agent_name,
-                            "is_main_agent": is_main_agent,
-                            "pruned": pruned.pruned,
-                            "freed_tokens": tokens_before - raw_tokens,
-                            "break_index": break_index,
-                            "invalidated_tokens": invalidated_tokens,
-                            "tokens_after": raw_tokens,
-                        }
-                    )
+                emit_agent_event(
+                    agent,
+                    {
+                        "type": "compact.prune",
+                        "agent_name": agent_name,
+                        "is_main_agent": is_main_agent,
+                        "pruned": pruned.pruned,
+                        "freed_tokens": tokens_before - raw_tokens,
+                        "break_index": break_index,
+                        "invalidated_tokens": invalidated_tokens,
+                        "tokens_after": raw_tokens,
+                    },
+                    channel="main",
+                )
                 calibration.record_send(messages, raw_tokens)
                 return
 
@@ -260,18 +261,20 @@ class CompressMixin:
         cm = agent.tool_config.compression_manager
         if cm is None:
             return False
-        cb = agent._event_callback
         before = len(messages)
         t0 = time.monotonic()
         await CompressMixin._fire_pre_compact(agent, messages)
         # The notes pass is a full model request; the spinner says
         # "compacting" for it instead of a turn that looks hung.
-        if cb is not None:
-            cb({
+        emit_agent_event(
+            agent,
+            {
                 "type": "compact.start",
                 "agent_name": agent.name or "Agent",
                 "is_main_agent": agent._parent_run_id is None,
-            })
+            },
+            channel="main",
+        )
         try:
             compacted = await cm.auto_compact(
                 messages,
@@ -282,31 +285,35 @@ class CompressMixin:
                 notes_model=CompressMixin._notes_model(agent, model),
             )
         finally:
-            if cb is not None:
-                cb({
+            emit_agent_event(
+                agent,
+                {
                     "type": "compact.end",
                     "agent_name": agent.name or "Agent",
                     "is_main_agent": agent._parent_run_id is None,
-                })
+                },
+                channel="main",
+            )
         if not compacted:
             return False
         loop_state.context_collapsed = True
         CompressMixin._note_compaction(agent)
         await CompressMixin._fire_post_compact(agent, messages)
-        if cb is not None:
-            cb(
-                {
-                    "type": "compact.auto",
-                    "agent_name": agent.name or "Agent",
-                    "is_main_agent": agent._parent_run_id is None,
-                    "before": before,
-                    "after": len(messages),
-                    "elapsed": time.monotonic() - t0,
-                    "window_id": cm.window_id,
-                    "new_window": True,
-                    "notes_authored": cm.last_notes_authored,
-                }
-            )
+        emit_agent_event(
+            agent,
+            {
+                "type": "compact.auto",
+                "agent_name": agent.name or "Agent",
+                "is_main_agent": agent._parent_run_id is None,
+                "before": before,
+                "after": len(messages),
+                "elapsed": time.monotonic() - t0,
+                "window_id": cm.window_id,
+                "new_window": True,
+                "notes_authored": cm.last_notes_authored,
+            },
+            channel="main",
+        )
         return True
 
     @staticmethod
@@ -416,18 +423,18 @@ class CompressMixin:
             CompressMixin._note_compaction(agent)
             logger.info("Reactive compact triggered (prompt_too_long) -- retrying")
             await CompressMixin._fire_post_compact(agent, messages)
-            cb = agent._event_callback
-            if cb is not None:
-                cb(
-                    {
-                        "type": "compact.reactive",
-                        "agent_name": agent.name or "Agent",
-                        "is_main_agent": agent._parent_run_id is None,
-                        "before": before,
-                        "after": len(messages),
-                        "elapsed": time.monotonic() - t0,
-                    }
-                )
+            emit_agent_event(
+                agent,
+                {
+                    "type": "compact.reactive",
+                    "agent_name": agent.name or "Agent",
+                    "is_main_agent": agent._parent_run_id is None,
+                    "before": before,
+                    "after": len(messages),
+                    "elapsed": time.monotonic() - t0,
+                },
+                channel="main",
+            )
             return True
         return False
 
@@ -444,8 +451,7 @@ class CompressMixin:
         prefix-break index against the previous request's message digests —
         the two signals needed to spot cache pollution as it happens.
         """
-        cb = agent._event_callback
-        if cb is None:
+        if not has_agent_event_listeners(agent, channel="main"):
             return
         tools = model.tools if isinstance(model.tools, list) else []
         provider_window = model.context_window if isinstance(model.context_window, int) else 0
@@ -465,23 +471,22 @@ class CompressMixin:
         if usage is not None and usage.request_usage_entries:
             hit_ratio = usage.request_usage_entries[-1].cache_hit_ratio()
 
-        try:
-            cb(
-                {
-                    "type": "context.usage",
-                    "agent_name": agent.name or "Agent",
-                    "is_main_agent": agent._parent_run_id is None,
-                    "context_tokens": CompressMixin._calibration(model).scale(
-                        count_tokens(messages, tools, model.id)
-                    ),
-                    "context_window": window,
-                    "provider_window": provider_window,
-                    "cache_hit_ratio": hit_ratio,
-                    "prefix_break_index": break_index,
-                }
-            )
-        except Exception as e:
-            logger.warning(f"event callback failed for context.usage: {e}")
+        emit_agent_event(
+            agent,
+            {
+                "type": "context.usage",
+                "agent_name": agent.name or "Agent",
+                "is_main_agent": agent._parent_run_id is None,
+                "context_tokens": CompressMixin._calibration(model).scale(
+                    count_tokens(messages, tools, model.id)
+                ),
+                "context_window": window,
+                "provider_window": provider_window,
+                "cache_hit_ratio": hit_ratio,
+                "prefix_break_index": break_index,
+            },
+            channel="main",
+        )
 
 
 def _prefix_digests(messages: List[Message]) -> List[str]:

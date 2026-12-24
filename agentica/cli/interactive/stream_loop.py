@@ -406,6 +406,7 @@ def _process_stream_response(
 
     turn_checkpointer = None
     display = None
+    unsub_agent_events = None
     try:
         from agentica.run.config import RunConfig
         from agentica.run.context import RunSource
@@ -502,7 +503,9 @@ def _process_stream_response(
             _record_main_context_usage(event, tui_state)
             display.handle_event(event)
 
-        current_agent._event_callback = _on_agent_event
+        subscribe = getattr(current_agent, "subscribe", None)
+        if callable(subscribe):
+            unsub_agent_events = subscribe(_on_agent_event, channel="main")
 
         response_stream = current_agent.run_stream_sync(
             final_input,
@@ -730,8 +733,9 @@ def _process_stream_response(
             except Exception as e:
                 logger.warning(f"Could not finalize turn checkpoint: {e}")
 
-        # Clear the live-event callback so it doesn't outlive this run.
-        current_agent._event_callback = None
+        # Unsubscribe the live-event listener so it doesn't outlive this run.
+        if unsub_agent_events is not None:
+            unsub_agent_events()
         tui_state.pop("live_display", None)
         tui_state["live_tool_lines"] = []
         # The completed/cancelled answer is now persisted. Re-measure what the

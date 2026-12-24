@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any
+import weakref
+from typing import TYPE_CHECKING, Any, Callable
 from uuid import uuid4
 
 from agentica.agent.base import Agent, SteerItem
@@ -63,9 +64,21 @@ class SubagentFeed:
         self.final_steers: set[str] = set()
         self.delivery_lock = asyncio.Lock()
         self._last_stamp = 0
+        self._event_unsubs: dict[int, Callable[[], None]] = {}
 
     def bind(self, agent: Agent) -> None:
-        agent._subagent_event_callback = self.on_event
+        agent_key = id(agent)
+        prev_unsub = self._event_unsubs.pop(agent_key, None)
+        if prev_unsub is not None:
+            prev_unsub()
+        subscribe = getattr(agent, "subscribe", None)
+        if callable(subscribe):
+            unsub = subscribe(self.on_event, channel="subagent")
+            self._event_unsubs[agent_key] = unsub
+            try:
+                weakref.finalize(agent, self._event_unsubs.pop, agent_key, None)
+            except TypeError:
+                pass
         if self.service.background_report_handler is not None:
             agent._subagent_report_callback = self.on_report
 

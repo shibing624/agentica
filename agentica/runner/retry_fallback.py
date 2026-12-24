@@ -32,6 +32,7 @@ from agentica.model.loop_state import LoopState
 from agentica.model.message import Message
 from agentica.model.response import ContentFilterError, ModelResponse, StreamEndedError
 from agentica.run.config import RunConfig
+from agentica.run.events import emit_agent_event
 from agentica.utils.langfuse_integration import langfuse_observation_context
 
 if TYPE_CHECKING:
@@ -298,20 +299,17 @@ class RetryMixin:
 
         used_id = loop_state.last_used_model_id or fb_chain[0].id
         logger.warning(f"[fallback.on_break] recovered: primary={primary_id} -> used={used_id} (reason={break_reason})")
-        cb = agent._event_callback
-        if cb is not None:
-            try:
-                cb(
-                    {
-                        "type": "fallback.on_break",
-                        "agent_name": agent.name or "Agent",
-                        "primary_model": primary_id,
-                        "used_model": used_id,
-                        "break_reason": break_reason,
-                    }
-                )
-            except Exception as e:
-                logger.warning(f"event callback failed for fallback.on_break: {e}")
+        emit_agent_event(
+            agent,
+            {
+                "type": "fallback.on_break",
+                "agent_name": agent.name or "Agent",
+                "primary_model": primary_id,
+                "used_model": used_id,
+                "break_reason": break_reason,
+            },
+            channel="main",
+        )
         return recovery
 
     @staticmethod
@@ -354,16 +352,16 @@ class RetryMixin:
                     logger.info(
                         f"Compacted portable transcript before cross-provider fallback to {current.id}"
                     )
-                    cb = agent._event_callback
-                    if cb is not None:
-                        cb(
-                            {
-                                "type": "compact.fallback_portable",
-                                "agent_name": agent.name or "Agent",
-                                "is_main_agent": agent._parent_run_id is None,
-                                "model": current.id,
-                            }
-                        )
+                    emit_agent_event(
+                        agent,
+                        {
+                            "type": "compact.fallback_portable",
+                            "agent_name": agent.name or "Agent",
+                            "is_main_agent": agent._parent_run_id is None,
+                            "model": current.id,
+                        },
+                        channel="main",
+                    )
         if not current.supports_images and messages_carry_images(messages):
             if await downgrade_multimodal_messages(messages, agent, current) > 0:
                 state.context_collapsed = True
@@ -507,21 +505,18 @@ class RetryMixin:
             logger.warning(
                 f"[fallback.recovered] primary={primary_id} -> used={used_model_id} (idx={used_idx}, trigger={trigger})"
             )
-            cb = agent._event_callback
-            if cb is not None:
-                try:
-                    cb(
-                        {
-                            "type": "fallback.recovered",
-                            "agent_name": agent.name or "Agent",
-                            "primary_model": primary_id,
-                            "used_model": used_model_id,
-                            "fallback_index": used_idx,
-                            "trigger": trigger,
-                        }
-                    )
-                except Exception as e:
-                    logger.warning(f"event callback failed for fallback.recovered: {e}")
+            emit_agent_event(
+                agent,
+                {
+                    "type": "fallback.recovered",
+                    "agent_name": agent.name or "Agent",
+                    "primary_model": primary_id,
+                    "used_model": used_model_id,
+                    "fallback_index": used_idx,
+                    "trigger": trigger,
+                },
+                channel="main",
+            )
 
         candidate_offset = 1 if after_content_filter else 0
         quota_policy = agent.tool_config.quota_park_policy if agent.tool_config else None

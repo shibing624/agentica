@@ -26,6 +26,7 @@ from agentica.agent.history_filter import _text_from_content_blocks
 from agentica.model.loop_state import LoopState
 from agentica.model.message import Message
 from agentica.model.usage import split_prompt_usage
+from agentica.run.events import emit_agent_event
 from agentica.run.response import RunEvent, RunResponse, ToolCallInfo
 from agentica.memory import AgentRun
 from agentica.session.log import iso_timestamp
@@ -1119,17 +1120,16 @@ class PersistMixin:
                         rr.prefix_intact = req_payload.get("prefix_intact")
                         rr.prefix_diverged_at = req_payload.get("prefix_diverged_at")
             if req_payload.get("cache_cliff") and getattr(agent, "_parent_run_id", None) is None:
-                cb = getattr(agent, "_event_callback", None)
-                if cb is not None:
-                    try:
-                        cb({
-                            "type": "cache.cliff",
-                            "prefix_reuse_ratio": req_payload.get("prefix_reuse_ratio"),
-                            "prefix_intact": req_payload.get("prefix_intact"),
-                            "prefix_diverged_at": req_payload.get("prefix_diverged_at"),
-                        })
-                    except Exception as exc:
-                        logger.debug(f"cache.cliff callback failed: {exc}")
+                emit_agent_event(
+                    agent,
+                    {
+                        "type": "cache.cliff",
+                        "prefix_reuse_ratio": req_payload.get("prefix_reuse_ratio"),
+                        "prefix_intact": req_payload.get("prefix_intact"),
+                        "prefix_diverged_at": req_payload.get("prefix_diverged_at"),
+                    },
+                    channel="main",
+                )
         PersistMixin._trace_event(
             agent,
             "token_usage",
