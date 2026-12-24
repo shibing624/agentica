@@ -267,7 +267,7 @@ class TestAgentRun:
     def test_run_entrypoint_signatures_match(self):
         expected = [
             "self", "message", "messages", "audio", "images", "videos",
-            "timeout", "hooks", "config", "kwargs",
+            "timeout", "hooks", "config", "options", "session", "deps", "kwargs",
         ]
         for method_name in ("run", "run_stream", "run_sync", "run_stream_sync"):
             signature = inspect.signature(getattr(Agent, method_name))

@@ -48,6 +48,11 @@ from agentica.run.response import (
     RunEvent,
     RunResponse,
 )
+from agentica.run.state import (
+    RunState,
+    reset_current_run_state,
+    set_current_run_state,
+)
 from agentica.security.redact import redact_sensitive_text
 from agentica.ticket import enter_ticket, reset_ticket_id
 from agentica.tools.base import FunctionCall
@@ -933,6 +938,7 @@ class LoopMixin:
         enabled_tools: Optional[List[str]] = None,
         enabled_skills: Optional[List[str]] = None,
         source: RunSource = RunSource.sdk,
+        _run_state: Optional[RunState] = None,
         **kwargs: Any,
     ) -> AsyncIterator[RunResponse]:
         """Unified execution engine.
@@ -975,7 +981,25 @@ class LoopMixin:
         # calls typically run on their own asyncio Tasks. Users who chain
         # multiple ``arun`` calls on the *same* Task and need strict per-run
         # isolation can wrap them in ``agentica.utils.log.bind_run_context``.
-        _pregen_run_id = str(uuid4())
+        run_state = _run_state if _run_state is not None else RunState()
+        run_state._target_agent = agent
+        run_state.run_input = message if message is not None else messages
+        run_state.run_max_cost_usd = agent._run_max_cost_usd
+        run_state.run_timeout = agent._run_timeout
+        run_state.run_max_turns = agent._run_max_turns
+        run_state.run_fallback_models = list(agent._run_fallback_models)
+        run_state.run_fallback_on_break = agent._run_fallback_on_break
+        run_state.run_automated_input = agent._run_automated_input
+        run_state.run_channel = agent._run_channel
+        run_state.run_input_meta = agent._run_input_meta
+        run_state.run_ticket_id = agent._run_ticket_id
+        run_state.run_on_user_logged = agent._run_on_user_logged
+        run_state.run_max_api_retry = agent._run_max_api_retry
+        run_state.enabled_tools = enabled_tools
+        run_state.enabled_skills = enabled_skills
+        agent._active_run_state = run_state
+
+        _pregen_run_id = run_state.run_id
         _run_id_var.set(_short(_pregen_run_id))
         if agent._parent_run_id:
             _parent_run_id_var.set(_short(agent._parent_run_id))
@@ -1015,6 +1039,7 @@ class LoopMixin:
             # and clears any stale guidance from a prior run). Keeps steer()'s
             # accept/reject decision atomic w.r.t. run start/end.
             agent._begin_steer_window()
+            run_state.running = True
             # CHAT-level lines are the conversation flow record. Print the
             # full user message — turn boundaries are *the* thing to keep at
             # CHAT level, so truncating them defeats the purpose of the level.
@@ -1061,6 +1086,8 @@ class LoopMixin:
             try:
                 agent._run_loop = asyncio.get_running_loop()
                 agent._run_task = asyncio.current_task()
+                run_state.run_loop = agent._run_loop
+                run_state.run_task = agent._run_task
             except RuntimeError:
                 pass
             # SDK-first run lifecycle (arch_v5.md Phase 0/1/3):
@@ -1126,6 +1153,7 @@ class LoopMixin:
             )
             agent.run_context = _run_ctx
             agent.run_id = _run_ctx.run_id
+            run_state.run_context = _run_ctx
             _restore_guidance_after_run = False
             _saved_tool_policy_prompts: List[str] = []
             _saved_session_guidance_prompts: List[str] = []
@@ -1133,7 +1161,14 @@ class LoopMixin:
             try:  # R-01 fix: ensure _running is reset on any exception
                 agent.stream = stream and agent.is_streamable
                 agent.stream_intermediate_steps = stream_intermediate_steps and agent.stream
-                agent.run_response = RunResponse(run_id=agent.run_id, agent_id=agent.agent_id)
+                run_state.stream = agent.stream
+                run_state.stream_intermediate_steps = agent.stream_intermediate_steps
+                agent.run_response = RunResponse(
+                    run_id=agent.run_id,
+                    agent_id=agent.agent_id,
+                    session_id=agent.session_id,
+                )
+                run_state.run_response = agent.run_response
                 agent._hook_recorder.reset()
                 # Guards the cancel handler: once the success path has persisted
                 # this turn to working_memory, a Ctrl+C during the post-completion
@@ -1276,6 +1311,7 @@ class LoopMixin:
                     effective_hooks = agent._default_run_hooks
                 if effective_hooks is not None:
                     agent._run_hooks = effective_hooks
+                    run_state.run_hooks = effective_hooks
 
                 # Wire HookRecorder as observer so composites record each leaf
                 # invocation without duplicating dispatch logic in Runner/Model.
@@ -1360,6 +1396,7 @@ class LoopMixin:
                         _user_message.automated = True
                 num_input_messages = len(messages_for_model)
                 agent._run_messages = messages_for_model
+                run_state.run_messages = messages_for_model
                 loop_state.input_message_ids = {id(m) for m in messages_for_model}
                 # Open the turn for incremental writes: everything this turn puts
                 # on disk mid-flight is recorded so the end-of-turn write becomes
@@ -2351,6 +2388,10 @@ class LoopMixin:
                 # the CLI falls back to queuing a fresh turn.
                 agent._end_steer_window()
                 agent._run_messages = None
+                run_state.running = False
+                run_state.run_messages = None
+                run_state.run_loop = None
+                run_state.run_task = None
                 if _restore_guidance_after_run:
                     agent._tool_policy_prompts = _saved_tool_policy_prompts
                     agent._session_guidance_prompts = _saved_session_guidance_prompts
@@ -2360,6 +2401,7 @@ class LoopMixin:
                 agent._run_loop = None
                 agent._run_task = None
                 agent._run_max_api_retry = agent.max_api_retry
+                agent._active_run_state = None
 
         trace_input = self._build_langfuse_trace_input(message, messages)
         trace_name = agent.name or "agent-run"
@@ -2369,6 +2411,7 @@ class LoopMixin:
         if model_for_tags is not None and hasattr(model_for_tags, "langfuse_tags"):
             langfuse_tags = model_for_tags.langfuse_tags
 
+        ctx_run_state_token = set_current_run_state(run_state)
         run_state_token = Model.begin_run_state()
         # Bind this dispatch's ticket (see ``agentica/ticket.py``). Unlike the
         # run id above it IS reset on exit: the next turn in this task is a
@@ -2387,6 +2430,7 @@ class LoopMixin:
             _inherited_ticket = agent._session_log.get_ticket_id()
         _ticket_id, _ticket_token = enter_ticket(_inherited_ticket)
         agent._run_ticket_id = _ticket_id
+        run_state.run_ticket_id = _ticket_id
         try:
             with langfuse_trace_context(
                 name=trace_name,
@@ -2422,6 +2466,7 @@ class LoopMixin:
             agent._run_ticket_id = None
             agent._run_on_user_logged = None
             Model.reset_run_state(run_state_token)
+            reset_current_run_state(ctx_run_state_token)
             # Release async HTTP clients on the (still-alive) run loop so they
             # are not garbage-collected later on a closed loop — httpx raises
             # "Event loop is closed" during aclose() in that case. The next turn

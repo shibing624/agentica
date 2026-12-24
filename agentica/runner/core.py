@@ -23,6 +23,7 @@ from agentica.utils.log import logger
 from agentica.agent.hooks import AgentHooks, RunHooks, _CompositeAgentHooks, _CompositeRunHooks
 from agentica.model.message import Message
 from agentica.run.events import RunEventRecord, RunEventType, emit_agent_event
+from agentica.run.state import RunState, get_current_run_state
 
 if TYPE_CHECKING:
     from agentica.agent import Agent
@@ -49,6 +50,11 @@ class Runner(CompressMixin, RetryMixin, PersistMixin, SteerMixin, StreamMixin, L
 
     def __init__(self, agent: "Agent"):
         self.agent = agent
+
+    @property
+    def current_run_state(self) -> Optional[RunState]:
+        """Return the ``RunState`` active for this execution context or agent."""
+        return get_current_run_state() or getattr(self.agent, "_active_run_state", None)
 
     def _emit_event(
         self,

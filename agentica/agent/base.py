@@ -33,7 +33,7 @@ from typing import (
 )
 
 if TYPE_CHECKING:
-    pass
+    from agentica.sessions.session import Session
 import copy
 import os
 import threading
@@ -50,8 +50,9 @@ from agentica.tools.base import ModelTool, Tool, Function
 from agentica.tools.skill_tool import SkillTool
 from agentica.model.base import Model
 from agentica.run.response import RunResponse, AgentCancelledError
-from agentica.run.config import RunConfig
+from agentica.run.config import RunConfig, RunOptions
 from agentica.run.context import RunContext, TaskAnchor
+from agentica.run.state import RunState, resolve_model_spec
 from agentica.memory import WorkingMemory
 from agentica.session.log import SessionLog, tool_policy_key
 from agentica.session.index import SessionIndex
@@ -338,10 +339,10 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         self,
         *,
         # ---- Core definition ----
-        model: Optional[Model] = None,
-        auxiliary_model: Optional[Model] = None,
-        auxiliary_task_models: Optional[Dict[str, Model]] = None,
-        fallback_models: Optional[List[Model]] = None,
+        model: Optional[Union[Model, str]] = None,
+        auxiliary_model: Optional[Union[Model, str]] = None,
+        auxiliary_task_models: Optional[Dict[str, Union[Model, str]]] = None,
+        fallback_models: Optional[List[Union[Model, str]]] = None,
         fallback_on_break: bool = False,
         max_api_retry: int = 1,
         name: Optional[str] = None,
@@ -447,10 +448,10 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
     def _init_definition(
         self,
         *,
-        model: Optional[Model],
-        auxiliary_model: Optional[Model],
-        auxiliary_task_models: Optional[Dict[str, Model]],
-        fallback_models: Optional[List[Model]],
+        model: Optional[Union[Model, str]],
+        auxiliary_model: Optional[Union[Model, str]],
+        auxiliary_task_models: Optional[Dict[str, Union[Model, str]]],
+        fallback_models: Optional[List[Union[Model, str]]],
         fallback_on_break: bool,
         max_api_retry: int,
         name: Optional[str],
@@ -466,10 +467,18 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         response_model: Optional[Type[Any]],
     ) -> None:
         """Initialize identity and capability definition."""
-        self.model = model
-        self.auxiliary_model = auxiliary_model
-        self.auxiliary_task_models = dict(auxiliary_task_models) if auxiliary_task_models else {}
-        self.fallback_models = list(fallback_models) if fallback_models else []
+        self.model = resolve_model_spec(model)
+        self.auxiliary_model = resolve_model_spec(auxiliary_model)
+        self.auxiliary_task_models = (
+            {k: resolve_model_spec(v) for k, v in auxiliary_task_models.items()}
+            if auxiliary_task_models
+            else {}
+        )
+        self.fallback_models = (
+            [resolve_model_spec(m) for m in fallback_models]
+            if fallback_models
+            else []
+        )
         self.fallback_on_break = fallback_on_break
         if max_api_retry < 1:
             raise ValueError("max_api_retry must be >= 1; use 1 to disable Runner-level same-model retry")
@@ -751,6 +760,13 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         # recover via pop_undelivered_steer() and re-queue as the next turn.
         self._undelivered_steer: List[SteerItem] = []
         self._steer_lock = threading.Lock()
+        # Concurrency isolation slot: sequential callers execute on `self`
+        # (preserving `agent.run_response` / `agent.working_memory`), while any
+        # concurrent call while the slot is held automatically executes against
+        # an isolated clone + fresh `RunState` with zero state clobbering.
+        self._run_slot_lock = threading.Lock()
+        self._run_slot_busy: bool = False
+        self._active_run_state: Optional[RunState] = None
 
         # Cross-session peer channel (``agentica.live.PeerSession``), set by the
         # CLI when this agent belongs to an interactive session. Messages from
@@ -1428,6 +1444,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         Safe to call from another thread.
         """
         self._cancelled = True
+        active_state = getattr(self, "_active_run_state", None)
+        if active_state is not None:
+            active_state.cancelled = True
         if self._subagent_registry is not None and self._running:
             self._subagent_registry.cancel_owned(self, self.run_id)
         loop = self._run_loop
@@ -1440,8 +1459,11 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
 
     def _check_cancelled(self):
         """Check if cancelled and raise AgentCancelledError if so."""
-        if self._cancelled:
+        active_state = getattr(self, "_active_run_state", None)
+        if self._cancelled or (active_state is not None and active_state.cancelled):
             self._cancelled = False
+            if active_state is not None:
+                active_state.cancelled = False
             raise AgentCancelledError("Agent run cancelled by user")
 
     @property
@@ -1674,6 +1696,69 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         if self.tools:
             clone.tools = [t.clone() if isinstance(t, Tool) else t for t in self.tools]
             clone._wire_tools_to_self()
+        return clone
+
+    def _try_acquire_run_slot(self) -> bool:
+        """Atomically claim the primary execution slot on this Agent instance."""
+        with self._run_slot_lock:
+            if self._run_slot_busy:
+                return False
+            self._run_slot_busy = True
+            return True
+
+    def _release_run_slot(self) -> None:
+        """Release the primary execution slot on this Agent instance."""
+        with self._run_slot_lock:
+            self._run_slot_busy = False
+
+    def _clone_for_isolated_run(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        preserve_agent_id: bool = True,
+        forward_events_to_parent: bool = True,
+    ) -> "Agent":
+        """Create an isolated execution clone for concurrent or explicit-session runs.
+
+        Clones the model (fresh Usage / CostTracker / tools / HTTP client),
+        working memory, stateful tools, and runtime slots while preserving the
+        agent definition and optionally forwarding bus events back to ``self``.
+        """
+        clone = self.clone()
+        if preserve_agent_id:
+            clone.agent_id = self.agent_id
+        if session_id is not None:
+            clone.session_id = session_id
+        # Preserve merged tool/skill system prompts collected in _post_init.
+        clone._tool_policy_prompts = list(self._tool_policy_prompts)
+        clone._session_guidance_prompts = list(self._session_guidance_prompts)
+        # Isolate auxiliary / fallback models too so concurrent runs never race on them.
+        if self.auxiliary_model is not None or self.fallback_models:
+            from agentica.subagents import SubagentRegistry
+
+            if self.auxiliary_model is not None:
+                clone.auxiliary_model = SubagentRegistry._clone_parent_model(self.auxiliary_model)
+            if self.fallback_models:
+                clone.fallback_models = [
+                    SubagentRegistry._clone_parent_model(m) for m in self.fallback_models
+                ]
+        if forward_events_to_parent:
+            from agentica.run.events import emit_agent_event, has_agent_event_listeners
+
+            parent_ref = weakref.ref(self)
+
+            def _forward_main(payload: Any) -> None:
+                parent = parent_ref()
+                if parent is not None and has_agent_event_listeners(parent, channel="main"):
+                    emit_agent_event(parent, payload, channel="main")
+
+            def _forward_subagent(payload: Any) -> None:
+                parent = parent_ref()
+                if parent is not None and has_agent_event_listeners(parent, channel="subagent"):
+                    emit_agent_event(parent, payload, channel="subagent")
+
+            clone.subscribe(_forward_main, channel="main")
+            clone.subscribe(_forward_subagent, channel="subagent")
         return clone
 
     def add_introduction(self, introduction: str) -> None:
@@ -2060,6 +2145,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         timeout: Optional[float] = None,
         hooks: Optional[RunHooks] = None,
         config: Optional[RunConfig] = None,
+        options: Optional[RunOptions] = None,
+        session: Optional["Session"] = None,
+        deps: Optional[Any] = None,
         **kwargs: Any,
     ) -> RunResponse:
         """Run the Agent and return the final response (non-streaming).
@@ -2068,6 +2156,10 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             timeout: Total wall-clock seconds for this run (maps to RunConfig.run_timeout).
                 For fine-grained stream timeouts use RunConfig(first_token_timeout=..., idle_timeout=...).
             hooks: Per-run lifecycle hooks (maps to RunConfig.hooks).
+            options: SDK v2 per-run overrides (mutually exclusive with ``config``).
+            session: Explicit ``Session`` for loading/persisting conversation history
+                without mutating this ``Agent`` instance's ``working_memory``.
+            deps: Per-run dependency payload accessible via ``get_current_run_state().deps``.
         """
         return await self._runner.run(
             message=message,
@@ -2078,6 +2170,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             timeout=timeout,
             hooks=hooks,
             config=config,
+            options=options,
+            session=session,
+            deps=deps,
             **kwargs,
         )
 
@@ -2092,6 +2187,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         timeout: Optional[float] = None,
         hooks: Optional[RunHooks] = None,
         config: Optional[RunConfig] = None,
+        options: Optional[RunOptions] = None,
+        session: Optional["Session"] = None,
+        deps: Optional[Any] = None,
         **kwargs: Any,
     ) -> AsyncIterator[RunResponse]:
         """Run the Agent and stream incremental responses."""
@@ -2104,6 +2202,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             timeout=timeout,
             hooks=hooks,
             config=config,
+            options=options,
+            session=session,
+            deps=deps,
             **kwargs,
         ):
             yield chunk
@@ -2122,6 +2223,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         timeout: Optional[float] = None,
         hooks: Optional[RunHooks] = None,
         config: Optional[RunConfig] = None,
+        options: Optional[RunOptions] = None,
+        session: Optional["Session"] = None,
+        deps: Optional[Any] = None,
         **kwargs: Any,
     ) -> RunResponse:
         """Synchronous wrapper for `run()` (non-streaming only)."""
@@ -2134,6 +2238,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             timeout=timeout,
             hooks=hooks,
             config=config,
+            options=options,
+            session=session,
+            deps=deps,
             **kwargs,
         )
 
@@ -2148,6 +2255,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         timeout: Optional[float] = None,
         hooks: Optional[RunHooks] = None,
         config: Optional[RunConfig] = None,
+        options: Optional[RunOptions] = None,
+        session: Optional["Session"] = None,
+        deps: Optional[Any] = None,
         **kwargs: Any,
     ) -> Iterator[RunResponse]:
         """Synchronous wrapper for `run_stream()`."""
@@ -2160,6 +2270,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             timeout=timeout,
             hooks=hooks,
             config=config,
+            options=options,
+            session=session,
+            deps=deps,
             **kwargs,
         )
 

@@ -30,7 +30,7 @@ from typing import (
     cast,
 )
 
-from agentica.run.config import RunConfig
+from agentica.run.config import RunConfig, RunOptions
 from agentica.run.events import (
     Event,
     ReasoningDeltaEvent,
@@ -47,8 +47,10 @@ from agentica.run.response import (
     AgentCancelledError,
     RunEvent,
     RunResponse,
+    RunResult,
     ToolCallInfo,
 )
+from agentica.run.state import RunState
 from agentica.utils.async_utils import run_sync as _run_async_sync
 from agentica.utils.log import logger
 
@@ -56,6 +58,7 @@ if TYPE_CHECKING:
     from agentica.agent.base import Agent
     from agentica.agent.hooks import RunHooks
     from agentica.model.message import Message
+    from agentica.sessions.session import Session
 
 # Bus event types whose canonical typed Event comes from the chunk stream or
 # terminal try/except wrapper (which carries richer ToolCallInfo / RunResponse).
@@ -92,6 +95,17 @@ def _stream_config(config: Optional[RunConfig]) -> RunConfig:
     return dataclass_replace(config, stream_intermediate_steps=True)
 
 
+def _resolve_config_or_options(
+    config: Optional[RunConfig],
+    options: Optional[RunOptions],
+) -> Optional[RunConfig]:
+    if config is not None and options is not None:
+        raise ValueError("Pass either 'options' or 'config', not both.")
+    if options is not None:
+        return options.to_run_config()
+    return config
+
+
 async def run(
     agent: "Agent",
     message: Optional[Union[str, List, Dict, "Message"]] = None,
@@ -103,10 +117,14 @@ async def run(
     timeout: Optional[float] = None,
     hooks: Optional["RunHooks"] = None,
     config: Optional[RunConfig] = None,
+    options: Optional[RunOptions] = None,
+    session: Optional["Session"] = None,
+    deps: Optional[Any] = None,
     **kwargs: Any,
-) -> RunResponse:
-    """Run ``agent`` to completion and return the final ``RunResponse``."""
-    return await agent.run(
+) -> RunResult:
+    """Run ``agent`` to completion and return the final ``RunResult``."""
+    effective_config = _resolve_config_or_options(config, options)
+    call_kwargs: Dict[str, Any] = dict(
         message=message,
         messages=messages,
         audio=audio,
@@ -114,9 +132,15 @@ async def run(
         videos=videos,
         timeout=timeout,
         hooks=hooks,
-        config=config,
+        config=effective_config,
         **kwargs,
     )
+    if session is not None or deps is not None or hasattr(agent, "_runner"):
+        if session is not None:
+            call_kwargs["session"] = session
+        if deps is not None:
+            call_kwargs["deps"] = deps
+    return await agent.run(**call_kwargs)
 
 
 async def stream(
@@ -130,6 +154,9 @@ async def stream(
     timeout: Optional[float] = None,
     hooks: Optional["RunHooks"] = None,
     config: Optional[RunConfig] = None,
+    options: Optional[RunOptions] = None,
+    session: Optional["Session"] = None,
+    deps: Optional[Any] = None,
     **kwargs: Any,
 ) -> AsyncIterator[Event]:
     """Run ``agent`` and yield a unified, ordered stream of typed ``Event`` instances.
@@ -144,8 +171,14 @@ async def stream(
     event_queue: "asyncio.Queue[object]" = asyncio.Queue()
     sentinel = object()
 
+    resolved_config = _resolve_config_or_options(config, options)
+    has_runner = hasattr(agent, "_runner")
+    run_state: Optional[RunState] = (
+        RunState(deps=deps, session=session) if has_runner else None
+    )
+
     state: Dict[str, Any] = {
-        "run_id": "",
+        "run_id": run_state.run_id if run_state is not None else "",
         "started_emitted": False,
         "terminal_emitted": False,
         "closed": False,
@@ -188,6 +221,16 @@ async def stream(
             kind = payload.get("type")
             if not isinstance(kind, str) or not kind:
                 return
+            # Ignore events belonging to a sibling concurrent run on the same Agent.
+            # Subagent events carry the child's own run_id, so allow them through.
+            payload_run_id = payload.get("run_id")
+            if (
+                state["run_id"]
+                and payload_run_id
+                and not kind.startswith("subagent.")
+                and str(payload_run_id) != state["run_id"]
+            ):
+                return
             if kind in _CHUNK_OWNED_BUS_TYPES:
                 if not state["run_id"] and payload.get("run_id"):
                     state["run_id"] = str(payload["run_id"])
@@ -203,6 +246,14 @@ async def stream(
             if ev is not None:
                 _enqueue(ev)
         elif hasattr(payload, "type") and hasattr(payload, "to_dict"):
+            payload_run_id = getattr(payload, "run_id", None)
+            if (
+                state["run_id"]
+                and payload_run_id
+                and getattr(payload, "type", "") != "subagent.event"
+                and str(payload_run_id) != state["run_id"]
+            ):
+                return
             if isinstance(payload, RunStartedEvent):
                 if state["started_emitted"]:
                     return
@@ -214,12 +265,12 @@ async def stream(
     if callable(subscribe):
         unsub = subscribe(_on_bus_event, channel="all")
 
-    effective_config = _stream_config(config)
+    effective_config = _stream_config(resolved_config)
 
     async def _pump() -> None:
         last_completed_chunk: Optional[RunResponse] = None
         try:
-            async for chunk in agent.run_stream(
+            stream_kwargs: Dict[str, Any] = dict(
                 message=message,
                 messages=messages,
                 audio=audio,
@@ -229,7 +280,14 @@ async def stream(
                 hooks=hooks,
                 config=effective_config,
                 **kwargs,
-            ):
+            )
+            if run_state is not None:
+                stream_kwargs["_run_state"] = run_state
+            if session is not None:
+                stream_kwargs["session"] = session
+            if deps is not None:
+                stream_kwargs["deps"] = deps
+            async for chunk in agent.run_stream(**stream_kwargs):
                 if chunk is None:
                     continue
                 if chunk.run_id and not state["run_id"]:
@@ -319,7 +377,11 @@ async def stream(
                         pass
                 await asyncio.sleep(0)
                 state["terminal_emitted"] = True
-                final_resp = getattr(agent, "run_response", None) or last_completed_chunk
+                final_resp = (
+                    (run_state.run_response if run_state is not None else None)
+                    or last_completed_chunk
+                    or getattr(agent, "run_response", None)
+                )
                 rid = state["run_id"] or str(
                     getattr(final_resp, "run_id", None) or getattr(agent, "run_id", None) or ""
                 )
@@ -391,12 +453,16 @@ def run_sync(
     timeout: Optional[float] = None,
     hooks: Optional["RunHooks"] = None,
     config: Optional[RunConfig] = None,
+    options: Optional[RunOptions] = None,
+    session: Optional["Session"] = None,
+    deps: Optional[Any] = None,
     **kwargs: Any,
-) -> RunResponse:
+) -> RunResult:
     """Synchronous wrapper for ``run()``."""
+    effective_config = _resolve_config_or_options(config, options)
     agent_run_sync = getattr(agent, "run_sync", None)
     if callable(agent_run_sync):
-        return agent_run_sync(
+        sync_kwargs: Dict[str, Any] = dict(
             message=message,
             messages=messages,
             audio=audio,
@@ -404,9 +470,14 @@ def run_sync(
             videos=videos,
             timeout=timeout,
             hooks=hooks,
-            config=config,
+            config=effective_config,
             **kwargs,
         )
+        if session is not None:
+            sync_kwargs["session"] = session
+        if deps is not None:
+            sync_kwargs["deps"] = deps
+        return agent_run_sync(**sync_kwargs)
     return _run_async_sync(
         run(
             agent,
@@ -417,7 +488,9 @@ def run_sync(
             videos=videos,
             timeout=timeout,
             hooks=hooks,
-            config=config,
+            config=effective_config,
+            session=session,
+            deps=deps,
             **kwargs,
         )
     )
@@ -434,9 +507,13 @@ def stream_sync(
     timeout: Optional[float] = None,
     hooks: Optional["RunHooks"] = None,
     config: Optional[RunConfig] = None,
+    options: Optional[RunOptions] = None,
+    session: Optional["Session"] = None,
+    deps: Optional[Any] = None,
     **kwargs: Any,
 ) -> Iterator[Event]:
     """Synchronous wrapper for ``stream()``."""
+    effective_config = _resolve_config_or_options(config, options)
     sentinel = object()
     q: "queue.Queue[object]" = queue.Queue()
 
@@ -451,7 +528,9 @@ def stream_sync(
                 videos=videos,
                 timeout=timeout,
                 hooks=hooks,
-                config=config,
+                config=effective_config,
+                session=session,
+                deps=deps,
                 **kwargs,
             )
             try:

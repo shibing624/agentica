@@ -47,6 +47,28 @@ class SteerMixin:
         re-queue it as the next turn rather than dropping it.
         """
         drained = agent._drain_steer()
+        active_state = getattr(agent, "_active_run_state", None)
+        if active_state is not None and active_state.steer_queue:
+            from agentica.agent.base import SteerItem
+
+            extra = list(active_state.steer_queue)
+            active_state.steer_queue.clear()
+            for item in extra:
+                if isinstance(item, SteerItem):
+                    drained.append(item)
+                elif isinstance(item, dict):
+                    drained.append(
+                        SteerItem(
+                            text=str(item.get("text") or ""),
+                            relayed=bool(item.get("relayed", False)),
+                            images=tuple(item.get("images") or ()),
+                            automated=bool(item.get("automated", False)),
+                            source=str(item.get("source") or ""),
+                            message_id=str(item.get("message_id") or ""),
+                        )
+                    )
+                elif isinstance(item, str) and item.strip():
+                    drained.append(SteerItem(text=item.strip()))
         if not drained:
             return
         now_ts = iso_timestamp()
