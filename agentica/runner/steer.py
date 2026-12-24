@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from agentica.utils.log import logger
 from agentica.model.message import Message
+from agentica.run.events import emit_agent_event, has_agent_event_listeners
 from agentica.session.log import iso_timestamp
 from agentica.session.rows import STEER_GUIDANCE_PREFIX
 
@@ -129,12 +130,16 @@ class SteerMixin:
 
         # A child finishing is not delivery: a waiter may have consumed its
         # result, or it may arrive too late and open a separate turn instead.
-        if agent._event_callback is not None and agent._parent_run_id is None:
+        if has_agent_event_listeners(agent, channel="main") and agent._parent_run_id is None:
             for rec in steer_records:
                 if rec["automated"] and rec["source"] == "subagent":
-                    agent._event_callback({
-                        "type": "steer.subagent", "text": rec["text"], "timestamp": now_ts,
-                    })
+                    emit_agent_event(
+                        agent,
+                        {
+                            "type": "steer.subagent", "text": rec["text"], "timestamp": now_ts,
+                        },
+                        channel="main",
+                    )
 
     @staticmethod
     def _inject_peer_messages(messages: List[Message], agent: "Agent") -> None:

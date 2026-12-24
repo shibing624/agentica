@@ -41,7 +41,7 @@ from agentica.model.message import Message
 from agentica.model.response import ContentFilterError, ModelResponse, ModelResponseEvent
 from agentica.notify.wire import clip_text
 from agentica.run.context import RunContext, RunSource, TaskAnchor
-from agentica.run.events import RunEventType
+from agentica.run.events import RunEventType, emit_agent_event
 from agentica.run.response import (
     AgentCancelledError,
     RunBreakReason,
@@ -383,20 +383,17 @@ class LoopMixin:
         logger.warning(
             f"[fallback.recovered] primary={primary_id} -> used={used_model.id} (trigger=empty_response)"
         )
-        cb = agent._event_callback
-        if cb is not None:
-            try:
-                cb(
-                    {
-                        "type": "fallback.recovered",
-                        "agent_name": agent.name or "Agent",
-                        "primary_model": primary_id,
-                        "used_model": used_model.id,
-                        "trigger": "empty_response",
-                    }
-                )
-            except Exception as e:
-                logger.warning(f"event callback failed for fallback.recovered: {e}")
+        emit_agent_event(
+            agent,
+            {
+                "type": "fallback.recovered",
+                "agent_name": agent.name or "Agent",
+                "primary_model": primary_id,
+                "used_model": used_model.id,
+                "trigger": "empty_response",
+            },
+            channel="main",
+        )
 
     def _loop_safety_checks(
         self,

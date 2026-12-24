@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from agentica.utils.log import logger
 from agentica.agent.hooks import AgentHooks, RunHooks, _CompositeAgentHooks, _CompositeRunHooks
 from agentica.model.message import Message
-from agentica.run.events import RunEventRecord, RunEventType
+from agentica.run.events import RunEventRecord, RunEventType, emit_agent_event
 
 if TYPE_CHECKING:
     from agentica.agent import Agent
@@ -61,7 +61,6 @@ class Runner(CompressMixin, RetryMixin, PersistMixin, SteerMixin, StreamMixin, L
         no run_id yet, or the callback raises (event bus must never break a run).
         """
         agent = self.agent
-        cb = agent._event_callback
         run_ctx = agent.run_context
         if run_ctx is None:
             return
@@ -72,19 +71,7 @@ class Runner(CompressMixin, RetryMixin, PersistMixin, SteerMixin, StreamMixin, L
             parent_run_id=run_ctx.parent_run_id,
             payload=payload or {},
         )
-        if cb is not None:
-            try:
-                cb(record.to_dict())
-            except Exception as e:
-                # Event bus is the single telemetry entry point. Failures must
-                # be visible (warning, not debug) and carry a traceback so a
-                # broken display callback or langfuse exporter is diagnosable.
-                # We still swallow the exception: a misbehaving event consumer
-                # must never abort the agent run itself.
-                logger.warning(
-                    f"event callback failed for {event_type.value}: {e}",
-                    exc_info=True,
-                )
+        emit_agent_event(agent, record.to_dict(), channel="main")
         # Side-mounted, NOT part of the branch above: the external notify sink
         # is an independent consumer, so a broken sink and a broken callback
         # cannot take each other down. Dispatch queues and returns — it never

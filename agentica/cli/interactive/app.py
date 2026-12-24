@@ -10,9 +10,10 @@ import os
 import queue
 import threading
 import time
+import weakref
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from prompt_toolkit.application import run_in_terminal
@@ -376,6 +377,9 @@ def route_background_report(
         state.pending_background_reports_dropped += overflow
 
 
+_CLI_SUBAGENT_EVENT_UNSUBS: Dict[int, Callable[[], None]] = {}
+
+
 def _bind_subagent_callbacks(
     state: SessionState, pending_queue: PendingQueue, *, quiet: bool, max_wakes: Optional[int],
 ) -> None:
@@ -428,7 +432,18 @@ def _bind_subagent_callbacks(
                 try_steer=_steer,
             )
 
-    parent._subagent_event_callback = _event
+    parent_key = id(parent)
+    prev_unsub = _CLI_SUBAGENT_EVENT_UNSUBS.pop(parent_key, None)
+    if prev_unsub is not None:
+        prev_unsub()
+    subscribe = getattr(parent, "subscribe", None)
+    if callable(subscribe):
+        unsub = subscribe(_event, channel="subagent")
+        _CLI_SUBAGENT_EVENT_UNSUBS[parent_key] = unsub
+        try:
+            weakref.finalize(parent, _CLI_SUBAGENT_EVENT_UNSUBS.pop, parent_key, None)
+        except TypeError:
+            pass
     parent._subagent_idle_approve = _idle_approve
     parent._subagent_report_callback = _report if state.background_processes.delivers_results else None
 

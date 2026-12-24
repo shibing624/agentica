@@ -670,7 +670,10 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         self._subagent_registry = None
         self._on_steer_ready: Optional[Callable[[], None]] = None
         self._subagent_report_callback: Optional[Callable[[str], None]] = None
-        self._subagent_event_callback: Optional[Callable[[Dict[str, Any]], None]] = None
+        self._event_lock = threading.Lock()
+        self._event_subscribers_main: List[Callable[[Any], None]] = []
+        self._event_subscribers_subagent: List[Callable[[Any], None]] = []
+        self._subagent_event_callback_legacy: Optional[Callable[[Dict[str, Any]], None]] = None
         self._subagent_idle_approve: Callable | None = None
         self.stream = None
         self.stream_intermediate_steps = False
@@ -2159,6 +2162,166 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
             config=config,
             **kwargs,
         )
+
+    # =========================================================================
+    # Public Event Bus API (SDK v2 Phase 1A)
+    # =========================================================================
+
+    _VALID_EVENT_CHANNELS = ("main", "subagent", "all")
+
+    def subscribe(
+        self,
+        handler: Callable[[Any], None],
+        *,
+        channel: str = "main",
+    ) -> Callable[[], None]:
+        """Subscribe ``handler`` to this agent's event bus.
+
+        Args:
+            handler: Callable invoked synchronously with each event payload.
+                Exceptions raised by a handler are caught and logged so one
+                faulty listener can never break other listeners or the run.
+            channel: ``"main"`` for main-run events, ``"subagent"`` for
+                background subagent events, or ``"all"`` for both.
+
+        Returns:
+            An idempotent zero-argument ``unsubscribe`` callable.
+        """
+        if channel not in self._VALID_EVENT_CHANNELS:
+            raise ValueError(
+                f"Invalid event channel {channel!r}; expected one of {self._VALID_EVENT_CHANNELS}"
+            )
+        with self._event_lock:
+            if channel in ("main", "all"):
+                if handler not in self._event_subscribers_main:
+                    self._event_subscribers_main.append(handler)
+            if channel in ("subagent", "all"):
+                if handler not in self._event_subscribers_subagent:
+                    self._event_subscribers_subagent.append(handler)
+
+        def _unsubscribe() -> None:
+            self.unsubscribe(handler, channel=channel)
+
+        return _unsubscribe
+
+    def unsubscribe(
+        self,
+        handler: Callable[[Any], None],
+        *,
+        channel: Optional[str] = None,
+    ) -> None:
+        """Remove ``handler`` from this agent's event bus (no-op if not present)."""
+        if channel is not None and channel not in self._VALID_EVENT_CHANNELS:
+            raise ValueError(
+                f"Invalid event channel {channel!r}; expected one of {self._VALID_EVENT_CHANNELS} or None"
+            )
+        with self._event_lock:
+            if channel in (None, "main", "all"):
+                try:
+                    self._event_subscribers_main.remove(handler)
+                except ValueError:
+                    pass
+            if channel in (None, "subagent", "all"):
+                try:
+                    self._event_subscribers_subagent.remove(handler)
+                except ValueError:
+                    pass
+
+    @property
+    def _subagent_event_callback(self) -> Optional[Callable[[Dict[str, Any]], None]]:
+        """Backward-compatible accessor for the subagent event channel.
+
+        Returns an explicitly assigned legacy callback if set, otherwise a
+        dispatcher into ``channel='subagent'`` subscribers when any exist.
+        """
+        if self._subagent_event_callback_legacy is not None:
+            return self._subagent_event_callback_legacy
+        with self._event_lock:
+            has_subs = bool(self._event_subscribers_subagent)
+        if has_subs:
+            return self._emit_subagent_subscribers_only
+        return None
+
+    @_subagent_event_callback.setter
+    def _subagent_event_callback(
+        self,
+        value: Optional[Callable[[Dict[str, Any]], None]],
+    ) -> None:
+        self._subagent_event_callback_legacy = value
+
+    def _emit_subagent_subscribers_only(self, payload: Dict[str, Any]) -> None:
+        with self._event_lock:
+            handlers = list(self._event_subscribers_subagent)
+        event_type = payload.get("type", "unknown") if isinstance(payload, dict) else getattr(payload, "type", "unknown")
+        for handler in handlers:
+            try:
+                handler(payload)
+            except Exception as exc:
+                logger.warning(
+                    f"event subscriber failed for {event_type}: {exc}",
+                    exc_info=True,
+                )
+
+    def _has_bus_listeners(self, *, channel: str = "main") -> bool:
+        """Return True if any subscriber or legacy callback is active on ``channel``."""
+        with self._event_lock:
+            if channel == "subagent":
+                return bool(self._event_subscribers_subagent) or self._subagent_event_callback_legacy is not None
+            if channel == "all":
+                return (
+                    bool(self._event_subscribers_main)
+                    or bool(self._event_subscribers_subagent)
+                    or self._event_callback is not None
+                    or self._subagent_event_callback_legacy is not None
+                )
+            return bool(self._event_subscribers_main) or self._event_callback is not None
+
+    def _emit_bus_event(
+        self,
+        payload: Dict[str, Any],
+        *,
+        channel: str = "main",
+    ) -> None:
+        """Emit an event payload to all subscribers and legacy callback on ``channel``.
+
+        Thread-safe and exception-isolated: a failing subscriber is logged and
+        never prevents subsequent subscribers or the agent run from continuing.
+        """
+        with self._event_lock:
+            if channel == "subagent":
+                handlers = list(self._event_subscribers_subagent)
+                legacy = self._subagent_event_callback_legacy
+            elif channel == "main":
+                handlers = list(self._event_subscribers_main)
+                legacy = self._event_callback
+            elif channel == "all":
+                handlers = list(self._event_subscribers_main)
+                for h in self._event_subscribers_subagent:
+                    if h not in handlers:
+                        handlers.append(h)
+                legacy = self._event_callback
+            else:
+                raise ValueError(
+                    f"Invalid event channel {channel!r}; expected one of {self._VALID_EVENT_CHANNELS}"
+                )
+
+        event_type = payload.get("type", "unknown") if isinstance(payload, dict) else getattr(payload, "type", "unknown")
+        for handler in handlers:
+            try:
+                handler(payload)
+            except Exception as exc:
+                logger.warning(
+                    f"event subscriber failed for {event_type}: {exc}",
+                    exc_info=True,
+                )
+        if legacy is not None:
+            try:
+                legacy(payload)
+            except Exception as exc:
+                logger.warning(
+                    f"event callback failed for {event_type}: {exc}",
+                    exc_info=True,
+                )
 
     # =========================================================================
     # SDK shutdown helper — drain boundary-triggered work before process exit.
