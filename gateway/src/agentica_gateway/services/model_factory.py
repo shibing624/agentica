@@ -37,10 +37,11 @@ def create_model(
 ) -> Any:
     """Instantiate the configured LLM model.
 
-    Provider instantiation is delegated to the central ``provider_registry``
-    (core classes openai/claude/kimi/azure + every OpenAI-compatible factory in
-    ``PROVIDER_FACTORIES`` are seeded there). This factory only owns the
-    gateway-specific request tuning (thinking mode, reasoning effort, sampling).
+    Provider instantiation is delegated to ``agentica.llm`` (``create_model`` /
+    ``list_llm_providers`` covering OpenAI, Anthropic/Claude, Kimi, Azure,
+    Ollama, LiteLLM, and OpenAI-compatible presets, with fallback to custom
+    registered plugins). This factory only owns the gateway-specific request
+    tuning (thinking mode, reasoning effort, sampling).
 
     Args:
         model_provider: Provider slug (e.g. "openai", "zhipuai", "ark").
@@ -88,7 +89,7 @@ def create_model(
     if reasoning and reasoning not in RESPONSES_REASONING_CHOICES:
         raise ValueError(f"Invalid Responses reasoning effort: {reasoning!r}")
 
-    params: dict[str, Any] = {"id": model_name, "timeout": 300}
+    params: dict[str, Any] = {"timeout": 300}
     if base_url:
         params["base_url"] = base_url
     if api_key:
@@ -147,19 +148,28 @@ def create_model(
                 params["extra_body"] = extra
             logger.info(f"Reasoning effort: {effort} (provider={model_provider})")
 
-    # Delegate instantiation to the central registry (single source of truth
-    # for the provider dispatch table — avoids drift with a parallel copy).
-    from agentica.model.providers import create_provider, get_provider_factory, list_providers
-    if get_provider_factory(model_provider) is None:
-        raise ValueError(
-            f"Unknown model_provider '{model_provider}'. "
-            f"Supported providers: {list_providers()}"
-        )
+    # Delegate instantiation to SDK v2 agentica.llm (single source of truth for
+    # provider dispatch without legacy top-level provider aliases).
+    from agentica.llm import create_model as llm_create_model, list_llm_providers
+
+    normalized_provider = (model_provider or "").strip().lower()
+    llm_slug = "anthropic" if normalized_provider == "claude" else normalized_provider
+    supported_llm = set(list_llm_providers())
+
     if effective_wire_api == "responses":
-        from agentica.model.openai import OpenAIResponses
-        model = OpenAIResponses(**params)
+        model = llm_create_model(f"openai-responses:{model_name}", **params)
+    elif llm_slug in supported_llm:
+        model = llm_create_model(f"{llm_slug}:{model_name}", **params)
     else:
-        model = create_provider(model_provider, **params)
+        # Fall back to third-party plugins registered via entry points / register_provider.
+        from agentica.model.providers import create_provider, get_provider_factory
+
+        if get_provider_factory(model_provider) is None:
+            raise ValueError(
+                f"Unknown model_provider '{model_provider}'. "
+                f"Supported providers: {sorted(supported_llm)}"
+            )
+        model = create_provider(model_provider, id=model_name, **params)
 
     fields = type(model).__dataclass_fields__ if dataclasses.is_dataclass(model) else {}
     if enable_cache_control is not None and "enable_cache_control" in fields:

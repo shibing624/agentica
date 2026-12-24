@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Optional, Callable
 
 from agentica.acp.permissions import PermissionDecision, ToolPermissionPolicy
-from agentica.agent.permissions import PERMISSION_MODES, migrate_permission_mode
+from agentica.agent.permissions import migrate_permission_mode
+from agentica.middleware.permission import PERMISSION_MODES
 from agentica.acp.types import (
     ACPError,
     ACPErrorCode,
@@ -29,6 +30,12 @@ from agentica.acp.types import (
 )
 from agentica.acp.session import SessionManager, ACPSession, SessionStatus
 from agentica.run.config import RunConfig
+from agentica.run.events import (
+    ReasoningDeltaEvent,
+    TextDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+)
 from agentica.run.response import AgentCancelledError, RunEvent
 from agentica.utils.log import logger
 from agentica.version import __version__
@@ -151,7 +158,12 @@ class ACPHandlers:
                  session_dir: Optional[str] = None,
                  client_requester: Optional[Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]] = None):
         self._agent = agent
-        self._model = model
+        if isinstance(model, str):
+            from agentica.llm import create_model
+
+            self._model = create_model(model)
+        else:
+            self._model = model
         self._protocol = protocol
         self._client_requester = client_requester
         self._initialized = False
@@ -179,15 +191,15 @@ class ACPHandlers:
     def _get_file_tool(self):
         """Get or create file tool instance (singleton pattern)"""
         if self._file_tool is None:
-            from agentica.tools.builtin import BuiltinFileTool
-            self._file_tool = BuiltinFileTool()
+            from agentica.toolsets import FileToolset
+            self._file_tool = FileToolset()
         return self._file_tool
     
     def _get_execute_tool(self):
         """Get or create execute tool instance"""
         if self._execute_tool_instance is None:
-            from agentica.tools.builtin import BuiltinExecuteTool
-            self._execute_tool_instance = BuiltinExecuteTool()
+            from agentica.toolsets import ShellToolset
+            self._execute_tool_instance = ShellToolset()
         return self._execute_tool_instance
     
     def _get_web_search_tool(self):
@@ -277,7 +289,7 @@ class ACPHandlers:
 
     def _new_agent(self, session_id: Optional[str] = None, *, session: Optional[ACPSession] = None):
         """Build a DeepAgent wired to the ACP session's cwd, mode, profile, and transcript."""
-        from agentica.agent.deep import DeepAgent
+        from agentica.presets import deep_agent
 
         transcript_dir = str(Path(self._session_dir) / "transcripts") if self._session_dir else None
         work_dir = str(Path((session.cwd if session is not None else ".") or ".").expanduser().resolve())
@@ -298,7 +310,7 @@ class ACPHandlers:
             kwargs["session_profile"] = str(profile_name)
         if session is not None:
             kwargs["approve"] = self._make_approve(session)
-        return DeepAgent(**kwargs)
+        return deep_agent(**kwargs)
 
     def _get_or_create_agent(self):
         """Shared Agent for the legacy agent/execute path."""
@@ -643,7 +655,12 @@ class ACPHandlers:
         
         try:
             agent = self._get_or_create_agent()
-            response = await agent.run(exec_params.task)
+            from agentica.agent import Agent
+            if isinstance(agent, Agent):
+                from agentica.run import run as run_agent
+                response = await run_agent(agent, exec_params.task)
+            else:
+                response = await agent.run(exec_params.task)
             
             return {
                 "content": response.content if response else "No response",
@@ -923,6 +940,74 @@ class ACPHandlers:
     
     def _emit_chunk(self, session: ACPSession, chunk: Any, chunks: List[str], seen_tools: set) -> None:
         if chunk is None:
+            return
+        if isinstance(chunk, TextDeltaEvent):
+            if chunk.delta:
+                chunks.append(chunk.delta)
+                self._send_notification(ACPMethod.SESSION_UPDATE.value, {
+                    "sessionId": session.id,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": chunk.delta},
+                    },
+                })
+            return
+        if isinstance(chunk, ReasoningDeltaEvent):
+            if chunk.delta:
+                self._send_notification(ACPMethod.SESSION_UPDATE.value, {
+                    "sessionId": session.id,
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": {"type": "text", "text": chunk.delta},
+                    },
+                })
+            return
+        if isinstance(chunk, ToolCallStartEvent):
+            call_id = chunk.call_id or str(uuid.uuid4())
+            seen_tools.add(call_id)
+            self._send_notification(ACPMethod.SESSION_UPDATE.value, {
+                "sessionId": session.id,
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": call_id,
+                    "title": chunk.name or "tool",
+                    "kind": _acp_tool_kind(chunk.name or ""),
+                    "status": "in_progress",
+                    "rawInput": chunk.args or {},
+                    "locations": _tool_locations(chunk.name or "", chunk.args),
+                },
+            })
+            return
+        if isinstance(chunk, ToolCallEndEvent):
+            call_id = chunk.call_id or str(uuid.uuid4())
+            if call_id not in seen_tools:
+                seen_tools.add(call_id)
+                self._send_notification(ACPMethod.SESSION_UPDATE.value, {
+                    "sessionId": session.id,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": call_id,
+                        "title": chunk.name or "tool",
+                        "kind": _acp_tool_kind(chunk.name or ""),
+                        "status": "in_progress",
+                        "rawInput": chunk.args or {},
+                    },
+                })
+            out_text = str(chunk.result or "")
+            self._send_notification(ACPMethod.SESSION_UPDATE.value, {
+                "sessionId": session.id,
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call_id,
+                    "status": "failed" if chunk.is_error else "completed",
+                    "rawOutput": out_text,
+                    "content": (
+                        [{"type": "content", "content": {"type": "text", "text": out_text}}]
+                        if out_text
+                        else []
+                    ),
+                },
+            })
             return
         from agentica.run.response import RunResponse
 

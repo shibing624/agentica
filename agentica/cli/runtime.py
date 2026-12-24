@@ -6,6 +6,7 @@
 
 import importlib
 import inspect
+import dataclasses
 import os
 import sys
 from typing import Any, Callable, Dict, List, Optional
@@ -30,7 +31,7 @@ from agentica.cli.args import parse_args
 from agentica.config import AGENTICA_CACHE_DIR
 from agentica.config.profiles import get_setting, session_reasoning_kwargs
 from agentica.skills import load_system_skills
-from agentica.tools.base import Tool
+from agentica.tools.base import Function, Tool
 from agentica.tools.registry import TOOL_REGISTRY
 from agentica.utils.log import logger
 from agentica.workspace import Workspace
@@ -113,11 +114,21 @@ def active_tool_names(agent) -> List[str]:
     the first model call. Used by /config and the handoff summary to show what
     the agent actually has — conditional tools (peer, worktree, self_manage,
     cron, skills) included — instead of the static BUILTIN_TOOLS list.
+
+    Supports both ``Toolset`` (``Tool``) collections, single ``Function`` tools
+    (such as ``@tool`` functions), and plain Python callables.
     """
     names = set()
     for t in (getattr(agent, "tools", None) or []):
-        if isinstance(t, Tool) and t.functions:
-            names.update(t.functions.keys())
+        if isinstance(t, Tool):
+            if t.functions:
+                names.update(t.functions.keys())
+        elif isinstance(t, Function):
+            if t.name:
+                names.add(t.name)
+        elif inspect.isfunction(t) or inspect.ismethod(t):
+            if t.__name__:
+                names.add(t.__name__)
     return sorted(names)
 
 # Tool icons for CLI display
@@ -141,19 +152,29 @@ TOOL_ICONS = {
     "default": "🔧",
 }
 
-# Private model import registry. CLI startup reads only these strings; the
-# public MODEL_REGISTRY remains a mapping of provider names to callables and is
-# resolved only when a caller explicitly imports it.
-_MODEL_IMPORTS = {
+# Direct provider model classes (loaded lazily to keep CLI startup fast and
+# avoid importing unrelated provider SDKs). OpenAI-compatible providers route
+# through ``agentica.llm.factory.create_model`` without touching legacy
+# top-level aliases.
+_DIRECT_MODEL_IMPORTS = {
     "openai": ("agentica.model.openai.chat", "OpenAIChat"),
     "azure": ("agentica.model.azure.openai_chat", "AzureOpenAIChat"),
-    "moonshot": ("agentica", "MoonshotChat"),
-    "zhipuai": ("agentica", "ZhipuAIChat"),
-    "deepseek": ("agentica", "DeepSeekChat"),
-    "yi": ("agentica", "YiChat"),
-    "ark": ("agentica", "ArkChat"),
     "anthropic": ("agentica.model.anthropic.claude", "Claude"),
+    "ollama": ("agentica.model.ollama.chat", "Ollama"),
+    "litellm": ("agentica.model.litellm.chat", "LiteLLMChat"),
+    "kimi": ("agentica.model.kimi.chat", "KimiChat"),
 }
+
+_CLI_MODEL_PROVIDERS = (
+    "openai",
+    "azure",
+    "moonshot",
+    "zhipuai",
+    "deepseek",
+    "yi",
+    "ark",
+    "anthropic",
+)
 
 _MODEL_REGISTRY_CACHE: Optional[Dict[str, Callable]] = None
 
@@ -175,22 +196,33 @@ def _load_symbol(module_path: str, attr_name: str):
     return getattr(module, attr_name)
 
 
-def _load_model_factory(model_provider: str):
-    target = _MODEL_IMPORTS.get(model_provider)
-    if target is None:
-        return None
-    module_path, attr_name = target
-    return _load_symbol(module_path, attr_name)
+def _make_llm_provider_factory(provider: str) -> Callable:
+    """Build a lazy callable wrapping ``agentica.llm.factory.create_model``."""
+
+    def _factory(id: Optional[str] = None, *, model: Optional[str] = None, **kwargs: Any):
+        from agentica.llm.factory import create_model
+
+        model_id = model or id
+        if not model_id:
+            raise ValueError(f"Provider {provider!r} requires a non-empty model id.")
+        return create_model(f"{provider}:{model_id}", **kwargs)
+
+    _factory.__name__ = f"{provider}_model_factory"
+    return _factory
 
 
 def _get_public_model_registry() -> Dict[str, Callable]:
     """Resolve the backward-compatible public provider-to-callable mapping."""
     global _MODEL_REGISTRY_CACHE
     if _MODEL_REGISTRY_CACHE is None:
-        _MODEL_REGISTRY_CACHE = {
-            provider: _load_symbol(module_path, attr_name)
-            for provider, (module_path, attr_name) in _MODEL_IMPORTS.items()
-        }
+        registry: Dict[str, Callable] = {}
+        for provider in _CLI_MODEL_PROVIDERS:
+            direct = _DIRECT_MODEL_IMPORTS.get(provider)
+            if direct is not None:
+                registry[provider] = _load_symbol(direct[0], direct[1])
+            else:
+                registry[provider] = _make_llm_provider_factory(provider)
+        _MODEL_REGISTRY_CACHE = registry
     return _MODEL_REGISTRY_CACHE
 
 
@@ -261,9 +293,11 @@ def get_model(
 ):
     """Create a model instance based on the provider name.
 
-    Uses the private lazy import registry instead of if/elif chains. Provider
-    SDK modules are imported only when a model instance is actually built.
+    Delegates provider construction to ``agentica.llm.factory.create_model`` so
+    provider SDK modules are imported lazily only when a model is actually built.
     """
+    from agentica.llm.factory import create_model as llm_create_model, list_llm_providers
+
     effective_wire_api = wire_api or "chat_completions"
     if effective_wire_api not in ("chat_completions", "responses"):
         raise ValueError("wire_api must be either 'chat_completions' or 'responses'.")
@@ -275,7 +309,16 @@ def get_model(
         raise ValueError(
             "Responses API uses 'reasoning', not Chat Completions' 'reasoning_effort'."
         )
-    params = {"id": model_name}
+    normalized_provider = (model_provider or "").strip().lower()
+    if normalized_provider == "claude":
+        normalized_provider = "anthropic"
+    supported_providers = list_llm_providers()
+    if normalized_provider not in supported_providers:
+        raise ValueError(
+            f"Unsupported model provider: {model_provider}. Supported: {', '.join(supported_providers)}"
+        )
+
+    params: Dict[str, Any] = {}
     if api_key is not None:
         params["api_key"] = api_key
     if max_tokens is not None:
@@ -300,7 +343,7 @@ def get_model(
     # default_headers goes to the Anthropic client's static headers — the only
     # way to pin sticky routing (e.g. X-Sticky-Routing) on the native
     # /v1/messages path, which has no per-request extra_headers mechanism.
-    if model_provider == "anthropic":
+    if normalized_provider == "anthropic":
         is_claude_opus_5 = _load_symbol("agentica.model.anthropic.claude", "is_claude_opus_5")
         effective_effort = reasoning_effort
         if is_claude_opus_5(model_name):
@@ -313,7 +356,7 @@ def get_model(
         if default_headers is not None:
             params["default_headers"] = default_headers
     else:
-        if model_provider == "deepseek":
+        if normalized_provider == "deepseek":
             params["reasoning_effort"] = reasoning_effort or "max"
         elif reasoning_effort is not None:
             params["reasoning_effort"] = reasoning_effort
@@ -325,34 +368,36 @@ def get_model(
         if extra_headers is not None:
             params["extra_headers"] = extra_headers
 
-    if model_provider == "openai" and effective_wire_api == "responses":
-        model_class = _load_symbol("agentica.model.openai.responses", "OpenAIResponses")
-    else:
-        model_class = _load_model_factory(model_provider)
-    if model_class is None:
-        raise ValueError(f"Unsupported model provider: {model_provider}. Supported: {', '.join(_MODEL_IMPORTS)}")
     if reasoning is not None:
         params["reasoning"] = reasoning
+
+    spec_provider = (
+        "openai-responses"
+        if normalized_provider == "openai" and effective_wire_api == "responses"
+        else normalized_provider
+    )
+    model = llm_create_model(f"{spec_provider}:{model_name}", **params)
+
     # Prompt caching. ``enable_cache_control`` applies to any model class that
     # declares it (OpenAIChat for OpenAI-compatible proxies fronting Claude,
     # Claude itself for native Anthropic caching) — filling it in CLI/config
     # takes effect everywhere. The OpenAIChat-only message/header knobs are not
     # passed to Claude, which manages its own message caching natively.
-    if inspect.isclass(model_class):
-        model_fields = model_class.__dataclass_fields__
+    if dataclasses.is_dataclass(model):
+        model_fields = type(model).__dataclass_fields__
         if enable_cache_control is not None and "enable_cache_control" in model_fields:
-            params["enable_cache_control"] = enable_cache_control
+            model.enable_cache_control = enable_cache_control
         if effective_wire_api == "chat_completions" and "cache_control_messages" in model_fields:
             if cache_control_messages is not None:
-                params["cache_control_messages"] = cache_control_messages
+                model.cache_control_messages = cache_control_messages
         # Gated on the field, not on wire_api: the Anthropic provider needs it
         # too. Aggregating proxies fan requests out across upstreams unless a
         # sticky header pins the route, and unrouted requests hit a much higher
         # rate of schema-validation 400s.
         if "cache_control_session_header" in model_fields:
             if cache_control_session_header is not None:
-                params["cache_control_session_header"] = cache_control_session_header
-    return model_class(**params)
+                model.cache_control_session_header = cache_control_session_header
+    return model
 
 
 def _build_sibling_model(agent_config: dict, prefix: str):

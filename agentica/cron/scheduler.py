@@ -70,7 +70,7 @@ def run_usage(response: Any) -> dict[str, Any] | None:
     Auxiliary-model calls (memory recall selection, memory extraction) are
     not in the run's cost tracker and are not counted.
     """
-    from agentica.model.cost import CostTracker
+    from agentica.llm import CostTracker
     from agentica.model.usage_summary import subagent_usage_rows
     from agentica.run.response import RunResponse
 
