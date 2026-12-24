@@ -5,12 +5,10 @@
 part of the code is from phidata
 """
 import asyncio
-import collections.abc
 import copy
 import contextvars
 import inspect
 import io
-import json
 import base64
 import mimetypes
 import os
@@ -19,18 +17,15 @@ import weakref
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import GeneratorType
-from typing import List, Iterator, AsyncIterator, Optional, Dict, Any, Callable, Tuple, Union, Sequence
+from typing import List, AsyncIterator, Optional, Dict, Any, Callable, Tuple, Union, Sequence
 
 from PIL import Image
 from PIL.Image import Image as PILImage
 
-from agentica.run.response import AgentCancelledError
 from agentica.utils.log import logger
-from agentica.model.media import is_multimodal_tool_result, multimodal_text_summary
 from agentica.model.message import Message
 from agentica.model.metrics import Metrics
-from agentica.model.response import ModelResponse, ModelResponseEvent
+from agentica.model.response import ModelResponse
 from agentica.model.usage import (
     Usage,
     RequestUsage,
@@ -38,18 +33,10 @@ from agentica.model.usage import (
     record_context_tokens,
     split_prompt_usage,
 )
-from agentica.security.redact import (
-    redact_sensitive_text,
-    redact_streamed_text_enabled,
-    redact_tool_outputs_enabled,
-)
 from agentica.tools.base import (
-    ModelTool, Tool, Function, FunctionCall, ToolCallException, get_function_call_for_tool_call, unknown_tool_error,
+    ModelTool, Tool, Function, FunctionCall, get_function_call_for_tool_call, unknown_tool_error,
 )
-from agentica.tools.helpers import ToolDisplayOutput
-from agentica.utils.timer import Timer
 from agentica.model.cost import CostTracker, get_model_context_window, get_model_supports_images
-from agentica.agent.hooks import RunHooks, _CompositeRunHooks
 
 
 def require_first_choice(response: Any, *, context: str) -> Any:
@@ -68,11 +55,6 @@ def require_first_choice(response: Any, *, context: str) -> Any:
         )
     return choices[0]
 
-
-_STREAM_REDACTION_MAX_BUFFER_CHARS = 4096
-_STREAM_REDACTION_TAIL_CHARS = 512
-_STREAM_PRIVATE_KEY_BEGIN_RE = re.compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----")
-_STREAM_PRIVATE_KEY_END_RE = re.compile(r"-----END[A-Z ]*PRIVATE KEY-----")
 
 # Inline images: token cost is decoded geometry, not the base64 wrapper.
 # Cap the long edge locally so a retina screenshot is not re-sent full-size
@@ -194,105 +176,6 @@ _MODEL_RUN_STATE: contextvars.ContextVar[Optional[ModelRunState]] = contextvars.
     "agentica_model_run_state",
     default=None,
 )
-
-
-async def _emit_run_hook(
-    agent: Any,
-    method_name: str,
-    awaitable: Any,
-    metadata: Optional[Dict[str, Any]] = None,
-) -> Any:
-    """Dispatch a tool-lifecycle hook on behalf of the Model layer.
-
-    Single source of truth lives elsewhere:
-    - ``_CompositeRunHooks`` owns fan-out + observer-driven leaf recording.
-    - Non-composite single hooks route directly through ``HookRecorder.run``
-      so the audit trail is uniform regardless of hook composition.
-
-    The ``metadata`` payload (tool_name / tool_call_id / is_error / elapsed)
-    is the audit value for tool events even when the hook itself returns
-    None, so it is always recorded.
-
-    Caller MUST gate on ``agent._run_hooks is not None`` before invoking.
-    """
-    hooks = agent._run_hooks
-    if isinstance(hooks, _CompositeRunHooks):
-        # Composite fans out to every leaf and applies its observer (the
-        # agent's HookRecorder.run) per leaf with metadata.
-        return await awaitable
-    # Single hook path: record once via the recorder.
-    return await agent._hook_recorder.run(
-        hooks, "run", method_name, awaitable,
-        base_class=RunHooks, metadata=metadata,
-    )
-
-
-def _redact_unterminated_private_key_block(text: str) -> str:
-    """Force-redact any unterminated PEM private-key block, plus full secret
-    redaction on the surrounding text.
-
-    This is the *unconditional* safety floor — it runs regardless of the
-    ``AGENTICA_REDACT_TOOL_OUTPUTS`` toggle so a leaking private key can
-    never reach the LLM context, even when the user has disabled general
-    redaction to preserve byte-exact tool round-trips.
-    """
-    key_begin = _STREAM_PRIVATE_KEY_BEGIN_RE.search(text)
-    if key_begin and not _STREAM_PRIVATE_KEY_END_RE.search(text, key_begin.end()):
-        prefix = redact_sensitive_text(text[:key_begin.start()]) or ""
-        return prefix + "***REDACTED_PRIVATE_KEY***"
-    return redact_sensitive_text(text) or ""
-
-
-def _maybe_redact_tool_output(text: str) -> str:
-    """Apply the safety floor unconditionally; full redaction only when enabled.
-
-    Without the toggle, we still scan for and mask unterminated private-key
-    blocks (a hard floor — those are never legitimate), but ordinary text
-    flows through verbatim so ``read_file`` -> ``apply_patch`` round-trips
-    keep working.
-    """
-    key_begin = _STREAM_PRIVATE_KEY_BEGIN_RE.search(text)
-    if key_begin and not _STREAM_PRIVATE_KEY_END_RE.search(text, key_begin.end()):
-        prefix_text = text[:key_begin.start()]
-        if redact_tool_outputs_enabled():
-            prefix_text = redact_sensitive_text(prefix_text) or ""
-        return prefix_text + "***REDACTED_PRIVATE_KEY***"
-    if redact_tool_outputs_enabled():
-        return redact_sensitive_text(text) or ""
-    return text
-
-
-def _take_redactable_stream_text(buffer: str, final: bool = False) -> tuple[str, str]:
-    """Return text that can be redacted and streamed without splitting secrets."""
-    if not buffer:
-        return "", ""
-    if final:
-        return _redact_unterminated_private_key_block(buffer), ""
-
-    key_begin = _STREAM_PRIVATE_KEY_BEGIN_RE.search(buffer)
-    if key_begin and not _STREAM_PRIVATE_KEY_END_RE.search(buffer, key_begin.end()):
-        prefix = buffer[:key_begin.start()]
-        if prefix:
-            return redact_sensitive_text(prefix) or "", buffer[key_begin.start():]
-        return "", buffer
-
-    newline_idx = max(buffer.rfind("\n"), buffer.rfind("\r"))
-    if newline_idx >= 0:
-        split_at = newline_idx + 1
-        return redact_sensitive_text(buffer[:split_at]) or "", buffer[split_at:]
-
-    if len(buffer) <= _STREAM_REDACTION_MAX_BUFFER_CHARS:
-        return "", buffer
-
-    split_limit = max(0, len(buffer) - _STREAM_REDACTION_TAIL_CHARS)
-    split_at = -1
-    for idx in range(split_limit - 1, -1, -1):
-        if buffer[idx].isspace():
-            split_at = idx + 1
-            break
-    if split_at <= 0:
-        split_at = split_limit
-    return redact_sensitive_text(buffer[:split_at]) or "", buffer[split_at:]
 
 
 @dataclass
@@ -561,24 +444,6 @@ class Model(ABC):
         if env_extra:
             merged.update(s.strip().lower() for s in env_extra.split(",") if s.strip())
         return tuple(merged)
-
-    @staticmethod
-    def _spill_session_id(agent: Optional[Any]) -> str:
-        """Directory a spilled tool result belongs to.
-
-        Keyed by session, never by run: a run id is a fresh uuid per turn, so
-        it scatters one conversation's spills across as many directories as it
-        had turns and leaves nothing that can be found again or cleaned up.
-        """
-        return (agent.session_id if agent is not None else None) or "default"
-
-    @staticmethod
-    def _spill_user_id(agent: Optional[Any]) -> Optional[str]:
-        """Tenant partition for spilled results, so two agents sharing a cwd
-        cannot read each other's output. None falls back to "default"."""
-        if agent is None or agent.workspace is None:
-            return None
-        return agent.workspace.user_id
 
     def _learn_context_limit_from_error(self, error_message: str) -> None:
         """Extract context window size from API error messages and update self.context_window."""
@@ -988,6 +853,15 @@ class Model(ABC):
 
         messages.extend(m for m in function_call_results if m.role != "tool")
 
+    # ── Tool execution delegation shims ──────────────────────────────────────
+    # Tool execution lives in agentica.runner.tool_executor.ToolExecutor.
+    # Lazy import keeps agentica.model.base / agentica.llm decoupled from Runner.
+
+    def _tool_executor(self):
+        from agentica.runner.tool_executor import ToolExecutor
+
+        return ToolExecutor(self)
+
     async def run_function_calls(
             self,
             function_calls: List[FunctionCall],
@@ -998,24 +872,13 @@ class Model(ABC):
                 None,
             ]] = None,
     ) -> AsyncIterator[ModelResponse]:
-        token = None
-        if self.current_run_state() is None:
-            token = self.begin_run_state(tool_choice=self.tool_choice)
-        try:
-            async for response in self._run_function_calls_impl(
-                    function_calls=function_calls,
-                    function_call_results=function_call_results,
-                    tool_role=tool_role,
-                    tool_event_callback=tool_event_callback,
-            ):
-                yield response
-        finally:
-            if token is not None:
-                state = self._get_model_run_state()
-                self.function_call_stack = list(state.function_call_stack)
-                self._failed_call_counts = dict(state.failed_call_counts)
-                self.tool_choice = state.tool_choice
-                self.reset_run_state(token)
+        async for response in self._tool_executor().run_function_calls(
+            function_calls=function_calls,
+            function_call_results=function_call_results,
+            tool_role=tool_role,
+            tool_event_callback=tool_event_callback,
+        ):
+            yield response
 
     async def _run_function_calls_impl(
             self,
@@ -1027,687 +890,13 @@ class Model(ABC):
                 None,
             ]] = None,
     ) -> AsyncIterator[ModelResponse]:
-        """Execute tool calls with concurrency-split execution.
-
-        Strategy (mirrors CC's StreamingToolExecutor):
-        - the batch runs in the order the model issued it;
-        - consecutive concurrency-safe calls form a segment that runs in
-          parallel (``asyncio.gather``); every other call runs alone, after
-          everything before it has finished and before anything after it starts.
-        - A *bash/execute* error aborts the remaining unsafe calls after it,
-          whichever segment the failure happened in.
-
-        Safety is asked of the *call* (``FunctionCall.is_concurrency_safe``),
-        not the function: ``execute`` issues both independent and dependent
-        work, so it declares safety per call instead of once at registration.
-
-        Phase 1: Emit tool_call_started events (in order)
-        Phase 2: Execute segments in order
-        Phase 3: Process results in original order
-        """
-        function_call_stack = self._get_function_call_stack()
-        failed_call_counts = self._get_failed_call_counts()
-
-        # Phase 1: Emit started events for all function calls
-        _agent = self._agent_ref() if self._agent_ref is not None else None
-        for function_call in function_calls:
-
-            # --- Lifecycle: tool start ---
-            if _agent is not None and hasattr(_agent, '_run_hooks') and _agent._run_hooks is not None:
-                await _emit_run_hook(
-                    _agent,
-                    "on_tool_start",
-                    _agent._run_hooks.on_tool_start(
-                        agent=_agent,
-                        tool_name=function_call.function.name,
-                        tool_call_id=function_call.call_id or "",
-                        tool_args=function_call.arguments,
-                    ),
-                    metadata={
-                        "tool_name": function_call.function.name,
-                        "tool_call_id": function_call.call_id or "",
-                    },
-                )
-
-            yield ModelResponse(
-                content=function_call.get_call_str(),
-                tool_call={
-                    "role": tool_role,
-                    "tool_call_id": function_call.call_id,
-                    "tool_name": function_call.function.name,
-                    "tool_args": function_call.arguments,
-                },
-                event=ModelResponseEvent.tool_call_started.value,
-            )
-
-        # Phase 2: Concurrency-split execution
-        # -----------------------------------------------------------------
-        # Split into safe (read-only, parallel-ok) vs unsafe (write/shell, serial).
-        # Maintains original ordering so Phase 3 can index by position.
-        # -----------------------------------------------------------------
-        _SHELL_TOOL_NAMES = {"execute", "bash", "shell", "run_command"}
-        timers = [Timer() for _ in function_calls]
-        exceptions: List[Optional[BaseException]] = [None] * len(function_calls)
-        results: List[bool] = [False] * len(function_calls)
-        started_indices: set[int] = set()
-
-        safe_indices   = [i for i, fc in enumerate(function_calls) if fc.is_concurrency_safe()]
-        unsafe_indices = [i for i, fc in enumerate(function_calls) if not fc.is_concurrency_safe()]
-
-        if safe_indices or unsafe_indices:
-            logger.debug(
-                f"[tool-exec] batch: {len(function_calls)} call(s), "
-                f"safe={len(safe_indices)} (parallel), "
-                f"unsafe={len(unsafe_indices)} (serial)"
-            )
-
-        # Default timeout for tool execution (seconds)
-        _DEFAULT_TOOL_TIMEOUT = 120
-
-        # Guardrail facade (lazy import, runs once per call)
-        if _agent is not None and (_agent.tool_input_guardrails or _agent.tool_output_guardrails):
-            from agentica.guardrails.tool import check_input_guardrails, check_output_guardrails
-            _has_guardrails = True
-        else:
-            _has_guardrails = False
-
-        from agentica.agent.approvals import DENIED_TOOL_RESULT, approved_by_user, approved_file_write
-
-        def _notify_tool_event(event: str, idx: int) -> None:
-            if tool_event_callback is None:
-                return
-            fc = function_calls[idx]
-            if event == "started":
-                tool_event_callback(event, fc, None, None, None)
-                return
-            ok = results[idx]
-            error: Optional[str] = None
-            if ok and isinstance(fc.result, str) and fc.result.lstrip().startswith("Error:"):
-                ok = False
-                error = fc.result
-            elif not ok:
-                failure = exceptions[idx] or fc.error or fc.result
-                if failure is not None:
-                    error = str(failure)
-            tool_event_callback(event, fc, ok, timers[idx].elapsed, error)
-
-        async def _call_execute(idx: int, fc: FunctionCall):
-            started_indices.add(idx)
-            _notify_tool_event("started", idx)
-            token = approved_by_user.set(fc.skip_hard_safety)
-            file_token = approved_file_write.set(fc.file_write_approval)
-            try:
-                if fc.function.manages_own_timeout:
-                    return await fc.execute()
-                _timeout = fc.function.timeout or _DEFAULT_TOOL_TIMEOUT
-                return await asyncio.wait_for(fc.execute(), timeout=_timeout)
-            finally:
-                approved_file_write.reset(file_token)
-                approved_by_user.reset(token)
-
-        def _cancelled_before_start(fc: FunctionCall) -> bool:
-            """The user cancelled before this call got to start.
-
-            ``interrupt_behavior`` decides what that means: "cancel" tools are
-            skipped, "block" tools (which cannot be torn down cleanly once
-            running) are still allowed to run. Both branches ask, so a batch of
-            reads and a batch of subagents are not treated differently.
-            """
-            return (
-                _agent is not None
-                and _agent._cancelled
-                and fc.function.interrupt_behavior == "cancel"
-            )
-
-        def _mark_cancelled(idx: int) -> None:
-            exceptions[idx] = RuntimeError("Tool cancelled by user")
-            results[idx] = False
-            timers[idx].start()
-            timers[idx].stop()
-
-        async def _denied_by_user(idx: int, fc: FunctionCall) -> bool:
-            """Park for approval. True means skip execute (deny template applied).
-
-            Must run outside ``timers.start()`` and ``asyncio.wait_for`` so a
-            human waiting on a card cannot become a 120s TimeoutError. Deny
-            copies the guardrail template: result+error, ``exceptions[idx]``
-            stays None, no raise, no sibling abort.
-            """
-            approve_fn = _agent.approve if _agent is not None else None
-            if approve_fn is None:
-                return False
-            try:
-                decision = await approve_fn(fc)
-            except Exception:
-                decision = "deny"
-            if decision not in ("allow", "allow_prefix", "deny", "deny_prefix"):
-                decision = "deny"
-            session_log = _agent._session_log if _agent is not None else None
-            if session_log is not None and (fc.approval_waited or fc.approval_trace):
-                payload: Dict[str, Any] = {
-                    "tool_call_id": fc.call_id or "",
-                    "decision": decision,
-                    "tool": fc.function.name,
-                }
-                if fc.approval_trace:
-                    payload.update(
-                        {k: v for k, v in fc.approval_trace.items() if v is not None}
-                    )
-                    payload["decision"] = decision
-                session_log.append_event("approval_decision", **payload)
-            if decision in ("allow", "allow_prefix"):
-                fc.skip_hard_safety = True
-                return False
-            fc.result = fc.denied_result or DENIED_TOOL_RESULT
-            fc.error = fc.result
-            results[idx] = False
-            exceptions[idx] = None
-            return True
-
-        # Phase 2a: run safe tools in parallel
-        async def _execute_safe(idx: int, fc: FunctionCall) -> None:
-            # Parallel tools all start at once, so this is their only chance to
-            # notice a cancel: without it, Ctrl+C still launches every read and
-            # every subagent in the batch.
-            if _cancelled_before_start(fc):
-                _mark_cancelled(idx)
-                return
-            if await _denied_by_user(idx, fc):
-                return
-            # Input guardrail check
-            if _has_guardrails:
-                _fc_args = json.dumps(fc.arguments) if fc.arguments else None
-                reject_msg = await check_input_guardrails(
-                    _agent, fc.function.name, _fc_args, fc.call_id,
-                )
-                if reject_msg is not None:
-                    fc.result = reject_msg
-                    fc.error = reject_msg
-                    results[idx] = False
-                    timers[idx].start()
-                    timers[idx].stop()
-                    return
-            timers[idx].start()
-            try:
-                results[idx] = await _call_execute(idx, fc)
-                # Output guardrail check
-                if _has_guardrails:
-                    _fc_args = json.dumps(fc.arguments) if fc.arguments else None
-                    reject_msg = await check_output_guardrails(
-                        _agent, fc.function.name, _fc_args, fc.call_id, fc.result,
-                    )
-                    if reject_msg is not None:
-                        fc.result = reject_msg
-                        fc.error = reject_msg
-                        results[idx] = False
-            except asyncio.TimeoutError:
-                _timeout = fc.function.timeout or _DEFAULT_TOOL_TIMEOUT
-                exceptions[idx] = TimeoutError(
-                    f"Tool '{fc.function.name}' timed out after {_timeout}s"
-                )
-                results[idx] = False
-            except ToolCallException as tce:
-                exceptions[idx] = tce
-                results[idx] = False
-            except AgentCancelledError as exc:
-                exceptions[idx] = exc
-                # Hard cancellation must propagate (don't treat as tool failure).
-                raise
-            except Exception as exc:
-                exceptions[idx] = exc
-                results[idx] = False
-            finally:
-                timers[idx].stop()
-                if idx in started_indices:
-                    _notify_tool_event("completed", idx)
-
-        # Phase 2 runs the batch in the order the model issued it, as
-        # segments: each maximal run of consecutive safe calls is gathered,
-        # each unsafe call runs alone. Running every safe call before every
-        # unsafe one (the previous split) let ``[apply_patch A, read_file A]``
-        # read A before the patch.
-        #
-        # A failed shell call cancels the unsafe calls after it in the batch,
-        # whichever segment the failure happened in.
-        bash_errored = False
-
-        async def _run_safe_segment(seg: List[int]) -> None:
-            nonlocal bash_errored
-            gather_results = await asyncio.gather(
-                *[_execute_safe(i, function_calls[i]) for i in seg],
-                return_exceptions=True,
-            )
-            # Re-raise CancelledError / AgentCancelledError immediately so
-            # user-initiated cancel propagates out of the runner instead of
-            # being captured as a tool failure result.
-            for r in gather_results:
-                if isinstance(r, (asyncio.CancelledError, AgentCancelledError)):
-                    raise r
-            for gi, idx in enumerate(seg):
-                if isinstance(gather_results[gi], BaseException) and exceptions[idx] is None:
-                    exceptions[idx] = gather_results[gi]
-                    results[idx] = False
-            if any(
-                function_calls[i].function.name in _SHELL_TOOL_NAMES and exceptions[i] is not None
-                for i in seg
-            ):
-                bash_errored = True
-
-        async def _run_unsafe(idx: int) -> None:
-            nonlocal bash_errored
-            fc = function_calls[idx]
-            if bash_errored:
-                # Sibling-error cancellation (mirrors CC's siblingAbortController)
-                exceptions[idx] = RuntimeError(
-                    f"Cancelled: sibling bash/execute tool errored"
-                )
-                results[idx] = False
-                timers[idx].start()
-                timers[idx].stop()
-                return
-            # Cancellation check before each unsafe tool.
-            if _cancelled_before_start(fc):
-                _mark_cancelled(idx)
-                return
-            if await _denied_by_user(idx, fc):
-                return
-            # Input guardrail check (before execution)
-            if _has_guardrails:
-                _fc_args = json.dumps(fc.arguments) if fc.arguments else None
-                reject_msg = await check_input_guardrails(
-                    _agent, fc.function.name, _fc_args, fc.call_id,
-                )
-                if reject_msg is not None:
-                    fc.result = reject_msg
-                    fc.error = reject_msg
-                    results[idx] = False
-                    timers[idx].start()
-                    timers[idx].stop()
-                    return
-            timers[idx].start()
-            try:
-                results[idx] = await _call_execute(idx, fc)
-                # Output guardrail check (after execution)
-                if _has_guardrails:
-                    _fc_args = json.dumps(fc.arguments) if fc.arguments else None
-                    reject_msg = await check_output_guardrails(
-                        _agent, fc.function.name, _fc_args, fc.call_id, fc.result,
-                    )
-                    if reject_msg is not None:
-                        fc.result = reject_msg
-                        fc.error = reject_msg
-                        results[idx] = False
-            except asyncio.TimeoutError:
-                exceptions[idx] = TimeoutError(
-                    f"Tool '{fc.function.name}' timed out after {fc.function.timeout or _DEFAULT_TOOL_TIMEOUT}s"
-                )
-                results[idx] = False
-                if fc.function.name in _SHELL_TOOL_NAMES:
-                    bash_errored = True
-            except ToolCallException as tce:
-                exceptions[idx] = tce
-                results[idx] = False
-                if fc.function.name in _SHELL_TOOL_NAMES:
-                    bash_errored = True
-            except AgentCancelledError as exc:
-                exceptions[idx] = exc
-                raise
-            except Exception as exc:
-                exceptions[idx] = exc
-                results[idx] = False
-                if fc.function.name in _SHELL_TOOL_NAMES:
-                    bash_errored = True
-            finally:
-                timers[idx].stop()
-                if idx in started_indices:
-                    _notify_tool_event("completed", idx)
-
-        safe_set = set(safe_indices)
-        segment: List[int] = []
-        for idx in range(len(function_calls)):
-            if idx in safe_set:
-                segment.append(idx)
-                continue
-            if segment:
-                await _run_safe_segment(segment)
-                segment = []
-            await _run_unsafe(idx)
-        if segment:
-            await _run_safe_segment(segment)
-
-        # Phase 3: Process results in original order
-        for i, function_call in enumerate(function_calls):
-            function_call_success = results[i] if not isinstance(results[i], Exception) else False
-            stop_execution_after_tool_call = False
-            additional_messages_from_function_call = []
-
-            # Handle exceptions captured during execution
-            exc = exceptions[i]
-            if exc is not None:
-                if isinstance(exc, ToolCallException):
-                    tce = exc
-                    if tce.user_message is not None:
-                        if isinstance(tce.user_message, str):
-                            additional_messages_from_function_call.append(Message(role="user", content=tce.user_message))
-                        else:
-                            additional_messages_from_function_call.append(tce.user_message)
-                    if tce.agent_message is not None:
-                        if isinstance(tce.agent_message, str):
-                            additional_messages_from_function_call.append(
-                                Message(role="assistant", content=tce.agent_message)
-                            )
-                        else:
-                            additional_messages_from_function_call.append(tce.agent_message)
-                    if tce.messages is not None and len(tce.messages) > 0:
-                        for m in tce.messages:
-                            if isinstance(m, Message):
-                                additional_messages_from_function_call.append(m)
-                            elif isinstance(m, dict):
-                                try:
-                                    additional_messages_from_function_call.append(Message(**m))
-                                except Exception as e:
-                                    logger.warning(f"Failed to convert dict to Message: {e}")
-                    if tce.stop_execution:
-                        stop_execution_after_tool_call = True
-                        if len(additional_messages_from_function_call) > 0:
-                            for m in additional_messages_from_function_call:
-                                m.stop_after_tool_call = True
-                else:
-                    # Generic exception — treat as tool failure
-                    function_call.error = str(exc)
-                    logger.warning(f"Tool {function_call.function.name} failed: {exc}")
-
-            tool_display_meta = (
-                function_call.result.display_meta
-                if isinstance(function_call.result, ToolDisplayOutput)
-                else None
-            )
-            function_call_output: Optional[Union[List[Any], str]] = ""
-            if isinstance(function_call.result, (GeneratorType, collections.abc.Iterator)):
-                # Stream redaction is an opt-in safety net (default OFF) because
-                # it rewrites byte-exact text the LLM later has to match with
-                # apply_patch. When disabled we pass each generator chunk straight
-                # through; the unterminated-private-key floor still applies
-                # below to the assembled result.
-                stream_redact = redact_streamed_text_enabled()
-                stream_redaction_buffer = ""
-                for item in function_call.result:
-                    item_text = str(item)
-                    function_call_output += item_text
-                    if function_call.function.show_result:
-                        if stream_redact:
-                            stream_redaction_buffer += item_text
-                            redacted_chunk, stream_redaction_buffer = _take_redactable_stream_text(
-                                stream_redaction_buffer
-                            )
-                            if redacted_chunk:
-                                yield ModelResponse(content=redacted_chunk)
-                        else:
-                            yield ModelResponse(content=item_text)
-                if (
-                    function_call.function.show_result
-                    and stream_redact
-                    and stream_redaction_buffer
-                ):
-                    redacted_chunk, stream_redaction_buffer = _take_redactable_stream_text(
-                        stream_redaction_buffer,
-                        final=True,
-                    )
-                    if redacted_chunk:
-                        yield ModelResponse(content=redacted_chunk)
-            else:
-                function_call_output = function_call.result
-                # Ensure output is always str for tool Message.content — some
-                # providers reject list-type tool results (M-02 fix).
-                # A tool that needs the model to SEE something returns the
-                # multimodal envelope instead: its text goes in the tool result
-                # (below) and its images ride a follow-up user message, which is
-                # the one shape every vision API accepts. Measured: attaching the
-                # image to ``role="tool"`` was rejected outright by one gateway
-                # and silently hallucinated over by another, while the follow-up
-                # user message worked on all three.
-                if is_multimodal_tool_result(function_call_output):
-                    envelope: Dict[str, Any] = function_call_output  # type: ignore[assignment]
-                    envelope_images = envelope.get("images") or []
-                    preview_urls: List[str] = []
-                    if envelope_images:
-                        tool_display_meta = {
-                            **(tool_display_meta or {}),
-                            "images": list(envelope_images),
-                        }
-                        _agent_for_frame = self._agent_ref() if self._agent_ref is not None else None
-                        _frame_sid = _agent_for_frame.session_id if _agent_for_frame is not None else None
-                        if _frame_sid:
-                            from agentica.model.media import (
-                                decode_image_item,
-                                save_session_frame,
-                                session_frame_url,
-                            )
-
-                            _frame_owner = self.user_id or self._spill_user_id(_agent_for_frame) or "default"
-                            for _img in envelope_images:
-                                _decoded = decode_image_item(_img)
-                                if _decoded is None:
-                                    continue
-                                _raw, _mime = _decoded
-                                try:
-                                    _fid, _ = save_session_frame(_frame_owner, _frame_sid, _raw, _mime)
-                                except OSError:
-                                    continue
-                                _url = session_frame_url(_frame_sid, _fid)
-                                if _url not in preview_urls:
-                                    preview_urls.append(_url)
-                    preview_hint = (
-                        "\nPreview URL (use ![caption](url) in final answer only when showing a key frame): "
-                        + ", ".join(preview_urls)
-                        if preview_urls
-                        else ""
-                    )
-                    if self.supports_images:
-                        media_message = Message(
-                            role="user",
-                            content=(envelope.get("text") or "") + preview_hint,
-                            images=envelope_images,
-                        )
-                        # Marks it as media riding with this round's results, so
-                        # a provider that pairs id-less messages to tool_use ids
-                        # does not swallow it as a lost tool result.
-                        media_message._tool_media = True
-                        # Not a turn the person started and not part of the
-                        # conversation: compaction must not read it as the
-                        # turn's question, and the log must not keep it.
-                        media_message._injected = True
-                        media_message._runtime_notice = True
-                        additional_messages_from_function_call.append(media_message)
-                    function_call_output = multimodal_text_summary(envelope)
-                    if preview_hint and not self.supports_images:
-                        function_call_output = f"{function_call_output}{preview_hint}"
-                elif function_call_output is not None and not isinstance(function_call_output, str):
-                    function_call_output = str(function_call_output)
-
-            if isinstance(function_call_output, str):
-                # Always run the safety floor (private-key block detection).
-                # Full secret redaction only fires when explicitly enabled.
-                function_call_output = _maybe_redact_tool_output(function_call_output)
-            if function_call.function.show_result and not isinstance(function_call.result, (GeneratorType, collections.abc.Iterator)):
-                yield ModelResponse(content=function_call_output)
-
-            # Soft-error detection: builtin tools return error as prefixed
-            # strings ("Error: File not found", "Error: Directory not found", ...)
-            # rather than raising. Without this, ExperienceCaptureHooks and the
-            # death-spiral detector treat them as successes, and the whole
-            # self-evolution pipeline goes blind to "tool ran but failed".
-            # We flip the error flag but keep the original output as content so
-            # the LLM still sees the error message verbatim.
-            soft_error = (
-                function_call_success
-                and (tool_display_meta is None or "exit_code" not in tool_display_meta)
-                and isinstance(function_call_output, str)
-                and function_call_output.lstrip().startswith("Error:")
-            )
-            if soft_error:
-                function_call_success = False
-
-            # Track repeated failures and append a notice (not blocking).
-            # SECURITY: tool error strings are written back into the LLM context
-            # in the next turn. They may carry traceback fragments containing
-            # API keys, Authorization headers, env-style assignments, JWTs, or
-            # URL tokens (e.g. when a tool wraps an HTTPS client and re-raises
-            # the URL on failure). We sanitize the error branch before it ever
-            # touches Message.content. Successful outputs are NOT sanitized to
-            # preserve structured payloads verbatim.
-            if function_call_success or soft_error:
-                _result_content = function_call_output
-            else:
-                _raw_err = function_call.error
-                _result_content = (
-                    redact_sensitive_text(_raw_err) if isinstance(_raw_err, str) else _raw_err
-                )
-            if not function_call_success:
-                _call_key = f"{function_call.function.name}:{json.dumps(function_call.arguments, sort_keys=True, default=str)}"
-                failed_call_counts[_call_key] = failed_call_counts.get(_call_key, 0) + 1
-                _n = failed_call_counts[_call_key]
-                if _n >= 2 and isinstance(_result_content, str):
-                    _result_content += (
-                        f"\n\n[Notice: This exact call has failed {_n} times "
-                        f"this run with the same error. Consider a different approach.]"
-                    )
-
-            # --- Layer 0: per-result size bound ---
-            # Spills to ~/.agentica/projects/<user>/<project-hash>/<session-id>/tool-results/
-            # when this session can read the file back, otherwise truncates.
-            # Runs on the final content — success, soft error, and raised
-            # error alike: a failed command's 80k traceback can blow the
-            # context just as well as a successful one. Siting it after the
-            # error branch also means the spill copy holds the redacted text,
-            # and after soft-error detection so a huge "Error: ..." output
-            # still gets flagged (a pre-persist swap used to hide the prefix).
-            if (
-                isinstance(_result_content, str)
-                and function_call.function.max_result_size_chars is not None
-            ):
-                try:
-                    from agentica.compression.tool_result_storage import (
-                        can_recover_spill, maybe_persist_result,
-                    )
-                    _agent = self._agent_ref() if self._agent_ref else None
-                    _result_content = maybe_persist_result(
-                        tool_name=function_call.function.name,
-                        tool_use_id=function_call.call_id or f"call_{i}",
-                        content=_result_content,
-                        session_id=self._spill_session_id(_agent),
-                        max_result_size_chars=function_call.function.max_result_size_chars,
-                        user_id=self._spill_user_id(_agent),
-                        recoverable=can_recover_spill(self.functions or {}),
-                    )
-                except Exception as persist_err:
-                    logger.debug(f"Tool result persistence skipped: {persist_err}")
-
-            function_call_result = Message(
-                role=tool_role,
-                content=_result_content,
-                tool_call_id=function_call.call_id,
-                tool_name=function_call.function.name,
-                tool_args=function_call.arguments,
-                tool_call_error=not function_call_success,
-                stop_after_tool_call=function_call.function.stop_after_tool_call or stop_execution_after_tool_call,
-                metrics={"time": timers[i].elapsed},
-            )
-
-            completed_tool_call = function_call_result.model_dump(
-                include={
-                    "content",
-                    "tool_call_id",
-                    "tool_name",
-                    "tool_args",
-                    "tool_call_error",
-                    "metrics",
-                    "created_at",
-                }
-            )
-            if tool_display_meta is not None:
-                completed_tool_call["tool_display_meta"] = tool_display_meta
-                if "exit_code" in tool_display_meta:
-                    completed_tool_call["exit_code"] = tool_display_meta["exit_code"]
-            yield ModelResponse(
-                content=f"{function_call.get_call_str()} completed in {timers[i].elapsed:.4f}s.",
-                tool_call=completed_tool_call,
-                event=ModelResponseEvent.tool_call_completed.value,
-            )
-
-            # --- Lifecycle: tool end ---
-            if _agent is not None and hasattr(_agent, '_run_hooks') and _agent._run_hooks is not None:
-                # For soft-errors (builtin tools returning "Error: ..." strings
-                # without raising), function_call.error is None but the output
-                # carries the human-readable error message. Forward the output
-                # so ExperienceCaptureHooks records a non-empty error.
-                hook_result = (
-                    function_call_output
-                    if (function_call_success or soft_error)
-                    else function_call.error
-                )
-                await _emit_run_hook(
-                    _agent,
-                    "on_tool_end",
-                    _agent._run_hooks.on_tool_end(
-                        agent=_agent,
-                        tool_name=function_call.function.name,
-                        tool_call_id=function_call.call_id or "",
-                        tool_args=function_call.arguments,
-                        result=hook_result,
-                        is_error=not function_call_success,
-                        elapsed=timers[i].elapsed,
-                    ),
-                    metadata={
-                        "tool_name": function_call.function.name,
-                        "tool_call_id": function_call.call_id or "",
-                        "is_error": not function_call_success,
-                        "tool_elapsed": timers[i].elapsed,
-                    },
-                )
-
-            if "tool_call_times" not in self.metrics:
-                self.metrics["tool_call_times"] = {}
-            if function_call.function.name not in self.metrics["tool_call_times"]:
-                self.metrics["tool_call_times"][function_call.function.name] = []
-            self.metrics["tool_call_times"][function_call.function.name].append(timers[i].elapsed)
-
-            function_call_results.append(function_call_result)
-            if len(additional_messages_from_function_call) > 0:
-                function_call_results.extend(additional_messages_from_function_call)
-            function_call_stack.append(function_call)
-
-        # Check tool_call_limit after processing all results in the current batch.
-        # Moving this outside the loop ensures every tool_call_id from the assistant
-        # message gets a corresponding tool result message (required by OpenAI API).
-        if self.tool_call_limit and len(function_call_stack) >= self.tool_call_limit:
-            self.deactivate_function_calls()
-
-        # --- Layer 0: per-batch budget ---
-        # Layer 1 never prunes the trailing batch (the model has not seen it
-        # yet), so a single wide parallel round has nothing else to bound it.
-        try:
-            from agentica.compression.manager import compact_token_limit_of, working_context_window
-            from agentica.compression.tool_result_storage import (
-                can_recover_spill, enforce_tool_batch_budget,
-            )
-            _agent = self._agent_ref() if self._agent_ref else None
-            # Same working window compaction measures pressure against, so a
-            # small compact_token_limit shrinks the batch budget with it.
-            _cap = compact_token_limit_of(_agent.tool_config) if _agent is not None else None
-            enforce_tool_batch_budget(
-                function_call_results,
-                context_window=working_context_window(self.context_window, _cap),
-                model_id=self.id,
-                session_id=self._spill_session_id(_agent),
-                user_id=self._spill_user_id(_agent),
-                recoverable=can_recover_spill(self.functions or {}),
-            )
-        except Exception as budget_err:
-            logger.warning(f"Tool result budget enforcement failed: {budget_err}")
-
-    # ── Default tool call handling (OpenAI-compatible protocol) ──────────────
-    # Providers using a different protocol (e.g. Anthropic) override these.
+        async for response in self._tool_executor().execute_impl(
+            function_calls=function_calls,
+            function_call_results=function_call_results,
+            tool_role=tool_role,
+            tool_event_callback=tool_event_callback,
+        ):
+            yield response
 
     def _prepare_function_calls(
             self,
@@ -1716,23 +905,11 @@ class Model(ABC):
             tool_role: str = "tool",
     ) -> List[FunctionCall]:
         """Resolve tool calls on ``assistant_message``; append refusals inline."""
-        function_calls_to_run: List[FunctionCall] = []
-        for tool_call in assistant_message.tool_calls or ():
-            _function_call = get_function_call_for_tool_call(tool_call, self.functions)
-            if _function_call is None:
-                messages.append(
-                    self.refused_tool_result(
-                        tool_call,
-                        unknown_tool_error(tool_call["function"]["name"], self.functions),
-                        tool_role,
-                    )
-                )
-                continue
-            if _function_call.error is not None:
-                messages.append(self.refused_tool_result(tool_call, _function_call.error, tool_role))
-                continue
-            function_calls_to_run.append(_function_call)
-        return function_calls_to_run
+        return self._tool_executor().prepare_function_calls(
+            assistant_message=assistant_message,
+            messages=messages,
+            tool_role=tool_role,
+        )
 
     async def handle_tool_calls(
             self,
@@ -1745,27 +922,14 @@ class Model(ABC):
 
         Providers with a different tool-call protocol (e.g. Claude) should override.
         """
-        if assistant_message.tool_calls is not None and len(assistant_message.tool_calls) > 0 and self.run_tools:
-            if model_response.content is None:
-                model_response.content = ""
-            function_call_results: List[Message] = []
-            function_calls_to_run = self._prepare_function_calls(assistant_message, messages, tool_role)
-
-            async for tool_response in self.run_function_calls(
-                    function_calls=function_calls_to_run, function_call_results=function_call_results,
-                    tool_role=tool_role
-            ):
-                pass
-
-            if len(function_call_results) > 0:
-                self.format_tool_results(
-                    function_call_results,
-                    messages,
-                    self._tool_round_metadata(assistant_message, tool_role),
-                )
-
-            return model_response
-        return None
+        if not (assistant_message.tool_calls and self.run_tools):
+            return None
+        return await self._tool_executor().handle_tool_calls(
+            assistant_message=assistant_message,
+            messages=messages,
+            model_response=model_response,
+            tool_role=tool_role,
+        )
 
     async def handle_stream_tool_calls(
             self,
@@ -1777,22 +941,14 @@ class Model(ABC):
 
         Providers with a different tool-call protocol (e.g. Claude, Ollama) should override.
         """
-        if assistant_message.tool_calls is not None and len(assistant_message.tool_calls) > 0 and self.run_tools:
-            function_call_results: List[Message] = []
-            function_calls_to_run = self._prepare_function_calls(assistant_message, messages, tool_role)
-
-            async for function_call_response in self.run_function_calls(
-                    function_calls=function_calls_to_run, function_call_results=function_call_results,
-                    tool_role=tool_role
-            ):
-                yield function_call_response
-
-            if len(function_call_results) > 0:
-                self.format_tool_results(
-                    function_call_results,
-                    messages,
-                    self._tool_round_metadata(assistant_message, tool_role),
-                )
+        if not (assistant_message.tool_calls and self.run_tools):
+            return
+        async for response in self._tool_executor().handle_stream_tool_calls(
+            assistant_message=assistant_message,
+            messages=messages,
+            tool_role=tool_role,
+        ):
+            yield response
 
     # ── Default usage metrics update (shared across providers) ───────────────
 
