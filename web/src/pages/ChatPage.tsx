@@ -35,7 +35,7 @@ import {
 } from "../lib/format";
 import { primeSettings } from "../lib/settingsModal";
 import { applyPendingModel, cachedSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
-import { chatApprovalMode, createSession, forkAt, hydrateSession, jumpToLatest, jumpToTurn, loadNewerMessages, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats } from "../sessions";
+import { awaitSessionHydration, chatApprovalMode, createSession, forkAt, hydrateSession, jumpToLatest, jumpToTurn, loadNewerMessages, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats } from "../sessions";
 import { titleForFirstMessage } from "../lib/sessionTitle";
 import { loadCronJobs } from "../data";
 import {
@@ -46,9 +46,9 @@ import {
 } from "../icons";
 import {
   applyCuaActivity, bump, clearInterruptedState, dequeueApproval, dequeueQuestion,
-  dismissInterruptedBanner, enqueueApproval, enqueueQuestion, getState,
+  closeShareSelect, dismissInterruptedBanner, enqueueApproval, enqueueQuestion, getState,
   isStreamResuming, markStreamResuming, normDir, openShareDialog, projectNameForDir, saveSessions,
-  sessionViews, setState, updateTerminalDrawer,
+  sessionViews, setShareSelection, setState, toggleShareTurn, updateTerminalDrawer,
   showToast, useAppState, type ApprovalDecision, type ApprovalRequest, type ChatMsg, type QueuedMessage,
 } from "../store";
 import { applySessionUsage, ContextUsageTip, prefetchSessionUsage, sessionRingPercent, syncSessionUsage } from "../components/ContextUsageTip";
@@ -67,6 +67,7 @@ import {
 } from "../lib/streamFollow";
 import { resolveSubmitMode, type SubmitGesture } from "../lib/composerSubmission";
 import { applyChatSearchHighlights } from "../lib/sessionRows";
+import { extractShareTurns } from "../lib/shareExport";
 import { BackgroundJobs } from "../components/BackgroundJobs";
 import { PreviewableImage } from "../components/ImageLightbox";
 import { FilesPanel } from "../workspace/FilesPanel";
@@ -658,6 +659,54 @@ export function ChatPage() {
     if (!cur?.forkedFrom || !cur.forkedAtUuid) return -1;
     return cur.msgs.findIndex((m) => m.uuid === cur.forkedAtUuid);
   }, [cur?.forkedFrom, cur?.forkedAtUuid, cur?.msgs]);
+  // In-chat turn picking for a whole-session share: every turn that starts a
+  // shareable Q&A gets a checkbox in front of it (WorkBuddy style).
+  const shareSelect = s.shareSelect && s.shareSelect.sessionId === s.curSess ? s.shareSelect : null;
+  const shareSelectOn = !!shareSelect;
+  const shareTurnStarts = useMemo(() => {
+    if (!shareSelectOn) return null;
+    const set = new Set<number>();
+    for (const t of extractShareTurns(cur?.msgs ?? [], workspace)) {
+      if (t.userMsgIdx != null) set.add(t.userMsgIdx);
+    }
+    return set;
+  }, [shareSelectOn, cur?.msgs, workspace]);
+  const sharePickedCount = useMemo(() => {
+    if (!shareTurnStarts || !shareSelect) return 0;
+    const selected = shareSelect.selected ?? [];
+    let n = 0;
+    for (const i of shareTurnStarts) if (selected.includes(i)) n += 1;
+    return n;
+  }, [shareTurnStarts, shareSelect]);
+  useEffect(() => {
+    const sel = getState().shareSelect;
+    if (!sel || sel.sessionId !== s.curSess || sel.selected !== null) return;
+    let cancelled = false;
+    void awaitSessionHydration(sel.sessionId).then(() => {
+      if (cancelled) return;
+      const now = getState().shareSelect;
+      if (!now || now.sessionId !== sel.sessionId || now.selected !== null) return;
+      const sess = getState().sessions[sel.sessionId];
+      if (!sess) return;
+      const idxs = extractShareTurns(sess.msgs, sess.dir || "")
+        .map((t) => t.userMsgIdx)
+        .filter((i): i is number => i != null);
+      setShareSelection(sel.sessionId, idxs);
+    });
+    return () => { cancelled = true; };
+  }, [s.shareSelect, s.curSess]);
+  const shareSelectedTurns = () => {
+    const sid = s.curSess;
+    const sess = sid ? getState().sessions[sid] : null;
+    if (!sid || !sess || !shareSelect) return;
+    const turns = extractShareTurns(sess.msgs, sess.dir || "");
+    const selected = shareSelect.selected ?? [];
+    const picked = turns.filter((t) => t.userMsgIdx == null || selected.includes(t.userMsgIdx));
+    if (!picked.length) return;
+    const all = picked.length === turns.length;
+    const partial = Boolean(sess.hasOlder || sess.hasNewer);
+    openShareDialog({ sessionId: sid, mode: "selection", turns: all && partial ? undefined : picked });
+  };
   const files = useFilesPanel(s.curSess, workspace);
   const fileContext = useMemo<ChatFileContext | undefined>(() => s.curSess ? {
     sessionId: s.curSess, workspace, canOpenHost: true, scope: files.scope,
@@ -1017,7 +1066,11 @@ export function ChatPage() {
                           onOpenFile={files.browsePath} onOpenReview={files.openReview} onOpenSkill={files.openSkill}
                           fileContext={fileContext}
                           live={isLiveMsg}
-                          pendingToolCallId={isLiveMsg ? pendingToolCallId : undefined} />
+                          pendingToolCallId={isLiveMsg ? pendingToolCallId : undefined}
+                          sharePick={shareTurnStarts?.has(idx) ? {
+                            checked: shareSelect?.selected?.includes(idx) ?? false,
+                            onToggle: () => { if (s.curSess) toggleShareTurn(s.curSess, idx); },
+                          } : undefined} />
                         {cur.forkedFrom && idx === forkAfterIdx && (
                           <div className="m m-divider">
                             <ForkTimelineDivider
@@ -1093,6 +1146,29 @@ export function ChatPage() {
             </button>
           )}
           <div className="input-area" ref={inputAreaRef}>
+          {shareSelect && shareTurnStarts && (
+            <div className="share-select-bar" role="region" aria-label={S.chat.shareTitle}>
+              <div className="share-select-info">
+                <IconShare />
+                <span className="share-select-count">{S.chat.shareSelectedCount(sharePickedCount, shareTurnStarts.size)}</span>
+                <span className="share-select-hint">{S.chat.shareSelectHint}</span>
+              </div>
+              <div className="share-select-actions">
+                <button type="button" className="dp-btn" onClick={() => setShareSelection(shareSelect.sessionId, [...shareTurnStarts])}>
+                  {S.chat.shareSelectAll}
+                </button>
+                <button type="button" className="dp-btn" onClick={() => setShareSelection(shareSelect.sessionId, [])}>
+                  {S.chat.shareSelectNone}
+                </button>
+                <button type="button" className="dp-btn primary" disabled={!sharePickedCount} onClick={shareSelectedTurns}>
+                  {S.chat.shareSelectShare}
+                </button>
+                <button type="button" className="dp-btn" onClick={closeShareSelect}>
+                  {S.chat.shareSelectCancel}
+                </button>
+              </div>
+            </div>
+          )}
           {pendingReq && (
             <ApprovalCard
               key={pendingReq.toolCallId}
@@ -1785,11 +1861,12 @@ function turnOf(msgs: ChatMsg[], idx: number): number {
   return Math.max(1, n);
 }
 
-function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenReview, onOpenSkill, live, pendingToolCallId, fileContext }: {
+function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenReview, onOpenSkill, live, pendingToolCallId, fileContext, sharePick }: {
   idx: number; m: ChatMsg; sessionId: string | null; workspace: string; turn: number; onOpenFile: (path: string) => void;
   onOpenReview: (turn: number, files: FileEdits[], path: string) => void;
   onOpenSkill: (name: string) => void; live?: boolean; pendingToolCallId?: string;
   fileContext?: ChatFileContext;
+  sharePick?: { checked: boolean; onToggle: () => void };
 }) {
   const S = useStrings();
   const skill = m.role === "user"
@@ -1919,7 +1996,14 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
     : [m.content, ...(m.voiceTranscripts || [])].filter(Boolean).join("\n\n");
   return (
     <div id={"msg-" + idx} data-turn={turn} data-role={m.role}
-         className={"m " + (m.role === "user" ? "m-u" : "m-a") + (live ? " streaming" : "") + (searchFocused ? " search-focus" : "")}>
+         className={"m " + (m.role === "user" ? "m-u" : "m-a") + (live ? " streaming" : "") + (searchFocused ? " search-focus" : "")
+           + (sharePick ? (sharePick.checked ? " share-sel on" : " share-sel") : "")}>
+      {sharePick && (
+        <label className="share-pick">
+          <input type="checkbox" checked={sharePick.checked} onChange={sharePick.onToggle} aria-label={S.chat.sharePickAria} />
+          <span className="share-pick-box" aria-hidden="true" />
+        </label>
+      )}
       <div className="msg-stack">
         {(showTurnProcess || showLiveProcess) && (
           <button
@@ -2172,7 +2256,7 @@ function MessageFooter({ m, live, sessionId, idx, copyText }: {
             <IconFork />
           </button>
           <button type="button" className="msg-act" title={S.chat.shareTurn} aria-label={S.chat.shareTurn}
-                  onClick={() => openShareDialog({ sessionId: sessionId!, scope: "turn", msgIdx: idx })}>
+                  onClick={() => openShareDialog({ sessionId: sessionId!, mode: "turn", msgIdx: idx })}>
             <IconShare />
           </button>
         </>

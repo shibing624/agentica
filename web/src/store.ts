@@ -12,6 +12,7 @@ import { normalizeApprovalMode } from "./lib/approvalMode";
 import type { QuestionRequest } from "./lib/questionComposer";
 import type { SubagentNoticeReport } from "./lib/automatedReport";
 import { hasDraftContent, type TriageFilter } from "./lib/sessionTriage";
+import type { ShareTurn } from "./lib/shareExport";
 
 /** Ordered stream of one assistant turn (text interleaves with tool groups). */
 export type MsgPart =
@@ -238,9 +239,18 @@ export type FoldedReplies = "all" | "final";
 
 export type ShareTarget = {
   sessionId: string;
-  scope: "turn" | "session";
+  /** `turn`: the single Q&A at `msgIdx`; `selection`: `turns`, or the whole
+   *  session when the caller selected everything. */
+  mode: "turn" | "selection";
+  /** Assistant message index inside the loaded window (mode `turn`). */
   msgIdx?: number;
+  /** Turns picked in the chat (mode `selection`); absent = whole session. */
+  turns?: ShareTurn[];
 };
+
+/** In-chat turn picking: `selected` holds user-message indices, `null` until
+ *  the session finished hydrating and every loaded turn was pre-selected. */
+export type ShareSelectState = { sessionId: string; selected: number[] | null };
 
 export type ProfileForm = {
   name: string;
@@ -394,6 +404,7 @@ export type AppState = {
   toast: { show: boolean; msg: string; action?: { label: string; onClick: () => void } };
   confirm: { open: boolean; title: string; msg: string; okLabel: string; onOk: (() => void) | null };
   shareTarget: ShareTarget | null;
+  shareSelect: ShareSelectState | null;
   dirModal: { open: boolean; forNewSession: boolean; value: string };
   dirHistory: string[];
   dirBrowse: { open: boolean; path: string; parent: string | null; dirs: { name: string; path: string }[] };
@@ -572,6 +583,7 @@ const state: AppState = {
   toast: { show: false, msg: "" },
   confirm: { open: false, title: "", msg: "", okLabel: "", onOk: null },
   shareTarget: null,
+  shareSelect: null,
   dirModal: { open: false, forNewSession: false, value: "" },
   dirHistory: [],
   dirBrowse: { open: false, path: "", parent: null, dirs: [] },
@@ -718,11 +730,27 @@ export function closeConfirm() {
 }
 
 export function openShareDialog(target: ShareTarget) {
-  setState({ shareTarget: target });
+  setState({ shareTarget: target, shareSelect: null });
 }
 
 export function closeShareDialog() {
   setState({ shareTarget: null });
+}
+
+export function closeShareSelect() {
+  setState({ shareSelect: null });
+}
+
+export function setShareSelection(sessionId: string, selected: number[] | null) {
+  setState({ shareSelect: { sessionId, selected } });
+}
+
+export function toggleShareTurn(sessionId: string, idx: number) {
+  const cur = state.shareSelect;
+  if (!cur || cur.sessionId !== sessionId) return;
+  const base = cur.selected ?? [];
+  const next = base.includes(idx) ? base.filter((i) => i !== idx) : [...base, idx];
+  setState({ shareSelect: { sessionId, selected: next } });
 }
 
 /** Cache is per account: the same browser logging in as `kk` must not
