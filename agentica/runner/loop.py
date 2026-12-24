@@ -211,7 +211,8 @@ class LoopMixin:
 
         async def _inner(req: ModelCallRequest) -> Any:
             nonlocal call_start
-            if req.messages is not messages_for_model:
+            req_swapped = req.messages is not messages_for_model
+            if req_swapped:
                 messages_for_model[:] = list(req.messages)
             call_start = len(messages_for_model)
             if req.stream or after_content_filter:
@@ -232,6 +233,25 @@ class LoopMixin:
                     stream=False,
                 )
             inner_call_box.append(mc)
+            if req_swapped:
+                if req.stream and hasattr(mc.response, "__aiter__"):
+                    orig_stream = mc.response
+
+                    async def _sync_stream(
+                        stream_it: Any = orig_stream,
+                        target_req: ModelCallRequest = req,
+                        start_idx: int = call_start,
+                    ) -> AsyncIterator[Any]:
+                        try:
+                            async for chunk in stream_it:
+                                yield chunk
+                        finally:
+                            if len(messages_for_model) > start_idx:
+                                target_req.messages.extend(messages_for_model[start_idx:])
+
+                    return _sync_stream()
+                if len(messages_for_model) > call_start:
+                    req.messages.extend(messages_for_model[call_start:])
             return mc.response
 
         mw_resp = await middleware_chain.wrap_model_call(run_state, mw_req, _inner)
@@ -1332,6 +1352,7 @@ class LoopMixin:
             _saved_session_guidance_prompts: List[str] = []
             _saved_session_guidance_snapshot: Optional[str] = None
             middleware_chain = self._resolve_middleware_chain(agent)
+            _mw_run_end_called = False
             _mw_event_unsub: Optional[Any] = None
             _mw_event_tasks: List[asyncio.Task[Any]] = []
             if middleware_chain is not None and middleware_chain.has_on_event and hasattr(agent, "subscribe"):
@@ -2396,6 +2417,7 @@ class LoopMixin:
                     lambda hook: hook.on_agent_end(agent=agent, output=_output),
                 )
                 if middleware_chain is not None and middleware_chain.has_on_run_end:
+                    _mw_run_end_called = True
                     await middleware_chain.on_run_end(run_state, agent.run_response)
 
                 if not agent.stream:
@@ -2608,6 +2630,15 @@ class LoopMixin:
                     )
                 raise
             finally:
+                if (
+                    not _mw_run_end_called
+                    and middleware_chain is not None
+                    and middleware_chain.has_on_run_end
+                ):
+                    _mw_run_end_called = True
+                    await middleware_chain.on_run_end(
+                        run_state, getattr(agent, "run_response", None)
+                    )
                 if _mw_event_unsub is not None:
                     try:
                         _mw_event_unsub()

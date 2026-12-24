@@ -264,6 +264,7 @@ async def agent_loop(
     final_reasoning: Optional[str] = None
     break_reason: Optional[str] = None
     break_message: Optional[str] = None
+    _mw_run_end_called = False
 
     async def _notify_event(ev: Event) -> Event:
         if middleware_chain is not None and middleware_chain.has_on_event:
@@ -327,7 +328,8 @@ async def agent_loop(
 
                 async def _inner_model_call(req: ModelCallRequest) -> Any:
                     nonlocal call_start
-                    if req.messages is not working_messages:
+                    req_swapped = req.messages is not working_messages
+                    if req_swapped:
                         working_messages[:] = list(req.messages)
                     call_start = len(working_messages)
                     if req.stream:
@@ -340,20 +342,32 @@ async def agent_loop(
                                     if False:
                                         yield ModelResponse()
 
+                                if req_swapped and len(working_messages) > call_start:
+                                    req.messages.extend(working_messages[call_start:])
                                 return _empty_stream()
 
                             async def _replay(
                                 first: Any = first_chunk,
                                 stream_it: Any = raw_stream,
+                                target_req: ModelCallRequest = req,
+                                swapped: bool = req_swapped,
+                                start_idx: int = call_start,
                             ) -> AsyncIterator[ModelResponse]:
-                                yield first
-                                async for item in stream_it:
-                                    yield item
+                                try:
+                                    yield first
+                                    async for item in stream_it:
+                                        yield item
+                                finally:
+                                    if swapped and len(working_messages) > start_idx:
+                                        target_req.messages.extend(working_messages[start_idx:])
 
                             return _replay()
                         except NotImplementedError:
                             pass
-                    return await req.model.response(working_messages)
+                    resp = await req.model.response(working_messages)
+                    if req_swapped and len(working_messages) > call_start:
+                        req.messages.extend(working_messages[call_start:])
+                    return resp
 
                 mw_resp = await middleware_chain.wrap_model_call(
                     run_state, mw_req, _inner_model_call
@@ -591,6 +605,7 @@ async def agent_loop(
         )
         run_state.run_response = result
         if middleware_chain is not None and middleware_chain.has_on_run_end:
+            _mw_run_end_called = True
             await middleware_chain.on_run_end(run_state, result)
         _exit_state()
         yield await _notify_event(
@@ -619,6 +634,13 @@ async def agent_loop(
         _exit_state()
         yield await _notify_event(RunFailedEvent(error=str(exc), run_id=run_id))
     finally:
+        if (
+            not _mw_run_end_called
+            and middleware_chain is not None
+            and middleware_chain.has_on_run_end
+        ):
+            _mw_run_end_called = True
+            await middleware_chain.on_run_end(run_state, run_state.run_response)
         run_state.running = False
         run_state.run_messages = None
         run_state.run_loop = None

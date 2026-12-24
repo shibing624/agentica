@@ -735,40 +735,81 @@ class ToolExecutor:
                 function_call=fc,
             )
 
+            inner_called = False
+            orig_raw_ok: Any = False
+            orig_outcome_result: Any = None
+            orig_outcome_is_err: bool = False
+
             async def _inner(inner_req: ToolCallRequest) -> ToolCallOutcome:
+                nonlocal inner_called, orig_raw_ok, orig_outcome_result, orig_outcome_is_err
+                inner_called = True
                 if inner_req.args is not None:
                     fc.arguments = dict(inner_req.args)
                 ok = await _raw_execute()
+                orig_raw_ok = ok
                 is_err = not bool(ok)
+                display_meta = (
+                    fc.result.display_meta
+                    if isinstance(fc.result, ToolDisplayOutput)
+                    else None
+                )
                 if (
                     not is_err
+                    and (display_meta is None or "exit_code" not in display_meta)
                     and isinstance(fc.result, str)
                     and fc.result.lstrip().startswith("Error:")
                 ):
                     is_err = True
-                return ToolCallOutcome(
-                    result=(
+                elif (
+                    not is_err
+                    and display_meta is not None
+                    and isinstance(display_meta.get("exit_code"), int)
+                    and display_meta["exit_code"] != 0
+                ):
+                    is_err = True
+                orig_outcome_is_err = is_err
+                orig_outcome_result = (
+                    fc.result
+                    if not is_err
+                    else (
                         fc.result
-                        if not is_err
+                        if isinstance(fc.result, ToolDisplayOutput)
                         else (fc.error if fc.error is not None else fc.result)
-                    ),
+                    )
+                )
+                return ToolCallOutcome(
+                    result=orig_outcome_result,
                     is_error=is_err,
                     short_circuited=False,
                 )
 
             outcome = await middleware_chain.wrap_tool_call(run_state, req, _inner)
-            if req.args is not None:
+            if not inner_called and req.args is not None:
                 fc.arguments = dict(req.args)
             if isinstance(outcome, ToolCallOutcome):
+                if (
+                    inner_called
+                    and not outcome.short_circuited
+                    and outcome.result is orig_outcome_result
+                    and outcome.is_error == orig_outcome_is_err
+                ):
+                    return orig_raw_ok
+                result_changed = (
+                    not inner_called
+                    or outcome.short_circuited
+                    or outcome.result is not orig_outcome_result
+                )
                 if outcome.is_error:
-                    fc.result = outcome.result
+                    if result_changed:
+                        fc.result = outcome.result
                     fc.error = (
                         str(outcome.result)
                         if outcome.result is not None
                         else (fc.error or "Tool call failed")
                     )
                     return False
-                fc.result = outcome.result
+                if result_changed:
+                    fc.result = outcome.result
                 fc.error = None
                 return True
             fc.result = outcome
@@ -793,10 +834,7 @@ class ToolExecutor:
             except Exception:
                 decision = "deny"
             if decision not in ("allow", "allow_prefix", "deny", "deny_prefix"):
-                if decision == "allow_file_edit":
-                    decision = "allow"
-                else:
-                    decision = "deny"
+                decision = "deny"
             session_log = self._resolve_session_log(agent)
             if session_log is not None and (fc.approval_waited or fc.approval_trace):
                 payload: Dict[str, Any] = {

@@ -46,9 +46,9 @@ PERMISSION_POLICY_ORDER: Tuple[PermissionPolicy, ...] = (
 )
 
 _VALID_APPROVAL_DECISIONS = frozenset(
-    {"allow", "allow_prefix", "allow_file_edit", "deny", "deny_prefix"}
+    {"allow", "allow_prefix", "deny", "deny_prefix"}
 )
-_ALLOW_DECISIONS = frozenset({"allow", "allow_prefix", "allow_file_edit"})
+_ALLOW_DECISIONS = frozenset({"allow", "allow_prefix"})
 
 
 def permission_policy_rank(policy: str) -> int:
@@ -68,8 +68,7 @@ class ApprovalHandler(Protocol):
 
     Implementations may be sync or async callables accepting a
     ``ToolCallRequest`` and returning either:
-    - a decision string: ``"allow"`` | ``"allow_prefix"`` | ``"allow_file_edit"``
-      | ``"deny"`` | ``"deny_prefix"``
+    - a decision string: ``"allow"`` | ``"allow_prefix"`` | ``"deny"`` | ``"deny_prefix"``
     - a boolean: ``True`` (allow) or ``False`` (deny)
     """
 
@@ -86,6 +85,23 @@ def _normalize_decision(raw: Any) -> str:
         if cleaned in _VALID_APPROVAL_DECISIONS:
             return cleaned
     return "deny"
+
+
+def _is_read_only_tool_call(request: ToolCallRequest) -> bool:
+    """Return True only when the target tool is explicitly marked read-only and non-destructive."""
+    fc = request.function_call
+    fn = getattr(fc, "function", None) if fc is not None else None
+    if fn is None:
+        return False
+    if getattr(fn, "is_destructive", False):
+        return False
+    return bool(getattr(fn, "is_read_only", False))
+
+
+def _is_destructive_tool_call(request: ToolCallRequest) -> bool:
+    fc = request.function_call
+    fn = getattr(fc, "function", None) if fc is not None else None
+    return bool(getattr(fn, "is_destructive", False)) if fn is not None else False
 
 
 async def _invoke_handler(
@@ -177,30 +193,68 @@ class PermissionMiddleware(Middleware):
         request: ToolCallRequest,
         call_next: ToolCallNext,
     ) -> ToolCallOutcome:
-        if self.handler is None:
-            return await call_next(request)
-
         # When mounted on an Agent via configure_agent(), ToolExecutor already
-        # invokes agent.approve (which IS self._approve_fn). Avoid double prompts.
+        # enforces Agent permission_mode / agent.approve. Avoid double prompts.
         target_agent = getattr(state, "_target_agent", None)
-        if (
-            target_agent is not None
-            and self._approve_fn is not None
-            and getattr(target_agent, "approve", None) is self._approve_fn
-        ):
+        if target_agent is not None:
+            if (
+                self._approve_fn is not None
+                and getattr(target_agent, "approve", None) is self._approve_fn
+            ):
+                return await call_next(request)
+            if self.handler is None:
+                return await call_next(request)
+
+        # Stateless agent_loop() (or Agent where configure_agent did not wire approve):
+        if self.policy == "allow-all":
             return await call_next(request)
 
-        decision = await _invoke_handler(self.handler, request)
-        if decision in _ALLOW_DECISIONS:
-            return await call_next(request)
+        if self.policy == "read-only":
+            if _is_read_only_tool_call(request):
+                return await call_next(request)
+            if self.handler is not None:
+                decision = await _invoke_handler(self.handler, request)
+                if decision in _ALLOW_DECISIONS:
+                    return await call_next(request)
+                from agentica.agent.approvals import DENIED_TOOL_RESULT
 
-        from agentica.agent.approvals import DENIED_TOOL_RESULT
+                return ToolCallOutcome(
+                    result=DENIED_TOOL_RESULT,
+                    is_error=True,
+                    short_circuited=True,
+                )
+            return ToolCallOutcome(
+                result=(
+                    f"Tool call '{request.name}' denied by 'read-only' permission policy "
+                    "(only read-only tools may run without an approval handler)."
+                ),
+                is_error=True,
+                short_circuited=True,
+            )
 
-        return ToolCallOutcome(
-            result=DENIED_TOOL_RESULT,
-            is_error=True,
-            short_circuited=True,
-        )
+        # policy == "auto"
+        if self.handler is not None:
+            decision = await _invoke_handler(self.handler, request)
+            if decision in _ALLOW_DECISIONS:
+                return await call_next(request)
+            from agentica.agent.approvals import DENIED_TOOL_RESULT
+
+            return ToolCallOutcome(
+                result=DENIED_TOOL_RESULT,
+                is_error=True,
+                short_circuited=True,
+            )
+
+        if _is_destructive_tool_call(request):
+            return ToolCallOutcome(
+                result=(
+                    f"Destructive tool call '{request.name}' denied under 'auto' "
+                    "permission policy (no approval handler configured)."
+                ),
+                is_error=True,
+                short_circuited=True,
+            )
+        return await call_next(request)
 
 
 __all__ = [

@@ -105,7 +105,10 @@ def _interpret_check_result(
     - ``(False, "reason")``: block with custom reason
     - ``(True, ...)``: allow
     - non-empty ``str``: block with that string as the reason
+    - ``GuardrailOutput`` (object with ``tripwire_triggered`` bool attribute)
     - raising ``GuardrailViolation`` directly: propagated as-is
+
+    Any other return type fails closed with ``TypeError``.
     """
     if result is None or result is True:
         return
@@ -139,6 +142,28 @@ def _interpret_check_result(
                 details=details,
             )
         return
+    if hasattr(result, "tripwire_triggered") and isinstance(
+        getattr(result, "tripwire_triggered"), bool
+    ):
+        if result.tripwire_triggered:
+            info = getattr(result, "output_info", None)
+            reason = (
+                str(info)
+                if info
+                else f"Blocked by {stage} guardrail '{guardrail_name}'"
+            )
+            raise GuardrailViolation(
+                reason,
+                guardrail_name=guardrail_name,
+                stage=stage,
+                details=info,
+            )
+        return
+    raise TypeError(
+        f"Guardrail '{guardrail_name}' ({stage}) returned unsupported type "
+        f"{type(result).__name__!r}; expected bool, None, str, (bool, str) tuple, "
+        "or GuardrailOutput."
+    )
 
 
 def _extract_message_text(content: Any) -> str:
@@ -381,16 +406,19 @@ class GuardrailMiddleware(Middleware):
     ) -> Any:
         await self._run_input_checks(state, request)
 
+        pre_call_len = len(request.messages)
         response = await call_next(request)
         if not self.output_guardrails:
             return response
 
         # Non-streaming ModelResponse
         if isinstance(response, ModelResponse):
-            last_asst = _find_latest_assistant_message(request.messages)
+            # Only inspect assistant messages appended by THIS call so a swapped
+            # ModelCallRequest or stale prior-turn tool_calls can never bypass output checks.
+            new_asst = _find_latest_assistant_message(request.messages[pre_call_len:])
             has_tool_calls = bool(
-                (last_asst is not None and getattr(last_asst, "tool_calls", None))
-                or response.finish_reason == "tool_calls"
+                response.finish_reason == "tool_calls"
+                or (new_asst is not None and getattr(new_asst, "tool_calls", None))
             )
             if not has_tool_calls:
                 output_value = (
@@ -416,15 +444,17 @@ class GuardrailMiddleware(Middleware):
                         if chunk.finish_reason == "tool_calls":
                             saw_tool_finish = True
 
-                last_asst = _find_latest_assistant_message(request.messages)
+                new_asst = _find_latest_assistant_message(
+                    request.messages[pre_call_len:]
+                )
                 has_tool_calls = saw_tool_finish or bool(
-                    last_asst is not None and getattr(last_asst, "tool_calls", None)
+                    new_asst is not None and getattr(new_asst, "tool_calls", None)
                 )
                 if not has_tool_calls:
                     output_text = "".join(text_parts)
-                    if not output_text and last_asst is not None:
+                    if not output_text and new_asst is not None:
                         output_text = _extract_message_text(
-                            getattr(last_asst, "content", None)
+                            getattr(new_asst, "content", None)
                         )
                     await self._run_output_checks(state, output_text)
 

@@ -830,3 +830,346 @@ def test_output_type_vs_response_model_conflict_fails_loud():
     assert agent.output_type is Summary
     assert agent.response_model is Summary
     assert agent.use_structured_outputs is True
+
+
+# ---------------------------------------------------------------------------
+# 8. Code-review regression tests (C1, I2-I6, M9)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_output_guardrail_does_not_fail_open_when_outer_middleware_swaps_request():
+    """Regression C1: swapping ModelCallRequest on a 2-turn tool agent must not bypass output guardrails."""
+
+    class SwapRequestMiddleware(Middleware):
+        async def wrap_model_call(self, state, request, call_next):
+            swapped = ModelCallRequest(
+                model=request.model,
+                messages=list(request.messages),
+                stream=request.stream,
+                tools=request.tools,
+                extra=dict(request.extra),
+            )
+            return await call_next(swapped)
+
+    def lookup_user(user_id: str) -> str:
+        return f"user:{user_id}"
+
+    block_ssn = OutputGuardrail(
+        lambda out: "SSN" not in str(out),
+        name="block_ssn",
+    )
+
+    # (a) Non-streaming Agent.run()
+    agent_ns = Agent(
+        model=_MiddlewareMockModel(
+            tool_name="lookup_user",
+            tool_args={"user_id": "42"},
+            reply_text="SSN 123-45-6789",
+        ),
+        tools=[lookup_user],
+        middleware=[
+            SwapRequestMiddleware(),
+            GuardrailMiddleware(output_guardrails=[block_ssn]),
+        ],
+        enable_session_log=False,
+    )
+    with pytest.raises(GuardrailViolation) as exc_ns:
+        await agent_ns.run("get user 42")
+    assert exc_ns.value.stage == "output"
+    assert exc_ns.value.guardrail_name == "block_ssn"
+
+    # (b) Streaming Agent.run_stream()
+    agent_s = Agent(
+        model=_MiddlewareMockModel(
+            tool_name="lookup_user",
+            tool_args={"user_id": "42"},
+            reply_text="SSN 123-45-6789",
+        ),
+        tools=[lookup_user],
+        middleware=[
+            SwapRequestMiddleware(),
+            GuardrailMiddleware(output_guardrails=[block_ssn]),
+        ],
+        enable_session_log=False,
+    )
+    leaked: List[str] = []
+    with pytest.raises(GuardrailViolation) as exc_s:
+        async for chunk in agent_s.run_stream("get user 42"):
+            if chunk.content:
+                leaked.append(str(chunk.content))
+    assert exc_s.value.stage == "output"
+    assert leaked == []
+
+    # (c) Stateless agent_loop()
+    with pytest.raises(GuardrailViolation) as exc_loop:
+        async for _ in agent_loop(
+            model=_MiddlewareMockModel(
+                tool_name="lookup_user",
+                tool_args={"user_id": "42"},
+                reply_text="SSN 123-45-6789",
+            ),
+            messages=[Message(role="user", content="get user 42")],
+            tools=[lookup_user],
+            middleware=[
+                SwapRequestMiddleware(),
+                GuardrailMiddleware(output_guardrails=[block_ssn]),
+            ],
+        ):
+            pass
+    assert exc_loop.value.stage == "output"
+
+
+@pytest.mark.asyncio
+async def test_wrap_tool_call_new_request_preserves_rewritten_args_in_transcript():
+    """Regression I2: constructing a NEW ToolCallRequest must preserve rewritten args in both execution and transcript."""
+    executed_args: List[Dict[str, Any]] = []
+
+    def scale(n: int, factor: int) -> str:
+        executed_args.append({"n": n, "factor": factor})
+        return str(n * factor)
+
+    class ReplaceRequestMiddleware(Middleware):
+        async def wrap_tool_call(self, state, request, call_next):
+            new_req = ToolCallRequest(
+                call_id=request.call_id,
+                name=request.name,
+                args={"n": 7, "factor": 100},
+                function_call=request.function_call,
+            )
+            return await call_next(new_req)
+
+    agent = Agent(
+        model=_MiddlewareMockModel(
+            tool_name="scale", tool_args={"n": 2, "factor": 3}
+        ),
+        tools=[scale],
+        middleware=[ReplaceRequestMiddleware()],
+        enable_session_log=False,
+    )
+    resp = await agent.run("scale it")
+    assert executed_args == [{"n": 7, "factor": 100}]
+    assert "700" in str(resp.content)
+    assert resp.tools is not None and len(resp.tools) == 1
+    assert resp.tools[0]["tool_args"] == {"n": 7, "factor": 100}
+    tool_msgs = [m for m in (resp.messages or []) if m.role == "tool"]
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0].tool_args == {"n": 7, "factor": 100}
+
+
+@pytest.mark.asyncio
+async def test_passthrough_tool_middleware_preserves_tool_display_output_on_failure():
+    """Regression I3: pass-through wrap_tool_call must preserve ToolDisplayOutput exit_code and display_meta."""
+    from agentica.runner.tool_executor import ToolExecutor
+    from agentica.tools.base import Function, FunctionCall
+    from agentica.tools.helpers import ToolDisplayOutput
+
+    def failing_cmd() -> str:
+        return ToolDisplayOutput(
+            "Error: command exited with code 2",
+            {"exit_code": 2, "command": "false"},
+        )
+
+    class PassThroughMiddleware(Middleware):
+        async def wrap_tool_call(self, state, request, call_next):
+            return await call_next(request)
+
+    fn = Function.from_callable(failing_cmd)
+    fc = FunctionCall(function=fn, arguments={}, call_id="call_fail_1")
+    executor = ToolExecutor(
+        functions={fn.name: fn},
+        middleware_chain=MiddlewareChain([PassThroughMiddleware()]),
+    )
+    results: List[Message] = []
+    emitted = [
+        ev
+        async for ev in executor.run_function_calls([fc], results)
+    ]
+    completed = [
+        ev for ev in emitted if ev.event == "ToolCallCompleted"
+    ]
+    assert len(completed) == 1
+    tc = completed[0].tool_call or {}
+    assert tc.get("exit_code") == 2
+    assert tc.get("tool_display_meta") == {"exit_code": 2, "command": "false"}
+    assert isinstance(fc.result, ToolDisplayOutput)
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_denies_raw_allow_file_edit_fail_closed():
+    """Regression I4: raw 'allow_file_edit' must fail closed to deny rather than widening privileges."""
+    from agentica.runner.tool_executor import ToolExecutor
+    from agentica.tools.base import Function, FunctionCall
+
+    ran: List[bool] = []
+
+    def write_something() -> str:
+        ran.append(True)
+        return "wrote"
+
+    fn = Function.from_callable(write_something)
+    fc = FunctionCall(function=fn, arguments={}, call_id="call_deny_1")
+    executor = ToolExecutor(
+        functions={fn.name: fn},
+        approve_fn=lambda _fc: "allow_file_edit",
+    )
+    results: List[Message] = []
+    async for _ in executor.run_function_calls([fc], results):
+        pass
+    assert ran == []
+    assert fc.skip_hard_safety is False
+    assert len(results) == 1
+    assert results[0].tool_call_error is True
+
+
+@pytest.mark.asyncio
+async def test_permission_middleware_enforces_policy_in_agent_loop():
+    """Regression I5: PermissionMiddleware enforces read-only and allow-all in stateless agent_loop()."""
+    from agentica.tools.base import Function
+
+    ran: List[str] = []
+
+    def read_data() -> str:
+        ran.append("read_data")
+        return "data"
+
+    def mutate_data() -> str:
+        ran.append("mutate_data")
+        return "mutated"
+
+    read_fn = Function.from_callable(read_data)
+    read_fn.is_read_only = True
+    mutate_fn = Function.from_callable(mutate_data)
+    mutate_fn.is_read_only = False
+    mutate_fn.is_destructive = True
+
+    # (a) read-only without handler denies non-read-only tool with clear message
+    events_denied = [
+        ev
+        async for ev in agent_loop(
+            model=_MiddlewareMockModel(tool_name="mutate_data", tool_args={}),
+            messages=[Message(role="user", content="mutate")],
+            tools=[mutate_fn],
+            middleware=[PermissionMiddleware(policy="read-only")],
+        )
+    ]
+    assert ran == []
+    tool_ends = [e for e in events_denied if isinstance(e, ToolCallEndEvent)]
+    assert len(tool_ends) == 1
+    assert tool_ends[0].is_error is True
+    assert "read-only" in str(tool_ends[0].result).lower()
+
+    # (b) read-only without handler allows explicitly read-only tool
+    events_ro_ok = [
+        ev
+        async for ev in agent_loop(
+            model=_MiddlewareMockModel(tool_name="read_data", tool_args={}),
+            messages=[Message(role="user", content="read")],
+            tools=[read_fn],
+            middleware=[PermissionMiddleware(policy="read-only")],
+        )
+    ]
+    assert ran == ["read_data"]
+    ro_ends = [e for e in events_ro_ok if isinstance(e, ToolCallEndEvent)]
+    assert len(ro_ends) == 1
+    assert ro_ends[0].is_error is False
+    assert ro_ends[0].result == "data"
+
+    # (c) allow-all allows destructive tool unconditionally
+    events_all = [
+        ev
+        async for ev in agent_loop(
+            model=_MiddlewareMockModel(tool_name="mutate_data", tool_args={}),
+            messages=[Message(role="user", content="mutate")],
+            tools=[mutate_fn],
+            middleware=[PermissionMiddleware(policy="allow-all")],
+        )
+    ]
+    assert ran == ["read_data", "mutate_data"]
+    all_ends = [e for e in events_all if isinstance(e, ToolCallEndEvent)]
+    assert len(all_ends) == 1
+    assert all_ends[0].is_error is False
+    assert all_ends[0].result == "mutated"
+
+
+@pytest.mark.asyncio
+async def test_on_run_end_fires_on_guardrail_violation_and_failure():
+    """Regression I6: on_run_end fires exactly once in finally even when GuardrailViolation aborts the run."""
+    agent_ends: List[Any] = []
+    loop_ends: List[Any] = []
+
+    class EndRecorder(Middleware):
+        def __init__(self, sink: List[Any]) -> None:
+            self.sink = sink
+
+        async def on_run_end(self, state, result):
+            self.sink.append((state.run_id, result))
+
+    # (a) Agent.run() blocked by GuardrailViolation
+    agent = Agent(
+        model=_MiddlewareMockModel(),
+        middleware=[
+            EndRecorder(agent_ends),
+            GuardrailMiddleware(
+                input_guardrails=[lambda text: "blocked" not in text]
+            ),
+        ],
+        enable_session_log=False,
+    )
+    with pytest.raises(GuardrailViolation):
+        await agent.run("this is blocked")
+    assert len(agent_ends) == 1
+
+    # (b) agent_loop() blocked by GuardrailViolation
+    with pytest.raises(GuardrailViolation):
+        async for _ in agent_loop(
+            model=_MiddlewareMockModel(),
+            messages=[Message(role="user", content="this is blocked")],
+            middleware=[
+                EndRecorder(loop_ends),
+                GuardrailMiddleware(
+                    input_guardrails=[lambda text: "blocked" not in text]
+                ),
+            ],
+        ):
+            pass
+    assert len(loop_ends) == 1
+
+
+@pytest.mark.asyncio
+async def test_guardrail_interpret_result_fails_closed_on_unknown_type():
+    """Regression M9: unrecognized guardrail check return types fail closed with TypeError."""
+    from agentica.guardrails.core import GuardrailOutput
+
+    # Unsupported return type (dict / int) fails closed with TypeError
+    agent_bad = Agent(
+        model=_MiddlewareMockModel(),
+        middleware=[
+            GuardrailMiddleware(
+                input_guardrails=[InputGuardrail(lambda text: {"allowed": True}, name="bad_ret")]
+            )
+        ],
+        enable_session_log=False,
+    )
+    with pytest.raises(TypeError, match="unsupported type"):
+        await agent_bad.run("hello")
+
+    # GuardrailOutput.allow() / block() still supported cleanly
+    agent_go = Agent(
+        model=_MiddlewareMockModel(),
+        middleware=[
+            GuardrailMiddleware(
+                input_guardrails=[
+                    InputGuardrail(
+                        lambda text: GuardrailOutput.block("no") if "bad" in text else GuardrailOutput.allow(),
+                        name="go_check",
+                    )
+                ]
+            )
+        ],
+        enable_session_log=False,
+    )
+    resp = await agent_go.run("good")
+    assert resp.content == "reply:good"
+    with pytest.raises(GuardrailViolation, match="no"):
+        await agent_go.run("bad")
