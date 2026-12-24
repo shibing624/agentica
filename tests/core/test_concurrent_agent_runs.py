@@ -390,3 +390,122 @@ def test_agent_lazy_string_model_spec_resolution():
 
     with pytest.raises(ValueError, match="provider:model_id"):
         Agent(model="not-a-valid-spec", enable_session_log=False)
+
+
+# ---------------------------------------------------------------------------
+# Review regressions: C1, C2, I4, I6
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_persist_both_turns_to_session_log(tmp_path):
+    """C1: concurrent runs on an Agent with enable_session_log=True persist BOTH turns on disk."""
+    agent = Agent(
+        model=_ConcurrentEchoModel(use_tool=False, delay_scale=0.005),
+        session_id="concurrent-jsonl-test",
+        session_base_dir=str(tmp_path),
+        enable_session_log=True,
+    )
+    assert agent.session_log is not None
+
+    res_a, res_b = await asyncio.gather(
+        agent.run("turn-1"),
+        agent.run("turn-2"),
+    )
+    assert res_a.content == "reply:turn-1"
+    assert res_b.content == "reply:turn-2"
+
+    log_path = agent.session_log.path
+    assert log_path.exists()
+    rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    user_contents = {r.get("content") for r in rows if r.get("type") == "user"}
+    assistant_contents = {r.get("content") for r in rows if r.get("type") == "assistant"}
+    assert {"turn-1", "turn-2"}.issubset(user_contents)
+    assert {"reply:turn-1", "reply:turn-2"}.issubset(assistant_contents)
+
+
+@pytest.mark.asyncio
+async def test_agent_cancel_cancels_active_isolated_session_run():
+    """I6: Agent.cancel() must reach and cancel active isolated session/concurrent runs."""
+    entered = asyncio.Event()
+
+    class _HangingModel(Model):
+        def __init__(self, **kwargs):
+            kwargs.setdefault("id", "gpt-4o-mini")
+            super().__init__(**kwargs)
+
+        @property
+        def request_kwargs(self) -> Dict[str, Any]:
+            return {}
+
+        async def invoke(self, *args, **kwargs):
+            raise NotImplementedError
+
+        async def invoke_stream(self, *args, **kwargs):
+            raise NotImplementedError
+
+        async def response(self, messages: List[Message]) -> ModelResponse:
+            entered.set()
+            await asyncio.sleep(5.0)
+            messages.append(Message(role="assistant", content="never"))
+            return ModelResponse(content="never", finish_reason="stop")
+
+        async def response_stream(self, messages: List[Message]) -> AsyncIterator[ModelResponse]:
+            raise NotImplementedError
+
+    agent = Agent(model=_HangingModel(), enable_session_log=False)
+    session = Session(session_id="cancel-isolated")
+
+    task = asyncio.create_task(run(agent, "hang", session=session))
+    await entered.wait()
+    agent.cancel()
+
+    with pytest.raises(AgentCancelledError):
+        await task
+    assert len(agent._active_isolated_runs) == 0
+
+
+@pytest.mark.asyncio
+async def test_abandoned_run_stream_reclaims_primary_slot_and_never_leaks_contextvar():
+    """C2 + I4: abandoned run_stream/stream/agent_loop must not pin slot forever or leak RunState."""
+    from agentica.run import agent_loop
+
+    agent = Agent(
+        model=_ConcurrentEchoModel(use_tool=False, delay_scale=0.001),
+        enable_session_log=False,
+    )
+
+    # Abandon run_stream inside a short-lived task without calling aclose()
+    async def _abandon_in_task() -> None:
+        async for _chunk in agent.run_stream("abandoned-1"):
+            assert get_current_run_state() is None
+            break
+        assert get_current_run_state() is None
+
+    t = asyncio.create_task(_abandon_in_task())
+    await t
+    assert t.done()
+
+    # Next sequential run must reclaim the primary slot (updating agent.run_response)
+    res = await agent.run("reclaimed-2")
+    assert res.content == "reply:reclaimed-2"
+    assert agent.run_response.content == "reply:reclaimed-2"
+    assert get_current_run_state() is None
+
+    # Breaking out of run_stream() directly in caller task must not leak RunState
+    async for _chunk in agent.run_stream("direct-break-3"):
+        assert get_current_run_state() is None
+        break
+    assert get_current_run_state() is None
+
+    # Breaking out of stream() directly in caller task must not leak RunState
+    async for _ev in stream(agent, "stream-break-4"):
+        assert get_current_run_state() is None
+        break
+    assert get_current_run_state() is None
+
+    # Breaking out of agent_loop() directly in caller task must not leak RunState
+    async for _ev in agent_loop(_ConcurrentEchoModel(delay_scale=0.001), [Message(role="user", content="loop-break-5")]):
+        assert get_current_run_state() is None
+        break
+    assert get_current_run_state() is None

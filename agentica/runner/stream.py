@@ -238,6 +238,7 @@ class StreamMixin:
                 session_id=session.session_id,
                 preserve_agent_id=True,
                 forward_events_to_parent=True,
+                share_session_log=False,
             )
         elif hasattr(self.agent, "_try_acquire_run_slot"):
             if self.agent._try_acquire_run_slot():
@@ -247,6 +248,7 @@ class StreamMixin:
                 exec_agent = self.agent._clone_for_isolated_run(
                     preserve_agent_id=True,
                     forward_events_to_parent=True,
+                    share_session_log=True,
                 )
         else:
             exec_agent = self.agent
@@ -330,6 +332,9 @@ class StreamMixin:
             deps=deps,
             run_state=_run_state,
         )
+        isolated = exec_agent is not self.agent
+        if isolated and hasattr(self.agent, "_register_isolated_run"):
+            self.agent._register_isolated_run(active_state)
         try:
             if session is not None:
                 session._bind_run(active_state)
@@ -352,6 +357,8 @@ class StreamMixin:
         finally:
             if session is not None:
                 session._unbind_run(active_state)
+            if isolated and hasattr(self.agent, "_unregister_isolated_run"):
+                self.agent._unregister_isolated_run(active_state)
             if release_slot:
                 self.agent._release_run_slot()
 
@@ -483,6 +490,9 @@ class StreamMixin:
             deps=deps,
             run_state=_run_state,
         )
+        isolated = exec_agent is not self.agent
+        if isolated and hasattr(self.agent, "_register_isolated_run"):
+            self.agent._register_isolated_run(active_state)
         last_response: Optional[RunResponse] = None
         try:
             if session is not None:
@@ -508,6 +518,8 @@ class StreamMixin:
         finally:
             if session is not None:
                 session._unbind_run(active_state)
+            if isolated and hasattr(self.agent, "_unregister_isolated_run"):
+                self.agent._unregister_isolated_run(active_state)
             if release_slot:
                 self.agent._release_run_slot()
 
@@ -643,13 +655,17 @@ class StreamMixin:
         **kwargs: Any,
     ) -> Iterator[RunResponse]:
         """Synchronous wrapper for `run_stream()`."""
+        sync_run_state = RunState(deps=deps, session=session)
 
         def _iter_from_async(ait: AsyncIterator[RunResponse]) -> Iterator[RunResponse]:
             sentinel = object()
             q: "queue.Queue[object]" = queue.Queue()
+            producer_ref: Dict[str, Any] = {"loop": None, "task": None}
 
             def _producer() -> None:
                 async def _consume() -> None:
+                    producer_ref["loop"] = asyncio.get_running_loop()
+                    producer_ref["task"] = asyncio.current_task()
                     try:
                         async for item in ait:
                             q.put(item)
@@ -689,7 +705,18 @@ class StreamMixin:
                 # calling tools/LLMs with nobody listening.
                 if not completed:
                     logger.info("run_stream_sync consumer exited early; cancelling background agent run")
-                    self.agent.cancel()
+                    target = sync_run_state._target_agent
+                    if target is None or target is self.agent:
+                        self.agent.cancel()
+                    else:
+                        sync_run_state.cancel()
+                    p_loop = producer_ref.get("loop")
+                    p_task = producer_ref.get("task")
+                    if p_loop is not None and p_task is not None and not p_task.done():
+                        try:
+                            p_loop.call_soon_threadsafe(p_task.cancel)
+                        except RuntimeError:
+                            pass
 
         return _iter_from_async(
             self.run_stream(
@@ -704,6 +731,7 @@ class StreamMixin:
                 options=options,
                 session=session,
                 deps=deps,
+                _run_state=sync_run_state,
                 **kwargs,
             )
         )

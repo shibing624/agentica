@@ -519,6 +519,8 @@ def stream_sync(
 
     def _producer() -> None:
         async def _consume() -> None:
+            producer_ref["loop"] = asyncio.get_running_loop()
+            producer_ref["task"] = asyncio.current_task()
             ait = stream(
                 agent,
                 message=message,
@@ -547,6 +549,7 @@ def stream_sync(
 
         asyncio.run(_consume())
 
+    producer_ref: Dict[str, Any] = {"loop": None, "task": None}
     thread = threading.Thread(target=_producer, daemon=True)
     thread.start()
 
@@ -566,9 +569,17 @@ def stream_sync(
     finally:
         if not completed:
             logger.info("stream_sync consumer exited early; cancelling background agent run")
-            cancel = getattr(agent, "cancel", None)
-            if callable(cancel):
-                cancel()
+            p_loop = producer_ref.get("loop")
+            p_task = producer_ref.get("task")
+            if p_loop is not None and p_task is not None and not p_task.done():
+                try:
+                    p_loop.call_soon_threadsafe(p_task.cancel)
+                except RuntimeError:
+                    pass
+            else:
+                cancel = getattr(agent, "cancel", None)
+                if callable(cancel):
+                    cancel()
 
 
 __all__ = [

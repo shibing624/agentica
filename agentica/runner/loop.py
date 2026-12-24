@@ -2411,7 +2411,7 @@ class LoopMixin:
         if model_for_tags is not None and hasattr(model_for_tags, "langfuse_tags"):
             langfuse_tags = model_for_tags.langfuse_tags
 
-        ctx_run_state_token = set_current_run_state(run_state)
+        ctx_run_state_token: Optional[Any] = set_current_run_state(run_state)
         run_state_token = Model.begin_run_state()
         # Bind this dispatch's ticket (see ``agentica/ticket.py``). Unlike the
         # run id above it IS reset on exit: the next turn in this task is a
@@ -2442,7 +2442,13 @@ class LoopMixin:
                 final_response: Optional[RunResponse] = None
                 async for response in _run_core():
                     final_response = response
+                    # Reset _CURRENT_RUN_STATE across every yield so a caller
+                    # breaking out of run_stream() never inherits a leaked RunState.
+                    if ctx_run_state_token is not None:
+                        reset_current_run_state(ctx_run_state_token)
+                        ctx_run_state_token = None
                     yield response
+                    ctx_run_state_token = set_current_run_state(run_state)
 
                 if final_response:
                     output_content = final_response.content
@@ -2466,7 +2472,9 @@ class LoopMixin:
             agent._run_ticket_id = None
             agent._run_on_user_logged = None
             Model.reset_run_state(run_state_token)
-            reset_current_run_state(ctx_run_state_token)
+            if ctx_run_state_token is not None:
+                reset_current_run_state(ctx_run_state_token)
+                ctx_run_state_token = None
             # Release async HTTP clients on the (still-alive) run loop so they
             # are not garbage-collected later on a closed loop — httpx raises
             # "Event loop is closed" during aclose() in that case. The next turn

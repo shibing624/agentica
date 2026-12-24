@@ -157,7 +157,7 @@ class RunOptions:
         ]
         return RunConfig(
             response_model=self.output_type,
-            use_structured_outputs=True if self.output_type is not None else None,
+            use_structured_outputs=None,
             tool_choice=self.tool_choice,
             run_timeout=self.timeout,
             first_token_timeout=self.first_token_timeout,

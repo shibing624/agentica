@@ -90,6 +90,25 @@ def _detach_model_for_loop(model: "Model") -> "Model":
     return cloned
 
 
+def _clone_tool_for_loop(tool: Any) -> Any:
+    """Clone ``Tool`` / ``Function`` inputs so ``add_tool()`` never mutates caller-owned objects."""
+    from agentica.tools.base import Function, Tool
+
+    if isinstance(tool, Function):
+        return tool.model_copy()
+    if isinstance(tool, Tool):
+        cloned_tool = tool.clone()
+        if cloned_tool is tool:
+            cloned_tool = copy.copy(tool)
+        if getattr(cloned_tool, "functions", None):
+            cloned_tool.functions = {
+                name: (fn.model_copy() if isinstance(fn, Function) else copy.copy(fn))
+                for name, fn in cloned_tool.functions.items()
+            }
+        return cloned_tool
+    return tool
+
+
 def _clone_messages(messages: Sequence[Union[Message, Dict[str, Any]]]) -> List[Message]:
     """Deep-copy input messages so the caller's list and items are never mutated."""
     copied: List[Message] = []
@@ -185,7 +204,7 @@ async def agent_loop(
 
     if tools:
         for tool in tools:
-            work_model.add_tool(tool)
+            work_model.add_tool(_clone_tool_for_loop(tool))
 
     if tool_choice is not None:
         work_model.set_tool_choice(tool_choice)
@@ -208,8 +227,27 @@ async def agent_loop(
         pass
 
     run_id = run_state.run_id
-    state_token = set_current_run_state(run_state)
-    model_state_token = Model.begin_run_state(tool_choice=tool_choice)
+    state_token: Optional[Any] = None
+    model_state_token: Optional[Any] = None
+
+    def _enter_state() -> None:
+        nonlocal state_token, model_state_token
+        if state_token is None:
+            state_token = set_current_run_state(run_state)
+        if model_state_token is None:
+            model_state_token = Model.begin_run_state(tool_choice=tool_choice)
+
+    def _exit_state() -> None:
+        nonlocal state_token, model_state_token
+        if state_token is not None:
+            reset_current_run_state(state_token)
+            state_token = None
+        if model_state_token is not None:
+            try:
+                Model.reset_run_state(model_state_token)
+            except ValueError:
+                pass
+            model_state_token = None
 
     collected_tools: List[Dict[str, Any]] = []
     final_content: str = ""
@@ -223,6 +261,7 @@ async def agent_loop(
         turn = 0
         while True:
             if run_state.is_cancelled():
+                _exit_state()
                 yield RunCancelledEvent(run_id=run_id)
                 return
 
@@ -239,6 +278,7 @@ async def agent_loop(
                 )
                 break
 
+            _enter_state()
             if transform_messages is not None:
                 transformed = transform_messages(list(working_messages))
                 if inspect.isawaitable(transformed):
@@ -256,6 +296,7 @@ async def agent_loop(
             try:
                 async for chunk in work_model.response_stream(working_messages):
                     if run_state.is_cancelled():
+                        _exit_state()
                         yield RunCancelledEvent(run_id=run_id)
                         return
                     if chunk is None:
@@ -263,27 +304,36 @@ async def agent_loop(
                     if chunk.reasoning_content:
                         delta = str(chunk.reasoning_content)
                         turn_reasoning_parts.append(delta)
+                        _exit_state()
                         yield ReasoningDeltaEvent(delta=delta, run_id=run_id)
+                        _enter_state()
                     if chunk.content:
                         delta = str(chunk.content)
                         turn_text_parts.append(delta)
+                        _exit_state()
                         yield TextDeltaEvent(delta=delta, run_id=run_id)
+                        _enter_state()
             except NotImplementedError:
                 used_stream = False
 
             if not used_stream:
                 resp = await work_model.response(working_messages)
                 if run_state.is_cancelled():
+                    _exit_state()
                     yield RunCancelledEvent(run_id=run_id)
                     return
                 if resp.reasoning_content:
                     delta = str(resp.reasoning_content)
                     turn_reasoning_parts.append(delta)
+                    _exit_state()
                     yield ReasoningDeltaEvent(delta=delta, run_id=run_id)
+                    _enter_state()
                 if resp.content:
                     delta = str(resp.content)
                     turn_text_parts.append(delta)
+                    _exit_state()
                     yield TextDeltaEvent(delta=delta, run_id=run_id)
+                    _enter_state()
 
             assistant_msg = _last_assistant_message(working_messages)
             if turn_text_parts:
@@ -317,12 +367,14 @@ async def agent_loop(
                 ):
                     tc = tool_resp.tool_call or {}
                     if tool_resp.event == ModelResponseEvent.tool_call_started.value:
+                        _exit_state()
                         yield ToolCallStartEvent(
                             call_id=tc.get("tool_call_id"),
                             name=str(tc.get("tool_name") or ""),
                             args=dict(tc.get("tool_args") or {}),
                             run_id=run_id,
                         )
+                        _enter_state()
                     elif tool_resp.event == ModelResponseEvent.tool_call_completed.value:
                         metrics = tc.get("metrics") or {}
                         record = {
@@ -335,6 +387,7 @@ async def agent_loop(
                             "metrics": dict(metrics),
                         }
                         collected_tools.append(record)
+                        _exit_state()
                         yield ToolCallEndEvent(
                             call_id=tc.get("tool_call_id"),
                             name=str(tc.get("tool_name") or ""),
@@ -346,6 +399,7 @@ async def agent_loop(
                             display_meta=tc.get("tool_display_meta"),
                             run_id=run_id,
                         )
+                        _enter_state()
             finally:
                 work_model.format_tool_results(
                     function_call_results, working_messages, provider_metadata
@@ -368,26 +422,33 @@ async def agent_loop(
             break_message=break_message,
         )
         run_state.run_response = result
+        _exit_state()
         yield RunFinishedEvent(
             result=result,
             break_reason=break_reason,
             run_id=run_id,
         )
-    except (AgentCancelledError, asyncio.CancelledError):
+    except AgentCancelledError:
         run_state.cancelled = True
+        _exit_state()
         yield RunCancelledEvent(run_id=run_id)
+    except asyncio.CancelledError:
+        _exit_state()
+        if run_state.cancelled:
+            yield RunCancelledEvent(run_id=run_id)
+        else:
+            # External cancellation (asyncio.timeout, wait_for, TaskGroup, task.cancel)
+            # must propagate instead of being swallowed.
+            raise
     except Exception as exc:
+        _exit_state()
         yield RunFailedEvent(error=str(exc), run_id=run_id)
     finally:
         run_state.running = False
         run_state.run_messages = None
         run_state.run_loop = None
         run_state.run_task = None
-        reset_current_run_state(state_token)
-        try:
-            Model.reset_run_state(model_state_token)
-        except ValueError:
-            pass
+        _exit_state()
         if hasattr(work_model, "close_client"):
             try:
                 await work_model.close_client()
@@ -459,12 +520,38 @@ async def iter_run(
         raise ValueError("Pass either 'options' or 'config' to iter_run(), not both.")
     effective_config = options.to_run_config() if options is not None else (config or RunConfig())
 
+    # Fail loud if the caller supplied RunOptions / RunConfig fields that iter_run()
+    # does not execute, instead of silently ignoring them.
+    unsupported_fields: List[str] = []
+    if effective_config.hooks is not None:
+        unsupported_fields.append("hooks")
+    if effective_config.fallback_models:
+        unsupported_fields.append("fallback_models")
+    if effective_config.fallback_on_break:
+        unsupported_fields.append("fallback_on_break")
+    if effective_config.save_response_to_file is not None:
+        unsupported_fields.append("save_response_to_file")
+    if effective_config.run_timeout is not None:
+        unsupported_fields.append("timeout" if options is not None else "run_timeout")
+    if effective_config.first_token_timeout is not None:
+        unsupported_fields.append("first_token_timeout")
+    if effective_config.idle_timeout is not None:
+        unsupported_fields.append("idle_timeout")
+    if effective_config.on_user_logged is not None:
+        unsupported_fields.append("on_user_logged")
+    if unsupported_fields:
+        raise ValueError(
+            f"iter_run() does not support RunOptions/RunConfig field(s): "
+            f"{', '.join(unsupported_fields)}. Use run() or stream() instead."
+        )
+
     from agentica.model.base import Model
 
     exec_agent = agent._clone_for_isolated_run(
         session_id=session.session_id if session is not None else agent.session_id,
         preserve_agent_id=True,
         forward_events_to_parent=True,
+        share_session_log=False,
     )
 
     if effective_config.enabled_tools is not None:
@@ -505,150 +592,168 @@ async def iter_run(
     )
     exec_agent._active_run_state = run_state
     exec_agent.run_id = run_state.run_id
+    if hasattr(agent, "_register_isolated_run"):
+        agent._register_isolated_run(run_state)
     if session is not None:
         session._bind_run(run_state)
-
-    state_token = set_current_run_state(run_state)
-    model_state_token = Model.begin_run_state(tool_choice=effective_config.tool_choice)
-
-    exec_agent.update_model()
-    work_model = exec_agent.model
-    assert work_model is not None
-    cost_tracker = CostTracker()
-    work_model._cost_tracker = cost_tracker
-    work_model.run_tools = False
-    if effective_config.tool_choice is not None:
-        work_model.set_tool_choice(effective_config.tool_choice)
-
-    system_message, user_messages, messages_for_model = await exec_agent.get_messages_for_run(
-        message=message,
-        messages=messages,
-    )
-    num_input_messages = len(messages_for_model)
 
     injected_queue: List[Message] = []
     cancelled_flag: List[bool] = [False]
     collected_tools: List[Dict[str, Any]] = []
     completed_steps = 0
+    work_model: Optional[Any] = None
+    user_messages: List[Message] = []
+    messages_for_model: List[Message] = []
+    num_input_messages = 0
+    step_gen: Optional[AsyncIterator[TurnStep]] = None
 
-    async def _step_iterator() -> AsyncIterator[TurnStep]:
-        nonlocal completed_steps
-        step_idx = 0
-
-        while True:
-            if cancelled_flag[0] or run_state.is_cancelled():
-                return
-
-            if injected_queue:
-                messages_for_model.extend(injected_queue)
-                injected_queue.clear()
-
-            step_idx += 1
-            if max_turns is not None and step_idx > max_turns:
-                return
-
-            run_state.run_messages = messages_for_model
-            model_resp = await work_model.response(messages_for_model)
-            completed_steps += 1
-
-            assistant_msg = _last_assistant_message(messages_for_model)
-            step_tool_infos: List[ToolCallInfo] = []
-            had_tool_calls = False
-
-            if assistant_msg is not None and assistant_msg.tool_calls:
-                had_tool_calls = True
-                function_calls, provider_metadata = work_model.parse_tool_calls(
-                    assistant_msg, messages_for_model, tool_role="tool"
-                )
-                if function_calls:
-                    function_call_results: List[Message] = []
-                    tool_role = provider_metadata.get("tool_role", "tool")
-                    try:
-                        async for tool_resp in work_model.run_function_calls(
-                            function_calls=function_calls,
-                            function_call_results=function_call_results,
-                            tool_role=tool_role,
-                        ):
-                            if tool_resp.event == ModelResponseEvent.tool_call_completed.value:
-                                tc = tool_resp.tool_call or {}
-                                collected_tools.append(dict(tc))
-                                step_tool_infos.append(ToolCallInfo.from_dict(tc))
-                    finally:
-                        work_model.format_tool_results(
-                            function_call_results, messages_for_model, provider_metadata
-                        )
-
-            break_reason: Optional[str] = None
-            break_message: Optional[str] = None
-            stop_after_tool = _has_stop_after_tool_call(messages_for_model)
-
-            if max_cost_usd is not None and cost_tracker.total_cost_usd >= max_cost_usd:
-                break_reason = RunBreakReason.COST_BUDGET.value
-                break_message = (
-                    f"Cost budget exceeded: ${cost_tracker.total_cost_usd:.4f} >= ${max_cost_usd:.4f}."
-                )
-            elif had_tool_calls and max_turns is not None and step_idx >= max_turns:
-                break_reason = RunBreakReason.MAX_TURNS.value
-                break_message = f"Reached max_turns={max_turns}."
-
-            is_final = (
-                (not had_tool_calls)
-                or stop_after_tool
-                or (break_reason is not None)
-                or cancelled_flag[0]
-                or run_state.is_cancelled()
-            )
-
-            step_result: Optional[RunResult] = None
-            if is_final:
-                turn_msgs = list(user_messages) + list(messages_for_model[num_input_messages:])
-                if system_message is not None:
-                    turn_msgs = [system_message] + turn_msgs
-                step_result = RunResult(
-                    content=model_resp.content,
-                    reasoning_content=model_resp.reasoning_content,
-                    event=RunEvent.run_completed.value,
-                    messages=turn_msgs,
-                    model=work_model.id,
-                    run_id=run_state.run_id,
-                    agent_id=exec_agent.agent_id,
-                    session_id=exec_agent.session_id,
-                    tools=collected_tools or None,
-                    usage=work_model.usage,
-                    cost_tracker=cost_tracker,
-                    break_reason=break_reason,
-                    break_message=break_message,
-                )
-                run_state.run_response = step_result
-
-            step = TurnStep(
-                step_index=step_idx,
-                messages=[m.model_copy(deep=True) for m in messages_for_model],
-                response=model_resp,
-                tool_calls=step_tool_infos,
-                is_final=is_final,
-                run_id=run_state.run_id,
-                break_reason=break_reason,
-                result=step_result,
-                _run_state=run_state,
-                _injected_queue=injected_queue,
-                _cancelled_flag=cancelled_flag,
-            )
-            yield step
-
-            if cancelled_flag[0] or run_state.is_cancelled():
-                return
-            if is_final and not injected_queue:
-                return
-
-    step_gen = _step_iterator()
     try:
+        exec_agent.update_model()
+        work_model = exec_agent.model
+        assert work_model is not None
+        cost_tracker = CostTracker()
+        work_model._cost_tracker = cost_tracker
+        work_model.run_tools = False
+        if effective_config.tool_choice is not None:
+            work_model.set_tool_choice(effective_config.tool_choice)
+
+        _prep_token = set_current_run_state(run_state)
+        try:
+            system_message, user_messages, messages_for_model = await exec_agent.get_messages_for_run(
+                message=message,
+                messages=messages,
+            )
+        finally:
+            reset_current_run_state(_prep_token)
+        num_input_messages = len(messages_for_model)
+
+        async def _step_iterator() -> AsyncIterator[TurnStep]:
+            nonlocal completed_steps
+            step_idx = 0
+
+            while True:
+                if cancelled_flag[0] or run_state.is_cancelled():
+                    return
+
+                if injected_queue:
+                    messages_for_model.extend(injected_queue)
+                    injected_queue.clear()
+
+                step_idx += 1
+                if max_turns is not None and step_idx > max_turns:
+                    return
+
+                run_state.run_messages = messages_for_model
+                step_state_token = set_current_run_state(run_state)
+                step_model_token = Model.begin_run_state(tool_choice=effective_config.tool_choice)
+                try:
+                    model_resp = await work_model.response(messages_for_model)
+                    completed_steps += 1
+
+                    assistant_msg = _last_assistant_message(messages_for_model)
+                    step_tool_infos: List[ToolCallInfo] = []
+                    had_tool_calls = False
+
+                    if assistant_msg is not None and assistant_msg.tool_calls:
+                        had_tool_calls = True
+                        function_calls, provider_metadata = work_model.parse_tool_calls(
+                            assistant_msg, messages_for_model, tool_role="tool"
+                        )
+                        if function_calls:
+                            function_call_results: List[Message] = []
+                            tool_role = provider_metadata.get("tool_role", "tool")
+                            try:
+                                async for tool_resp in work_model.run_function_calls(
+                                    function_calls=function_calls,
+                                    function_call_results=function_call_results,
+                                    tool_role=tool_role,
+                                ):
+                                    if tool_resp.event == ModelResponseEvent.tool_call_completed.value:
+                                        tc = tool_resp.tool_call or {}
+                                        collected_tools.append(dict(tc))
+                                        step_tool_infos.append(ToolCallInfo.from_dict(tc))
+                            finally:
+                                work_model.format_tool_results(
+                                    function_call_results, messages_for_model, provider_metadata
+                                )
+                finally:
+                    reset_current_run_state(step_state_token)
+                    try:
+                        Model.reset_run_state(step_model_token)
+                    except ValueError:
+                        pass
+
+                break_reason: Optional[str] = None
+                break_message: Optional[str] = None
+                stop_after_tool = _has_stop_after_tool_call(messages_for_model)
+
+                if max_cost_usd is not None and cost_tracker.total_cost_usd >= max_cost_usd:
+                    break_reason = RunBreakReason.COST_BUDGET.value
+                    break_message = (
+                        f"Cost budget exceeded: ${cost_tracker.total_cost_usd:.4f} >= ${max_cost_usd:.4f}."
+                    )
+                elif had_tool_calls and max_turns is not None and step_idx >= max_turns:
+                    break_reason = RunBreakReason.MAX_TURNS.value
+                    break_message = f"Reached max_turns={max_turns}."
+
+                is_final = (
+                    (not had_tool_calls)
+                    or stop_after_tool
+                    or (break_reason is not None)
+                    or cancelled_flag[0]
+                    or run_state.is_cancelled()
+                )
+
+                step_result: Optional[RunResult] = None
+                if is_final:
+                    turn_msgs = list(user_messages) + list(messages_for_model[num_input_messages:])
+                    if system_message is not None:
+                        turn_msgs = [system_message] + turn_msgs
+                    step_result = RunResult(
+                        content=model_resp.content,
+                        reasoning_content=model_resp.reasoning_content,
+                        event=RunEvent.run_completed.value,
+                        messages=turn_msgs,
+                        model=work_model.id,
+                        run_id=run_state.run_id,
+                        agent_id=exec_agent.agent_id,
+                        session_id=exec_agent.session_id,
+                        tools=collected_tools or None,
+                        usage=work_model.usage,
+                        cost_tracker=cost_tracker,
+                        break_reason=break_reason,
+                        break_message=break_message,
+                    )
+                    run_state.run_response = step_result
+
+                step = TurnStep(
+                    step_index=step_idx,
+                    messages=[m.model_copy(deep=True) for m in messages_for_model],
+                    response=model_resp,
+                    tool_calls=step_tool_infos,
+                    is_final=is_final,
+                    run_id=run_state.run_id,
+                    break_reason=break_reason,
+                    result=step_result,
+                    _run_state=run_state,
+                    _injected_queue=injected_queue,
+                    _cancelled_flag=cancelled_flag,
+                )
+                yield step
+
+                if cancelled_flag[0] or run_state.is_cancelled():
+                    return
+                if is_final and not injected_queue:
+                    return
+
+        step_gen = _step_iterator()
         yield step_gen
     finally:
-        try:
-            await step_gen.aclose()
-        except Exception:
-            pass
+        if step_gen is not None:
+            try:
+                await step_gen.aclose()
+            except Exception:
+                pass
         if session is not None and completed_steps > 0:
             new_turn_messages = [
                 m
@@ -659,15 +764,12 @@ async def iter_run(
                 await session.append(new_turn_messages)
         if session is not None:
             session._unbind_run(run_state)
+        if hasattr(agent, "_unregister_isolated_run"):
+            agent._unregister_isolated_run(run_state)
         exec_agent._active_run_state = None
         run_state.running = False
         run_state.run_messages = None
-        reset_current_run_state(state_token)
-        try:
-            Model.reset_run_state(model_state_token)
-        except ValueError:
-            pass
-        if hasattr(work_model, "close_client"):
+        if work_model is not None and hasattr(work_model, "close_client"):
             try:
                 await work_model.close_client()
             except Exception:

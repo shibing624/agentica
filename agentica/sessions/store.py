@@ -31,7 +31,7 @@ def _message_to_log_payload(msg: Message) -> tuple[str, Any, Dict[str, Any]]:
     """Extract ``(role, content, meta)`` suitable for ``SessionLog.append``."""
     role = msg.role
     content: Any = msg.durable_content()
-    if content is None:
+    if content is None and not (role == "assistant" and msg.tool_calls):
         content = ""
 
     meta: Dict[str, Any] = {}
@@ -111,6 +111,26 @@ class InMemorySessionStore:
             return sorted(self._sessions.keys())
 
 
+def _last_conversational_uuid(log: "SessionLog") -> Optional[str]:
+    """Return the UUID of the last conversational entry (ignoring out-of-band event/goal rows).
+
+    Matches ``SessionLog.seal_incomplete_turn`` so reopening a log that ended
+    with an out-of-band ``event`` or ``goal`` entry never chains the next turn's
+    ``parent_uuid`` onto a non-conversational row.
+    """
+    if not log.path.exists():
+        return None
+    tail_uuid: Optional[str] = None
+    for entry in log._iter_entries():
+        entry_type = entry.get("type", "")
+        if entry_type in ("goal", "event"):
+            continue
+        entry_uuid = entry.get("uuid")
+        if entry_uuid:
+            tail_uuid = entry_uuid
+    return tail_uuid
+
+
 class JsonlSessionStore:
     """Disk-backed ``SessionStore`` wrapping ``agentica.session.log.SessionLog``.
 
@@ -153,15 +173,17 @@ class JsonlSessionStore:
     async def load(self, session_id: str) -> List[Message]:
         log = self.get_log(session_id)
         rows = log.load()
+        if log.path.exists():
+            log._last_uuid = _last_conversational_uuid(log)
         return [Message.model_validate(row) for row in rows]
 
     async def append(self, session_id: str, messages: Sequence[Union[Message, Dict[str, Any]]]) -> None:
         if not messages:
             return
         log = self.get_log(session_id)
-        # Ensure _last_uuid chains onto existing file entries if reopening an existing log.
+        # Chain onto the last conversational entry (never out-of-band event/goal rows).
         if log._last_uuid is None and log.path.exists():
-            log.load()
+            log._last_uuid = _last_conversational_uuid(log)
         for item in messages:
             msg = _normalize_message(item)
             role, content, meta = _message_to_log_payload(msg)

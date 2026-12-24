@@ -488,3 +488,162 @@ async def test_run_options_metadata_and_result_alias():
     )
     res = await run(loop_agent, "limit me", options=RunOptions(max_turns=1))
     assert res.break_reason == RunBreakReason.MAX_TURNS.value
+
+
+# ---------------------------------------------------------------------------
+# 5. Review regressions: I1, I2, I3, I5, M1, M5
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_propagates_external_timeout_cancellation():
+    """I1: external asyncio.timeout/CancelledError must propagate instead of becoming RunCancelledEvent."""
+    import asyncio
+
+    class _SlowStreamModel(Model):
+        def __init__(self, **kwargs):
+            kwargs.setdefault("id", "gpt-4o-mini")
+            super().__init__(**kwargs)
+
+        @property
+        def request_kwargs(self) -> Dict[str, Any]:
+            return {}
+
+        async def invoke(self, *args, **kwargs):
+            raise NotImplementedError
+
+        async def invoke_stream(self, *args, **kwargs):
+            raise NotImplementedError
+
+        async def response(self, messages: List[Message]) -> ModelResponse:
+            await asyncio.sleep(2.0)
+            return ModelResponse(content="too late")
+
+        async def response_stream(self, messages: List[Message]) -> AsyncIterator[ModelResponse]:
+            await asyncio.sleep(2.0)
+            yield ModelResponse(content="too late")
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            async for _ev in agent_loop(_SlowStreamModel(), [Message(role="user", content="slow")]):
+                pass
+
+    assert get_current_run_state() is None
+
+
+@pytest.mark.asyncio
+async def test_jsonl_session_store_chains_past_event_rows_and_preserves_none_content(tmp_path):
+    """I2 + M5: reopened JsonlSessionStore must chain parent_uuid onto last conversational row
+    (never out-of-band event/goal rows) and preserve assistant content=None with tool_calls."""
+    store1 = JsonlSessionStore(base_dir=str(tmp_path))
+    sid = "chain-past-event"
+
+    tool_calls = [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "ping", "arguments": "{}"},
+        }
+    ]
+    await store1.append(
+        sid,
+        [
+            Message(role="user", content="turn 1"),
+            Message(role="assistant", content=None, tool_calls=tool_calls),
+            Message(role="tool", content="pong", tool_call_id="call_1", tool_name="ping"),
+            Message(role="assistant", content="done 1"),
+        ],
+    )
+    # Write an out-of-band event row at the tail of the JSONL file
+    event_uuid = store1.get_log(sid).append_event("session_meta", model="gpt-4o-mini")
+
+    # Reopen with a brand-new JsonlSessionStore and append turn 2
+    store2 = JsonlSessionStore(base_dir=str(tmp_path))
+    await store2.append(sid, [Message(role="user", content="turn 2")])
+
+    log_path = store2.get_log(sid).path
+    rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assistant_done_row = next(r for r in rows if r.get("type") == "assistant" and r.get("content") == "done 1")
+    turn2_row = next(r for r in rows if r.get("type") == "user" and r.get("content") == "turn 2")
+
+    assert turn2_row["parent_uuid"] == assistant_done_row["uuid"]
+    assert turn2_row["parent_uuid"] != event_uuid
+
+    # M5: round-trip preserves content=None on assistant tool_calls message
+    reloaded = await store2.load(sid)
+    assistant_tc_msg = next(m for m in reloaded if m.role == "assistant" and m.tool_calls)
+    assert assistant_tc_msg.content is None
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_does_not_mutate_caller_owned_function_or_tool():
+    """I3: agent_loop() must clone caller-owned Function and Tool so _agent is not cleared."""
+    from agentica.tools.base import Function, Tool
+
+    class _SentinelAgent:
+        pass
+
+    sentinel_agent = _SentinelAgent()
+
+    def multiply(a: int, b: int) -> str:
+        return str(a * b)
+
+    fn = Function.from_callable(multiply)
+    fn._agent = sentinel_agent
+
+    toolkit = Tool(name="math_kit")
+    toolkit.register(multiply)
+    toolkit.functions["multiply"]._agent = sentinel_agent
+
+    events_fn = [
+        ev
+        async for ev in agent_loop(
+            model=_MultiTurnMockModel(tool_turns=1),
+            messages=[Message(role="user", content="6*7")],
+            tools=[fn],
+        )
+    ]
+    assert isinstance(events_fn[-1], RunFinishedEvent)
+    assert fn._agent is sentinel_agent
+
+    events_kit = [
+        ev
+        async for ev in agent_loop(
+            model=_MultiTurnMockModel(tool_turns=1),
+            messages=[Message(role="user", content="6*7")],
+            tools=[toolkit],
+        )
+    ]
+    assert isinstance(events_kit[-1], RunFinishedEvent)
+    assert toolkit.functions["multiply"]._agent is sentinel_agent
+
+
+@pytest.mark.asyncio
+async def test_iter_run_fails_loud_on_unsupported_options_and_m1_default():
+    """I5 + M1: iter_run() fails loudly on unsupported RunOptions/RunConfig fields;
+    RunOptions(output_type=...) leaves use_structured_outputs=None."""
+    from pydantic import BaseModel
+    from agentica.agent.hooks import RunHooks
+
+    class _Answer(BaseModel):
+        value: int
+
+    # M1: output_type alone must not force use_structured_outputs=True
+    cfg = RunOptions(output_type=_Answer).to_run_config()
+    assert cfg.response_model is _Answer
+    assert cfg.use_structured_outputs is None
+
+    agent = Agent(model=_MultiTurnMockModel(tool_turns=0), enable_session_log=False)
+
+    # I5: unsupported fields raise ValueError clearly
+    with pytest.raises(ValueError, match="timeout"):
+        async with iter_run(agent, "hi", options=RunOptions(timeout=5.0)):
+            pass
+
+    with pytest.raises(ValueError, match="fallback_models"):
+        async with iter_run(agent, "hi", options=RunOptions(fallback_models=["openai:gpt-4o-mini"])):
+            pass
+
+    with pytest.raises(ValueError, match="hooks"):
+        async with iter_run(agent, "hi", config=RunConfig(hooks=RunHooks())):
+            pass

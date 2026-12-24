@@ -766,7 +766,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         # an isolated clone + fresh `RunState` with zero state clobbering.
         self._run_slot_lock = threading.Lock()
         self._run_slot_busy: bool = False
+        self._run_slot_task: Optional[Any] = None
         self._active_run_state: Optional[RunState] = None
+        self._active_isolated_runs: Dict[str, RunState] = {}
 
         # Cross-session peer channel (``agentica.live.PeerSession``), set by the
         # CLI when this agent belongs to an interactive session. Messages from
@@ -1456,6 +1458,15 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
                 loop.call_soon_threadsafe(task.cancel)
             except RuntimeError:
                 pass
+        # Also cancel any currently active isolated concurrent / session runs
+        # spawned from this Agent instance.
+        slot_lock = getattr(self, "_run_slot_lock", None)
+        isolated_map = getattr(self, "_active_isolated_runs", None)
+        if slot_lock is not None and isolated_map:
+            with slot_lock:
+                isolated_states = list(isolated_map.values())
+            for iso_state in isolated_states:
+                iso_state.cancel()
 
     def _check_cancelled(self):
         """Check if cancelled and raise AgentCancelledError if so."""
@@ -1699,17 +1710,44 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         return clone
 
     def _try_acquire_run_slot(self) -> bool:
-        """Atomically claim the primary execution slot on this Agent instance."""
+        """Atomically claim the primary execution slot on this Agent instance.
+
+        Reclaims the slot automatically if a previous owner task has already
+        finished or been cancelled (e.g. an abandoned ``run_stream()``
+        generator that was never explicitly closed with ``aclosing``).
+        """
+        import asyncio
+
         with self._run_slot_lock:
             if self._run_slot_busy:
-                return False
+                owner_task = self._run_slot_task
+                if owner_task is not None and owner_task.done():
+                    self._run_slot_busy = False
+                    self._run_slot_task = None
+                else:
+                    return False
             self._run_slot_busy = True
+            try:
+                self._run_slot_task = asyncio.current_task()
+            except RuntimeError:
+                self._run_slot_task = None
             return True
 
     def _release_run_slot(self) -> None:
         """Release the primary execution slot on this Agent instance."""
         with self._run_slot_lock:
             self._run_slot_busy = False
+            self._run_slot_task = None
+
+    def _register_isolated_run(self, state: RunState) -> None:
+        """Track an active isolated clone run so ``Agent.cancel()`` reaches it."""
+        with self._run_slot_lock:
+            self._active_isolated_runs[state.run_id] = state
+
+    def _unregister_isolated_run(self, state: RunState) -> None:
+        """Stop tracking an isolated clone run after it finishes."""
+        with self._run_slot_lock:
+            self._active_isolated_runs.pop(state.run_id, None)
 
     def _clone_for_isolated_run(
         self,
@@ -1717,18 +1755,32 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         session_id: Optional[str] = None,
         preserve_agent_id: bool = True,
         forward_events_to_parent: bool = True,
+        share_session_log: bool = False,
     ) -> "Agent":
         """Create an isolated execution clone for concurrent or explicit-session runs.
 
         Clones the model (fresh Usage / CostTracker / tools / HTTP client),
         working memory, stateful tools, and runtime slots while preserving the
         agent definition and optionally forwarding bus events back to ``self``.
+
+        When ``share_session_log=True`` and ``self._session_log`` is set (i.e.
+        no explicit ``Session`` was passed and the Runner owns JSONL logging),
+        attaches a shallow sibling copy of ``self._session_log`` pointing to
+        the same JSONL file with isolated per-turn bookkeeping so concurrent
+        turns all persist cleanly without overwriting each other's turn state.
         """
         clone = self.clone()
         if preserve_agent_id:
             clone.agent_id = self.agent_id
         if session_id is not None:
             clone.session_id = session_id
+        if share_session_log and self._session_log is not None:
+            sibling_log = copy.copy(self._session_log)
+            sibling_log._turn_start_uuid = None
+            sibling_log._turn_user_uuid = None
+            sibling_log._turn_written_tool_call_ids = set()
+            sibling_log._turn_written_tool_call_rounds = set()
+            clone._session_log = sibling_log
         # Preserve merged tool/skill system prompts collected in _post_init.
         clone._tool_policy_prompts = list(self._tool_policy_prompts)
         clone._session_guidance_prompts = list(self._session_guidance_prompts)
@@ -2192,7 +2244,11 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, PrinterMixin, GoalMixin):
         deps: Optional[Any] = None,
         **kwargs: Any,
     ) -> AsyncIterator[RunResponse]:
-        """Run the Agent and stream incremental responses."""
+        """Run the Agent and stream incremental responses.
+
+        When breaking out early, prefer ``async with contextlib.aclosing(agent.run_stream(...))``
+        so the primary execution slot and underlying resources release immediately.
+        """
         async for chunk in self._runner.run_stream(
             message=message,
             messages=messages,
