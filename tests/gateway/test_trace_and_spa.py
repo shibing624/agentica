@@ -1,8 +1,29 @@
 # -*- coding: utf-8 -*-
 """Gateway Trace routes and SPA hosting."""
 import json
+import os
 
 import pytest
+def test_cos_env_reload_picks_up_edits_and_removals(tmp_path, monkeypatch):
+    """A value edited in ~/.agentica/.env must take effect without a restart,
+    and a removed one must stop working (load_dotenv(override=False) does
+    neither, because agentica.config already loaded the file at import)."""
+    from agentica_gateway.routes import traces as traces_routes
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("COS_BUCKET=old\nCOS_REGION=ap-x\n", encoding="utf-8")
+    monkeypatch.setenv("AGENTICA_DOTENV_PATH", str(env_file))
+    monkeypatch.setenv("COS_BUCKET", "old")
+    monkeypatch.setenv("COS_REGION", "ap-x")
+    monkeypatch.setenv("COS_FROM_LAUNCH_ENV", "keep")
+    monkeypatch.setattr(traces_routes, "_BOOT_DOTENV_COS", {"COS_BUCKET": "old", "COS_REGION": "ap-x"})
+
+    env_file.write_text("COS_BUCKET=new\n", encoding="utf-8")
+    traces_routes._reload_agentica_env()
+
+    assert os.environ["COS_BUCKET"] == "new"
+    assert "COS_REGION" not in os.environ
+    assert os.environ["COS_FROM_LAUNCH_ENV"] == "keep"
 
 pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
 pytest.importorskip("httpx")

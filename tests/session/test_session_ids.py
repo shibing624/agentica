@@ -7,6 +7,7 @@
 import re
 import sys
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,3 +96,52 @@ def test_show_cli_sessions_defaults_on_and_can_be_turned_off():
         assert settings_routes.show_cli_sessions_pref("default") is False
     finally:
         settings_routes._read_prefs = original
+
+
+def test_legacy_session_ids_stay_resumable(tmp_path, monkeypatch):
+    """Unifying the format must not orphan sessions minted before it."""
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    from agentica.session.log import SessionLog
+
+    work_dir = tmp_path / "proj"
+    work_dir.mkdir()
+    legacy = [
+        "c1392649-f07d-4f05-808b-f852c3190236",  # uuid4 (pre-unification CLI / gateway)
+        "agent:main:wechat:wxid_abc",  # deterministic IM router fallback
+        "scheduled_20251201_090000",  # cron runs from before conversations
+    ]
+    for sid in legacy:
+        SessionLog(sid, work_dir=str(work_dir), user_id="default").append("user", f"hello from {sid}")
+
+    for sid in legacy:
+        found = SessionLog.find_sessions(sid, user_id="default")
+        assert [m["session_id"] for m in found] == [sid], sid
+        by_prefix = SessionLog.find_sessions(sid[:8], user_id="default")
+        assert any(m["session_id"] == sid for m in by_prefix), sid
+
+
+def test_im_default_session_id_is_canonical(tmp_path, monkeypatch):
+    pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
+    from agentica_gateway.services.im_bot import controller as controller_mod
+
+    ctl = controller_mod.ImBotController(
+        channel_manager=None, agent_service=None, state_file=tmp_path / "im_state.json",
+    )
+    monkeypatch.setattr(controller_mod, "list_live_peers", lambda: [])
+    monkeypatch.setattr(ctl, "_collect_session_items", lambda work_dir: ([], []))
+    assert SESSION_ID_RE.fullmatch(ctl._default_session_id(str(tmp_path)))
+
+
+def test_gateway_scheduler_mints_canonical_session_id(monkeypatch):
+    pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
+    from agentica_gateway.services import scheduler_service as sched_mod
+
+    monkeypatch.setattr(sched_mod, "is_job_running", lambda job_id: False)
+    sched = sched_mod.GatewayScheduler(runner=object())
+    spawned = []
+    monkeypatch.setattr(sched, "_spawn", lambda job, session_id: spawned.append(session_id))
+    job = SimpleNamespace(id="job_1", target="new", session_id="", delivery_session_id=lambda: "")
+
+    out = sched.run_now(job)
+    assert SESSION_ID_RE.fullmatch(out["session_id"]), out
+    assert spawned == [out["session_id"]]

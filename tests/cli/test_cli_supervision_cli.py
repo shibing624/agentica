@@ -114,6 +114,61 @@ def test_supervise_reports_unknown_id_and_empty_store(tmp_path, monkeypatch):
     assert task.id in text
 
 
+def test_supervise_shows_the_status_and_survives_a_session_switch(tmp_path, monkeypatch):
+    """The panel's headline fact is the status, and a durable task is not scoped
+    to the session that created it (a restart must still show it)."""
+    task = _seed_task(tmp_path, monkeypatch)
+    from agentica.cli.commands import supervise_cmd
+    from agentica.cli.commands.context import CommandContext
+
+    ctx = CommandContext(agent_config={}, current_agent=_agent(session_id="s_another_session"))
+
+    listed = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(listed))
+    supervise_cmd._cmd_supervise(ctx, "")
+    text = listed.getvalue()
+    assert task.id in text
+    assert "[running]" in text, "Rich eats [running] as a style tag unless it is escaped"
+
+    detail = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(detail))
+    supervise_cmd._cmd_supervise(ctx, task.id)
+    assert "[running]" in detail.getvalue()
+
+
+def test_supervise_detail_rereads_the_task_after_ingest(tmp_path, monkeypatch):
+    task = _seed_task(tmp_path, monkeypatch)
+    from agentica.cli.commands import supervise_cmd
+    from agentica.cli.commands.context import CommandContext
+    from agentica.supervision.store import record_event
+
+    def fake_views(session_id, user_id, *, ingest):
+        # term_2 settles between the last sweep and this panel call
+        record_event(task.id, kind="completed", monitor_id="term_2",
+                     summary="monitor term_2 exit 0", user_id="u")
+        return {}
+
+    monkeypatch.setattr(supervise_cmd, "_job_views", fake_views)
+    out = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(out))
+    supervise_cmd._cmd_supervise(CommandContext(agent_config={}, current_agent=_agent()), task.id)
+
+    text = out.getvalue()
+    assert "[completed]" in text, "the header must reflect the freshly settled task"
+    assert "Settled (2)" in text
+
+
+def test_supervise_flag_without_a_value_is_reported(tmp_path, monkeypatch):
+    _seed_task(tmp_path, monkeypatch)
+    from agentica.cli.commands import supervise_cmd
+    from agentica.cli.commands.context import CommandContext
+
+    out = StringIO()
+    monkeypatch.setattr(supervise_cmd, "get_console", lambda: _console(out))
+    supervise_cmd._cmd_supervise(CommandContext(agent_config={}, current_agent=_agent()), "events --kind")
+    assert "needs a value" in out.getvalue()
+
+
 # ── supervise tool rendering ─────────────────────────────────────────────────
 
 
@@ -205,6 +260,18 @@ def test_status_bar_reports_subagents_and_supervision():
     assert "/ps to view" in terminals_only
     assert "/stop <id> to close" in terminals_only
     assert "supervision" not in terminals_only
+
+
+def test_subagent_count_cache_pins_the_agent_it_keyed_on():
+    """A freed agent's address can be reused by a new one; the cache must hold a
+    reference so the new agent cannot inherit the old count."""
+    from agentica.cli.display import live_counts
+
+    live_counts.reset_cache()
+    agent = object()
+    assert live_counts.active_subagent_count(agent) == 0
+    assert live_counts._cache[("sub", str(id(agent)))][2] is agent
+    live_counts.reset_cache()
 
 
 # ── transition notices ──────────────────────────────────────────────────────

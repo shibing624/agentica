@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Gateway 去掉 `DEFAULT_USER_ID` 环境变量覆盖**：个人助理只有一个人，Web / CLI / IM 固定共用
+  `default` 分区（`gateway/src/agentica_gateway/accounts.py::DEFAULT_ACCOUNT_ID`）。
+  **升级注意**：若此前用 `DEFAULT_USER_ID=<其他值>` 启动过网关，`auth.json` 里那条旧账号不再被
+  自动登录（只认 `default`），其数据仍在 `~/.agentica/projects/<该值>/` 与 `users/<该值>/` 下，
+  需要手动改名回 `default`（或把账号改名）才能在 Web 里看到。
+
 - **Computer Use Skill v1.4 把 OCR 降为最后手段**：坐标定位先走
   `getAccessibilityTree({details:true})` 的原生 `bounds`，再由模型直接看真实
   截图；不要在每一步之间启动 Vision/Swift/shell OCR 找按钮。OCR 慢、中文

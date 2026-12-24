@@ -13,16 +13,22 @@ import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 _TTL_SECONDS = 5.0
-_cache: Dict[Tuple[str, ...], Tuple[float, int]] = {}
+_cache: Dict[Tuple[str, ...], Tuple[float, int, Any]] = {}
 
 
-def _cached(key: Tuple[str, ...], compute: Callable[[], int]) -> int:
+def _cached(key: Tuple[str, ...], compute: Callable[[], int], pin: Any = None) -> int:
+    """``pin`` keeps the keyed object alive for the TTL.
+
+    The subagent count is keyed on ``id(agent)``; without a strong reference a
+    freed agent's address can be reused by a new one, which would then inherit
+    the old count for up to five seconds.
+    """
     now = time.monotonic()
     hit = _cache.get(key)
     if hit is not None and hit[0] > now:
         return hit[1]
     value = compute()
-    _cache[key] = (now + _TTL_SECONDS, value)
+    _cache[key] = (now + _TTL_SECONDS, value, pin)
     return value
 
 
@@ -55,7 +61,7 @@ def active_subagent_count(agent: Any) -> int:
         except Exception:
             return 0
 
-    return _cached(("sub", str(id(agent))), compute)
+    return _cached(("sub", str(id(agent))), compute, pin=agent)
 
 
 def reset_cache() -> None:

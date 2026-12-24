@@ -2,7 +2,7 @@
 """Read-only session log endpoints: paginated events, whole-file analysis, raw export."""
 import asyncio
 import os
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -17,14 +17,43 @@ router = APIRouter()
 
 MAX_SHARE_HTML_BYTES = 10 * 1024 * 1024  # 10 MB
 
-def _reload_agentica_env():
-    """Pick up COS_* added to ~/.agentica/.env after the gateway booted."""
+
+def _dotenv_path() -> str:
+    return os.path.expanduser(os.environ.get("AGENTICA_DOTENV_PATH", "~/.agentica/.env"))
+
+
+def _cos_values() -> Dict[str, str]:
+    """COS_* entries currently in the env file."""
     try:
-        from dotenv import load_dotenv
-        path = os.path.expanduser(os.environ.get("AGENTICA_DOTENV_PATH", "~/.agentica/.env"))
-        load_dotenv(path, override=False)
+        from dotenv import dotenv_values
+
+        values = dotenv_values(_dotenv_path())
     except Exception:
-        pass
+        return {}
+    return {k: v for k, v in values.items() if k and k.startswith("COS_") and v is not None}
+
+
+# What the env file provided when this module was imported (agentica.config has
+# already loaded it into os.environ by then). A reload has to be able to see a
+# key the user removed, which the process env alone cannot tell us.
+_BOOT_DOTENV_COS = _cos_values()
+
+
+def _reload_agentica_env():
+    """Pick up COS_* edits to ~/.agentica/.env without a gateway restart.
+
+    ``load_dotenv(override=False)`` cannot do this: agentica.config already
+    loaded the same file into ``os.environ`` at import, so a changed value
+    looks "already set" and a removed one stays in the process env (turning
+    sharing off would need a restart). Only keys this file provided are
+    touched; a COS_* that came from the launch environment is left alone.
+    """
+    values = _cos_values()
+    for key in _BOOT_DOTENV_COS:
+        if key not in values:
+            os.environ.pop(key, None)
+    for key, value in values.items():
+        os.environ[key] = value
 
 
 

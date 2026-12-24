@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from rich.markup import escape
+
 from agentica.cli.commands.context import CommandContext
 from agentica.cli.runtime import get_console
 
@@ -67,16 +69,25 @@ def _row_line(row: Dict[str, Any], *, bullet: str) -> str:
     return f"{head}  {' | '.join(bits)}" if bits else head
 
 
+def _status_badge(status: str) -> str:
+    """``[running]`` for a markup-enabled console (Rich would eat the brackets)."""
+    return escape(f"[{status}]")
+
+
 def active_supervision_tasks(ctx: CommandContext, *, include_done: bool = False) -> List[Any]:
-    """Supervision tasks owned by this session (all of the user's when agent-less)."""
+    """The user's supervision tasks.
+
+    Not session-scoped: a task is durable by design (it must survive a session
+    or gateway restart), so a task created in an earlier session stays visible
+    here — the same scope the agent's own ``supervise(action="list")`` uses.
+    """
     from agentica.supervision.store import list_tasks
 
-    _agent, session_id, user_id = _agent_scope(ctx)
+    _agent, _session_id, user_id = _agent_scope(ctx)
     return list_tasks(
         user_id=user_id,
         include_done=include_done,
         limit=50,
-        session_id=session_id or None,
     )
 
 
@@ -94,7 +105,7 @@ def render_task_detail(
     from agentica.tools.supervise_tool import _fmt_counts, _fmt_event_line, _fmt_ts
 
     rows, counts = _rows_and_counts(task, views, agent)
-    con.print(f"  🛰 [bold]{task.id}[/bold] — {task.name}  [{task.status}]")
+    con.print(f"  🛰 [bold]{escape(task.id)}[/bold] — {escape(task.name)}  {_status_badge(task.status)}")
     goal = " ".join((task.goal or "").split())
     if goal:
         con.print(f"    goal: {goal[:300]}", markup=False, highlight=False)
@@ -129,8 +140,8 @@ def render_task_detail(
     if not events:
         con.print("      [dim]No events recorded yet.[/dim]")
     con.print(
-        f"    [dim]files: state={task_state_path(task.id, user_id)}"
-        f" | events={task_events_path(task.id, user_id)}[/dim]"
+        f"    [dim]files: state={escape(str(task_state_path(task.id, user_id)))}"
+        f" | events={escape(str(task_events_path(task.id, user_id)))}[/dim]"
     )
 
 
@@ -139,7 +150,7 @@ def _render_task_summary(con, task, views: Dict[str, Dict[str, Any]], agent: Any
     from agentica.tools.supervise_tool import _fmt_counts, _fmt_event_line, _fmt_ts
 
     rows, counts = _rows_and_counts(task, views, agent)
-    con.print(f"    {task.id} [{task.status}] {task.name} — {_fmt_counts(counts)}")
+    con.print(f"    {escape(task.id)} {_status_badge(task.status)} {escape(task.name)} — {escape(_fmt_counts(counts))}")
     goal = " ".join((task.goal or "").split())
     if goal:
         con.print(f"      goal: {goal[:180]}", markup=False, highlight=False)
@@ -152,7 +163,7 @@ def _render_task_summary(con, task, views: Dict[str, Dict[str, Any]], agent: Any
 
 def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
     """Read-only supervision panel: list tasks, inspect one, or query its events."""
-    from agentica.supervision.store import list_tasks, query_events
+    from agentica.supervision.store import get_task, list_tasks, query_events
     from agentica.tools.supervise_tool import _fmt_event_line
 
     con = get_console()
@@ -173,10 +184,18 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
             include_done = True
         elif low == "events":
             events_mode = True
-        elif low in {"--kind", "kind"} and idx + 1 < len(tokens):
+        elif low in {"--kind", "kind"}:
+            if idx + 1 >= len(tokens):
+                con.print(f"  [red]{escape(tok)} needs a value.[/red]")
+                con.print(_USAGE)
+                return
             kind_filter = tokens[idx + 1]
             idx += 1
-        elif low in {"--search", "search"} and idx + 1 < len(tokens):
+        elif low in {"--search", "search"}:
+            if idx + 1 >= len(tokens):
+                con.print(f"  [red]{escape(tok)} needs a value.[/red]")
+                con.print(_USAGE)
+                return
             search = tokens[idx + 1]
             idx += 1
         elif not target:
@@ -187,14 +206,16 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
         tasks = list_tasks(
             user_id=user_id,
             include_done=include_done or bool(target),
-            limit=50,
-            session_id=session_id or None,
+            limit=200,
         )
     except Exception as exc:  # noqa: BLE001 - a broken store must not kill the CLI
         con.print(f"  [red]Supervision store unavailable: {exc}[/red]")
         return
 
     if not tasks:
+        if target:
+            con.print(f"  [red]No supervision task matches '{escape(target)}'.[/red]")
+            return
         scope = "all" if include_done else "active"
         con.print(f"  [dim]No {scope} supervision tasks.[/dim]")
         con.print("  [dim]The agent creates one with supervise(action=\"create\", name=..., goal=...).[/dim]")
@@ -205,14 +226,13 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
         exact = [t for t in tasks if t.id == target]
         matches = exact or [t for t in tasks if t.id.startswith(target)]
         if not matches:
-            con.print(f"  [red]No supervision task matches '{target}'.[/red]")
+            con.print(f"  [red]No supervision task matches '{escape(target)}'.[/red]")
             con.print("  [dim]Known: " + ", ".join(t.id for t in tasks[:10]) + "[/dim]")
             return
         if len(matches) > 1:
-            con.print(f"  [red]'{target}' is ambiguous: " + ", ".join(t.id for t in matches[:10]) + "[/red]")
+            con.print(f"  [red]'{escape(target)}' is ambiguous: " + ", ".join(t.id for t in matches[:10]) + "[/red]")
             return
         task = matches[0]
-        views = _job_views(task.session_id or session_id, user_id, ingest=True)
         if events_mode:
             events, total = query_events(
                 task.id, user_id,
@@ -220,12 +240,20 @@ def _cmd_supervise(ctx: CommandContext, cmd_args: str = ""):
                 search=search or None,
                 limit=20,
             )
-            con.print(f"  🛰 [bold]{task.id}[/bold] — {task.name}  events ({len(events)} of {total}):")
+            con.print(
+                f"  🛰 [bold]{escape(task.id)}[/bold] — {escape(task.name)}"
+                f"  events ({len(events)} of {total}):"
+            )
             for ev in events:
                 con.print("    " + _fmt_event_line(ev, max_summary=200), markup=False, highlight=False)
             if not events:
                 con.print("    [dim]No matching events.[/dim]")
             return
+        # Ingest writes a settled monitor's terminal event to disk, so the task
+        # read above is already stale by the time the rows are built; re-read it
+        # the way the supervise tool does.
+        views = _job_views(task.session_id or session_id, user_id, ingest=True)
+        task = get_task(task.id, user_id) or task
         render_task_detail(con, task, views, agent, user_id=user_id)
         con.print(_USAGE)
         return

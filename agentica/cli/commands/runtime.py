@@ -12,6 +12,8 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from rich.markup import escape
+
 from agentica.cli.commands.context import (
     IMAGE_EXTENSIONS,
     CommandContext,
@@ -656,13 +658,13 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
             label = view.get("label") or ""
             command = view.get("command") or ""
             if label and label != command:
-                con.print(f"      [bold]{label}[/bold]")
+                con.print(f"      [bold]{escape(label)}[/bold]")
             for line in command.splitlines() or [""]:
-                con.print(f"      {line}")
+                con.print(f"      {line}", markup=False, highlight=False)
             progress = _job_progress_bits(view)
             if progress:
-                con.print(f"      [dim]progress: {progress}[/dim]", markup=False, highlight=False)
-            con.print(f"      [dim]log: {view.get('log_path')}[/dim]")
+                con.print(f"      [dim]progress: {escape(progress)}[/dim]")
+            con.print(f"      [dim]log: {escape(str(view.get('log_path') or ''))}[/dim]")
 
     if settled:
         settled.sort(key=lambda v: v.get("finished_at_ms") or 0, reverse=True)
@@ -690,9 +692,9 @@ def _cmd_ps(ctx: CommandContext, cmd_args: str = ""):
         con.print(f"  [cyan]Background agents ({len(active_agents)}):[/cyan]")
         for tid, info in active_agents:
             prompt = info["prompt"] or ""
-            con.print(f"    #{info['num']} [dim]{tid}[/dim]")
+            con.print(f"    #{info['num']} [dim]{escape(str(tid))}[/dim]")
             for line in prompt.splitlines() or [""]:
-                con.print(f"      {line}")
+                con.print(f"      {line}", markup=False, highlight=False)
 
     con.print("  [dim]Stop one with /stop <sa_…|id|pid|#n>, or every one with /stop all.[/dim]")
 
