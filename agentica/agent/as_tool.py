@@ -17,7 +17,7 @@ SDK v2 enhancements (Phase 3B):
   - ``propagate_cancel``: propagates parent ``RunState`` / task cancellation to
     the child clone (default ``True``).
   - ``propagate_usage``: merges child ``CostTracker`` spend into the parent's
-    ``_subagent_cost_tracker`` and ``RunState.subagent_cost_tracker`` (default ``True``).
+    ``_subagent_cost_tracker`` and ``run_response.subagent_cost_tracker`` (default ``True``).
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ def _propagate_child_usage(
     parent_state: Optional["RunState"],
     fallback_parent_agent: Optional[Any],
 ) -> None:
-    """Merge child ``CostTracker`` spend into the parent agent and parent ``RunState``."""
+    """Merge child ``CostTracker`` spend into parent agent and active parent ``RunResponse``."""
     from agentica.model.cost import CostTracker
 
     combined = CostTracker()
@@ -138,12 +138,6 @@ def _propagate_child_usage(
             parent_resp.subagent_cost_tracker.merge(combined)
 
     if parent_state is not None:
-        state_tracker = getattr(parent_state, "subagent_cost_tracker", None)
-        if state_tracker is None:
-            state_tracker = CostTracker()
-            setattr(parent_state, "subagent_cost_tracker", state_tracker)
-        state_tracker.merge(combined)
-
         state_resp = getattr(parent_state, "run_response", None)
         if state_resp is not None and state_resp is not parent_resp:
             if getattr(state_resp, "subagent_cost_tracker", None) is None:
@@ -239,8 +233,8 @@ class AsToolMixin:
             propagate_cancel: If True (default), cancelling the parent ``RunState``
                 or task cancels the child clone.
             propagate_usage: If True (default), merges the child's ``CostTracker``
-                spend into the parent agent's ``_subagent_cost_tracker`` and the
-                active parent ``RunState.subagent_cost_tracker``.
+                spend into the parent agent's ``_subagent_cost_tracker`` and
+                active parent ``run_response.subagent_cost_tracker``.
 
         Returns:
             A Function instance that wraps this agent.

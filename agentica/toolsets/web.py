@@ -46,7 +46,6 @@ class WebToolset(Toolset):
         self._include_fetch = include_fetch
         self._provider = provider
         self._api_key = api_key
-        self._search_fn = search_fn
         self._max_content_length = max_content_length
 
         self._search_tool: Optional[BuiltinWebSearchTool] = None
@@ -103,7 +102,7 @@ class WebToolset(Toolset):
             if self._fetch_tool is not None
             else None
         )
-        if self._search_tool is not None and bg_search is None and bg_fetch is None:
+        if bg_search is None and bg_fetch is None:
             return None
 
         cloned = WebToolset.__new__(WebToolset)
@@ -116,7 +115,6 @@ class WebToolset(Toolset):
         cloned._include_fetch = bg_fetch is not None
         cloned._provider = self._provider
         cloned._api_key = self._api_key
-        cloned._search_fn = None
         cloned._max_content_length = self._max_content_length
         cloned._search_tool = bg_search
         cloned._fetch_tool = bg_fetch
@@ -124,7 +122,7 @@ class WebToolset(Toolset):
         for sub in (bg_search, bg_fetch):
             if sub is not None:
                 for fn_name, fn in sub.functions.items():
-                    if fn_name in self.functions:
+                    if fn_name not in cloned.functions:
                         cloned.functions[fn_name] = fn
         return cloned
 

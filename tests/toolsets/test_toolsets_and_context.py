@@ -7,7 +7,10 @@ import asyncio
 import json
 import subprocess
 import sys
+import threading
 import time
+import types
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, patch
@@ -621,14 +624,32 @@ async def test_agent_as_tool_propagate_usage():
     assert parent._subagent_cost_tracker.total_input_tokens == 200
     assert parent._subagent_cost_tracker.total_output_tokens == 80
 
-    state_tracker = getattr(parent_state, "subagent_cost_tracker", None)
-    assert state_tracker is not None
-    assert state_tracker.turns == 1
-    assert state_tracker.total_input_tokens == 200
-    assert state_tracker.total_output_tokens == 80
+    # Ensure no undeclared dynamic attribute is attached to RunState.
+    assert not hasattr(parent_state, "subagent_cost_tracker")
+
+    # When parent has an active RunResponse, child spend flows into
+    # parent.run_response.subagent_cost_tracker and total_cost_usd.
+    parent_tracker = CostTracker()
+    parent_tracker.record(model_id="gpt-4o-mini", input_tokens=100, output_tokens=50)
+    parent.run_response = RunResponse(cost_tracker=parent_tracker)
+    base_cost = parent.run_response.total_cost_usd
+
+    with patch.object(Agent, "run", new_callable=AsyncMock, return_value=mock_resp):
+        with run_state_scope(parent_state):
+            out_with_resp = await tool_fn.entrypoint("compute-2")
+
+    assert out_with_resp == "done"
+    assert parent.run_response.subagent_cost_tracker is not None
+    assert parent.run_response.subagent_cost_tracker.turns == 1
+    assert parent.run_response.subagent_cost_tracker.total_input_tokens == 200
+    assert parent.run_response.subagent_cost_tracker.total_output_tokens == 80
+    assert parent.run_response.total_cost_usd == pytest.approx(
+        base_cost + child_tracker.total_cost_usd
+    )
 
     # propagate_usage=False leaves parent trackers untouched
     parent2 = Agent(name="Orchestrator2", instructions="Delegate.")
+    parent2.run_response = RunResponse(cost_tracker=CostTracker())
     tool_no_usage = worker.as_tool(tool_name="worker_no_usage", propagate_usage=False)
     tool_no_usage._agent = parent2
     state2 = RunState()
@@ -640,4 +661,143 @@ async def test_agent_as_tool_propagate_usage():
 
     assert out2 == "done"
     assert parent2._subagent_cost_tracker is None
-    assert getattr(state2, "subagent_cost_tracker", None) is None
+    assert parent2.run_response.subagent_cost_tracker is None
+
+
+# =============================================================================
+# 5. Review regression tests: thread safety, globals precedence, toolset cloning
+# =============================================================================
+
+
+def test_safe_validate_call_multithreaded_no_annotations_race():
+    """8 concurrent threads calling Function.from_callable(shared_fn) must never
+    mutate __annotations__ or leak ctx into parameters['properties']/['required']."""
+    @dataclass
+    class SharedLocalDeps:
+        tag: str
+
+    @tool(read_only=True)
+    def shared_fn(ctx: ToolContext[SharedLocalDeps], query: str, limit: int = 10) -> str:
+        """Shared tool function."""
+        return f"{ctx.deps.tag}:{query}:{limit}"
+
+    original_wrapper_ann = dict(shared_fn.__annotations__)
+    original_inner_ann = dict(shared_fn.__wrapped__.__annotations__)
+
+    num_threads = 8
+    iters_per_thread = 30
+    barrier = threading.Barrier(num_threads)
+    errors: List[str] = []
+
+    def worker(tid: int) -> None:
+        barrier.wait()
+        for i in range(iters_per_thread):
+            fn = Function.from_callable(shared_fn)
+            props = fn.parameters.get("properties", {})
+            req = fn.parameters.get("required", [])
+            if "ctx" in props or "ctx" in req:
+                errors.append(f"t{tid}#{i}: ctx leaked into schema: {fn.parameters}")
+            if set(props.keys()) != {"query", "limit"} or req != ["query"]:
+                errors.append(f"t{tid}#{i}: wrong schema: {fn.parameters}")
+            # Original annotations must remain untouched on every iteration.
+            if shared_fn.__annotations__ != original_wrapper_ann:
+                errors.append(f"t{tid}#{i}: wrapper __annotations__ mutated")
+            if shared_fn.__wrapped__.__annotations__ != original_inner_ann:
+                errors.append(f"t{tid}#{i}: inner __annotations__ mutated")
+
+    with ThreadPoolExecutor(max_workers=num_threads) as pool:
+        futures = [pool.submit(worker, t) for t in range(num_threads)]
+        for fut in futures:
+            fut.result()
+
+    assert not errors, "\n".join(errors[:5])
+    assert shared_fn.__annotations__ == original_wrapper_ann
+    assert shared_fn.__wrapped__.__annotations__ == original_inner_ann
+
+
+def test_user_module_globals_win_over_decorator_module_globals():
+    """Innermost user function globals must win over agentica.tools.decorators
+    globals when resolving both ToolContext aliases and parameter type hints."""
+    user_mod = types.ModuleType("tests._synthetic_user_tool_mod")
+    exec(
+        """
+from __future__ import annotations
+from agentica.tools.context import ToolContext
+from agentica.tools.decorators import tool
+
+# Deliberately collide with names imported in agentica.tools.decorators:
+# decorators.py imports `Optional` and `Union` from `typing`.
+Optional = int
+Union = ToolContext
+
+def build_tool():
+    class LocalDeps:
+        def __init__(self, scope: str) -> None:
+            self.scope = scope
+
+    @tool(read_only=True)
+    def shadowed_tool(ctx: Union[LocalDeps], count: Optional, label: str = "a") -> str:
+        '''Uses user-module globals that shadow decorators.py imports.'''
+        return f"{ctx.deps.scope}:{count}:{label}"
+
+    return LocalDeps, shadowed_tool
+""",
+        user_mod.__dict__,
+    )
+
+    LocalDeps, shadowed_tool = user_mod.build_tool()
+    fn = Function.from_callable(shadowed_tool)
+
+    # `ctx: Union[LocalDeps]` resolved via user_mod.Union (= ToolContext), NOT decorators.Union
+    assert "ctx" not in fn.parameters["properties"]
+    assert "ctx" not in fn.parameters["required"]
+    # `count: Optional` resolved via user_mod.Optional (= int -> JSON type "number"),
+    # NOT decorators.Optional (typing.Optional)
+    assert fn.parameters["properties"]["count"]["type"] == "number"
+    assert fn.parameters["properties"]["label"]["type"] == "string"
+    assert fn.parameters["required"] == ["count"]
+
+    # Runtime execution validates `count` as int (user_mod.Optional) and injects ToolContext
+    state = RunState(deps=LocalDeps(scope="user-win"))
+    with run_state_scope(state):
+        fc = FunctionCall(function=fn, call_id="cid-glob", arguments={"count": "42"})
+        ok = asyncio.run(fc.execute())
+    assert ok is True
+    assert fc.result == "user-win:42:a"
+
+
+def test_web_toolset_clone_for_background_and_multi_mcp_toolset_clone():
+    from agentica.toolsets import MCPToolset, MultiMCPToolset, WebToolset
+
+    async def custom_search(queries, max_results=5):
+        return "custom"
+
+    # Search-only with non-background-safe custom search_fn -> returns None
+    ws_custom_only = WebToolset(include_search=True, include_fetch=False, search_fn=custom_search)
+    assert ws_custom_only.clone_for_background() is None
+
+    # Fetch-only whose underlying clone returns None -> returns None
+    ws_fetch = WebToolset(include_search=False, include_fetch=True)
+    with patch.object(ws_fetch.fetch_tool, "clone_for_background", return_value=None):
+        assert ws_fetch.clone_for_background() is None
+
+    # Both enabled with custom search_fn -> background clone keeps fetch_url cleanly
+    ws_both = WebToolset(include_search=True, include_fetch=True, search_fn=custom_search)
+    bg_both = ws_both.clone_for_background()
+    assert isinstance(bg_both, WebToolset)
+    assert set(bg_both.functions.keys()) == {"fetch_url"}
+    assert not hasattr(bg_both, "_search_fn")
+
+    # MultiMCPToolset.clone() and clone_for_background() preserve MultiMCPToolset type
+    m1 = MCPToolset(url="http://localhost:9001/mcp")
+    m2 = MCPToolset(url="http://localhost:9002/mcp")
+    multi = MCPToolset.combine([m1, m2])
+    assert isinstance(multi, MultiMCPToolset)
+
+    cloned = multi.clone()
+    assert isinstance(cloned, MultiMCPToolset)
+    assert len(cloned.tools) == 2
+
+    bg_multi = multi.clone_for_background()
+    assert isinstance(bg_multi, MultiMCPToolset)
+    assert len(bg_multi.tools) == 2

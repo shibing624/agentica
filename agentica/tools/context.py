@@ -172,9 +172,9 @@ def _is_tool_context_ast(node: ast.AST, globalns: Optional[Dict[str, Any]] = Non
         # Handle Optional[ToolContext[...]] and Union[ToolContext[...], None]
         resolved_val = _resolve_attr_chain(val, globalns)
         val_name = val.id if isinstance(val, ast.Name) else (val.attr if isinstance(val, ast.Attribute) else None)
-        if resolved_val is Optional or val_name == "Optional":
+        if resolved_val is Optional or (resolved_val is None and val_name == "Optional"):
             return _is_tool_context_ast(node.slice, globalns)
-        if resolved_val is Union or val_name == "Union":
+        if resolved_val is Union or (resolved_val is None and val_name == "Union"):
             elts = list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
             non_none = [e for e in elts if not _is_none_ast(e)]
             return bool(non_none) and all(_is_tool_context_ast(e, globalns) for e in non_none)
@@ -245,14 +245,17 @@ def is_tool_context_annotation(
 
 
 def _callable_globals(func: Callable[..., Any]) -> Dict[str, Any]:
-    """Collect module globals for ``func`` (unwrapping bound methods and decorators)."""
-    raw = func.__func__ if inspect.ismethod(func) else func
-    try:
-        unwrapped = inspect.unwrap(raw)
-    except Exception:
-        unwrapped = raw
+    """Collect module globals for ``func``, outermost-first so the innermost user function wins."""
+    chain: List[Callable[..., Any]] = []
+    seen: set[int] = set()
+    cur: Any = func.__func__ if inspect.ismethod(func) else func
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append(cur)
+        nxt = getattr(cur, "__wrapped__", None)
+        cur = nxt.__func__ if inspect.ismethod(nxt) else nxt
     merged: Dict[str, Any] = {}
-    for candidate in (unwrapped, raw):
+    for candidate in chain:
         g = getattr(candidate, "__globals__", None)
         if isinstance(g, dict):
             merged.update(g)

@@ -21,7 +21,19 @@ class MultiMCPToolset(CompositeMultiMcpTool):
     concurrently.
     """
 
-    pass
+    def clone(self) -> "MultiMCPToolset":
+        base = super().clone()
+        cloned = MultiMCPToolset(base.tools)
+        cloned.functions = dict(base.functions)
+        return cloned
+
+    def clone_for_background(self) -> Optional["MultiMCPToolset"]:
+        base = super().clone_for_background()
+        if base is None:
+            return None
+        cloned = MultiMCPToolset(base.tools)
+        cloned.functions = dict(base.functions)
+        return cloned
 
 
 class MCPToolset(McpTool):

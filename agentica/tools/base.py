@@ -14,7 +14,6 @@ import contextvars
 import inspect
 import json
 import re
-import threading
 import weakref
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -178,9 +177,6 @@ def _format_tool_error(function: "Function", exc: Exception) -> str:
     return text
 
 
-_VALIDATE_CALL_LOCK = threading.Lock()
-
-
 def _iter_wrapped_callables(c: Callable) -> List[Callable]:
     """Return the underlying function(s) along a ``__wrapped__`` chain."""
     chain: List[Callable] = []
@@ -194,54 +190,98 @@ def _iter_wrapped_callables(c: Callable) -> List[Callable]:
     return chain
 
 
+def _merged_callable_globals(c: Callable) -> Dict[str, Any]:
+    """Merge ``__globals__`` outermost-first so the innermost user function wins."""
+    globalns: Dict[str, Any] = {}
+    for fn in _iter_wrapped_callables(c):
+        g = getattr(fn, "__globals__", None)
+        if isinstance(g, dict):
+            globalns.update(g)
+    return globalns
+
+
+def _build_sanitized_validation_proxy(
+    c: Callable,
+    ctx_param_set: set[str],
+) -> Callable:
+    """Create a fresh thin proxy callable with sanitized signature/annotations.
+
+    Never mutates ``c.__annotations__`` or any wrapped function in place, making
+    concurrent ``Function.from_callable(shared_fn)`` calls completely race-free.
+    """
+    sig = inspect.signature(c)
+    globalns = _merged_callable_globals(c)
+    new_params = []
+    sanitized_annotations: Dict[str, Any] = {}
+
+    for name, param in sig.parameters.items():
+        ann = param.annotation
+        if name in ctx_param_set:
+            resolved: Any = Any
+        elif name == "self" and isinstance(ann, str):
+            resolved = inspect.Parameter.empty
+        elif isinstance(ann, str):
+            try:
+                resolved = eval(ann, globalns)
+            except Exception:
+                resolved = Any
+        else:
+            resolved = ann
+        new_params.append(param.replace(annotation=resolved))
+        if resolved is not inspect.Parameter.empty:
+            sanitized_annotations[name] = resolved
+
+    sanitized_sig = sig.replace(
+        parameters=new_params,
+        return_annotation=inspect.Signature.empty,
+    )
+
+    if inspect.iscoroutinefunction(c):
+        async def _proxy(*args: Any, **kwargs: Any) -> Any:
+            return await c(*args, **kwargs)
+    else:
+        def _proxy(*args: Any, **kwargs: Any) -> Any:
+            return c(*args, **kwargs)
+
+    _proxy.__name__ = getattr(c, "__name__", "_tool_proxy")
+    _proxy.__qualname__ = getattr(c, "__qualname__", _proxy.__name__)
+    _proxy.__doc__ = getattr(c, "__doc__", None)
+    _proxy.__signature__ = sanitized_sig
+    _proxy.__annotations__ = sanitized_annotations
+    return _proxy
+
+
 def _safe_validate_call(c: Callable) -> Callable:
     """Wrap ``pydantic.validate_call`` safely for forward-ref ``self`` and ``ToolContext``.
 
-    - Strips string forward-ref ``self`` annotations (mixin methods) that would
-      fail ``get_type_hints()`` with ``NameError``.
-    - Temporarily replaces ``ToolContext`` / ``ToolContext[DepsT]`` parameter
-      annotations with ``Any`` during ``validate_call`` construction (then
-      restores the original ``__annotations__``), so injected ``ToolContext``
-      instances bypass Pydantic schema generation — including when ``DepsT`` is
-      a function-local class under ``from __future__ import annotations`` or
-      holds arbitrary non-Pydantic objects (DB clients, HTTP sessions, etc.).
+    - Never mutates ``c.__annotations__`` in place.
+    - For callables with ``ToolContext`` / ``ToolContext[DepsT]`` parameters or a
+      string forward-ref ``self`` annotation, builds a fresh thin proxy carrying
+      sanitized ``__signature__`` and ``__annotations__`` (replacing context params
+      with ``Any`` and stripping forward-ref ``self``) and passes that proxy to
+      ``pydantic.validate_call(..., config=ConfigDict(arbitrary_types_allowed=True))``.
     """
     ctx_params = find_tool_context_params(c)
     ctx_param_set = set(ctx_params)
     chain = _iter_wrapped_callables(c)
+    has_str_self = any(
+        isinstance(getattr(fn, "__annotations__", None), dict)
+        and isinstance(fn.__annotations__.get("self"), str)
+        for fn in chain
+    )
 
-    if not ctx_param_set:
-        # Fast path: preserve existing behavior for non-ToolContext functions.
-        func = chain[0] if chain else (c.__func__ if inspect.ismethod(c) else c)
-        annotations = getattr(func, "__annotations__", None)
-        if annotations and "self" in annotations and isinstance(annotations["self"], str):
-            func.__annotations__ = {k: v for k, v in annotations.items() if k != "self"}
+    if not ctx_param_set and not has_str_self:
         return validate_call(c)
 
-    with _VALIDATE_CALL_LOCK:
-        saved: List[tuple[Callable, Dict[str, Any]]] = []
+    proxy = _build_sanitized_validation_proxy(c, ctx_param_set)
+    if ctx_param_set:
+        validated = validate_call(proxy, config=ConfigDict(arbitrary_types_allowed=True))
         try:
-            for fn in chain:
-                ann = getattr(fn, "__annotations__", None)
-                if not isinstance(ann, dict):
-                    continue
-                saved.append((fn, ann))
-                patched = dict(ann)
-                if "self" in patched and isinstance(patched["self"], str):
-                    patched.pop("self", None)
-                for name in ctx_param_set:
-                    if name in patched:
-                        patched[name] = Any
-                fn.__annotations__ = patched
-            validated = validate_call(c, config=ConfigDict(arbitrary_types_allowed=True))
-        finally:
-            for fn, orig_ann in saved:
-                fn.__annotations__ = orig_ann
-
-    try:
-        setattr(validated, "_tool_context_params", list(ctx_params))
-    except Exception:
-        pass
+            setattr(validated, "_tool_context_params", list(ctx_params))
+        except Exception:
+            pass
+    else:
+        validated = validate_call(proxy)
     return validated
 
 
@@ -271,11 +311,7 @@ def _resolve_param_type_hints(
         pass
 
     # Per-parameter fallback when a skipped annotation (e.g. local DepsT) caused NameError.
-    globalns: Dict[str, Any] = {}
-    for fn in reversed(_iter_wrapped_callables(entrypoint)):
-        g = getattr(fn, "__globals__", None)
-        if isinstance(g, dict):
-            globalns.update(g)
+    globalns = _merged_callable_globals(entrypoint)
 
     resolved: Dict[str, Any] = {}
     for name, param in sig.parameters.items():
