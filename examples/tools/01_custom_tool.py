@@ -18,8 +18,14 @@ from agentica import Agent
 from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.base import Tool
 from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
-from agentica_contrib_tools import WeatherTool
 from agentica.agent.printer import print_result
+
+try:
+    from agentica_contrib_tools import WeatherTool
+except ModuleNotFoundError as exc:
+    raise SystemExit(
+        "Install optional contrib tools: pip install agentica-contrib-tools"
+    ) from exc
 
 
 # Simple function-based tools

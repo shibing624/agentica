@@ -62,6 +62,7 @@ from agentica import (
 - **`Toolset`** = 工具集合基类（`agentica.tools.base.Toolset`）；**`HostedTool`** = 厂商托管工具（`agentica.tools.base.HostedTool`）。
 - **`ToolContext[DepsT]`** = 泛型依赖注入上下文（`agentica.tools.context.ToolContext`，包含 `deps`/`session_id`/`run_id`/`tool_call_id`/`agent`，注入工具时自动从 LLM JSON Schema 隐藏）；Guardrail 专用 `ToolContext` 请从 `agentica.guardrails` 导入。
 - **`run()` / `stream()` / `run_sync()` / `stream_sync()`** = 一等公民的异步/同步执行入口；`stream()` 产出 15 种强类型判别联合 `Event`（`ev.type` 字面量），与终态 `RunResult` 彻底分离。
+  - **导入约定**：顶层 `agentica.run` 始终解析为异步协程函数 `agentica.run.streaming.run`（不会被 `agentica.run` 子包遮蔽）；导入子包符号请一律使用 `from agentica.run import ...` 或 `from agentica.run.response import ...`，不要写 `import agentica.run.streaming as s`。
 - **`agent_loop()` / `iter_run()` / `TurnStep`** = 无状态底层循环与单步控制原语。
 - **`create_model("provider:model_id", **kwargs)`** = 统一模型构造入口（取代 v1 的 `DeepSeekChat`/`QwenChat`/`PROVIDER_FACTORIES` 别名）。
 
@@ -91,7 +92,7 @@ from agentica.llm import (
 from agentica.run import (
     run, stream, run_sync, stream_sync,
     agent_loop, iter_run, TurnStep,
-    RunResult, RunResponse, RunOptions, RunMetadata, RunConfig, RunState,
+    RunResult, RunResponse, RunBreakReason, RunOptions, RunMetadata, RunConfig, RunState,
     Event, RunStartedEvent, TextDeltaEvent, ReasoningDeltaEvent,
     ToolCallStartEvent, ToolCallEndEvent, CompactionStartEvent, CompactionEndEvent,
     ApprovalRequestedEvent, SteerInjectedEvent, SubagentEvent, GoalEvent,

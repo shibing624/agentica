@@ -17,17 +17,17 @@ from agentica import (
 )
 ```
 
-- `Tool`: single callable tool (`agentica.tools.base.Function`, matches `@tool`).
-- `Toolset`: tool collection (`agentica.tools.base.Toolset`); `HostedTool`: provider-hosted tool.
-- `ToolContext[DepsT]`: generic DI context (`agentica.tools.context.ToolContext`: `deps`, `session_id`, `run_id`, `tool_call_id`, `agent`; distinct from `agentica.guardrails.ToolContext`).
-- `Event`: 15-variant discriminated union (`ev.type`): RunStartedEvent, TextDeltaEvent, ReasoningDeltaEvent, ToolCallStartEvent, ToolCallEndEvent, CompactionStartEvent, CompactionEndEvent, ApprovalRequestedEvent, SteerInjectedEvent, SubagentEvent, GoalEvent, RetryEvent, RunFailedEvent, RunCancelledEvent, RunFinishedEvent.
+- `Tool`: single callable (`agentica.tools.base.Function`, matches `@tool`); `Toolset`: collection; `HostedTool`: provider-hosted.
+- `ToolContext[DepsT]`: DI context (`agentica.tools.context.ToolContext`: deps, session_id, run_id, tool_call_id, agent; not `agentica.guardrails.ToolContext`).
+- `agentica.run` is the Tier 1 async function; import run subpackage items via `from agentica.run import ...` / `from agentica.run.response import ...` (not `import agentica.run.streaming as s`).
+- `Event`: 15-variant union (`ev.type`): RunStartedEvent, TextDeltaEvent, ReasoningDeltaEvent, ToolCallStartEvent, ToolCallEndEvent, CompactionStartEvent, CompactionEndEvent, ApprovalRequestedEvent, SteerInjectedEvent, SubagentEvent, GoalEvent, RetryEvent, RunFailedEvent, RunCancelledEvent, RunFinishedEvent.
 
 ## 2. Layered Module Map
 
 | Layer | Module | Exports |
 |---|---|---|
 | L0 LLM | `agentica.llm` | create_model, OpenAIModel, OpenAIResponsesModel, AnthropicModel, OllamaModel, LiteLLMModel, KimiModel, complete, stream_llm, complete_sync, register_llm_provider, list_llm_providers, Model, Message, Usage, CostTracker |
-| L1 Loop | `agentica.run` | run, stream, run_sync, stream_sync, agent_loop, iter_run, TurnStep, Event, 15 `*Event` classes, RunResult, RunOptions, RunMetadata, RunBreakReason, RunConfig, RunState |
+| L1 Loop | `agentica.run` | run, stream, run_sync, stream_sync, agent_loop, iter_run, TurnStep, Event, `*Event`, RunResult, RunOptions, RunMetadata, RunBreakReason, RunConfig, RunState |
 | L2 Middleware | `agentica.middleware` | Middleware, MiddlewareChain, ModelCallRequest, ToolCallRequest, ToolCallOutcome, PermissionMiddleware, PermissionPolicy, ApprovalHandler, CompactionMiddleware, MemoryMiddleware, GuardrailMiddleware, SkillMiddleware, EvolutionMiddleware, GitSnapshotMiddleware, ShellHookMiddleware |
 | L2 Toolsets | `agentica.toolsets` | Toolset, FileToolset, ShellToolset, WebToolset, TodoToolset, MemoryToolset, VisionToolset, SubagentToolset, SkillToolset, MCPToolset, MultiMCPToolset, BrowserToolset, WorktreeToolset, AskUserToolset, CronToolset, SupervisionToolset, GoalToolset |
 | L2 Sessions | `agentica.sessions` | Session, SessionStore, InMemorySessionStore, JsonlSessionStore |
@@ -46,8 +46,10 @@ def run_sync(agent, message=None, **kw) -> RunResult
 def stream_sync(agent, message=None, **kw) -> Iterator[Event]
 async def agent_loop(model, messages, tools=None, *, system=None, transform_messages=None,
                      max_turns=20, max_cost_usd=None, deps=None, middleware=None) -> AsyncIterator[Event]
-async def iter_run(agent, message=None, *, session=None, deps=None, options=None) -> AsyncIterator[TurnStep]
-# Middleware hooks: configure_agent, transform_messages, wrap_model_call, wrap_tool_call, on_event, on_run_end
+# @asynccontextmanager: async with iter_run(agent, msg, session=None, deps=None, options=None) as steps:
+#     async for step in steps: ...  # TurnStep
+# Middleware hooks: configure_agent(agent), transform_messages(state, msgs),
+# wrap_model_call(state, req, call_next), wrap_tool_call(state, req, call_next), on_event(state, ev), on_run_end(state, res)
 coding_agent(model=None, *, work_dir=None, permission="auto", os_sandbox=False,
              sandbox_policy=None, approval_handler=None, extra_tools=None, extra_middleware=None) -> Agent
 ```
@@ -66,7 +68,7 @@ from agentica.run.events import TextDeltaEvent, ToolCallStartEvent, RunFinishedE
 async for ev in stream(Agent(model="anthropic:claude-sonnet-4-6"), "Summarize README.md"):
     match ev:
         case TextDeltaEvent(delta=t): print(t, end="", flush=True)
-        case ToolCallStartEvent(tool_name=n): print(f"\n[tool] {n}")
+        case ToolCallStartEvent(name=n): print(f"\n[tool] {n}")
         case RunFinishedEvent(result=r): print(f"\nDone ({r.break_reason})")
 
 # 3) Stateless agent_loop + transform_messages
@@ -91,22 +93,21 @@ res = await run(Agent(model="openai:gpt-4o-mini", tools=[quota]), "Check gpu", d
 from agentica import Middleware, run
 from agentica.presets import coding_agent
 class Audit(Middleware):
-    async def wrap_tool_call(self, req, call_next):
-        print(f"CALL {req.tool_name}"); return await call_next(req)
+    async def wrap_tool_call(self, state, req, call_next):
+        print(f"CALL {req.name}"); return await call_next(req)
 agent = coding_agent(model="openai:gpt-4o", work_dir=".", permission="auto", os_sandbox=True, extra_middleware=[Audit()])
 res = await run(agent, "Run pytest and summarize failures")
 ```
 
 ## 5. Breaking Changes (v1 -> v2)
 
-| v1 (Removed / Changed) | v2 Canonical Replacement |
+| v1 (Removed / Changed) | v2 Replacement |
 |---|---|
-| `from agentica import OpenAIChat, DeepSeekChat, PROVIDER_FACTORIES` | `from agentica import create_model` (`create_model("deepseek:deepseek-chat")`) / `agentica.llm.OpenAIModel` |
-| `from agentica import DeepAgent` | `from agentica.presets import coding_agent, workspace_agent, deep_agent` |
-| `from agentica import Tool` (collection) | `from agentica import Toolset` (`Tool` is now single-tool `Function`) |
-| `from agentica import ToolContext` (guardrail) | `from agentica.guardrails import ToolContext` (top-level is generic DI) |
-| `from agentica import BuiltinFileTool, BuiltinExecuteTool` | `from agentica.toolsets import FileToolset, ShellToolset, WebToolset, ...` |
-| `from agentica import DalleTool, WeatherTool, JinaTool, CodeTool` | `pip install agentica-contrib-tools` -> `from agentica_contrib_tools import ...` |
-| `agent.print_response*()` / `agent.cli_app()` | `from agentica.agent.printer import print_result, print_stream, print_stream_sync` |
-| `PromptConfig(use_default_user_message, prevent_hallucinations, prevent_prompt_leakage, limit_tool_access)` | Explicit `Agent(instructions=...)` or `Middleware` |
-| `from agentica import RunResponse, RunConfig, Workspace, InputGuardrail` | Import from `agentica.run.*`, `agentica.workspace`, `agentica.guardrails` |
+| OpenAIChat, DeepSeekChat, PROVIDER_FACTORIES | `create_model("deepseek:deepseek-chat")` / `agentica.llm.OpenAIModel` |
+| DeepAgent (top-level) | `agentica.presets`: coding_agent, workspace_agent, deep_agent |
+| Tool (collection) / ToolContext (guardrail) | `Toolset` / `agentica.guardrails.ToolContext` |
+| BuiltinFileTool, BuiltinExecuteTool | `agentica.toolsets`: FileToolset, ShellToolset, WebToolset |
+| DalleTool, WeatherTool, JinaTool, CodeTool | `pip install agentica-contrib-tools` -> `agentica_contrib_tools` |
+| `agent.print_response*()` / `agent.cli_app()` | `agentica.agent.printer`: print_result, print_stream, print_stream_sync |
+| PromptConfig legacy flags (4 removed) | Explicit `Agent(instructions=...)` or `Middleware` |
+| RunResponse, RunConfig, Workspace, InputGuardrail | `agentica.run.*`, `agentica.workspace`, `agentica.guardrails` |

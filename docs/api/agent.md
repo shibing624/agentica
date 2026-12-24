@@ -116,42 +116,16 @@ for chunk in agent.run_stream_sync("你好"):
 
 ---
 
-#### `async print_response(message, **kwargs)`
+#### 终端格式化打印（独立函数，`agentica.agent.printer`）
 
-异步非流式打印格式化响应。
-
-```python
-await agent.print_response("解释量子计算")
-```
-
----
-
-#### `async print_response_stream(message, **kwargs)`
-
-异步流式打印格式化响应。
+v2.0 已从 `Agent` 移除 `PrinterMixin`（不再提供 `agent.print_response*()` / `agent.cli_app()`）。终端渲染请使用独立函数：
 
 ```python
-await agent.print_response_stream("解释量子计算")
-```
+from agentica.agent.printer import print_result, print_stream, print_stream_sync
 
----
-
-#### `print_response_sync(message, **kwargs)`
-
-同步非流式打印。
-
-```python
-agent.print_response_sync("解释量子计算")
-```
-
----
-
-#### `print_response_stream_sync(message, **kwargs)`
-
-同步流式打印。
-
-```python
-agent.print_response_stream_sync("解释量子计算")
+print_result(await agent.run("解释量子计算"))
+await print_stream(agent.run_stream("解释量子计算"))
+print_stream_sync(agent.run_stream_sync("解释量子计算"))
 ```
 
 ---
@@ -216,8 +190,6 @@ from agentica.agent.config import PromptConfig
 | `expected_output` | `str` | `None` | 期望输出格式 |
 | `additional_context` | `str` | `None` | 额外上下文 |
 | `add_datetime_to_instructions` | `bool` | `False` | 在会话首条用户消息里注入当天日期（`<session_date>`），不进 system prompt；DeepAgent 默认开启 |
-| `prevent_hallucinations` | `bool` | `False` | 添加防幻觉指令 |
-| `prevent_prompt_leakage` | `bool` | `False` | 防止 prompt 泄露 |
 | `enable_agentic_prompt` | `bool` | `False` | 启用增强 prompt（适合 DeepAgent） |
 | `output_language` | `str` | `None` | 指定输出语言 |
 | `markdown` | `bool` | `False` | Markdown 格式输出 |

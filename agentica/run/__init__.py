@@ -28,7 +28,7 @@ from agentica.run.events import (
     event_from_dict,
 )
 from agentica.run.loop_api import TurnStep, agent_loop, iter_run
-from agentica.run.response import RunResponse, RunResult
+from agentica.run.response import RunBreakReason, RunResponse, RunResult
 from agentica.run.state import (
     RunState,
     get_current_run_state,
@@ -61,6 +61,7 @@ __all__ = [
     "RunMetadata",
     "RunResponse",
     "RunResult",
+    "RunBreakReason",
     "Event",
     "RunEventType",
     "RunEventRecord",

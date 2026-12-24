@@ -3,8 +3,15 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
+import asyncio
+import inspect
+import importlib
+from pathlib import Path
+
+import pytest
 
 from agentica.api_registry import (
     EAGER_PUBLIC_EXPORTS,
@@ -135,3 +142,112 @@ print(json.dumps({"dt_ms": dt_ms, "heavy": heavy, "count": len(agentica.__all__)
     assert data["count"] == 24
     assert data["heavy"] == [], f"Unexpected eager imports: {data['heavy']}"
     assert data["dt_ms"] < 500, f"Cold import unexpectedly slow: {data['dt_ms']:.1f}ms"
+
+
+def test_top_level_run_is_coroutine_even_after_subpackage_imports():
+    """Pin the agentica.run function-vs-subpackage contract."""
+    import agentica
+    from agentica import Agent
+    from agentica.run import RunBreakReason, RunResult, streaming
+    from agentica import run
+
+    assert Agent is not None
+    assert RunResult is not None
+    assert RunBreakReason is agentica.RunBreakReason
+    assert streaming.run is run
+    assert agentica.run is run
+    assert inspect.iscoroutinefunction(run)
+
+
+def test_sdk_v2_spec_module_map_imports_and_patterns_run():
+    """Every documented module-map symbol in docs/SDK_V2_SPEC.md resolves and core patterns execute."""
+    spec_text = (Path(REPO_ROOT) / "docs" / "SDK_V2_SPEC.md").read_text(encoding="utf-8")
+
+    # Parse Section 2 markdown table rows for core agentica.* modules
+    for line in spec_text.splitlines():
+        m = re.match(r"^\|\s*[^|]+\|\s*`(agentica(?:\.[a-z_]+)?)`\s*\|\s*([^|]+)\|$", line)
+        if not m:
+            continue
+        mod_name, raw_exports = m.group(1), m.group(2)
+        mod = importlib.import_module(mod_name)
+        for token in raw_exports.split(","):
+            sym = token.strip().strip("`")
+            if not sym or sym.startswith("*") or " " in sym or sym == "etc.":
+                continue
+            assert hasattr(mod, sym), f"{mod_name}.{sym} documented in SDK_V2_SPEC.md does not exist"
+
+    # Execute Pattern 2 event match (ToolCallStartEvent.name), Pattern 5 Middleware.wrap_tool_call
+    # (state, req, call_next with req.name), and Section 3 async with iter_run(...).
+    from agentica import Agent, Middleware, iter_run
+    from agentica.middleware import MiddlewareChain, ToolCallOutcome, ToolCallRequest
+    from agentica.model.base import Model
+    from agentica.model.response import ModelResponse
+    from agentica.run.events import RunFinishedEvent, TextDeltaEvent, ToolCallStartEvent
+    from agentica.run.state import RunState
+
+    seen_events = []
+    for ev in (
+        TextDeltaEvent(delta="hi"),
+        ToolCallStartEvent(name="read_file"),
+        RunFinishedEvent(),
+    ):
+        match ev:
+            case TextDeltaEvent(delta=t):
+                seen_events.append(("text", t))
+            case ToolCallStartEvent(name=n):
+                seen_events.append(("tool", n))
+            case RunFinishedEvent():
+                seen_events.append(("done", None))
+    assert seen_events == [("text", "hi"), ("tool", "read_file"), ("done", None)]
+
+    seen_calls = []
+
+    class Audit(Middleware):
+        async def wrap_tool_call(self, state, req, call_next):
+            seen_calls.append(req.name)
+            return await call_next(req)
+
+    async def _run_patterns():
+        chain = MiddlewareChain([Audit()])
+        req = ToolCallRequest(call_id="c1", name="quota", args={"resource": "gpu"})
+        out = await chain.wrap_tool_call(
+            RunState(), req, lambda r: asyncio.sleep(0, result=ToolCallOutcome(result="ok"))
+        )
+        assert out.result == "ok"
+        assert seen_calls == ["quota"]
+
+        class _EchoModel(Model):
+            id: str = "echo"
+            provider: str = "test"
+
+            @property
+            def request_kwargs(self):
+                return {}
+
+            async def invoke(self, *args, **kwargs):
+                return ModelResponse(content="pong")
+
+            async def invoke_stream(self, *args, **kwargs):
+                yield ModelResponse(content="pong")
+
+            async def response(self, messages, **kwargs):
+                return ModelResponse(content="pong")
+
+            async def response_stream(self, messages, **kwargs):
+                yield ModelResponse(content="pong")
+
+        agent = Agent(model=_EchoModel(), enable_session_log=False)
+        step_count = 0
+        async with iter_run(agent, "ping") as steps:
+            async for step in steps:
+                step_count += 1
+        assert step_count >= 1
+
+    asyncio.run(_run_patterns())
+
+
+def test_default_model_id_for_unknown_provider_raises():
+    from agentica.model.defaults import default_model_id_for_provider
+
+    with pytest.raises(ValueError, match="Unknown OpenAI-compatible provider"):
+        default_model_id_for_provider("does-not-exist-xyz")

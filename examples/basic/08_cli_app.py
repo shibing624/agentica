@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: CLI App demo - Demonstrates a simple interactive REPL with standalone print_stream_sync
+@description: Interactive REPL demo - Demonstrates multi-turn terminal chat with standalone print_stream_sync
 
-This example shows how to use the simple built-in CLI for quick agent testing.
+This example shows how to build a minimal multi-turn interactive REPL using
+``Agent(add_history_to_context=True)`` and ``print_stream_sync``.
 
 For full-featured CLI with tools, skills, and session management, use:
     from agentica.cli import main
@@ -24,10 +25,11 @@ from agentica.model.openai.chat import OpenAIChat
 
 
 def main():
-    # Create an agent
+    # Create a multi-turn agent that preserves conversation history across turns
     agent = Agent(
         model=OpenAIChat(id="gpt-4o"),
         description="You are a helpful assistant.",
+        add_history_to_context=True,
     )
 
     # Start interactive CLI (streaming by default for better experience)

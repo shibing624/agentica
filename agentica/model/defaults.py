@@ -110,9 +110,13 @@ _DEFAULT_PROVIDER_MODEL_IDS: dict[str, Tuple[str, Optional[str]]] = {
 
 def default_model_id_for_provider(provider_key: str) -> str:
     """Return the default model ID for an OpenAI-compatible provider key."""
-    pair = _DEFAULT_PROVIDER_MODEL_IDS.get(provider_key)
+    normalized = provider_key.strip().lower()
+    pair = _DEFAULT_PROVIDER_MODEL_IDS.get(normalized)
     if pair is None:
-        return "gpt-4o"
+        known = ", ".join(sorted(_DEFAULT_PROVIDER_MODEL_IDS))
+        raise ValueError(
+            f"Unknown OpenAI-compatible provider {provider_key!r}; expected one of: {known}"
+        )
     default_id, env_var = pair
     return (getenv(env_var) or default_id) if env_var else default_id
 

@@ -16,8 +16,14 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 from agentica import Agent
 from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
-from agentica_contrib_tools import CodeTool
 from agentica.agent.printer import print_result
+
+try:
+    from agentica_contrib_tools import CodeTool
+except ModuleNotFoundError as exc:
+    raise SystemExit(
+        "Install optional contrib tools: pip install agentica-contrib-tools"
+    ) from exc
 
 
 async def main():
