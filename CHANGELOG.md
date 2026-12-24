@@ -10,9 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Breaking Changes (SDK v2.0 Surface Convergence)
+## [1.7.0] - 2026-12-24
 
-- **顶层 `agentica/__init__.py` 收敛至 24 个 Tier 1 核心符号**（冷启动 <20ms，零重型依赖导入）：
+### Breaking Changes（SDK v2 架构收敛，直接 break change，不留兼容 shim）
+
+- **顶层 `agentica/__init__.py` 收敛至 24 个 Tier 1 核心符号**（冷启动约 5ms，零重型依赖导入）：
   - 仅保留 `__version__`、`Agent`、`run` / `stream` / `run_sync` / `stream_sync`、`agent_loop` / `iter_run` / `TurnStep`、`Tool` / `Toolset` / `HostedTool` / `tool` / `ToolContext`、`Middleware`、`Event`、`RunResult` / `RunOptions` / `RunMetadata` / `RunBreakReason`、`Session`、`Model` / `Message` / `create_model`。
   - **移除 13 个顶层厂商别名工厂**（`DeepSeekChat`、`MoonshotChat`、`ArkChat`、`TogetherChat`、`GrokChat`、`YiChat`、`QwenChat`、`ZhipuAIChat`、`NvidiaChat`、`SambanovaChat`、`OpenRouterChat`、`FireworksChat`、`InternLMChat`、短别名及 `PROVIDER_FACTORIES`）→ 统一迁移至 `create_model("provider:model_id", ...)` 或 `agentica.llm.*`。
   - **移除 ~197 个非 Tier 1 顶层导出**（`OpenAIChat`、`DeepAgent`、`Builtin*Tool`、`Workspace`、`RunResponse`、`RunConfig`、`InputGuardrail` 等）→ 改为从规范子模块导入（`agentica.llm`、`agentica.presets`、`agentica.toolsets`、`agentica.run`、`agentica.middleware`、`agentica.workspace`、`agentica.guardrails`）。
@@ -22,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **移除 `PromptConfig` 中的 4 个早期 phidata 遗留布尔开关**：删除 `use_default_user_message`、`prevent_hallucinations`、`prevent_prompt_leakage`、`limit_tool_access` 及其死代码分支 → 改用显式 `Agent(instructions=...)` 或自定义 `Middleware`。
 - **22 个第三方集成工具拆分至独立子包 `agentica-contrib-tools`**：`DalleTool`、`WeatherTool`、`JinaTool`、`CodeTool`、`ArxivTool`、`YFinanceTool` 等移出核心包，需 `pip install agentica-contrib-tools` 并 `from agentica_contrib_tools import ...`。
 
-### New in SDK v2
+### New in SDK v2 架构
 
 - **AI-Agent-First 四层正交架构（Layer 0–3）**：
   - Layer 0：`agentica.llm` 纯无状态协议层（`create_model`、clean 构造器 `OpenAIModel`/`AnthropicModel`/`OllamaModel`/`LiteLLMModel`/`KimiModel`、`complete`/`stream_llm`/`complete_sync`）。

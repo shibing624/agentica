@@ -11,7 +11,7 @@ other third-party APIs.
 
 > **Versioning**: `agentica-contrib-tools` is versioned in lockstep with
 > `agentica` via `scripts/versions.py` (released from the same tag) and is
-> compatible with `agentica>=1.6.1`.
+> compatible with `agentica>=1.7.0`.
 
 ## Installation
 
