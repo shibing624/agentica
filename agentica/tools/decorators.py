@@ -27,6 +27,28 @@ from typing import Callable, Optional, Union
 from agentica.utils.json_schema import parse_docstring_sections
 
 
+def _resolve_bool_alias(
+    canonical_name: str,
+    canonical_val: Optional[bool],
+    legacy_name: str,
+    legacy_val: Optional[bool],
+    default: bool = False,
+) -> bool:
+    """Resolve a canonical/legacy boolean kwarg pair, failing loud on conflict."""
+    if canonical_val is not None and legacy_val is not None:
+        if bool(canonical_val) != bool(legacy_val):
+            raise ValueError(
+                f"Conflicting values for @tool({canonical_name}={canonical_val!r}, "
+                f"{legacy_name}={legacy_val!r}): pass only one (prefer {canonical_name!r})."
+            )
+        return bool(canonical_val)
+    if canonical_val is not None:
+        return bool(canonical_val)
+    if legacy_val is not None:
+        return bool(legacy_val)
+    return default
+
+
 def _apply_metadata(
     func: Callable,
     *,
@@ -63,9 +85,14 @@ def _apply_metadata(
         "available_when": available_when,
     }
 
-    @wraps(func)
-    def wrapper(*args, **kwargs):
-        return func(*args, **kwargs)
+    if inspect.iscoroutinefunction(func):
+        @wraps(func)
+        async def wrapper(*args, **kwargs):
+            return await func(*args, **kwargs)
+    else:
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            return func(*args, **kwargs)
 
     wrapper._tool_metadata = metadata
     # Also attach to the original func for introspection
@@ -81,8 +108,10 @@ def tool(
     show_result: bool = False,
     stop_after_tool_call: bool = False,
     concurrency_safe: bool = False,
-    is_read_only: bool = False,
-    is_destructive: bool = False,
+    read_only: Optional[bool] = None,
+    destructive: Optional[bool] = None,
+    is_read_only: Optional[bool] = None,
+    is_destructive: Optional[bool] = None,
     deferred: bool = False,
     interrupt_behavior: str = "cancel",
     available_when: Optional[Callable[[], bool]] = None,
@@ -111,9 +140,15 @@ def tool(
         concurrency_safe: If True the tool may run in parallel with other
             concurrency_safe tools (e.g. read_file, glob, grep).
             Write/shell tools should keep this False (default).
-        is_read_only: If True, the tool only reads data and never modifies state.
-        is_destructive: If True, the tool performs irreversible operations
+        read_only: If True, the tool only reads data and never modifies state.
+            Preferred concise alias for ``is_read_only`` (passing conflicting
+            values to both raises ``ValueError``).
+        destructive: If True, the tool performs irreversible operations
             (delete, overwrite, send, execute).
+            Preferred concise alias for ``is_destructive`` (passing conflicting
+            values to both raises ``ValueError``).
+        is_read_only: Legacy alias for ``read_only``.
+        is_destructive: Legacy alias for ``destructive``.
         deferred: If True, tool schema is omitted from the top-level tool list
             and discovered/invoked on demand via ``use_capability``.
         interrupt_behavior: "cancel" (tool can be terminated mid-execution)
@@ -124,6 +159,13 @@ def tool(
     Returns:
         Decorated function with _tool_metadata attribute.
     """
+    resolved_read_only = _resolve_bool_alias(
+        "read_only", read_only, "is_read_only", is_read_only, default=False
+    )
+    resolved_destructive = _resolve_bool_alias(
+        "destructive", destructive, "is_destructive", is_destructive, default=False
+    )
+
     # Case 1: Bare decorator usage -> @tool
     # func_or_name is the decorated function itself.
     if callable(func_or_name):
@@ -134,8 +176,8 @@ def tool(
             show_result=show_result,
             stop_after_tool_call=stop_after_tool_call,
             concurrency_safe=concurrency_safe,
-            is_read_only=is_read_only,
-            is_destructive=is_destructive,
+            is_read_only=resolved_read_only,
+            is_destructive=resolved_destructive,
             deferred=deferred,
             interrupt_behavior=interrupt_behavior,
             available_when=available_when,
@@ -153,8 +195,8 @@ def tool(
             show_result=show_result,
             stop_after_tool_call=stop_after_tool_call,
             concurrency_safe=concurrency_safe,
-            is_read_only=is_read_only,
-            is_destructive=is_destructive,
+            is_read_only=resolved_read_only,
+            is_destructive=resolved_destructive,
             deferred=deferred,
             interrupt_behavior=interrupt_behavior,
             available_when=available_when,
