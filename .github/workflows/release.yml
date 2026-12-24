@@ -84,12 +84,16 @@ jobs:
           pip install build
           python -m build --outdir dist .
           python -m build --outdir dist gateway
+          python -m build --outdir dist contrib-tools
       - name: Verify
         run: |
           python scripts/verify_dists.py dist
           python -m venv "$RUNNER_TEMP/v"
-          "$RUNNER_TEMP/v/bin/pip" install dist/agentica-*.whl dist/agentica_gateway-*.whl
-          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/v/bin/agentica-gateway" --help >/dev/null && "$RUNNER_TEMP/v/bin/agentica" --version
+          "$RUNNER_TEMP/v/bin/pip" install dist/agentica-*.whl dist/agentica_gateway-*.whl dist/agentica_contrib_tools-*.whl
+          cd "$RUNNER_TEMP" && \
+            "$RUNNER_TEMP/v/bin/agentica-gateway" --help >/dev/null && \
+            "$RUNNER_TEMP/v/bin/agentica" --version && \
+            "$RUNNER_TEMP/v/bin/python" -c "import agentica, agentica_contrib_tools; assert agentica.__version__ == agentica_contrib_tools.__version__"
       - uses: actions/upload-artifact@v4
         with:
           name: python-dist

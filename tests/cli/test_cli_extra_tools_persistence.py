@@ -142,19 +142,19 @@ class TestStartupRestoresExtraTools(unittest.TestCase):
     def test_saved_tools_are_loaded_without_a_flag(self):
         from agentica.config.prefs import write_project_prefs
 
-        write_project_prefs(self.work.path, {"extra_tools": ["search_serper", "weather"]})
+        write_project_prefs(self.work.path, {"extra_tools": ["search_serper", "url_crawler"]})
 
         run_interactive = self._run_main_with(
             ["agentica", "--work_dir", self.work.path, "--no-workspace", "--no-experience"]
         )
 
         names = run_interactive.call_args.args[1]
-        self.assertEqual(names, ["search_serper", "weather"])
+        self.assertEqual(names, ["search_serper", "url_crawler"])
 
     def test_flag_and_saved_set_are_unioned_without_duplicates(self):
         from agentica.config.prefs import write_project_prefs
 
-        write_project_prefs(self.work.path, {"extra_tools": ["weather"]})
+        write_project_prefs(self.work.path, {"extra_tools": ["url_crawler"]})
 
         run_interactive = self._run_main_with(
             [
@@ -162,12 +162,12 @@ class TestStartupRestoresExtraTools(unittest.TestCase):
                 "--work_dir", self.work.path,
                 "--no-workspace",
                 "--no-experience",
-                "--tools", "weather", "search_serper",
+                "--tools", "url_crawler", "search_serper",
             ]
         )
 
         names = run_interactive.call_args.args[1]
-        self.assertEqual(names, ["weather", "search_serper"])
+        self.assertEqual(names, ["url_crawler", "search_serper"])
 
 
 if __name__ == "__main__":

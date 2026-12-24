@@ -193,12 +193,7 @@ LAZY_IMPORTS = {
     "SearchSerperTool": "agentica.tools.search_serper_tool",
     "BaiduSearchTool": "agentica.tools.baidu_search_tool",
     "BuiltinVisionTool": "agentica.tools.builtin.vision_tool",
-    "DalleTool": "agentica.tools.dalle_tool",
-    "HackerNewsTool": "agentica.tools.hackernews_tool",
-    "JinaTool": "agentica.tools.jina_tool",
     "SkillTool": "agentica.tools.skill_tool",
-    "WeatherTool": "agentica.tools.weather_tool",
-    "CodeTool": "agentica.tools.code_tool",
     "BrowserTool": "agentica.tools.browser_tool",
     "AgentBrowserDriver": "agentica.tools.browser_tool",
     # built-in tools — moved to eager imports in __init__.py.

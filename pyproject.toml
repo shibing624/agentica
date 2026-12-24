@@ -76,44 +76,23 @@ mcp = ["mcp>=2,<3"]
 # ACP is stdio NDJSON and ships in the base install; no extra packages needed.
 
 # ═══════════════════════════════════════════════════════════
-# Tools（细粒度，参照 agno）
+# Tools（核心内置外置依赖；第三方低频工具已迁移至 agentica-contrib-tools）
 # ═══════════════════════════════════════════════════════════
 # 搜索
 ddg       = []
-wikipedia = ["wikipedia>=1.4"]
 serper    = []
 exa       = []
 bocha     = []
 tavily    = ["tavily-python>=0.3"]
 
-# 金融
-yfinance = ["yfinance>=0.2"]
-
-# 学术
-arxiv     = ["arxiv>=2.0"]
-newspaper = ["newspaper4k", "lxml_html_clean"]
-dblp      = []
-
-# 图像 / 视频
-dalle          = []
-cogview        = []
-cogvideo       = []
+# 图像
 ocr            = ["pytesseract>=0.3"]
 image-analysis = []
-video-analysis = []
 
 # 网页抓取（bs4 / lxml / markdownify / requests / puremagic / tqdm 已在核心默认装）
 crawl   = []
 
-# 代码 / 数据
-jupyter = ["jupyter>=1.0", "ipykernel>=6.0"]
-sql     = ["sqlalchemy>=2.0"]
-e2b     = ["e2b_code_interpreter>=1.0"]  # 远端代码沙箱（E2BExecuteTool）
-
-# 通信 / 服务
-resend   = ["resend>=0.7"]
-volc-tts = []
-weather  = ["requests>=2.31"]
+# 存储 / 发布
 cos      = []  # CosPublishTool 已内置于核心 httpx 异步实现，无需额外依赖
 
 # ═══════════════════════════════════════════════════════════
@@ -121,30 +100,16 @@ cos      = []  # CosPublishTool 已内置于核心 httpx 异步实现，无需�
 # ═══════════════════════════════════════════════════════════
 tools-search = [
     "agentica[ddg]",
-    "agentica[wikipedia]",
     "agentica[serper]",
     "agentica[exa]",
     "agentica[bocha]",
 ]
-tools-research = [
-    "agentica[arxiv]",
-    "agentica[wikipedia]",
-    "agentica[newspaper]",
-    "agentica[dblp]",
-]
-tools-finance = ["agentica[yfinance]"]
 tools-media = [
-    "agentica[dalle]",
-    "agentica[cogview]",
-    "agentica[cogvideo]",
     "agentica[ocr]",
     "agentica[image-analysis]",
-    "agentica[video-analysis]",
 ]
 tools-extra = [
     "agentica[tools-search]",
-    "agentica[tools-research]",
-    "agentica[tools-finance]",
     "agentica[crawl]",
 ]
 

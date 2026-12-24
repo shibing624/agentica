@@ -137,3 +137,34 @@ jobs:
           pip install -e . -e "./gateway[all]"
           pip install pytest pytest-cov pytest-asyncio
           python -m pytest tests/gateway tests/cron -q --tb=short
+
+  contrib-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            contrib-tools/pyproject.toml
+      - name: Install
+        run: |
+          pip install -e .
+          pip install -e ./contrib-tools --no-deps
+          pip install pytest pytest-asyncio
+      - name: Run contrib-tools tests
+        run: python -m pytest contrib-tools/tests/ -q --tb=short
+      - name: Build and verify wheel/sdist
+        run: |
+          pip install build
+          python -m build --outdir dist contrib-tools
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          whls = list(Path("dist").glob("agentica_contrib_tools-*.whl"))
+          assert len(whls) == 1, whls
+          names = ZipFile(whls[0]).namelist()
+          assert "agentica_contrib_tools/py.typed" in names, names
+          PY

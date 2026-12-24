@@ -7,7 +7,7 @@ Tool-level integration with the E2B cloud code-interpreter. Lets an Agent run
 Python code or shell commands inside an isolated remote sandbox, without
 mutating ``Runner`` or pulling in a full sandbox-runtime abstraction.
 
-Install: ``pip install agentica[e2b]``
+Install: ``pip install "agentica-contrib-tools[sandbox]"``
 Auth:    set ``E2B_API_KEY`` (or pass ``api_key=`` explicitly).
 
 Two callables are registered:
@@ -31,7 +31,7 @@ _DEFAULT_TIMEOUT = 120
 _DEFAULT_MAX_OUTPUT_LENGTH = 20_000
 _INSTALL_HINT = (
     "E2B sandbox SDK is not installed. "
-    "Install with `pip install agentica[e2b]` (pulls in `e2b_code_interpreter`)."
+    "Install with `pip install 'agentica-contrib-tools[sandbox]'` (pulls in `e2b_code_interpreter`)."
 )
 
 

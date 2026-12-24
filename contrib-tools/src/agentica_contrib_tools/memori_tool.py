@@ -27,7 +27,7 @@ class MemoriTool(Tool):
 
     Example:
         ```python
-        from agentica.tools.memori_tool import MemoriTool
+        from agentica_contrib_tools.memori_tool import MemoriTool
 
         # Initialize with SQLite (default)
         memori_tool = MemoriTool(
