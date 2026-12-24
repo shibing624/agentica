@@ -1,8 +1,39 @@
 # @agentica-ai/sdk
 
+> **This is a Gateway Client, not the Agentica Agent SDK.**
+> `@agentica-ai/sdk` is the **HTTP/SSE client for a running
+> [`agentica-gateway`](https://github.com/shibing624/agentica) server**. It is
+> not the in-process Python Agent Harness SDK: there is no local `Agent`,
+> `Middleware`, tool loop, or `stream()` here, and nothing is ported from
+> Python. Chat, tools, sessions and memory all live inside the gateway process;
+> this package only sends the same REST/SSE calls the Web UI uses.
+>
+> If you want to *define and run* an agent inside your own process, you want
+> the Python SDK (`pip install agentica`, see
+> [`docs/API.md`](https://github.com/shibing624/agentica/blob/main/docs/API.md)).
+> If you are writing a Node/TypeScript program that talks to a gateway someone
+> already started, you are in the right place.
+
 TypeScript HTTP client for a running [`agentica-gateway`](https://github.com/shibing624/agentica). It is **not** a port of the Python `Agent` runtime: chat, tools and memory stay in that process. This package sends the same REST/SSE calls the Web UI uses.
 
 Starting the Web UI is unchanged: `uv tool install "agentica[gateway]"` then `agentica-gateway`. You only need this package if you are writing a Node/TypeScript program that talks to that gateway.
+
+## What this package is (and is not)
+
+| | `@agentica-ai/sdk` (this package) | Python `agentica` SDK |
+|---|---|---|
+| Role | Gateway HTTP/SSE **client** | In-process Agent **Harness** SDK |
+| Runs an agent loop | No — the gateway does | Yes — in your Python process |
+| Tools / models / memory | Configured on the gateway | Composed in code |
+| Surface | `health()`, `sessions.*`, `chat.*` | `Agent`, `run()`, `stream()`, `Middleware`, `Toolset` |
+| Language | TypeScript / Node 18+ | Python |
+
+The two are complementary: a Node app uses this client to drive a gateway that is
+running the Python SDK underneath. See
+[`docs/rfcs/sdk-v2-ai-agent-first-refactor.md`](https://github.com/shibing624/agentica/blob/main/docs/rfcs/sdk-v2-ai-agent-first-refactor.md)
+for the v2 positioning (the RFC proposes renaming the package to
+`@agentica-ai/client` so the distinction is obvious from the name; the wire API
+stays compatible).
 
 ## Install
 
