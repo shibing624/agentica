@@ -177,6 +177,7 @@ async def workspace_content(
         target,
         media_type=content_type_for(name, inline=not download, path=target),
         filename=name if download else None,
+        headers={"Cache-Control": "no-cache"},
     )
 
 

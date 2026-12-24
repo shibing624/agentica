@@ -64,6 +64,26 @@ export const markdownUrlTransform: UrlTransform = (url, key, node) => {
   return safe || undefined;
 };
 
+// Query params that carry a cloud-storage signature; appending a cache-buster
+// to those would invalidate the signature, so leave them untouched.
+const SIGNED_URL_RE = /(?:^|[?&])(?:x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential|ossaccesskeyid|x-oss-signature|signature|sig)=/i;
+
+/**
+ * Append a cache-busting `_v` query param to a preview asset URL after a manual
+ * refresh. Only http(s) and local `/api/...` URLs are touched: `data:`/`blob:`
+ * images and signed cloud URLs are returned unchanged, and a zero token keeps
+ * the original URL so initial renders stay identical.
+ */
+export function bustPreviewAssetUrl(url: string, token: number): string {
+  if (!token || token <= 0) return url;
+  if (!/^https?:\/\//i.test(url) && !url.startsWith("/api/")) return url;
+  if (SIGNED_URL_RE.test(url)) return url;
+  const hashIndex = url.indexOf("#");
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+  return `${base}${base.includes("?") ? "&" : "?"}_v=${token}${hash}`;
+}
+
 export function localMarkdownPath(node: ExtraProps["node"]): string | undefined {
   return node && localFilePaths.get(node);
 }

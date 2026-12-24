@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -22,6 +23,8 @@ const vite = await createServer({
 const { ChatMarkdown, MarkdownLink } = await vite.ssrLoadModule("/src/components/ChatMarkdown.tsx");
 const { FilesPanel } = await vite.ssrLoadModule("/src/workspace/FilesPanel.tsx");
 const { planPreviewLoad } = await vite.ssrLoadModule("/src/workspace/WorkspaceBrowser.tsx");
+const { bustPreviewAssetUrl } = await vite.ssrLoadModule("/src/lib/markdownPlugins.ts");
+const read = (path) => readFile(new URL(path, `file://${fileURLToPath(new URL("../../..", import.meta.url))}/`), "utf8");
 after(() => vite.close());
 
 function render(text, streaming) {
@@ -354,5 +357,35 @@ test("relative directory links in chat markdown support both left-click open and
   dirLink.props.onClick({ button: 0, preventDefault() { prevented = true; } });
   assert.equal(prevented, true);
   assert.deepEqual(opened, ["./correction_learnability/data/"]);
+});
+
+test("manual preview refresh cache-busts markdown image URLs", () => {
+  const ext = "https://raw.githubusercontent.com/shibing624/selfloop-rl/main/docs/assets/benchmark_selfloop.png";
+  assert.equal(bustPreviewAssetUrl(ext, 0), ext);
+  assert.equal(bustPreviewAssetUrl(ext, 3), `${ext}?_v=3`);
+  assert.equal(
+    bustPreviewAssetUrl("https://example.com/a.png?raw=1#frag", 2),
+    "https://example.com/a.png?raw=1&_v=2#frag",
+  );
+  assert.equal(
+    bustPreviewAssetUrl("/api/workspace/content?root=%2Ftmp&path=a.png", 4),
+    "/api/workspace/content?root=%2Ftmp&path=a.png&_v=4",
+  );
+  // data/blob and signed cloud URLs must keep their exact URL.
+  for (const url of [
+    "data:image/png;base64,AAAA",
+    "blob:http://localhost/abc",
+    "https://bucket.s3.amazonaws.com/a.png?X-Amz-Signature=deadbeef&X-Amz-Credential=abc",
+    "https://cdn.example.com/a.png?OSSAccessKeyId=x&Signature=y",
+  ]) {
+    assert.equal(bustPreviewAssetUrl(url, 5), url);
+  }
+});
+
+test("markdown preview forwards the refresh token to image URLs", async () => {
+  const browser = await read("web/src/workspace/WorkspaceBrowser.tsx");
+  assert.match(browser, /bustPreviewAssetUrl\(resolved, cacheBust \?\? 0\)/);
+  assert.match(browser, /refreshGenerations\.set\(targetKey, next\)/);
+  assert.match(browser, /cacheBust=\{cacheBust\}/);
 });
 

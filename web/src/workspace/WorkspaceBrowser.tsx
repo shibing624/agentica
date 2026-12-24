@@ -14,7 +14,7 @@ import { useStrings } from "../i18n";
 import { fmtFileSize } from "../lib/format";
 import { languageFromFilename, HIGHLIGHT_LIMIT } from "../lib/highlight";
 import { classifyPreviewTarget, expandHomePath, formatFilePathPosition, joinWorkspacePath, splitExternalTarget, splitFilePathPosition, toWorkspaceRelative } from "../lib/filePath";
-import { GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
+import { bustPreviewAssetUrl, GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
 import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
 import { expandWorkspaceAncestors, toggleWorkspaceDirectory } from "../lib/panelTabs";
 import { previewScrollKey, useRememberScroll } from "../lib/previewScroll";
@@ -28,6 +28,11 @@ import { SheetView } from "./SheetView";
 import { PreviewableImage } from "../components/ImageLightbox";
 
 const EXTERNAL_REF_RE = /^[a-z][a-z0-9+.-]*:/i;
+
+// Manual refresh generations persist for the page session, so closing and
+// reopening a file tab keeps Markdown image URLs cache-busted instead of
+// falling back to the browser's stale copy.
+const refreshGenerations = new Map<string, number>();
 
 type Entry = { name: string; kind: "dir" | "file"; sizeBytes: number; mtime?: string };
 type Preview = {
@@ -76,7 +81,7 @@ export function planPreviewLoad(
  *  types, and fresh ones on every app-state tick (each keystroke in the
  *  composer) remounted every image and link, which reloaded and jumped. */
 const MarkdownDoc = memo(function MarkdownDoc({
-  root, scope, path: docPath, content, isExternal, onOpenFile,
+  root, scope, path: docPath, content, isExternal, onOpenFile, cacheBust,
 }: {
   root: string;
   scope?: api.WorkspaceScope;
@@ -84,6 +89,7 @@ const MarkdownDoc = memo(function MarkdownDoc({
   content: string;
   isExternal: boolean;
   onOpenFile: (path: string) => void;
+  cacheBust?: number;
 }) {
   const mathPlugins = useMathPlugins(hasMathDelimiters(content));
   const remarkPlugins = useMemo(
@@ -97,11 +103,12 @@ const MarkdownDoc = memo(function MarkdownDoc({
   const components = useMemo(() => ({
     img: ({ src, alt }: { src?: string; alt?: string }) => {
       if (!src) return <img alt={alt || ""} />;
+      const resolved = EXTERNAL_REF_RE.test(src)
+        ? src
+        : api.workspaceContentUrl(scope ?? root, resolveRelative(dirOf(docPath), src));
       return (
         <img
-          src={EXTERNAL_REF_RE.test(src)
-            ? src
-            : api.workspaceContentUrl(scope ?? root, resolveRelative(dirOf(docPath), src))}
+          src={bustPreviewAssetUrl(resolved, cacheBust ?? 0)}
           alt={alt || ""}
         />
       );
@@ -124,7 +131,7 @@ const MarkdownDoc = memo(function MarkdownDoc({
     table: ({ children }: { children?: React.ReactNode }) => <div className="md-table"><table>{children}</table></div>,
     pre: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
     code: MarkdownCode,
-  }), [root, scope, docPath, isExternal, onOpenFile]);
+  }), [root, scope, docPath, isExternal, onOpenFile, cacheBust]);
   return (
     <div className="md-doc">
       <Markdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={markdownUrlTransform}>{content}</Markdown>
@@ -330,9 +337,12 @@ export function FilePreview({
   const modes = resolvedModes;
   const view = resolvedView;
   const supportsWrap = view === "code" || view === "text";
+  const cacheBust = Math.max(refreshKey, refreshGenerations.get(targetKey) ?? 0);
   const refresh = () => {
+    const next = cacheBust + 1;
+    refreshGenerations.set(targetKey, next);
     setRefreshing(true);
-    setRefreshKey((k) => k + 1);
+    setRefreshKey(next);
     void load(true).finally(() => setRefreshing(false));
   };
   const crumbPath = !isExternal ? effectiveRel : preview.path;
@@ -386,7 +396,7 @@ export function FilePreview({
           <iframe key={preview.version} srcDoc={preview.content} title={preview.name} sandbox="allow-scripts" />
         )}
         {view === "markdown" && (
-          <MarkdownDoc root={targetRoot} scope={!isExternal ? scope : undefined} path={effectiveRel} content={preview.content || ""} isExternal={isExternal} onOpenFile={onOpenFile} />
+          <MarkdownDoc root={targetRoot} scope={!isExternal ? scope : undefined} path={effectiveRel} content={preview.content || ""} isExternal={isExternal} onOpenFile={onOpenFile} cacheBust={cacheBust} />
         )}
         {view === "code" && (
           <CodeFrame
