@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from agentica.agent.permissions import migrate_permission_mode, validate_permission_mode
+from agentica.agent.permissions import migrate_permission_mode
+from agentica.middleware.permission import validate_permission_mode
 from agentica.config import AGENTICA_CRON_DIR
 from agentica.ticket import new_ticket_id
 from agentica.cron.types import (

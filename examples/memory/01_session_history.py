@@ -14,7 +14,9 @@ import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, WorkingMemory
+from agentica import Agent
+from agentica.memory import WorkingMemory
+from agentica.model.openai.chat import OpenAIChat
 
 
 def get_weather(city: str) -> str:

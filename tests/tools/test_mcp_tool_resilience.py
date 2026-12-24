@@ -909,20 +909,30 @@ m.run(transport="stdio")
 async def test_agent_close_handles_sync_and_async_tools_together(tmp_path):
     from agentica import Agent
     from agentica.model.openai import OpenAIChat
-    from agentica.tools.e2b_tool import E2BExecuteTool
+    from agentica.tools.base import Tool
     from agentica.tools.mcp_tool import McpTool
+
+    class _SyncCloseTool(Tool):
+        def __init__(self):
+            super().__init__(name="sync_close_tool")
+            self.closed = False
+
+        def close(self):
+            self.closed = True
 
     srv = _write_server(tmp_path)
     mcp = McpTool(command=sys.executable, args=[str(srv)], server_name="mixed-close")
     mcp._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
-    e2b = E2BExecuteTool(api_key="fake")
+    sync_tool = _SyncCloseTool()
 
-    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[e2b, mcp])
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[sync_tool, mcp])
     agent_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
     pid = int(_parse_kv(await agent_mcp.functions["bump"].entrypoint(step=1))["pid"])
     assert _pid_alive(pid)
 
     await agent.close()
+    agent_sync = next(t for t in agent.tools if isinstance(t, _SyncCloseTool))
+    assert agent_sync.closed is True
     for _ in range(30):
         if not _pid_alive(pid):
             break
@@ -1182,21 +1192,22 @@ async def test_gateway_model_switch_and_active_run_unlock_drain_mcp(tmp_path):
 def test_agent_close_sync_does_not_block_on_slow_sync_tool(tmp_path):
     from agentica import Agent
     from agentica.model.openai import OpenAIChat
-    from agentica.tools.e2b_tool import E2BExecuteTool
+    from agentica.tools.base import Tool
     from agentica.tools.mcp_tool import McpTool
+
+    class _SlowSyncCloseTool(Tool):
+        def __init__(self):
+            super().__init__(name="slow_sync_close_tool")
+
+        def close(self):
+            time.sleep(0.25)
 
     srv = _write_server(tmp_path)
     mcp = McpTool(command=sys.executable, args=[str(srv)], server_name="nonblock")
     mcp._register_tool_specs([{"name": "bump", "description": "b", "input_schema": {"type": "object", "properties": {}}}])
-    e2b = E2BExecuteTool(api_key="fake")
+    slow_tool = _SlowSyncCloseTool()
 
-    class _SlowSandbox:
-        def kill(self):
-            time.sleep(0.25)
-
-    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[e2b, mcp])
-    agent_e2b = next(t for t in agent.tools if isinstance(t, E2BExecuteTool))
-    agent_e2b._sandbox = _SlowSandbox()
+    agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake"), tools=[slow_tool, mcp])
     agent_mcp = next(t for t in agent.tools if isinstance(t, McpTool))
     pid = int(_parse_kv(asyncio.run(agent_mcp.functions["bump"].entrypoint(step=1)))["pid"])
     assert _pid_alive(pid)
@@ -1207,7 +1218,7 @@ def test_agent_close_sync_does_not_block_on_slow_sync_tool(tmp_path):
     except asyncio.TimeoutError:
         pass
     elapsed = time.monotonic() - t0
-    # Must respect ~50ms budget instead of stalling 250ms+ on sync E2B kill()
+    # Must respect ~50ms budget instead of stalling 250ms+ on slow sync close()
     assert elapsed < 0.18, f"close_sync stalled on sync tool close: {elapsed:.3f}s"
     for _ in range(30):
         if not _pid_alive(pid):

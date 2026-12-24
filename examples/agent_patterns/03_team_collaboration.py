@@ -22,7 +22,11 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import asyncio
 
-from agentica import Agent, OpenAIChat, BaiduSearchTool
+from agentica import Agent
+from agentica.agent.printer import print_stream
+from agentica.model.openai.chat import OpenAIChat
+from agentica.run.config import RunConfig
+from agentica.tools.baidu_search_tool import BaiduSearchTool
 from agentica.agent.config import PromptConfig
 
 
@@ -113,12 +117,14 @@ async def main():
     print("Multi-agent collaboration demo (as_tool composition)")
     print("=" * 60)
 
-    await coordinator.print_response_stream(
-        """
+    await print_stream(
+        coordinator.run_stream(
+            """
         Find the 5 most relevant articles on a topic: 人工智能最新发展,
         Read each article and write a NYT worthy news article. 用中文写。
         """,
-        save_response_to_file="outputs/team_article.md",
+            config=RunConfig(save_response_to_file="outputs/team_article.md"),
+        )
     )
 
 

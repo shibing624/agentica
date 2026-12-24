@@ -412,7 +412,8 @@ def _build_eval_model(
     http_timeout: float,
     max_tokens: Optional[int] = None,
 ):
-    from agentica import OpenAIChat, OpenAIResponses
+    from agentica.model.openai.chat import OpenAIChat
+    from agentica.model.openai.responses import OpenAIResponses
 
     headers: Dict[str, str] = {}
     kwargs: Dict[str, Any] = {
@@ -450,7 +451,9 @@ def build_agentif_agent(
     session_id: str,
 ):
     """Build a clean, isolated DeepAgent for one AgentIF-OneDay task."""
-    from agentica import DeepAgent, OpenAIChat, Workspace
+    from agentica.agent.deep import DeepAgent
+    from agentica.model.openai.chat import OpenAIChat
+    from agentica.workspace import Workspace
     from agentica.agent.config import PromptConfig, ToolConfig, WorkspaceMemoryConfig
 
     main_model = _build_eval_model(

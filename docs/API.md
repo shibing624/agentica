@@ -1,6 +1,6 @@
-# Agentica Public API（Tier 稳定度合约）
+# Agentica Public API（SDK v2.0 分层与稳定度合约）
 
-> **适用版本**：v1.6.0 及之后（1.6.0 起会话 transcript 在 `agentica.session.*`，旧 `agentica.memory.session_log` 等路径已删除）
+> **适用版本**：SDK v2.0（单页 AI-Agent-First 速查规范见 [`docs/SDK_V2_SPEC.md`](SDK_V2_SPEC.md)）
 > **维护原则**：每次发版前检查本文档与代码的一致性。未列出的符号均视为 Internal，不承诺稳定。
 
 ---
@@ -9,289 +9,230 @@
 
 | Tier | 含义 | 变更规则 |
 |------|------|----------|
-| **Tier 1** | 最小稳定面 | 在 v1.x / v2.x 内不做破坏性变更；新增必须默认值 |
-| **Tier 2** | 主仓可选能力 | minor 内尽量不 break；major 允许调整 |
-| **Tier 3** | 实验 / 过渡 | 可能随时演进；文档需明确标注 |
+| **Tier 1** | 顶层最小稳定面（24 个符号） | 在 v2.x 内不做破坏性变更；新增参数必须带默认值 |
+| **Tier 2** | 命名空间模块化能力（Layer 0–3 & 可选扩展） | minor 内尽量不 break；major 允许调整 |
+| **Tier 3** | 实验 / 进阶能力 | 可能演进；文档明确标注 |
 | Internal | 内部实现 | 不承诺稳定；不建议外部直接 import |
 
-## 产品分层
-
-稳定度 Tier 只说明“破坏性变更风险”，不等于“默认应该使用”。Agentica 的公开能力按产品层分为四类：
+## 四层架构（Layer 0–3）
 
 ```text
-+--------------------------------------------------------------+
-| Product Surface                                              |
-| CLI / Gateway / ACP / scheduled daily tasks / channels       |
-+--------------------------------------------------------------+
-| Product Presets                                              |
-| DeepAgent / future daily_preset() / coding_preset()          |
-+--------------------------------------------------------------+
-| Stable SDK Core                                              |
-| Agent / Runner behavior via Agent.run() / RunConfig / Tool   |
-| Model / RunResponse / RunContext / hooks interfaces          |
-+--------------------------------------------------------------+
-| Optional Capabilities                                        |
-| Workspace / Skills / Experience / Subagent                   |
-+--------------------------------------------------------------+
++-------------------------------------------------------------------+
+| Product Surface                                                   |
+| CLI (`agentica.cli`) / Gateway (`agentica-gateway`) / ACP / Cron  |
++-------------------------------------------------------------------+
+| Layer 3: Product Presets (`agentica.presets`)                     |
+| coding_agent() / workspace_agent() / deep_agent()                 |
++-------------------------------------------------------------------+
+| Layer 2: Composable Capabilities                                  |
+| agentica.middleware / agentica.toolsets / agentica.sessions       |
+| agentica.sandbox / agentica.workspace / agentica.skills           |
++-------------------------------------------------------------------+
+| Layer 1: Execution Loop & Events (`agentica`, `agentica.run`)     |
+| Agent / run / stream / agent_loop / iter_run / Event / RunResult  |
++-------------------------------------------------------------------+
+| Layer 0: Pure LLM Protocol (`agentica.llm`)                       |
+| create_model / OpenAIModel / AnthropicModel / complete / stream   |
++-------------------------------------------------------------------+
 ```
-
-- **Stable SDK Core** 是新代码的默认起点：用 `Agent` 组合模型、工具、`RunConfig` 和 hooks。
-- **Product Presets** 是有观点的开箱组合：`DeepAgent` 默认启用文件、网页、任务、记忆、压缩和经验捕获，更适合 CLI/Gateway/dogfood，不代表最小 SDK 面。
-- **Product Surface** 是最终用户入口：CLI、Gateway、ACP、渠道和定时任务可以使用 presets，但不应反向决定 SDK Core 的签名。
-- **Optional Capabilities** 可与 Core 组合；只有业务确实需要持久资产、技能、自进化或多 Agent 编排时再启用。
 
 ---
 
-## Tier 1：核心最小稳定面
+## Tier 1：顶层 24 个稳定导出（`agentica/__init__.py`）
 
-### Agent 运行时
+`import agentica` 仅急切加载 `__version__`（冷启动 <20ms，零重型依赖导入），其余 23 个符号全部通过 `__getattr__` 惰性加载：
 
 ```python
-from agentica import Agent
-
-agent = Agent(
-    model=...,        # Required: a Model instance
-    tools=[...],      # Optional: list of @tool-decorated functions or Tool instances
-    hooks=[...],      # Optional: list of Hook instances
-    workspace=...,    # Optional: Workspace instance
-    ...
+from agentica import (
+    __version__,
+    Agent,
+    run, stream, run_sync, stream_sync,
+    agent_loop, iter_run, TurnStep,
+    Tool, Toolset, HostedTool, tool, ToolContext,
+    Middleware,
+    Event,
+    RunResult, RunOptions, RunMetadata, RunBreakReason,
+    Session,
+    Model, Message, create_model,
 )
-
-await agent.run(message)              # async non-stream
-async for evt in agent.run_stream(message): ...  # async stream
-agent.run_sync(message)               # sync adapter (wraps run())
 ```
 
-关键方法：
+核心语义约定（v2.0 破坏性收敛）：
+- **`Tool`** = 单个可调用工具（`agentica.tools.base.Function`，与 `@tool` 一致）。
+- **`Toolset`** = 工具集合基类（`agentica.tools.base.Toolset`）；**`HostedTool`** = 厂商托管工具（`agentica.tools.base.HostedTool`）。
+- **`ToolContext[DepsT]`** = 泛型依赖注入上下文（`agentica.tools.context.ToolContext`，包含 `deps`/`session_id`/`run_id`/`tool_call_id`/`agent`，注入工具时自动从 LLM JSON Schema 隐藏）；Guardrail 专用 `ToolContext` 请从 `agentica.guardrails` 导入。
+- **`run()` / `stream()` / `run_sync()` / `stream_sync()`** = 一等公民的异步/同步执行入口；`stream()` 产出 15 种强类型判别联合 `Event`（`ev.type` 字面量），与终态 `RunResult` 彻底分离。
+  - **导入约定**：顶层 `agentica.run` 始终解析为异步协程函数 `agentica.run.streaming.run`（不会被 `agentica.run` 子包遮蔽）；导入子包符号请一律使用 `from agentica.run import ...` 或 `from agentica.run.response import ...`，不要写 `import agentica.run.streaming as s`。
+- **`agent_loop()` / `iter_run()` / `TurnStep`** = 无状态底层循环与单步控制原语。
+- **`create_model("provider:model_id", **kwargs)`** = 统一模型构造入口（取代 v1 的 `DeepSeekChat`/`QwenChat`/`PROVIDER_FACTORIES` 别名）。
 
-- `Agent.run(message, *, stream=False, ...) -> RunResponse`
-- `Agent.run_stream(message, ...) -> AsyncIterator[RunEvent]`
-- `Agent.run_sync(message, ...) -> RunResponse`
-- `Agent.run_stream_sync(message, ...) -> Iterator[RunEvent]`
+---
 
-### Model 基础
+## Tier 2：模块化子系统（Layer 0–3）
+
+### Layer 0：纯 LLM 协议层（`agentica.llm`）
 
 ```python
-from agentica.model.base import Model
-from agentica.model.message import Message, UserMessage, AssistantMessage, SystemMessage, ToolMessage
-from agentica.model.response import ModelResponse
+from agentica.llm import (
+    create_model,
+    OpenAIModel, OpenAIResponsesModel, AnthropicModel,
+    OllamaModel, LiteLLMModel, KimiModel,
+    complete, stream_llm, complete_sync,
+    register_llm_provider, unregister_llm_provider, list_llm_providers,
+    Model, ModelResponse, Message, UserMessage, AssistantMessage, SystemMessage, ToolMessage,
+    Usage, RequestUsage, TokenDetails, CostTracker,
+)
 ```
 
-### Model Providers（默认装）
+底层厂商类也可从 `agentica.model.openai.chat.OpenAIChat`、`agentica.model.anthropic.claude.Claude` 等规范路径导入；`agentica.model.providers` 提供插件注册与 entry-point 发现。
+
+### Layer 1：运行控制与强类型事件（`agentica.run`）
 
 ```python
-from agentica.model.openai import OpenAIChat          # 默认可用
-from agentica.model.anthropic.claude import Claude    # 默认可用
+from agentica.run import (
+    run, stream, run_sync, stream_sync,
+    agent_loop, iter_run, TurnStep,
+    RunResult, RunResponse, RunBreakReason, RunOptions, RunMetadata, RunConfig, RunState,
+    Event, RunStartedEvent, TextDeltaEvent, ReasoningDeltaEvent,
+    ToolCallStartEvent, ToolCallEndEvent, CompactionStartEvent, CompactionEndEvent,
+    ApprovalRequestedEvent, SteerInjectedEvent, SubagentEvent, GoalEvent,
+    RetryEvent, RunFailedEvent, RunCancelledEvent, RunFinishedEvent,
+)
 ```
 
-### Tool 基础
+### Layer 2：Middleware 洋葱模型（`agentica.middleware`）
 
 ```python
-from agentica.tools.base import Tool, Function, FunctionCall
-from agentica.tools.decorators import tool
+from agentica.middleware import (
+    Middleware, MiddlewareChain,
+    ModelCallRequest, ToolCallRequest, ToolCallOutcome,
+    PermissionMiddleware, PermissionPolicy, ApprovalHandler,
+    CompactionMiddleware, MemoryMiddleware, GuardrailMiddleware,
+    SkillMiddleware, EvolutionMiddleware, GitSnapshotMiddleware, ShellHookMiddleware,
+)
 ```
 
-### 运行配置
+### Layer 2：标准化工具集（`agentica.toolsets`）
 
 ```python
-from agentica.run.response import RunResponse, RunEvent
-from agentica.run.config import RunConfig
+from agentica.toolsets import (
+    Toolset, FileToolset, ShellToolset, WebToolset, TodoToolset,
+    MemoryToolset, VisionToolset, SubagentToolset, SkillToolset,
+    MCPToolset, MultiMCPToolset, BrowserToolset, WorktreeToolset,
+    AskUserToolset, CronToolset, SupervisionToolset, GoalToolset,
+)
 ```
 
-### Hook 接口
+### Layer 2：Session 与 Sandbox（`agentica.sessions` / `agentica.sandbox`）
 
 ```python
-from agentica.agent.hooks import RunHooks, AgentHooks
+from agentica.sessions import Session, SessionStore, InMemorySessionStore, JsonlSessionStore
+from agentica.sandbox import (
+    SandboxPolicy, SandboxConfig, OSSandboxPolicy,
+    check_command_safety, is_read_only_command, is_catastrophic,
+    redact_sensitive_text, sandbox_command, is_os_sandbox_available,
+)
 ```
 
-### Workspace（默认装）
-
-```python
-from agentica.workspace import Workspace
-```
-
-### Session Log（默认装，需显式 `session_id`）
-
-三端写的是同一份 JSONL。Web `/traces`、CLI `/trace` `/export`、SDK 下面这组方法都是对这份文件的读时分析，不是第二套存储。不传 `session_id` 不落盘；`enable_session_log=False` 关掉落盘。
+Session Log（单真相源 JSONL，需显式 `session_id`）：
 
 ```python
 from agentica import Agent
-from agentica.session.log import SessionLog  # 也可从已有文件打开
+from agentica.session.log import SessionLog
 
-agent = Agent(model=..., session_id="my-session-001")
+agent = Agent(model="openai:gpt-4o", session_id="my-session-001")
 log = agent.session_log          # Optional[SessionLog]
 log.analyze()                    # 与 GET /api/sessions/{id}/trace/analysis 同一 payload
-log.format_trace()               # 与 CLI /trace 同一份文本；format_trace(round_n=1) 展开一轮
+log.format_trace()               # 与 CLI /trace 同一份文本
 log.export("out.jsonl")          # kind="jsonl"（默认）| "analysis"
 ```
 
-CLI 对应：`/trace`、`/trace <n>`、`/export`（默认拷贝 jsonl）、`/status` 的 **Session log** 行。
-
-Web、IM 与 CLI 的会话目录由 `agentica.session.catalog.list_catalog` 统一产出；它是内部读模型，不列入稳定 API。
-
----
-
-## Product Presets（默认装，但有产品观点）
-
-### DeepAgent
+### Layer 3：产品预设（`agentica.presets`）
 
 ```python
-from agentica import DeepAgent
+from agentica.presets import coding_agent, workspace_agent, deep_agent
 
-agent = DeepAgent()
+agent = coding_agent(model="openai:gpt-4o", work_dir=".", permission="auto", os_sandbox=True)
 ```
 
-`DeepAgent` 是 batteries-included preset：默认启用 builtin tools、Workspace memory、conversation archive、memory extraction、context overflow handling、tool-result compression 和 experience capture。它是 CLI/Gateway 的推荐底座，但不是最小 SDK Core；库集成默认应从 `Agent` 开始，再显式打开需要的能力。
+- `coding_agent()`：代码开发 preset（文件、Shell、Web、Vision、Subagent、Skills + `PermissionMiddleware` + 可选 OS Sandbox）。
+- `workspace_agent()`：工作区持久记忆 preset（Workspace + `MemoryMiddleware` + 自动归档/抽取）。
+- `deep_agent()`：完整 batteries-included preset（CLI / Gateway 默认底座；底层类 `DeepAgent` 仍在 `agentica.agent.deep`）。
 
----
+### 终端渲染（独立函数，`agentica.agent.printer`）
 
-## Tier 2：主仓可选能力（`agentica[xxx]`）
+v2.0 已从 `Agent` 继承链中移除 `PrinterMixin`（不再提供 `agent.print_response*()` / `agent.cli_app()`）。终端输出请使用模块级独立函数：
 
-### Guardrails
+```python
+from agentica.agent.printer import print_result, print_stream, print_stream_sync
+from agentica.run.config import RunConfig
+
+print_result(await agent.run("总结 README.md"), work_dir=agent.work_dir)
+await print_stream(
+    agent.run_stream("重构 parser.py", config=RunConfig(stream_intermediate_steps=True)),
+    work_dir=agent.work_dir,
+)
+print_stream_sync(
+    agent.run_stream_sync("...", config=RunConfig(stream_intermediate_steps=True)),
+)
+```
+
+### Guardrails / Workspace / MCP / ACP
 
 ```python
 from agentica.guardrails import (
-    InputGuardrail, OutputGuardrail,
-    ToolInputGuardrail, ToolOutputGuardrail,
-    input_guardrail, output_guardrail,
+    InputGuardrail, OutputGuardrail, ToolInputGuardrail, ToolOutputGuardrail,
+    ToolContext, input_guardrail, output_guardrail,
+)
+from agentica.workspace import Workspace, WorkspaceConfig
+from agentica.mcp import MCPClient, MCPServer        # pip install "agentica[mcp]"
+from agentica.acp import ACPServer                   # stdio ACP server（零额外依赖）
+```
+
+### 第三方扩展工具包（`agentica-contrib-tools`）
+
+22 个第三方集成工具已从核心 SDK 拆分至独立子包 `agentica-contrib-tools`（`pip install agentica-contrib-tools`）：
+
+```python
+from agentica_contrib_tools import (
+    ArxivTool, CodeTool, DalleTool, DblpTool, E2BExecuteTool,
+    HackerNewsTool, JinaTool, MemoriTool, NewspaperTool, SQLTool,
+    WeatherTool, WikipediaTool, YFinanceTool,  # 等 22 个工具
 )
 ```
 
-### Gateway — 独立发行包 `agentica-gateway`（产品用 `uv tool install "agentica[gateway]"`；当库用 `uv add agentica-gateway`）
+### Gateway & TypeScript Client
 
-```python
-from agentica_gateway.main import app, main  # FastAPI app
-from agentica_gateway.channels import (
-    Channel, ChannelType, Message,
-    FeishuChannel,    # 需 agentica-gateway[feishu]（agentica[gateway] 已含）
-    TelegramChannel,  # 需 agentica-gateway[telegram]
-    DiscordChannel,   # 需 agentica-gateway[discord]
-    QQChannel,        # 需 agentica-gateway[qq]
-    WeComChannel,     # 需 agentica-gateway[wecom]
-    DingTalkChannel,  # 需 agentica-gateway[dingtalk]
-    WeChatChannel,    # 需 agentica-gateway[wechat]
-)
-```
-
-`agentica-gateway` 与 `agentica` 同版本发布，并精确锁定同版本的 `agentica`。旧路径 `agentica.gateway.*` 已移除，请改用 `agentica_gateway.*`。
-
-详见 [Web 与桌面端](advanced/gateway.md)、[微信与 IM](advanced/im.md)。
-
-### CLI（默认装的 Product Surface）
-
-```bash
-agentica             # 交互式模式
-agentica --query "..."
-```
-
-CLI 是面向最终用户的产品入口，默认使用 `DeepAgent` 体验。CLI 参数、权限模式、技能安装、日常任务命令和 TUI 行为属于 Product Surface，不应作为嵌入式 SDK 的最小依赖假设。
-
-### ACP（IDE 集成）— 基础安装自带，无需额外依赖
-
-```python
-from agentica.acp import ACPServer
-```
-
-ACP 走 stdio NDJSON，日志与 Agent 输出一律到 stderr；协议细节、会话恢复和第三方客户端示例见 [ACP 集成](advanced/acp.md)。
-
-### MCP（Model Context Protocol）— `uv add "agentica[mcp]"`
-
-```python
-from agentica.mcp import MCPClient, MCPServer
-```
-
-### Tools 扩展 — 细粒度 extras
-
-```python
-# uv add "agentica[arxiv]"
-from agentica.tools.arxiv_tool import ArxivTool
-
-# uv add "agentica[yfinance]"
-from agentica.tools.yfinance_tool import YFinanceTool
-
-# uv add "agentica[crawl]"
-from agentica.tools.url_crawler_tool import UrlCrawlerTool
-
-# uv add "agentica[ddg]"
-from agentica.tools.duckduckgo_tool import DuckDuckGoTool
-```
-
-超级组合（自己的项目用 `uv add`；产品隔离环境用 `uv tool install --force "agentica[…]"`）：
-
-```bash
-uv add "agentica[tools-search]"      # DDG + Wikipedia + Serper + Exa + Bocha
-uv add "agentica[tools-research]"    # arxiv + wikipedia + newspaper + dblp
-uv add "agentica[tools-finance]"     # yfinance
-uv add "agentica[tools-media]"       # dalle + cogview + cogvideo + ocr + image/video analysis
-```
+- **Gateway**（`agentica-gateway`）：`from agentica_gateway.main import app, main`，独立同版本发行包。
+- **CLI**：`agentica` / `from agentica.cli import main`，产品入口。
+- **`@agentica-ai/sdk`（`sdk-ts/`）**：运行中 `agentica-gateway` 的 HTTP/SSE 客户端，而非进程内 Python Agent SDK。
 
 ---
 
-## Tier 3：实验 / 过渡能力
-
-以下能力**可能随时演进**。新代码不建议深度依赖；现有用户可继续使用，但 major 版本可能调整。
+## Tier 3：实验 / 进阶能力
 
 ```python
-# 子 Agent（建议新代码用 @tool + Agent() 组合）
-from agentica.subagents import SubagentRegistry
-
-# 技能 / 经验（自进化能力）
-from agentica.skills import SkillRegistry
+from agentica.subagents import SubagentRegistry, SubagentConfig
+from agentica.skills import SkillRegistry, SkillLoader
 from agentica.experience import (
-    ExperienceCompiler,
-    SkillEvolutionManager,
-    SkillLifecycleHooks,        # v1.4.3+ 扩展协议（admission / promotion / failure）
-    NoopSkillLifecycleHooks,    # 默认 no-op 实现
+    ExperienceCompiler, SkillEvolutionManager,
+    SkillLifecycleHooks, NoopSkillLifecycleHooks,
 )
-
-# 压缩（引擎内部，尽量不直接依赖）
-from agentica.compression import CompressionManager
 ```
 
 ---
 
 ## Internal（不对外承诺）
 
-以下模块/路径属于内部实现，**外部代码不建议直接 import**，API 可能在任何 patch 版本变化：
-
-- `agentica._internal.*`（如果未来新增）
-- `agentica.utils.markdown_converter.MarkdownConverter`（内部文档转换工具）
-- `agentica.runner.Runner`（Agent 的执行引擎，通过 Agent.run() 访问）
-- `agentica.compression.*`（内部压缩管道）
-- `agentica.session.*` 的读模型（`catalog` / `rows` / `trace` / `index` / `search`）属内部，不承诺稳定
-
----
-
-## 默认 `__all__`（顶层 export）
-
-`agentica/__init__.py` 的 `__all__` 保留了向后兼容的大量 export，包括便捷 alias 如：
-
-- `Agent` / `RunResponse` / `RunEvent` / `Message` ...
-- `OpenAIChat` / `DeepSeek` / `Claude` / ... (所有 model provider 别名)
-- `BuiltinFileTool` / `BuiltinExecuteTool` / `CodeTool` / `McpTool` / ... (常用 tool)
-
-**推荐的新代码风格**（明确的 import 路径，对标 agno）：
-
-```python
-# ✅ 推荐
-from agentica import Agent, tool
-from agentica.model.openai import OpenAIChat
-from agentica.tools.builtin import BuiltinFileTool, BuiltinExecuteTool
-
-# ✅ 也可以（顶层快捷 import 作为 v1.x 稳定 API 长期支持）
-from agentica import Agent, OpenAIChat, BuiltinFileTool, BuiltinExecuteTool
-```
+- `agentica.runner.Runner`（通过 `run()` / `stream()` / `agent_loop()` 访问）
+- `agentica.compression.*`（内部压缩管道，外部请用 `CompactionMiddleware`）
+- `agentica.session.*` 读模型（`catalog` / `rows` / `trace` / `index` / `search`）
 
 ---
 
 ## 变更流程
 
-对 Tier 1 / Tier 2 符号的任何变更（新增字段、改签名、重命名、删除）必须：
-
-1. 在 PR 中说明变更理由与影响范围
-2. Tier 1 变更需写 RFC 到 `docs/rfcs/`
-3. 删除或改现有行为 → 必须 major bump
-4. 新增参数必须有默认值，不破坏现有调用
-5. `CHANGELOG.md` 列出变更
-
-Tier 3 变更不要求 RFC，但建议说明 dogfood 发现与选择依据。
+1. Tier 1 变更须在 `docs/rfcs/` 提出 RFC。
+2. 删除或修改现有行为必须 major bump。
+3. 新增参数必须带默认值，不破坏现有调用。
+4. `CHANGELOG.md` 必须列出变更与迁移指引。

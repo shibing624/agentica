@@ -15,7 +15,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import asyncio
 
-from agentica import Agent, OpenAIChat
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.agent.printer import print_result
 
 
 async def main():
@@ -37,7 +39,7 @@ async def main():
         instructions="你是一个个性化助手。请用中文回复，并根据上下文中的用户信息提供个性化服务。",
     )
     
-    await agent.print_response("请问候我并告诉我我的偏好设置")
+    print_result(await agent.run('请问候我并告诉我我的偏好设置'))
     
     # Example 2: Multiple agents sharing context
     print("\n" + "=" * 60)

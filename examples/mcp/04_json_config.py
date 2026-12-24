@@ -31,9 +31,11 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.mcp_tool import McpTool
 from agentica.mcp.config import MCPConfig
+from agentica.agent.printer import print_result
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _DATA_DIR = os.path.join(_SCRIPT_DIR, "..", "data")
@@ -86,7 +88,7 @@ async def demo_from_config():
                 tools=[mcp_tool],
             )
 
-            await agent.print_response("用工具计算 sqrt(144) + power(2, 10) 的结果")
+            print_result(await agent.run('用工具计算 sqrt(144) + power(2, 10) 的结果'))
 
     except ValueError as e:
         print(f"Config error: {e}")

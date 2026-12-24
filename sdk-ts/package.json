@@ -1,7 +1,7 @@
 {
   "name": "@agentica-ai/sdk",
   "version": "1.6.6",
-  "description": "TypeScript HTTP client for a running agentica-gateway. Not an Agent runtime.",
+  "description": "Gateway HTTP/SSE client for a running agentica-gateway server. Not the in-process Python Agent Harness SDK.",
   "author": "XuMing <xuming624@qq.com>",
   "license": "Apache-2.0",
   "type": "module",

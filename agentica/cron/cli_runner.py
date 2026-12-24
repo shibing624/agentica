@@ -149,8 +149,11 @@ class CliAgentRunner:
             profile=context.get("profile") or "",
             model_role=context.get("model_role") or "",
         )
-        if fresh and job_name and agent._session_log is not None and not agent._session_log.get_name():
-            agent._session_log.set_name(job_name[:60])
+        session_log = getattr(agent, "session_log", None)
+        if session_log is None:
+            session_log = getattr(agent, "_session_log", None)
+        if fresh and job_name and session_log is not None and not session_log.get_name():
+            session_log.set_name(job_name[:60])
         response = await agent.run(message=prompt, config=RunConfig(
             source=RunSource.cron, automated_input=True, input_meta=job_turn_meta(context),
             ticket_id=context.get("ticket_id") or None,

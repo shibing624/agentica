@@ -19,7 +19,8 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import TYPE_CHECKING, Callable, get_type_hints, Any, Dict, Union, Optional, Type, TypeVar, List
-from pydantic import BaseModel, Field, ValidationError, field_validator, validate_call
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, validate_call
+from agentica.tools.context import build_tool_context, find_tool_context_params
 from agentica.tools.origin import ToolOrigin
 from agentica.utils.json_parse import extract_json_array, extract_json_object
 from agentica.utils.log import logger
@@ -176,27 +177,165 @@ def _format_tool_error(function: "Function", exc: Exception) -> str:
     return text
 
 
-def _safe_validate_call(c: Callable) -> Callable:
-    """Wrap validate_call, stripping unresolvable forward-reference annotations.
+def _iter_wrapped_callables(c: Callable) -> List[Callable]:
+    """Return the underlying function(s) along a ``__wrapped__`` chain."""
+    chain: List[Callable] = []
+    seen: set[int] = set()
+    cur: Any = c.__func__ if inspect.ismethod(c) else c
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append(cur)
+        nxt = getattr(cur, "__wrapped__", None)
+        cur = nxt.__func__ if inspect.ismethod(nxt) else nxt
+    return chain
 
-    Pydantic's validate_call internally calls get_type_hints(), which tries to
-    eval string annotations like ``self: "Agent"``. If the referenced class isn't
-    importable in the function's module namespace, it raises NameError.
 
-    Fix: remove such annotations from __annotations__ before validation. We only
-    strip ``self`` (mixin methods) — other forward refs should be fixed at source.
+def _merged_callable_globals(c: Callable) -> Dict[str, Any]:
+    """Merge ``__globals__`` outermost-first so the innermost user function wins."""
+    globalns: Dict[str, Any] = {}
+    for fn in _iter_wrapped_callables(c):
+        g = getattr(fn, "__globals__", None)
+        if isinstance(g, dict):
+            globalns.update(g)
+    return globalns
+
+
+def _build_sanitized_validation_proxy(
+    c: Callable,
+    ctx_param_set: set[str],
+) -> Callable:
+    """Create a fresh thin proxy callable with sanitized signature/annotations.
+
+    Never mutates ``c.__annotations__`` or any wrapped function in place, making
+    concurrent ``Function.from_callable(shared_fn)`` calls completely race-free.
     """
-    # Handle bound methods - need to access underlying function via __func__
-    func = c.__func__ if inspect.ismethod(c) else c
-    annotations = getattr(func, "__annotations__", None)
-    if annotations and "self" in annotations and isinstance(annotations["self"], str):
-        # Don't mutate the original — copy annotations dict
-        func.__annotations__ = {k: v for k, v in annotations.items() if k != "self"}
-    return validate_call(c)
+    sig = inspect.signature(c)
+    globalns = _merged_callable_globals(c)
+    new_params = []
+    sanitized_annotations: Dict[str, Any] = {}
+
+    for name, param in sig.parameters.items():
+        ann = param.annotation
+        if name in ctx_param_set:
+            resolved: Any = Any
+        elif name == "self" and isinstance(ann, str):
+            resolved = inspect.Parameter.empty
+        elif isinstance(ann, str):
+            try:
+                resolved = eval(ann, globalns)
+            except Exception:
+                resolved = Any
+        else:
+            resolved = ann
+        new_params.append(param.replace(annotation=resolved))
+        if resolved is not inspect.Parameter.empty:
+            sanitized_annotations[name] = resolved
+
+    sanitized_sig = sig.replace(
+        parameters=new_params,
+        return_annotation=inspect.Signature.empty,
+    )
+
+    if inspect.iscoroutinefunction(c):
+        async def _proxy(*args: Any, **kwargs: Any) -> Any:
+            return await c(*args, **kwargs)
+    else:
+        def _proxy(*args: Any, **kwargs: Any) -> Any:
+            return c(*args, **kwargs)
+
+    _proxy.__name__ = getattr(c, "__name__", "_tool_proxy")
+    _proxy.__qualname__ = getattr(c, "__qualname__", _proxy.__name__)
+    _proxy.__doc__ = getattr(c, "__doc__", None)
+    _proxy.__signature__ = sanitized_sig
+    _proxy.__annotations__ = sanitized_annotations
+    return _proxy
+
+
+def _safe_validate_call(c: Callable) -> Callable:
+    """Wrap ``pydantic.validate_call`` safely for forward-ref ``self`` and ``ToolContext``.
+
+    - Never mutates ``c.__annotations__`` in place.
+    - For callables with ``ToolContext`` / ``ToolContext[DepsT]`` parameters or a
+      string forward-ref ``self`` annotation, builds a fresh thin proxy carrying
+      sanitized ``__signature__`` and ``__annotations__`` (replacing context params
+      with ``Any`` and stripping forward-ref ``self``) and passes that proxy to
+      ``pydantic.validate_call(..., config=ConfigDict(arbitrary_types_allowed=True))``.
+    """
+    ctx_params = find_tool_context_params(c)
+    ctx_param_set = set(ctx_params)
+    chain = _iter_wrapped_callables(c)
+    has_str_self = any(
+        isinstance(getattr(fn, "__annotations__", None), dict)
+        and isinstance(fn.__annotations__.get("self"), str)
+        for fn in chain
+    )
+
+    if not ctx_param_set and not has_str_self:
+        return validate_call(c)
+
+    proxy = _build_sanitized_validation_proxy(c, ctx_param_set)
+    if ctx_param_set:
+        validated = validate_call(proxy, config=ConfigDict(arbitrary_types_allowed=True))
+        try:
+            setattr(validated, "_tool_context_params", list(ctx_params))
+        except Exception:
+            pass
+    else:
+        validated = validate_call(proxy)
+    return validated
+
+
+def _resolve_param_type_hints(
+    entrypoint: Callable,
+    skip_params: set[str],
+) -> Dict[str, Any]:
+    """Resolve parameter type hints while tolerating unresolvable skipped params.
+
+    When ``from __future__ import annotations`` is active and a tool declares
+    ``ctx: ToolContext[LocalDeps]`` for a function-local ``LocalDeps``, calling
+    ``get_type_hints(entrypoint)`` raises ``NameError`` for the entire function.
+    Falling back to per-parameter resolution preserves full JSON Schema types
+    for all remaining LLM-facing parameters.
+    """
+    from inspect import signature
+
+    sig = signature(entrypoint)
+    try:
+        hints = get_type_hints(entrypoint)
+        return {
+            name: hints[name]
+            for name in sig.parameters
+            if name in hints and name != "return" and name not in skip_params
+        }
+    except NameError:
+        pass
+
+    # Per-parameter fallback when a skipped annotation (e.g. local DepsT) caused NameError.
+    globalns = _merged_callable_globals(entrypoint)
+
+    resolved: Dict[str, Any] = {}
+    for name, param in sig.parameters.items():
+        if name == "return" or name in skip_params:
+            continue
+        ann = param.annotation
+        if ann is inspect.Parameter.empty:
+            continue
+        if isinstance(ann, str):
+            try:
+                resolved[name] = eval(ann, globalns)
+            except Exception:
+                continue
+        else:
+            resolved[name] = ann
+    return resolved
 
 
 class Function(BaseModel):
-    """Model for storing functions that can be called by an agent."""
+    """Single callable tool definition exposed to an LLM.
+
+    Also aliased as ``SingleTool`` in SDK v2 Phase 3 (will become the canonical
+    top-level ``Tool`` in v2.0, while multi-function containers use ``Toolset``).
+    """
 
     # The name of the function to be called.
     # Must match ^[a-zA-Z0-9_-]{1,64}$ (validated below).
@@ -301,6 +440,8 @@ class Function(BaseModel):
     # The reference chain Agent -> Model -> functions -> Function._agent -> Agent
     # would cause memory leaks without weakref.
     _agent_ref: Optional[weakref.ReferenceType] = None
+    # Parameter names annotated as ToolContext / ToolContext[DepsT] to inject at call time.
+    _tool_context_params: List[str] = []
 
     @property
     def _agent(self) -> Optional[Any]:
@@ -338,6 +479,10 @@ class Function(BaseModel):
     def _parse_parameters(entrypoint: Callable, strict: bool = False) -> Dict[str, Any]:
         """Parse callable's type hints and docstring ``Args:`` into JSON Schema parameters.
 
+        Automatically omits runtime-injected parameters (``agent`` and any
+        parameter annotated as ``ToolContext`` / ``ToolContext[DepsT]``) from
+        both ``properties`` and ``required``.
+
         Shared logic for from_callable() and process_entrypoint().
         """
         from inspect import getdoc, signature
@@ -345,19 +490,10 @@ class Function(BaseModel):
 
         parameters: Dict[str, Any] = {"type": "object", "properties": {}, "required": []}
         sig = signature(entrypoint)
-        try:
-            type_hints = get_type_hints(entrypoint)
-        except NameError:
-            type_hints = {}
+        ctx_params = set(find_tool_context_params(entrypoint))
+        skip_params = {"self", "agent", *ctx_params}
 
-        if "agent" in sig.parameters:
-            type_hints.pop("agent", None)
-
-        param_type_hints = {
-            name: type_hints[name]
-            for name in sig.parameters
-            if name in type_hints and name != "return" and name != "agent"
-        }
+        param_type_hints = _resolve_param_type_hints(entrypoint, skip_params)
         parameters = get_json_schema(type_hints=param_type_hints, strict=strict)
 
         _, arg_docs = parse_docstring_sections(getdoc(entrypoint))
@@ -366,12 +502,14 @@ class Function(BaseModel):
                 prop["description"] = arg_docs[name]
 
         if strict:
-            parameters["required"] = [name for name in parameters["properties"] if name != "agent"]
+            parameters["required"] = [
+                name for name in parameters["properties"] if name not in skip_params
+            ]
         else:
             parameters["required"] = [
                 name
                 for name, param in sig.parameters.items()
-                if param.default == param.empty and name != "self" and name != "agent"
+                if param.default == param.empty and name not in skip_params
             ]
         return parameters
 
@@ -381,6 +519,7 @@ class Function(BaseModel):
         from agentica.utils.json_schema import parse_docstring_sections
 
         function_name = normalize_tool_name(c.__name__)
+        ctx_params = find_tool_context_params(c)
         try:
             parameters = cls._parse_parameters(c, strict=strict)
         except Exception as e:
@@ -393,7 +532,7 @@ class Function(BaseModel):
         # Check for @tool decorator metadata
         metadata = getattr(c, "_tool_metadata", None)
         if metadata:
-            return cls(
+            fn = cls(
                 name=metadata["name"],
                 description=metadata.get("description") or doc_description,
                 parameters=parameters,
@@ -407,13 +546,15 @@ class Function(BaseModel):
                 interrupt_behavior=metadata.get("interrupt_behavior", "cancel"),
                 available_when=metadata.get("available_when", None),
             )
-
-        return cls(
-            name=function_name,
-            description=doc_description,
-            parameters=parameters,
-            entrypoint=_safe_validate_call(c),
-        )
+        else:
+            fn = cls(
+                name=function_name,
+                description=doc_description,
+                parameters=parameters,
+                entrypoint=_safe_validate_call(c),
+            )
+        fn._tool_context_params = list(ctx_params)
+        return fn
 
     def process_entrypoint(self, strict: bool = False):
         """Process the entrypoint and make it ready for use by an agent."""
@@ -423,6 +564,9 @@ class Function(BaseModel):
             return
         if self.entrypoint is None:
             return
+
+        ctx_params = find_tool_context_params(self.entrypoint)
+        self._tool_context_params = list(ctx_params)
 
         try:
             if self.parameters_override is not None:
@@ -566,6 +710,21 @@ class FunctionCall(BaseModel):
             args["fc"] = self
         return args
 
+    def _build_tool_context_args(self, func: Callable) -> Dict[str, Any]:
+        """Construct and map ``ToolContext`` for any annotated context params."""
+        ctx_params = (
+            list(self.function._tool_context_params)
+            if self.function._tool_context_params
+            else find_tool_context_params(func)
+        )
+        if not ctx_params:
+            return {}
+        ctx = build_tool_context(
+            tool_call_id=self.call_id,
+            fallback_agent=self.function._agent,
+        )
+        return {name: ctx for name in ctx_params}
+
     async def _run_hook(self, hook: Optional[Callable]) -> None:
         """Execute a pre/post hook if it exists."""
         if hook is None:
@@ -619,6 +778,10 @@ class FunctionCall(BaseModel):
         entrypoint_args = self._build_args(self.function.entrypoint)
         if self.arguments is not None:
             entrypoint_args.update(self.arguments)
+        # Inject ToolContext AFTER LLM arguments so model input can never clobber it.
+        ctx_args = self._build_tool_context_args(self.function.entrypoint)
+        if ctx_args:
+            entrypoint_args.update(ctx_args)
 
         # Execute the function
         try:
@@ -640,6 +803,10 @@ class FunctionCall(BaseModel):
         except asyncio.CancelledError:
             raise
         except Exception as e:
+            from agentica.run.response import AgentCancelledError
+
+            if isinstance(e, AgentCancelledError):
+                raise
             # Translate to a clean, actionable error: this is what the model
             # sees as the tool result and what we surface in the CLI. Avoid
             # ``logger.exception`` here — it dumps a full Python traceback to
@@ -667,7 +834,10 @@ class FunctionCall(BaseModel):
 
 
 class ModelTool(BaseModel):
-    """Model for Tools"""
+    """Provider-hosted tool specification (e.g. web_search, code_interpreter).
+
+    Also aliased as ``HostedTool`` in SDK v2.
+    """
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -973,7 +1143,11 @@ def remove_function_calls_from_string(
 
 
 class Tool:
-    """Tool for managing functions."""
+    """Multi-function tool container (canonical SDK v2 name: ``Toolset``).
+
+    Groups related callable ``Function`` tools together with shared configuration,
+    optional system prompts, and lifecycle hooks (``clone``, ``close``).
+    """
 
     def __init__(self, name: str = "tool", description: str = ""):
         self.name: str = name
@@ -1119,3 +1293,10 @@ class Tool:
 
     def __str__(self):
         return self.__repr__()
+
+
+# Semantic SDK v2 aliases preparing for Phase 4's top-level switch
+# (Tool = single callable tool, Toolset = multi-tool collection, HostedTool = provider tool).
+SingleTool = Function
+Toolset = Tool
+HostedTool = ModelTool

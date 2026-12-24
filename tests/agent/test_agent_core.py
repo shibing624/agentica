@@ -267,7 +267,7 @@ class TestAgentRun:
     def test_run_entrypoint_signatures_match(self):
         expected = [
             "self", "message", "messages", "audio", "images", "videos",
-            "timeout", "hooks", "config", "kwargs",
+            "timeout", "hooks", "config", "options", "session", "deps", "kwargs",
         ]
         for method_name in ("run", "run_stream", "run_sync", "run_stream_sync"):
             signature = inspect.signature(getattr(Agent, method_name))
@@ -487,17 +487,17 @@ class TestAsyncFirstNamingConvention:
         agent = Agent(name="A")
         assert not hasattr(agent, "arun_stream")
 
-    def test_no_aprint_response_method(self):
+    def test_no_legacy_printer_methods_on_agent(self):
         agent = Agent(name="A")
-        assert not hasattr(agent, "aprint_response")
-
-    def test_print_response_is_async(self):
-        agent = Agent(name="A")
-        assert asyncio.iscoroutinefunction(agent.print_response)
-
-    def test_print_response_sync_is_regular(self):
-        agent = Agent(name="A")
-        assert not asyncio.iscoroutinefunction(agent.print_response_sync)
+        for name in (
+            "aprint_response",
+            "print_response",
+            "print_response_sync",
+            "print_response_stream",
+            "print_response_stream_sync",
+            "cli_app",
+        ):
+            assert not hasattr(agent, name)
 
 
 class TestAgentFromParts:
@@ -561,9 +561,10 @@ class TestPrintResponseStreamParallelToolResults:
         return _stream
 
     def _run(self, capsys, **kwargs):
+        from agentica.agent.printer import print_stream
         agent = Agent(name="A", model=_make_model())
         agent.run_stream = self._parallel_batch_stream()
-        asyncio.run(agent.print_response_stream("go", show_message=False, **kwargs))
+        asyncio.run(print_stream(agent.run_stream("go"), **kwargs))
         return capsys.readouterr().out
 
     def test_call_lines_use_format_tool_display(self, capsys):
@@ -637,9 +638,10 @@ class TestPrintResponseStreamThinkingAndTools:
             yield RunResponse(event=RunEvent.run_response.value, reasoning_content="second think")
             yield RunResponse(event=RunEvent.run_response.value, content="final")
 
+        from agentica.agent.printer import print_stream
         agent = Agent(name="A", model=_make_model())
         agent.run_stream = _stream
-        asyncio.run(agent.print_response_stream("go", show_message=False))
+        asyncio.run(print_stream(agent.run_stream("go")))
         out = capsys.readouterr().out
         assert out.count("💭 THINKING") == 2
         assert "first think" in out

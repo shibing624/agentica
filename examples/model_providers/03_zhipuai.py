@@ -12,7 +12,9 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, ZhipuAIChat, UserMessage
+from agentica import Agent, create_model
+from agentica.model.message import UserMessage
+from agentica.agent.printer import print_stream
 
 
 async def main():
@@ -21,7 +23,7 @@ async def main():
     print("Example 1: Direct ZhipuAI Model Usage")
     print("=" * 60)
     
-    model = ZhipuAIChat()
+    model = create_model("zhipuai:glm-4.7-flash")
     print(f"Model: {model}")
     
     messages = [UserMessage("一句话介绍北京")]
@@ -48,10 +50,10 @@ async def main():
     print("=" * 60)
     
     agent = Agent(
-        model=ZhipuAIChat(),
+        model=create_model("zhipuai:glm-4.7-flash"),
     )
     
-    await agent.print_response_stream("一句话简单介绍一下《红楼梦》")
+    await print_stream(agent.run_stream('一句话简单介绍一下《红楼梦》'))
 
 
 if __name__ == "__main__":

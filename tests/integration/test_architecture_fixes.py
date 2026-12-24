@@ -499,7 +499,7 @@ class TestBuiltinTaskToolExtraction(unittest.TestCase):
         self.assertIsNotNone(BuiltinTaskTool)
 
     def test_import_from_top_level(self):
-        from agentica import BuiltinTaskTool
+        from agentica.tools.builtin_task_tool import BuiltinTaskTool
         self.assertIsNotNone(BuiltinTaskTool)
 
     def test_same_class(self):

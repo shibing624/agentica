@@ -22,7 +22,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, HistoryConfig, OpenAIChat
+from agentica import Agent
+from agentica.agent.config import HistoryConfig
+from agentica.model.openai.chat import OpenAIChat
 from agentica.model.message import Message
 
 

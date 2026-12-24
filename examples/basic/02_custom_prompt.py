@@ -14,7 +14,9 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.agent.printer import print_stream
 
 
 async def main():
@@ -29,7 +31,7 @@ async def main():
         debug=True,
     )
 
-    await agent.print_response_stream("介绍一下唐朝")
+    await print_stream(agent.run_stream('介绍一下唐朝'))
 
     # Example 2: Custom user messages with message list input
     print("\n" + "=" * 60)
@@ -63,7 +65,7 @@ async def main():
         ],
     )
 
-    await agent3.print_response_stream("如何用Python实现快速排序?")
+    await print_stream(agent3.run_stream('如何用Python实现快速排序?'))
 
 
 if __name__ == "__main__":

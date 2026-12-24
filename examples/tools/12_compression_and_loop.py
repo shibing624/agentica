@@ -107,7 +107,8 @@ def demo_auto_compact_config():
 
 async def demo_loop_state_management():
     """展示 Agent Loop 状态管理：安全阀 + 重试计数器。"""
-    from agentica import Agent, OpenAIChat
+    from agentica import Agent
+    from agentica.model.openai.chat import OpenAIChat
 
     print("=" * 60)
     print("Demo 3: Agent Loop 状态管理")
@@ -148,7 +149,8 @@ async def demo_loop_state_management():
 
 async def demo_compression_with_agent():
     """展示 Agent 使用 CompressionManager 自动管理上下文。"""
-    from agentica import Agent, OpenAIChat
+    from agentica import Agent
+    from agentica.model.openai.chat import OpenAIChat
     from agentica.agent.config import ToolConfig
     from agentica.compression.manager import CompressionManager
 

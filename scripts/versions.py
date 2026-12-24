@@ -86,6 +86,10 @@ def targets() -> dict[Path, tuple]:
         ROOT / "gateway/pyproject.toml#pin": _sub(rf'"agentica==({_SEMVER})"', "", count=1),
         # agentica[gateway|telegram|...] → agentica-gateway, exact (8 extras).
         ROOT / "pyproject.toml#extras": _sub(rf'"agentica-gateway\[[a-z]+\]==({_SEMVER})"', "", count=8),
+        ROOT / "contrib-tools/pyproject.toml": _sub(rf'^version = "({_SEMVER})"', "", count=1),
+        ROOT / "contrib-tools/src/agentica_contrib_tools/__init__.py": _sub(
+            rf'^__version__ = "({_SEMVER})"', "", count=1
+        ),
     }
     for pkg in ("desktop", "sdk-ts"):
         t[ROOT / pkg / "package.json"] = _json_version(ROOT / pkg / "package.json")

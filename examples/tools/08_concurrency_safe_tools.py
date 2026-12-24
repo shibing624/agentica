@@ -157,7 +157,8 @@ async def write_config(filename: str, content: str) -> str:
 
 async def demo_agent_concurrency_safe():
     """Agent 使用混合只读/写入工具，框架自动分流并发。"""
-    from agentica import Agent, OpenAIChat
+    from agentica import Agent
+    from agentica.model.openai.chat import OpenAIChat
 
     print("\n" + "=" * 60)
     print("Demo 2: Agent 混合工具 — 框架自动并发分流")

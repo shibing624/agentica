@@ -70,7 +70,7 @@ class TestToolRegistry(unittest.TestCase):
 
     def test_common_tools_registered(self):
         """Test common tools are registered."""
-        expected_tools = ["arxiv", "duckduckgo", "wikipedia"]
+        expected_tools = ["baidu_search", "duckduckgo", "search_serper"]
         for tool in expected_tools:
             self.assertIn(tool, TOOL_REGISTRY)
 

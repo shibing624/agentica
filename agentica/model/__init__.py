@@ -14,8 +14,8 @@ Core providers:
 
 OpenAI-compatible providers (DeepSeek, Qwen, ZhipuAI, Moonshot, Ark, Together,
 Grok, Yi, Nvidia, Sambanova, OpenRouter, Fireworks, InternLM): use the
-top-level factories from ``agentica`` directly, e.g.::
+unified ``create_model("provider:model_id")`` factory (or ``agentica.llm``), e.g.::
 
-    from agentica import DeepSeekChat, ZhipuAIChat
-    model = DeepSeekChat(id="deepseek-v4-pro")
+    from agentica import create_model
+    model = create_model("deepseek:deepseek-v4-pro")
 """

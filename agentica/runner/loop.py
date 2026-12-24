@@ -35,18 +35,34 @@ from agentica.guardrails.agent import (
 from agentica.guardrails.core import GuardrailTriggered
 from agentica.agent.hooks import RunHooks, _CompositeAgentHooks, _CompositeRunHooks
 from agentica.memory import AgentRun
+from agentica.middleware.base import (
+    MiddlewareChain,
+    ModelCallRequest,
+)
+from agentica.middleware.guardrail import GuardrailViolation
 from agentica.model.base import Model
 from agentica.model.loop_state import LoopState
 from agentica.model.message import Message
 from agentica.model.response import ContentFilterError, ModelResponse, ModelResponseEvent
 from agentica.notify.wire import clip_text
 from agentica.run.context import RunContext, RunSource, TaskAnchor
-from agentica.run.events import RunEventType
+from agentica.run.events import (
+    ReasoningDeltaEvent,
+    RunEventType,
+    TextDeltaEvent,
+    emit_agent_event,
+    event_from_dict,
+)
 from agentica.run.response import (
     AgentCancelledError,
     RunBreakReason,
     RunEvent,
     RunResponse,
+)
+from agentica.run.state import (
+    RunState,
+    reset_current_run_state,
+    set_current_run_state,
 )
 from agentica.security.redact import redact_sensitive_text
 from agentica.ticket import enter_ticket, reset_ticket_id
@@ -71,7 +87,7 @@ from agentica.runner.multimodal_fallback import (
     messages_carry_images,
 )
 from agentica.runner.retry_fallback import RetryMixin, _is_request_rejected, _retry_wait_seconds
-from agentica.runner.types import LoopBreak, ToolHandlingResult
+from agentica.runner.types import LoopBreak, ModelCallResult, ToolHandlingResult
 
 
 def _tool_preview(tool_args: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -126,6 +142,188 @@ class LoopMixin:
     agent: Any
     _build_langfuse_trace_input: Any
     _tool_records_from_messages: Any
+
+    @staticmethod
+    def _resolve_middleware_chain(agent: "Agent") -> Optional[MiddlewareChain]:
+        chain = getattr(agent, "_middleware_chain", None)
+        if chain is not None:
+            return chain if chain else None
+        mws = getattr(agent, "middleware", None)
+        if mws:
+            return MiddlewareChain(mws)
+        return None
+
+    @staticmethod
+    async def _transform_messages_with_middleware(
+        middleware_chain: Optional[MiddlewareChain],
+        run_state: RunState,
+        messages_for_model: List[Message],
+    ) -> None:
+        if middleware_chain is None or not middleware_chain.has_transform_messages:
+            return
+        transformed = await middleware_chain.transform_messages(
+            run_state, list(messages_for_model)
+        )
+        if transformed is not None:
+            messages_for_model[:] = [
+                m if isinstance(m, Message) else Message.model_validate(m)
+                for m in transformed
+            ]
+
+    async def _call_model_with_middleware(
+        self,
+        *,
+        middleware_chain: Optional[MiddlewareChain],
+        run_state: RunState,
+        active_model: "Model",
+        messages_for_model: List[Message],
+        loop_state: "LoopState",
+        agent: "Agent",
+        stream: bool,
+        after_content_filter: bool = False,
+    ) -> ModelCallResult:
+        if middleware_chain is None or not middleware_chain.has_wrap_model_call:
+            if stream or after_content_filter:
+                return await self._call_with_retry(
+                    active_model,
+                    messages_for_model,
+                    loop_state,
+                    agent,
+                    stream=stream,
+                    after_content_filter=after_content_filter,
+                )
+            return await self._call_with_retry(
+                active_model,
+                messages_for_model,
+                loop_state,
+                agent,
+                stream=False,
+            )
+
+        call_start = len(messages_for_model)
+        mw_req = ModelCallRequest(
+            model=active_model,
+            messages=messages_for_model,
+            stream=stream,
+            tools=getattr(active_model, "tools", None),
+        )
+        inner_call_box: List[ModelCallResult] = []
+
+        async def _inner(req: ModelCallRequest) -> Any:
+            nonlocal call_start
+            req_swapped = req.messages is not messages_for_model
+            if req_swapped:
+                messages_for_model[:] = list(req.messages)
+            call_start = len(messages_for_model)
+            if req.stream or after_content_filter:
+                mc = await self._call_with_retry(
+                    req.model,
+                    messages_for_model,
+                    loop_state,
+                    agent,
+                    stream=req.stream,
+                    after_content_filter=after_content_filter,
+                )
+            else:
+                mc = await self._call_with_retry(
+                    req.model,
+                    messages_for_model,
+                    loop_state,
+                    agent,
+                    stream=False,
+                )
+            inner_call_box.append(mc)
+            if req_swapped:
+                if req.stream and hasattr(mc.response, "__aiter__"):
+                    orig_stream = mc.response
+
+                    async def _sync_stream(
+                        stream_it: Any = orig_stream,
+                        target_req: ModelCallRequest = req,
+                        start_idx: int = call_start,
+                    ) -> AsyncIterator[Any]:
+                        try:
+                            async for chunk in stream_it:
+                                yield chunk
+                        finally:
+                            if len(messages_for_model) > start_idx:
+                                target_req.messages.extend(messages_for_model[start_idx:])
+
+                    return _sync_stream()
+                if len(messages_for_model) > call_start:
+                    req.messages.extend(messages_for_model[call_start:])
+            return mc.response
+
+        mw_resp = await middleware_chain.wrap_model_call(run_state, mw_req, _inner)
+        if inner_call_box:
+            base_call = inner_call_box[-1]
+            if stream:
+                return ModelCallResult(
+                    response=mw_resp,
+                    used_model=base_call.used_model,
+                    used_fallback=base_call.used_fallback,
+                )
+            final_resp = (
+                mw_resp if isinstance(mw_resp, ModelResponse) else base_call.response
+            )
+            if isinstance(mw_resp, ModelResponse) and mw_resp is not base_call.response:
+                last_asst = self._get_last_assistant_message(messages_for_model)
+                if last_asst is not None and not last_asst.tool_calls:
+                    last_asst.content = mw_resp.content
+            return ModelCallResult(
+                response=final_resp,
+                used_model=base_call.used_model,
+                used_fallback=base_call.used_fallback,
+            )
+
+        # Short-circuited by middleware without calling the underlying model.
+        used_model = mw_req.model
+        if stream:
+            if isinstance(mw_resp, ModelResponse):
+                async def _single_chunk_stream(
+                    resp_obj: ModelResponse = mw_resp,
+                ) -> AsyncIterator[ModelResponse]:
+                    if len(messages_for_model) == call_start:
+                        messages_for_model.append(
+                            Message(
+                                role="assistant",
+                                content=resp_obj.content,
+                                reasoning_content=resp_obj.reasoning_content,
+                                finish_reason=resp_obj.finish_reason,
+                            )
+                        )
+                    yield resp_obj
+
+                return ModelCallResult(
+                    response=_single_chunk_stream(),
+                    used_model=used_model,
+                    used_fallback=False,
+                )
+            return ModelCallResult(
+                response=mw_resp,
+                used_model=used_model,
+                used_fallback=False,
+            )
+
+        final_resp = (
+            mw_resp
+            if isinstance(mw_resp, ModelResponse)
+            else ModelResponse(content="" if mw_resp is None else str(mw_resp))
+        )
+        if len(messages_for_model) == call_start:
+            messages_for_model.append(
+                Message(
+                    role="assistant",
+                    content=final_resp.content,
+                    reasoning_content=final_resp.reasoning_content,
+                    finish_reason=final_resp.finish_reason,
+                )
+            )
+        return ModelCallResult(
+            response=final_resp,
+            used_model=used_model,
+            used_fallback=False,
+        )
 
     @staticmethod
     def _response_has_tool_calls(messages: List[Message]) -> bool:
@@ -383,20 +581,17 @@ class LoopMixin:
         logger.warning(
             f"[fallback.recovered] primary={primary_id} -> used={used_model.id} (trigger=empty_response)"
         )
-        cb = agent._event_callback
-        if cb is not None:
-            try:
-                cb(
-                    {
-                        "type": "fallback.recovered",
-                        "agent_name": agent.name or "Agent",
-                        "primary_model": primary_id,
-                        "used_model": used_model.id,
-                        "trigger": "empty_response",
-                    }
-                )
-            except Exception as e:
-                logger.warning(f"event callback failed for fallback.recovered: {e}")
+        emit_agent_event(
+            agent,
+            {
+                "type": "fallback.recovered",
+                "agent_name": agent.name or "Agent",
+                "primary_model": primary_id,
+                "used_model": used_model.id,
+                "trigger": "empty_response",
+            },
+            channel="main",
+        )
 
     def _loop_safety_checks(
         self,
@@ -936,6 +1131,7 @@ class LoopMixin:
         enabled_tools: Optional[List[str]] = None,
         enabled_skills: Optional[List[str]] = None,
         source: RunSource = RunSource.sdk,
+        _run_state: Optional[RunState] = None,
         **kwargs: Any,
     ) -> AsyncIterator[RunResponse]:
         """Unified execution engine.
@@ -978,7 +1174,25 @@ class LoopMixin:
         # calls typically run on their own asyncio Tasks. Users who chain
         # multiple ``arun`` calls on the *same* Task and need strict per-run
         # isolation can wrap them in ``agentica.utils.log.bind_run_context``.
-        _pregen_run_id = str(uuid4())
+        run_state = _run_state if _run_state is not None else RunState()
+        run_state._target_agent = agent
+        run_state.run_input = message if message is not None else messages
+        run_state.run_max_cost_usd = agent._run_max_cost_usd
+        run_state.run_timeout = agent._run_timeout
+        run_state.run_max_turns = agent._run_max_turns
+        run_state.run_fallback_models = list(agent._run_fallback_models)
+        run_state.run_fallback_on_break = agent._run_fallback_on_break
+        run_state.run_automated_input = agent._run_automated_input
+        run_state.run_channel = agent._run_channel
+        run_state.run_input_meta = agent._run_input_meta
+        run_state.run_ticket_id = agent._run_ticket_id
+        run_state.run_on_user_logged = agent._run_on_user_logged
+        run_state.run_max_api_retry = agent._run_max_api_retry
+        run_state.enabled_tools = enabled_tools
+        run_state.enabled_skills = enabled_skills
+        agent._active_run_state = run_state
+
+        _pregen_run_id = run_state.run_id
         _run_id_var.set(_short(_pregen_run_id))
         if agent._parent_run_id:
             _parent_run_id_var.set(_short(agent._parent_run_id))
@@ -1018,6 +1232,7 @@ class LoopMixin:
             # and clears any stale guidance from a prior run). Keeps steer()'s
             # accept/reject decision atomic w.r.t. run start/end.
             agent._begin_steer_window()
+            run_state.running = True
             # CHAT-level lines are the conversation flow record. Print the
             # full user message — turn boundaries are *the* thing to keep at
             # CHAT level, so truncating them defeats the purpose of the level.
@@ -1064,6 +1279,8 @@ class LoopMixin:
             try:
                 agent._run_loop = asyncio.get_running_loop()
                 agent._run_task = asyncio.current_task()
+                run_state.run_loop = agent._run_loop
+                run_state.run_task = agent._run_task
             except RuntimeError:
                 pass
             # SDK-first run lifecycle (arch_v5.md Phase 0/1/3):
@@ -1129,14 +1346,43 @@ class LoopMixin:
             )
             agent.run_context = _run_ctx
             agent.run_id = _run_ctx.run_id
+            run_state.run_context = _run_ctx
             _restore_guidance_after_run = False
             _saved_tool_policy_prompts: List[str] = []
             _saved_session_guidance_prompts: List[str] = []
             _saved_session_guidance_snapshot: Optional[str] = None
+            middleware_chain = self._resolve_middleware_chain(agent)
+            _mw_run_end_called = False
+            _mw_event_unsub: Optional[Any] = None
+            _mw_event_tasks: List[asyncio.Task[Any]] = []
+            if middleware_chain is not None and middleware_chain.has_on_event and hasattr(agent, "subscribe"):
+                def _on_bus_event_for_middleware(payload: Any) -> None:
+                    typed = (
+                        event_from_dict(payload, run_id=run_state.run_id)
+                        if isinstance(payload, dict)
+                        else payload
+                    )
+                    if typed is None:
+                        return
+                    try:
+                        loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        return
+                    task = loop.create_task(middleware_chain.on_event(run_state, typed))
+                    _mw_event_tasks.append(task)
+
+                _mw_event_unsub = agent.subscribe(_on_bus_event_for_middleware, channel="main")
             try:  # R-01 fix: ensure _running is reset on any exception
                 agent.stream = stream and agent.is_streamable
                 agent.stream_intermediate_steps = stream_intermediate_steps and agent.stream
-                agent.run_response = RunResponse(run_id=agent.run_id, agent_id=agent.agent_id)
+                run_state.stream = agent.stream
+                run_state.stream_intermediate_steps = agent.stream_intermediate_steps
+                agent.run_response = RunResponse(
+                    run_id=agent.run_id,
+                    agent_id=agent.agent_id,
+                    session_id=agent.session_id,
+                )
+                run_state.run_response = agent.run_response
                 agent._hook_recorder.reset()
                 # Guards the cancel handler: once the success path has persisted
                 # this turn to working_memory, a Ctrl+C during the post-completion
@@ -1279,6 +1525,7 @@ class LoopMixin:
                     effective_hooks = agent._default_run_hooks
                 if effective_hooks is not None:
                     agent._run_hooks = effective_hooks
+                    run_state.run_hooks = effective_hooks
 
                 # Wire HookRecorder as observer so composites record each leaf
                 # invocation without duplicating dispatch logic in Runner/Model.
@@ -1363,6 +1610,7 @@ class LoopMixin:
                         _user_message.automated = True
                 num_input_messages = len(messages_for_model)
                 agent._run_messages = messages_for_model
+                run_state.run_messages = messages_for_model
                 loop_state.input_message_ids = {id(m) for m in messages_for_model}
                 # Open the turn for incremental writes: everything this turn puts
                 # on disk mid-flight is recorded so the end-of-turn write becomes
@@ -1437,6 +1685,9 @@ class LoopMixin:
                         await self._maybe_compress_messages(
                             messages_for_model, agent, active_model, loop_state
                         )
+                        await self._transform_messages_with_middleware(
+                            middleware_chain, run_state, messages_for_model
+                        )
 
                         call_start = len(messages_for_model)
                         # Each LLM call is its own reply. Accumulating across
@@ -1471,11 +1722,13 @@ class LoopMixin:
                             # arrives, so the last write wins.
                             phase_ends: dict[str, float] = {}
                             try:
-                                model_call = await self._call_with_retry(
-                                    active_model,
-                                    messages_for_model,
-                                    loop_state,
-                                    agent,
+                                model_call = await self._call_model_with_middleware(
+                                    middleware_chain=middleware_chain,
+                                    run_state=run_state,
+                                    active_model=active_model,
+                                    messages_for_model=messages_for_model,
+                                    loop_state=loop_state,
+                                    agent=agent,
                                     stream=True,
                                     after_content_filter=_content_filter_advance,
                                 )
@@ -1503,6 +1756,14 @@ class LoopMixin:
                                                     model_response.reasoning_content = ""
                                                 model_response.reasoning_content += model_response_chunk.reasoning_content
                                                 phase_ends["thinking"] = time.time()
+                                                if middleware_chain is not None and middleware_chain.has_on_event:
+                                                    await middleware_chain.on_event(
+                                                        run_state,
+                                                        ReasoningDeltaEvent(
+                                                            delta=str(model_response_chunk.reasoning_content),
+                                                            run_id=run_state.run_id,
+                                                        ),
+                                                    )
                                                 yield RunResponse(
                                                     event=RunEvent.run_response,
                                                     reasoning_content=model_response_chunk.reasoning_content,
@@ -1512,6 +1773,14 @@ class LoopMixin:
                                             if model_response_chunk.content is not None and model_response.content is not None:
                                                 model_response.content += model_response_chunk.content
                                                 phase_ends["text"] = time.time()
+                                                if middleware_chain is not None and middleware_chain.has_on_event:
+                                                    await middleware_chain.on_event(
+                                                        run_state,
+                                                        TextDeltaEvent(
+                                                            delta=str(model_response_chunk.content),
+                                                            run_id=run_state.run_id,
+                                                        ),
+                                                    )
                                                 yield RunResponse(
                                                     event=RunEvent.run_response,
                                                     content=model_response_chunk.content,
@@ -1526,6 +1795,8 @@ class LoopMixin:
                                             f"finish_reason={active_model.last_finish_reason!r}",
                                         )
                                 except Exception as exc:
+                                    if isinstance(exc, GuardrailViolation):
+                                        raise
                                     # _call_with_retry's tool-history sanitize-retry never
                                     # fires for streaming: it only wraps generator
                                     # *creation* (lazy, no HTTP call yet), not consumption
@@ -1856,6 +2127,9 @@ class LoopMixin:
                         await self._maybe_compress_messages(
                             messages_for_model, agent, active_model, loop_state
                         )
+                        await self._transform_messages_with_middleware(
+                            middleware_chain, run_state, messages_for_model
+                        )
 
                         # --- Lifecycle: LLM start (non-stream) ---
                         await self._dispatch_run_hook(
@@ -1868,8 +2142,14 @@ class LoopMixin:
                         self._trace_event(agent, "request_begin")
                         _trace_status = "failed"
                         try:
-                            model_call = await self._call_with_retry(
-                                active_model, messages_for_model, loop_state, agent, stream=False
+                            model_call = await self._call_model_with_middleware(
+                                middleware_chain=middleware_chain,
+                                run_state=run_state,
+                                active_model=active_model,
+                                messages_for_model=messages_for_model,
+                                loop_state=loop_state,
+                                agent=agent,
+                                stream=False,
                             )
                             model_response = model_call.response
                             active_model = model_call.used_model
@@ -2136,6 +2416,9 @@ class LoopMixin:
                     "on_agent_end",
                     lambda hook: hook.on_agent_end(agent=agent, output=_output),
                 )
+                if middleware_chain is not None and middleware_chain.has_on_run_end:
+                    _mw_run_end_called = True
+                    await middleware_chain.on_run_end(run_state, agent.run_response)
 
                 if not agent.stream:
                     yield agent.run_response
@@ -2326,7 +2609,7 @@ class LoopMixin:
                 # answered from the previous turn's context. Keep it — except
                 # for a guardrail block, where dropping the rejected content IS
                 # the point.
-                if not _memory_persisted and not isinstance(_run_exc, GuardrailTriggered):
+                if not _memory_persisted and not isinstance(_run_exc, (GuardrailTriggered, GuardrailViolation)):
                     _err = _run_ctx.error or type(_run_exc).__name__
                     if len(_err) > 200:
                         _err = _err[:197] + "..."
@@ -2347,6 +2630,23 @@ class LoopMixin:
                     )
                 raise
             finally:
+                if (
+                    not _mw_run_end_called
+                    and middleware_chain is not None
+                    and middleware_chain.has_on_run_end
+                ):
+                    _mw_run_end_called = True
+                    await middleware_chain.on_run_end(
+                        run_state, getattr(agent, "run_response", None)
+                    )
+                if _mw_event_unsub is not None:
+                    try:
+                        _mw_event_unsub()
+                    except Exception:
+                        pass
+                if _mw_event_tasks:
+                    await asyncio.gather(*_mw_event_tasks, return_exceptions=True)
+                    _mw_event_tasks.clear()
                 # Close the steering window under _steer_lock: flips _running
                 # False and parks late-arriving guidance on the agent (see
                 # pop_undelivered_steer) so it can't leak into the next run
@@ -2354,6 +2654,10 @@ class LoopMixin:
                 # the CLI falls back to queuing a fresh turn.
                 agent._end_steer_window()
                 agent._run_messages = None
+                run_state.running = False
+                run_state.run_messages = None
+                run_state.run_loop = None
+                run_state.run_task = None
                 if _restore_guidance_after_run:
                     agent._tool_policy_prompts = _saved_tool_policy_prompts
                     agent._session_guidance_prompts = _saved_session_guidance_prompts
@@ -2363,6 +2667,7 @@ class LoopMixin:
                 agent._run_loop = None
                 agent._run_task = None
                 agent._run_max_api_retry = agent.max_api_retry
+                agent._active_run_state = None
 
         trace_input = self._build_langfuse_trace_input(message, messages)
         trace_name = agent.name or "agent-run"
@@ -2372,6 +2677,7 @@ class LoopMixin:
         if model_for_tags is not None and hasattr(model_for_tags, "langfuse_tags"):
             langfuse_tags = model_for_tags.langfuse_tags
 
+        ctx_run_state_token: Optional[Any] = set_current_run_state(run_state)
         run_state_token = Model.begin_run_state()
         # Bind this dispatch's ticket (see ``agentica/ticket.py``). Unlike the
         # run id above it IS reset on exit: the next turn in this task is a
@@ -2390,6 +2696,7 @@ class LoopMixin:
             _inherited_ticket = agent._session_log.get_ticket_id()
         _ticket_id, _ticket_token = enter_ticket(_inherited_ticket)
         agent._run_ticket_id = _ticket_id
+        run_state.run_ticket_id = _ticket_id
         try:
             with langfuse_trace_context(
                 name=trace_name,
@@ -2401,7 +2708,13 @@ class LoopMixin:
                 final_response: Optional[RunResponse] = None
                 async for response in _run_core():
                     final_response = response
+                    # Reset _CURRENT_RUN_STATE across every yield so a caller
+                    # breaking out of run_stream() never inherits a leaked RunState.
+                    if ctx_run_state_token is not None:
+                        reset_current_run_state(ctx_run_state_token)
+                        ctx_run_state_token = None
                     yield response
+                    ctx_run_state_token = set_current_run_state(run_state)
 
                 if final_response:
                     output_content = final_response.content
@@ -2425,6 +2738,9 @@ class LoopMixin:
             agent._run_ticket_id = None
             agent._run_on_user_logged = None
             Model.reset_run_state(run_state_token)
+            if ctx_run_state_token is not None:
+                reset_current_run_state(ctx_run_state_token)
+                ctx_run_state_token = None
             # Release async HTTP clients on the (still-alive) run loop so they
             # are not garbage-collected later on a closed loop — httpx raises
             # "Event loop is closed" during aclose() in that case. The next turn

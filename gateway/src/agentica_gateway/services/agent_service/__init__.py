@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from agentica import DeepAgent
+from agentica.agent.deep import DeepAgent
 from agentica.config.profiles import (
     get_active_profile_name,
     get_profile,

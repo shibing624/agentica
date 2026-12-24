@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from pydantic import BaseModel
 import pytest
 
-from agentica import OpenAIChat
+from agentica.model.openai.chat import OpenAIChat
 from agentica.model.cost import CostTracker
 from agentica.model.message import Message
 from agentica.model.metrics import Metrics

@@ -111,7 +111,7 @@ class SkillTool(Tool):
         function filter survives Agent re-cloning.
         """
         from collections import OrderedDict
-        new = SkillTool(
+        new = type(self)(
             custom_skill_dirs=list(self._custom_skill_dirs),
             auto_load=self._auto_load,
             name=self._init_name,

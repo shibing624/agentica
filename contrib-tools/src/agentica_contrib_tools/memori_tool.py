@@ -27,7 +27,7 @@ class MemoriTool(Tool):
 
     Example:
         ```python
-        from agentica.tools.memori_tool import MemoriTool
+        from agentica_contrib_tools.memori_tool import MemoriTool
 
         # Initialize with SQLite (default)
         memori_tool = MemoriTool(
@@ -381,7 +381,8 @@ def create_memori_search_tool(memori_toolkit: MemoriTool):
 if __name__ == '__main__':
     # add demo
     import asyncio
-    from agentica import OpenAIChat
+    from agentica.agent.printer import print_result
+    from agentica.model.openai.chat import OpenAIChat
 
     m = MemoriTool(enable_search_memory=True,
                    enable_record_conversation=True,
@@ -393,8 +394,8 @@ if __name__ == '__main__':
     )
 
     async def main():
-        await agent.print_response("I'm a Python developer and I love building web applications")
-        await agent.print_response("What do you remember about my programming background?")
-        await agent.print_response("Show me your memory statistics")
+        print_result(await agent.run("I'm a Python developer and I love building web applications"))
+        print_result(await agent.run("What do you remember about my programming background?"))
+        print_result(await agent.run("Show me your memory statistics"))
 
     asyncio.run(main())

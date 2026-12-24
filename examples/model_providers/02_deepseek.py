@@ -12,7 +12,8 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, Message, DeepSeekChat
+from agentica import Agent, Message, create_model
+from agentica.agent.printer import print_stream
 
 
 async def main():
@@ -21,7 +22,7 @@ async def main():
     print("Example 1: Direct DeepSeek Model Usage")
     print("=" * 60)
     
-    model = DeepSeekChat()
+    model = create_model("deepseek:deepseek-v4-flash")
     print(f"Model: {model}")
     
     messages = [Message(role="user", content="一句话介绍北京")]
@@ -34,11 +35,11 @@ async def main():
     print("=" * 60)
     
     agent = Agent(
-        model=DeepSeekChat(),
+        model=create_model("deepseek:deepseek-v4-flash"),
         instructions="You are a helpful assistant. Please respond in Chinese.",
     )
     
-    await agent.print_response_stream("什么是深度学习?")
+    await print_stream(agent.run_stream('什么是深度学习?'))
     
     # Example 3: DeepSeek Reasoner (if available)
     print("\n" + "=" * 60)
@@ -46,12 +47,12 @@ async def main():
     print("=" * 60)
     
     try:
-        reasoner = DeepSeekChat(id="deepseek-reasoner")
+        reasoner = create_model("deepseek:deepseek-reasoner")
         agent_reasoner = Agent(
             model=reasoner,
             instructions="You are a reasoning assistant. Think step by step.",
         )
-        await agent_reasoner.print_response_stream("计算 15 * 23 + 47")
+        await print_stream(agent_reasoner.run_stream('计算 15 * 23 + 47'))
     except Exception as e:
         print(f"DeepSeek Reasoner not available: {e}")
 

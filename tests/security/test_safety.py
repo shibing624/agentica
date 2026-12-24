@@ -457,6 +457,6 @@ class TestSafetyIntegration:
         assert callable(tool_result)
 
     def test_import_from_agentica(self):
-        from agentica import check_command_safety, redact_sensitive_text
+        from agentica.tools.safety import check_command_safety, redact_sensitive_text
         assert callable(check_command_safety)
         assert callable(redact_sensitive_text)

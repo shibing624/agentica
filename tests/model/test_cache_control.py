@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from openai.types.completion_usage import CompletionUsage
 
-from agentica import OpenAIChat
+from agentica.model.openai.chat import OpenAIChat
 from agentica.model.cost import CostTracker
 from agentica.model.message import Message
 from agentica.model.metrics import Metrics

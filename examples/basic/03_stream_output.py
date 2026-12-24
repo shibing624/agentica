@@ -4,11 +4,11 @@
 @description: Stream output demo — sync first, async further down.
 
 ▶ Sync (recommended starting point):
-    Example 1: agent.print_response_stream_sync("...")        # one-liner pretty print
+    Example 1: print_stream_sync(agent.run_stream_sync("...")) # one-liner pretty print
     Example 2: for chunk in agent.run_stream_sync("..."):     # manual iteration
 
 ▶ Async (use inside an event loop):
-    Example 3: await agent.print_response_stream("...")
+    Example 3: await print_stream(agent.run_stream("..."))
     Example 4: async for chunk in agent.run_stream("...")
     Example 5: await agent.run("...")  # non-streaming
 """
@@ -17,18 +17,20 @@ import os
 import asyncio
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat, DeepSeekChat
+from agentica import Agent, create_model
+from agentica.agent.printer import print_stream, print_stream_sync
+from agentica.model.openai.chat import OpenAIChat
 
-# Example 1: Simple streaming with print_response
+# Example 1: Simple streaming with print_stream_sync
 print("=" * 60)
-print("Example 1: Streaming with print_response")
+print("Example 1: Streaming with print_stream_sync")
 print("=" * 60)
 
 agent = Agent(
     model=OpenAIChat(id="gpt-4o-mini"),
 )
 
-agent.print_response_stream_sync("hi")
+print_stream_sync(agent.run_stream_sync("hi"))
 
 # Example 2: Manual streaming iteration (sync)
 print("\n" + "=" * 60)
@@ -41,9 +43,9 @@ for chunk in agent.run_stream_sync("hi"):
         print(chunk.content, end="", flush=True)
 print()
 
-# Example 3: Async streaming with print_response
+# Example 3: Async streaming with print_stream
 print("\n" + "=" * 60)
-print("Example 3: Async Streaming with print_response")
+print("Example 3: Async Streaming with print_stream")
 print("=" * 60)
 
 
@@ -52,8 +54,8 @@ async def async_print_demo():
         model=OpenAIChat(id="gpt-4o-mini"),
     )
     
-    # Use print_response_stream for async streaming output
-    await agent.print_response_stream("hi")
+    # Use print_stream for async streaming output
+    await print_stream(agent.run_stream("hi"))
 
 
 asyncio.run(async_print_demo())
@@ -66,7 +68,7 @@ print("=" * 60)
 
 async def async_stream_demo():
     agent = Agent(
-        model=DeepSeekChat(id='deepseek-reasoner'),
+        model=create_model('deepseek:deepseek-reasoner'),
     )
     
     # Use run_stream for async streaming - this is the recommended way

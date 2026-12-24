@@ -1054,7 +1054,7 @@ class TestExperienceImports(unittest.TestCase):
         self.assertIsNotNone(ExperienceConfig)
 
     def test_import_config_from_top_level(self):
-        from agentica import ExperienceConfig
+        from agentica.agent.config import ExperienceConfig
         self.assertIsNotNone(ExperienceConfig)
 
     def test_import_hooks_from_hooks(self):
@@ -1062,12 +1062,12 @@ class TestExperienceImports(unittest.TestCase):
         self.assertIsNotNone(ExperienceCaptureHooks)
 
     def test_import_hooks_from_top_level(self):
-        from agentica import ExperienceCaptureHooks
+        from agentica.agent.hooks import ExperienceCaptureHooks
         self.assertIsNotNone(ExperienceCaptureHooks)
 
     def test_same_class(self):
         from agentica.agent.config import ExperienceConfig as A
-        from agentica import ExperienceConfig as B
+        from agentica.agent.config import ExperienceConfig as B
         self.assertIs(A, B)
 
     def test_import_experience_package(self):
@@ -1077,7 +1077,11 @@ class TestExperienceImports(unittest.TestCase):
         self.assertIsNotNone(CompiledExperienceStore)
 
     def test_import_experience_from_top_level(self):
-        from agentica import ExperienceEventStore, ExperienceCompiler, CompiledExperienceStore
+        from agentica.experience import (
+            ExperienceEventStore,
+            ExperienceCompiler,
+            CompiledExperienceStore,
+        )
         self.assertIsNotNone(ExperienceEventStore)
         self.assertIsNotNone(ExperienceCompiler)
         self.assertIsNotNone(CompiledExperienceStore)

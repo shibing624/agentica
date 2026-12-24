@@ -12,7 +12,7 @@ import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agentica.tools.jina_tool import JinaTool
+from agentica_contrib_tools.jina_tool import JinaTool
 
 
 @pytest.fixture
@@ -89,7 +89,7 @@ def test_jina_search():
         assert result_dict[query] == "Search results for the query."
 
 
-@patch('agentica.tools.jina_tool.OpenAIChat')
+@patch('agentica_contrib_tools.jina_tool.OpenAIChat')
 def test_jina_url_reader_by_goal(mock_openai_chat):
     """Test the jina_url_reader_by_goal method."""
     # Mock httpx.AsyncClient.post response for jina_url_reader

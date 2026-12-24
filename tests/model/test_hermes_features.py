@@ -324,11 +324,12 @@ class TestGatewayModelFactory:
     """Test gateway _create_model() uses registry for non-core providers."""
 
     def test_registry_provider_used(self):
-        """Providers in PROVIDER_FACTORIES should use the factory dispatch."""
-        from agentica import PROVIDER_FACTORIES
-        assert "zhipuai" in PROVIDER_FACTORIES
-        assert "deepseek" in PROVIDER_FACTORIES
-        assert "moonshot" in PROVIDER_FACTORIES
+        """OpenAI-compatible providers should be registered in agentica.llm.factory."""
+        from agentica.llm.factory import list_llm_providers
+        providers = list_llm_providers()
+        assert "zhipuai" in providers
+        assert "deepseek" in providers
+        assert "moonshot" in providers
 
     def test_core_providers_not_in_registry_branch(self):
         """openai, claude, kimi, azure have dedicated classes."""
@@ -351,7 +352,8 @@ class TestAuxiliaryModel:
 
     def test_auxiliary_model_wired_to_compression(self):
         """When auxiliary_model is set, CompressionManager should use it."""
-        from agentica import Agent, OpenAIChat
+        from agentica import Agent
+        from agentica.model.openai.chat import OpenAIChat
         from agentica.agent.config import ToolConfig
 
         auxiliary = OpenAIChat(id="gpt-4o-mini", api_key="fake_key")

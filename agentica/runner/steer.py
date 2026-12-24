@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from agentica.utils.log import logger
 from agentica.model.message import Message
+from agentica.run.events import emit_agent_event, has_agent_event_listeners
 from agentica.session.log import iso_timestamp
 from agentica.session.rows import STEER_GUIDANCE_PREFIX
 
@@ -46,6 +47,28 @@ class SteerMixin:
         re-queue it as the next turn rather than dropping it.
         """
         drained = agent._drain_steer()
+        active_state = getattr(agent, "_active_run_state", None)
+        if active_state is not None and active_state.steer_queue:
+            from agentica.agent.base import SteerItem
+
+            extra = list(active_state.steer_queue)
+            active_state.steer_queue.clear()
+            for item in extra:
+                if isinstance(item, SteerItem):
+                    drained.append(item)
+                elif isinstance(item, dict):
+                    drained.append(
+                        SteerItem(
+                            text=str(item.get("text") or ""),
+                            relayed=bool(item.get("relayed", False)),
+                            images=tuple(item.get("images") or ()),
+                            automated=bool(item.get("automated", False)),
+                            source=str(item.get("source") or ""),
+                            message_id=str(item.get("message_id") or ""),
+                        )
+                    )
+                elif isinstance(item, str) and item.strip():
+                    drained.append(SteerItem(text=item.strip()))
         if not drained:
             return
         now_ts = iso_timestamp()
@@ -129,12 +152,16 @@ class SteerMixin:
 
         # A child finishing is not delivery: a waiter may have consumed its
         # result, or it may arrive too late and open a separate turn instead.
-        if agent._event_callback is not None and agent._parent_run_id is None:
+        if has_agent_event_listeners(agent, channel="main") and agent._parent_run_id is None:
             for rec in steer_records:
                 if rec["automated"] and rec["source"] == "subagent":
-                    agent._event_callback({
-                        "type": "steer.subagent", "text": rec["text"], "timestamp": now_ts,
-                    })
+                    emit_agent_event(
+                        agent,
+                        {
+                            "type": "steer.subagent", "text": rec["text"], "timestamp": now_ts,
+                        },
+                        channel="main",
+                    )
 
     @staticmethod
     def _inject_peer_messages(messages: List[Message], agent: "Agent") -> None:

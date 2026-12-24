@@ -15,7 +15,8 @@ import os
 import asyncio
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, OpenAIChat
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
 from agentica.tools.builtin import get_builtin_tools
 
 

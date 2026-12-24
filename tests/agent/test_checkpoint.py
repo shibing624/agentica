@@ -117,7 +117,7 @@ class TestCheckpointManager(unittest.TestCase):
 
 class TestCheckpointPublicExport(unittest.TestCase):
     def test_importable_from_agentica(self):
-        from agentica import CheckpointManager as CM, Checkpoint, CheckpointFile
+        from agentica.agent.checkpoint import CheckpointManager as CM, Checkpoint, CheckpointFile
         self.assertIsNotNone(CM)
         self.assertIsNotNone(Checkpoint)
         self.assertIsNotNone(CheckpointFile)

@@ -33,29 +33,29 @@ def _fake_command_result(stdout="", stderr="", exit_code=0):
 
 class TestE2BExecuteToolImport(unittest.TestCase):
     def test_class_importable(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool  # noqa: F401
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool  # noqa: F401
 
     def test_exported_from_tools_package(self):
-        from agentica.tools import E2BExecuteTool  # noqa: F401
+        from agentica_contrib_tools import E2BExecuteTool  # noqa: F401
 
 
 class TestE2BExecuteToolInit(unittest.TestCase):
     def test_uses_explicit_api_key_over_env(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         with patch.dict(os.environ, {"E2B_API_KEY": "env-key"}, clear=False):
             tool = E2BExecuteTool(api_key="explicit-key")
         self.assertEqual(tool.api_key, "explicit-key")
 
     def test_falls_back_to_env_api_key(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         with patch.dict(os.environ, {"E2B_API_KEY": "env-key"}, clear=False):
             tool = E2BExecuteTool()
         self.assertEqual(tool.api_key, "env-key")
 
     def test_registers_run_python_and_execute(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         tool = E2BExecuteTool(api_key="k")
         names = set(tool.functions.keys())
@@ -65,7 +65,7 @@ class TestE2BExecuteToolInit(unittest.TestCase):
 
 class TestE2BRunPython(unittest.IsolatedAsyncioTestCase):
     async def test_returns_stdout_and_main_result_text(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         fake_sbx = MagicMock()
         fake_sbx.run_code.return_value = _fake_execution(
@@ -78,7 +78,7 @@ class TestE2BRunPython(unittest.IsolatedAsyncioTestCase):
         self.assertIn("42", out)
 
     async def test_propagates_execution_error(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         err = SimpleNamespace(
             name="ZeroDivisionError",
@@ -96,7 +96,7 @@ class TestE2BRunPython(unittest.IsolatedAsyncioTestCase):
 
 class TestE2BExecuteShell(unittest.IsolatedAsyncioTestCase):
     async def test_returns_combined_output_with_exit_code(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         fake_sbx = MagicMock()
         fake_sbx.commands.run.return_value = _fake_command_result(
@@ -109,7 +109,7 @@ class TestE2BExecuteShell(unittest.IsolatedAsyncioTestCase):
         self.assertIn("warn", out)
 
     async def test_non_zero_exit_code_appended(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         fake_sbx = MagicMock()
         fake_sbx.commands.run.return_value = _fake_command_result(
@@ -122,7 +122,7 @@ class TestE2BExecuteShell(unittest.IsolatedAsyncioTestCase):
         self.assertIn("boom", out)
 
     async def test_truncates_long_output(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         fake_sbx = MagicMock()
         fake_sbx.commands.run.return_value = _fake_command_result(
@@ -137,7 +137,7 @@ class TestE2BExecuteShell(unittest.IsolatedAsyncioTestCase):
 
 class TestE2BLifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_close_kills_sandbox_and_clears_handle(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         fake_sbx = MagicMock()
         tool = E2BExecuteTool(api_key="k")
@@ -147,7 +147,7 @@ class TestE2BLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(tool._sandbox)
 
     async def test_get_sandbox_lazy_constructs_once(self):
-        from agentica.tools import e2b_tool as et
+        from agentica_contrib_tools import e2b_tool as et
 
         tool = et.E2BExecuteTool(api_key="k", template="custom")
         with patch.object(et, "_load_sandbox_class") as load_cls:
@@ -164,7 +164,7 @@ class TestE2BLifecycle(unittest.IsolatedAsyncioTestCase):
 
 class TestE2BMissingSdk(unittest.TestCase):
     def test_missing_sdk_raises_clear_install_hint(self):
-        from agentica.tools import e2b_tool as et
+        from agentica_contrib_tools import e2b_tool as et
 
         tool = et.E2BExecuteTool(api_key="k")
 
@@ -176,12 +176,12 @@ class TestE2BMissingSdk(unittest.TestCase):
                 tool._get_sandbox()
         msg = str(cm.exception)
         self.assertIn("e2b_code_interpreter", msg)
-        self.assertIn("agentica[e2b]", msg)
+        self.assertIn("agentica-contrib-tools[sandbox]", msg)
 
 
 class TestE2BOriginIsFunction(unittest.TestCase):
     def test_registered_functions_have_function_origin(self):
-        from agentica.tools.e2b_tool import E2BExecuteTool
+        from agentica_contrib_tools.e2b_tool import E2BExecuteTool
 
         tool = E2BExecuteTool(api_key="k")
         for fn in tool.functions.values():

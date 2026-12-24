@@ -18,7 +18,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from pydantic import BaseModel, Field
 
-from agentica import Agent, OpenAIChat, RunEvent
+from agentica import Agent
+from agentica.model.openai.chat import OpenAIChat
+from agentica.run.response import RunEvent
 
 # ============================================================================
 # Language-specific Agents

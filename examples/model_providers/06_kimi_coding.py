@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from agentica import Agent
 from agentica.model.kimi.chat import KimiChat
+from agentica.agent.printer import print_stream_sync
 
 # Part 1: Basic streaming output
 print("=" * 60)
@@ -26,7 +27,7 @@ print("=" * 60)
 agent = Agent(
     model=KimiChat(id="k2p5"),
 )
-agent.print_response_stream_sync("write a quick sort in Python")
+print_stream_sync(agent.run_stream_sync('write a quick sort in Python'))
 
 # Part 2: Enable extended thinking (Anthropic-compatible thinking protocol)
 print("\n" + "=" * 60)
@@ -40,4 +41,4 @@ agent_thinking = Agent(
         thinking={"type": "enabled", "budget_tokens": 8000},
     ),
 )
-agent_thinking.print_response_stream_sync("Prove that there are infinitely many prime numbers")
+print_stream_sync(agent_thinking.run_stream_sync('Prove that there are infinitely many prime numbers'))

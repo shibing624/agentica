@@ -388,6 +388,7 @@ class AgentExecutionMixin:
             if active_turn is not None:
                 active_turn.user_message = message
 
+        unsub_events = None
         try:
             if self._workspace:
                 await asyncio.to_thread(
@@ -398,7 +399,10 @@ class AgentExecutionMixin:
             reasoning_content = ""
             tools_used: List[str] = []
             tool_calls = 0
-            agent._event_callback = self._compaction_publisher(agent, session_id, owner)
+            publisher = self._compaction_publisher(agent, session_id, owner)
+            subscribe = getattr(agent, "subscribe", None)
+            if callable(subscribe):
+                unsub_events = subscribe(publisher, channel="main")
 
             async for chunk in agent.run_stream(
                 message if automated else self.expand_skill_invocation(message),
@@ -478,7 +482,8 @@ class AgentExecutionMixin:
                 error=str(e),
             )
         finally:
-            agent._event_callback = None
+            if unsub_events is not None:
+                unsub_events()
 
     def _compaction_publisher(self, agent: Any, session_id: str, owner: Optional[str]) -> Callable[[Dict[str, Any]], None]:
         """Relay the main agent's in-turn compaction to the live turn as a

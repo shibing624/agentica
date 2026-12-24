@@ -106,29 +106,28 @@ class Model(ABC):
 
 ### OpenAI 兼容提供商
 
-直接从 `agentica` 顶层导入对应的工厂类，每个工厂内部硬编码了 `base_url` 与默认环境变量。
+使用顶层统一工厂 `create_model("provider:model_id", **kwargs)`（内置 `base_url` 与默认 API Key 环境变量），不再维护独立的顶层 `XxxChat` 工厂别名：
 
 ```python
-from agentica import DeepSeekChat, QwenChat, ZhipuAIChat, ArkChat
+from agentica import create_model
 
 # api_key 不传则自动读对应 env（DEEPSEEK_API_KEY / DASHSCOPE_API_KEY / ZAI_API_KEY / ARK_API_KEY）
-model = DeepSeekChat(id="deepseek-v4-flash")
-model = QwenChat(id="qwen-max")
-model = ZhipuAIChat(id="glm-4.7-flash")
-model = ArkChat(id="doubao-1.5-pro-32k")                  # 火山引擎
+model = create_model("deepseek:deepseek-v4-flash")
+model = create_model("qwen:qwen-max")
+model = create_model("zhipuai:glm-4.7-flash")
+model = create_model("ark:doubao-1.5-pro-32k")            # 火山引擎
 
 # 私有部署 / 代理：传 base_url 覆盖
-model = DeepSeekChat(id="deepseek-v4-pro", base_url="https://my-proxy/api")
+model = create_model("deepseek:deepseek-v4-pro", base_url="https://my-proxy/api")
 ```
 
-支持的工厂：`DeepSeekChat`, `QwenChat`, `ZhipuAIChat`, `MoonshotChat`, `ArkChat`, `TogetherChat`, `GrokChat`,
-`YiChat`, `NvidiaChat`, `SambanovaChat`, `OpenRouterChat`, `FireworksChat`, `InternLMChat`。
-
-需要按字符串 slug 派发（gateway / multi-tenant 场景）时使用 `agentica.PROVIDER_FACTORIES`：
+支持内置 provider slug：`openai`, `openai-responses`, `anthropic`, `ollama`, `litellm`, `azure`, `kimi`,
+`deepseek`, `qwen`, `zhipuai`, `zai`, `moonshot`, `ark`, `together`, `xai`, `grok`, `yi`, `nvidia`, `sambanova`, `openrouter`, `fireworks`, `internlm`。
+可通过 `agentica.llm.list_llm_providers()` 查询全部可用 slug，或用 `agentica.llm.register_llm_provider()` 注册自定义提供商：
 
 ```python
-from agentica import PROVIDER_FACTORIES
-model = PROVIDER_FACTORIES["deepseek"](id="deepseek-v4-flash")
+from agentica.llm import create_model, list_llm_providers
+model = create_model("deepseek:deepseek-v4-flash")
 ```
 
 ## Model 内置安全机制
