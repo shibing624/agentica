@@ -6,7 +6,7 @@ import { collectNeedsYou } from "../lib/needsYou";
 import { collapseSessionRows, sessionMatches, sessionSourceBadge, sessionSourceTitle, type SessionContentHit } from "../lib/sessionRows";
 import {
   computeTriageCounts, formatSnoozeRemaining, matchesTriageFilter, resolveRowLeadingMarks, resolveTriageState,
-  shouldShowDraftIndicator, type TriageState,
+  shouldShowDraftIndicator, type InlineLeadingMark, type TriageState,
 } from "../lib/sessionTriage";
 import {
   loadSessions, newChatInDir, openSessionAtTurn,
@@ -29,7 +29,6 @@ import { SessionHoverCard, type HoverStatusInfo } from "./SessionHoverCard";
 
 type EnrichedRow = { id: string; session: Session; state: TriageState; workspaceName: string };
 
-const PINNED_GROUP_ID = "__pinned__";
 const HOVER_OPEN_DELAY_MS = 450;
 const HOVER_CLOSE_DELAY_MS = 140;
 
@@ -136,9 +135,8 @@ export function SessionTree() {
     [s.rev, nowMs],
   );
 
-  const { pinnedRows, groups } = useMemo(() => {
+  const groups = useMemo(() => {
     const by: Record<string, Group> = {};
-    const pinned: EnrichedRow[] = [];
     const ensureGroup = (pid: string, name: string, dir: string) => {
       if (!by[pid]) {
         by[pid] = { id: pid, name, dir: normDir(dir), pinned: pinnedPids.has(pid), sessions: [], snoozed: [], settled: [] };
@@ -158,13 +156,6 @@ export function SessionTree() {
 
       if (q) {
         ensureGroup(pid, name, projectDir).sessions.push(row);
-        continue;
-      }
-      if (enrichedSess.pinned && (
-        (triageFilter === "active" && state !== "snoozed" && state !== "settled")
-        || (triageFilter !== "active" && matchesTriageFilter(state, triageFilter))
-      )) {
-        pinned.push(row);
         continue;
       }
       if (triageFilter === "active") {
@@ -190,7 +181,6 @@ export function SessionTree() {
       list.sort((a, b) => (Number(!!b.session.pinned) - Number(!!a.session.pinned))
         || (lastQueryTs(b.session) - lastQueryTs(a.session)));
     };
-    sortRows(pinned);
     const grouped = Object.values(by);
     for (const g of grouped) {
       sortRows(g.sessions);
@@ -201,7 +191,7 @@ export function SessionTree() {
       const all = [...g.sessions, ...g.snoozed, ...g.settled];
       return all.length ? Math.min(...all.map((x) => x.session.ts)) : Date.now();
     };
-    return { pinnedRows: pinned, groups: sortWorkspaceGroups(grouped, first) };
+    return sortWorkspaceGroups(grouped, first);
   }, [s.rev, s.sidebarSearch, contentHits, triageFilter, nowMs, labels, pinnedPids]);
 
   const needsYou = useMemo(
@@ -374,8 +364,7 @@ export function SessionTree() {
           ? { label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck />, cls: "" }
           : null;
 
-  const renderSessionRow = ({ id, session, state, workspaceName }: EnrichedRow, opts?: { inPinnedGroup?: boolean }) => {
-    const inPinnedGroup = !!opts?.inPinnedGroup;
+  const renderSessionRow = ({ id, session, state, workspaceName }: EnrichedRow) => {
     const side = sessionSideStatus({
       id, curSess: s.curSess, unread: session.unread, running: session.running,
     });
@@ -390,9 +379,15 @@ export function SessionTree() {
     const hasDraft = shouldShowDraftIndicator(id, s.curSess, sessionHasComposerDraft(id));
     const leading = resolveRowLeadingMarks({
       side,
-      pinned: !inPinnedGroup && !!session.pinned,
+      pinned: false,
       automated: automatedSessions.has(id),
     });
+    // Pin mark sits at the first slot of the session title (inline before the
+    // title text), never in the far-left gutter aligned with the project caret.
+    const inlineMarks: InlineLeadingMark[] = [
+      ...(session.pinned ? (["pinned"] as const) : []),
+      ...leading.inlineMarks,
+    ];
     return (
       <div key={id} className="s-item-block">
         <div
@@ -445,9 +440,9 @@ export function SessionTree() {
               {leading.gutter === "automated" && <IconClock />}
             </span>
           )}
-          {editingSession !== id && leading.inlineMarks.length > 0 && (
+          {editingSession !== id && inlineMarks.length > 0 && (
             <span className="s-prefix">
-              {leading.inlineMarks.map((mark) => (
+              {inlineMarks.map((mark) => (
                 <span
                   key={mark}
                   className={"s-prefix-mark " + mark}
@@ -556,8 +551,6 @@ export function SessionTree() {
     );
   };
 
-  const pinnedShut = !!collapsed[PINNED_GROUP_ID];
-  const pinnedBusyWhileShut = pinnedShut && pinnedRows.some(({ session }) => session.running);
   const hoverSession = hoverCard ? s.sessions[hoverCard.id] : null;
   const hoverStatus: HoverStatusInfo | null = (() => {
     if (!hoverCard || !hoverSession) return null;
@@ -643,7 +636,7 @@ export function SessionTree() {
           })}
         </section>
       )}
-      {!groups.length && !pinnedRows.length && (
+      {!groups.length && (
         <div className="s-empty">
           {s.sessionsLoading || searchingContent
             ? S.common.loading
@@ -653,35 +646,6 @@ export function SessionTree() {
                 ? S.chat.triageEmpty
                 : S.chat.noSessions}
         </div>
-      )}
-      {pinnedRows.length > 0 && (
-        <section className="p-group p-group-pinned" aria-label={S.chat.pinnedGroup}>
-          <div className={"p-head p-head-pinned" + (pinnedRows.some(({ id }) => id === s.curSess) ? " workspace-active" : "")}>
-            <button
-              type="button"
-              className={"p-caret" + (pinnedShut ? "" : " open")}
-              title={S.chat.pinnedGroup}
-              aria-label={pinnedShut ? S.chat.expandPinned : S.chat.collapsePinned}
-              onClick={() => setCollapsed((c) => ({ ...c, [PINNED_GROUP_ID]: !c[PINNED_GROUP_ID] }))}
-            >
-              <IconChevronRight />
-            </button>
-            <button
-              type="button"
-              className="p-main"
-              onClick={() => setCollapsed((c) => ({ ...c, [PINNED_GROUP_ID]: !c[PINNED_GROUP_ID] }))}
-            >
-              <div className="p-title">
-                <span className="p-icon p-pin-head"><IconPin filled /></span>
-                <span className="p-title-text">{S.chat.pinnedGroup}</span>
-                {pinnedBusyWhileShut && (
-                  <span className="p-busy" title={S.chat.sessionBusy}><IconSpinner /></span>
-                )}
-              </div>
-            </button>
-          </div>
-          {!pinnedShut && pinnedRows.map((row) => renderSessionRow(row, { inPinnedGroup: true }))}
-        </section>
       )}
       {groups.map((g) => {
         const shut = !!collapsed[g.id];
@@ -773,7 +737,7 @@ export function SessionTree() {
               )}
             </div>
             {!shut && !allInGroup.length && <div className="s-hint">{S.workspace.emptyHint}</div>}
-            {!shut && rows.visible.map((row) => renderSessionRow(row))}
+            {!shut && rows.visible.map(renderSessionRow)}
             {!shut && !q && triageFilter === "active" && (rows.hiddenCount > 0 || isExpanded) && (
               <button type="button" className="s-more"
                       onClick={() => setExpanded((value) => ({ ...value, [g.id]: !value[g.id] }))}>
@@ -792,7 +756,7 @@ export function SessionTree() {
                   <IconSnooze />
                   <span>{S.chat.foldedSnoozed(g.snoozed.length)}</span>
                 </button>
-                {snoozedOpen && g.snoozed.map((row) => renderSessionRow(row))}
+                {snoozedOpen && g.snoozed.map(renderSessionRow)}
               </div>
             )}
             {showSettledFold && (
@@ -807,7 +771,7 @@ export function SessionTree() {
                   <IconCheck />
                   <span>{S.chat.foldedSettled(g.settled.length)}</span>
                 </button>
-                {settledOpen && g.settled.map((row) => renderSessionRow(row))}
+                {settledOpen && g.settled.map(renderSessionRow)}
               </div>
             )}
           </section>

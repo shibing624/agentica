@@ -204,7 +204,7 @@ test("computeHoverCardPos places card to the right of sidebar rows and flips lef
   assert.equal(flipped.left, 1020 - 280 - 8);
 });
 
-test("sidebar uses compact borderless new-chat button, dedicated Pinned group, and shared SessionHoverCard", async () => {
+test("sidebar uses compact borderless new-chat button, per-project pinned ordering, and shared SessionHoverCard", async () => {
   const [shell, tree, card, css] = await Promise.all([
     read("web/src/components/AppShell.tsx"),
     read("web/src/components/SessionTree.tsx"),
@@ -214,7 +214,12 @@ test("sidebar uses compact borderless new-chat button, dedicated Pinned group, a
   assert.match(shell, /<IconNewChat \/>/);
   assert.match(shell, /className="side-new-kbd"/);
   assert.match(css, /\.side-new\{[^}]*border:none[^}]*background:transparent[^}]*justify-content:flex-start/);
-  assert.match(tree, /p-group-pinned/);
+  // Pinned sessions stay inside their own workspace group, sorted first; no separate top Pinned section.
+  assert.doesNotMatch(tree, /p-group-pinned|pinnedRows|PINNED_GROUP_ID/);
+  assert.match(tree, /Number\(!!b\.session\.pinned\) - Number\(!!a\.session\.pinned\)/);
+  // Pin icon renders inline at the start of the session title, not in the caret-aligned left gutter.
+  assert.match(tree, /pinned: false/);
+  assert.match(tree, /session\.pinned \? \(\["pinned"\] as const\) : \[\]/);
   assert.match(tree, /<SessionHoverCard/);
   assert.match(card, /IconGitBranch/);
   assert.match(card, /abbreviateHomePath/);
