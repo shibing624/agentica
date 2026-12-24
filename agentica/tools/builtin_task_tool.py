@@ -285,7 +285,7 @@ class BuiltinTaskTool(Tool):
         inherit this tool at all, but the symmetry is worth keeping.
         """
         from collections import OrderedDict
-        new = BuiltinTaskTool(auxiliary_model=self._auxiliary_model)
+        new = type(self)(auxiliary_model=self._auxiliary_model)
         if set(new.functions) != set(self.functions):
             new.functions = OrderedDict(
                 (name, new.functions[name])

@@ -20,10 +20,8 @@ from agentica.agent.approvals import (
     sync_grants_from_project,
 )
 from agentica.agent.config import ExperienceConfig, ToolConfig, WorkspaceMemoryConfig
-from agentica.agent.permissions import (
-    validate_permission_mode,
-    validate_sandbox_mode,
-)
+from agentica.agent.permissions import validate_sandbox_mode
+from agentica.middleware.permission import validate_permission_mode
 from agentica.agent.runtime_spec import (
     build_product_agent_configs,
     resolve_builtin_memory,

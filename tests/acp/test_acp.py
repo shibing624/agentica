@@ -582,6 +582,59 @@ class TestT3CodeACPCompatibility:
         # Latest request occupancy (20 fresh + 500 cached = 520), not cumulative 1100.
         assert updates[4]["used"] == 520
 
+    def test_emit_chunk_handles_all_typed_events_without_error(self, tmp_path):
+        from agentica.run.events import (
+            CompactionStartEvent,
+            ReasoningDeltaEvent,
+            RunFinishedEvent,
+            RunStartedEvent,
+            SubagentEvent,
+            TextDeltaEvent,
+            ToolCallEndEvent,
+            ToolCallStartEvent,
+        )
+
+        protocol = Mock()
+        handlers = ACPHandlers(protocol=protocol, session_dir=str(tmp_path))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(tmp_path)})["sessionId"]
+        session = handlers._session_manager.get_session(sid)
+
+        chunks = []
+        seen_tools = set()
+        # Non-rendered lifecycle typed events must be ignored cleanly (no AttributeError).
+        handlers._emit_chunk(session, RunStartedEvent(run_id="r1"), chunks, seen_tools)
+        handlers._emit_chunk(session, CompactionStartEvent(reason="auto"), chunks, seen_tools)
+        handlers._emit_chunk(session, SubagentEvent(subagent_run_id="s1", kind="subagent.start"), chunks, seen_tools)
+        # Rendered typed events emit the expected ACP session updates.
+        handlers._emit_chunk(session, ReasoningDeltaEvent(delta="plan"), chunks, seen_tools)
+        handlers._emit_chunk(
+            session,
+            ToolCallStartEvent(call_id="c1", name="read_file", args={"file_path": "x.py"}),
+            chunks,
+            seen_tools,
+        )
+        handlers._emit_chunk(
+            session,
+            ToolCallEndEvent(call_id="c1", name="read_file", result="ok", is_error=False),
+            chunks,
+            seen_tools,
+        )
+        handlers._emit_chunk(session, TextDeltaEvent(delta="hello"), chunks, seen_tools)
+        handlers._emit_chunk(session, RunFinishedEvent(run_id="r1"), chunks, seen_tools)
+
+        assert chunks == ["hello"]
+        updates = [c.args[1]["update"] for c in protocol.send_notification.call_args_list]
+        assert [u["sessionUpdate"] for u in updates] == [
+            "agent_thought_chunk",
+            "tool_call",
+            "tool_call_update",
+            "agent_message_chunk",
+        ]
+        assert updates[1]["toolCallId"] == "c1"
+        assert updates[2]["status"] == "completed"
+        assert updates[3]["content"]["text"] == "hello"
+
     @pytest.mark.asyncio
     async def test_failed_prompt_cleans_up_session_and_preserves_partial(self, tmp_path):
         handlers = ACPHandlers(protocol=Mock(), session_dir=str(tmp_path))

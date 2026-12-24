@@ -1767,6 +1767,35 @@ class TestModelFactory:
         )
         assert model.reasoning_effort == "extra-high"
 
+    def test_custom_registered_provider_override_takes_precedence_over_llm_preset(self):
+        from agentica.model import providers as pr
+        from agentica_gateway.services.model_factory import create_model
+
+        sentinel = object()
+        captured: dict = {}
+
+        def custom_factory(**kwargs):
+            captured.update(kwargs)
+            return sentinel
+
+        prev_factory = pr.get_provider_factory("zhipuai")
+        was_explicit = "zhipuai" in pr._EXPLICIT_PROVIDERS
+        try:
+            pr.register_provider("zhipuai", custom_factory, overwrite=True)
+            result = create_model("zhipuai", "glm-proxy-model", api_key="sk-proxy")
+            assert result is sentinel
+            assert captured["id"] == "glm-proxy-model"
+            assert captured["api_key"] == "sk-proxy"
+        finally:
+            if prev_factory is not None:
+                pr._REGISTRY["zhipuai"] = prev_factory
+            else:
+                pr._REGISTRY.pop("zhipuai", None)
+            if was_explicit:
+                pr._EXPLICIT_PROVIDERS.add("zhipuai")
+            else:
+                pr._EXPLICIT_PROVIDERS.discard("zhipuai")
+
 
 # ============== TestChannelBase ==============
 

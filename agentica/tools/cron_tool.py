@@ -11,7 +11,11 @@ Security: cron prompts are scanned for injection patterns before storage.
 import re
 from typing import Any, Callable, Optional
 
-from agentica.agent.permissions import PERMISSION_MODES, validate_permission_mode
+from agentica.middleware.permission import (
+    PERMISSION_MODES,
+    is_policy_stricter_or_equal,
+    validate_permission_mode,
+)
 from agentica.tools.base import Tool
 from agentica.tools.decorators import tool
 from agentica.tools.helpers import tool_result
@@ -293,7 +297,7 @@ def _resolve_job_mandate(
     if not requested:
         return caller_mode, work_dir
     validate_permission_mode(requested)
-    if caller_mode and PERMISSION_MODES.index(requested) > PERMISSION_MODES.index(caller_mode):
+    if caller_mode and not is_policy_stricter_or_equal(requested, caller_mode):
         raise ValueError(
             f"permission_mode={requested!r} is broader than this session's tier {caller_mode!r}; "
             "a job may only run under the same tier or a stricter one."

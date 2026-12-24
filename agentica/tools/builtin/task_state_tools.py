@@ -87,7 +87,7 @@ class BuiltinTodoTool(Tool):
         registry filter (e.g. ``SubagentRegistry._select_child_tools``) is not
         silently undone when the agent re-clones during ``_post_init``.
         """
-        new = BuiltinTodoTool()
+        new = type(self)()
         if set(new.functions) != set(self.functions):
             new.functions = OrderedDict(
                 (name, new.functions[name])
@@ -229,7 +229,7 @@ class BuiltinMemoryTool(Tool):
 
     def clone(self) -> "BuiltinMemoryTool":
         """Fresh instance so each agent owns its ``_workspace`` slot."""
-        new = BuiltinMemoryTool()
+        new = type(self)()
         if set(new.functions) != set(self.functions):
             new.functions = OrderedDict(
                 (name, new.functions[name])
