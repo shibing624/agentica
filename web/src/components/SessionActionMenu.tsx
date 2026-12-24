@@ -7,9 +7,9 @@ import { computeSnoozeUntil, isSnoozeActive, type SnoozePreset } from "../lib/se
 import { computeFixedMenuPos } from "../lib/workspaceUi";
 import {
   archiveSession, deleteSession, forkSession, markSessionUnread, newChatInDir,
-  pinSession, settleSession, snoozeSession, switchTo,
+  openShareSelect, pinSession, settleSession, snoozeSession, switchTo,
 } from "../sessions";
-import { getState, openShareDialog, showToast } from "../store";
+import { getState, showToast } from "../store";
 import { openPageFind } from "./PageFind";
 
 /**
@@ -196,7 +196,11 @@ export function SessionActionMenu({
         className="p-menu-item"
         disabled={isDraft}
         aria-disabled={isDraft}
-        onClick={run(() => { if (!isDraft) openShareDialog({ sessionId: id, scope: "session" }); })}
+        onClick={run(() => {
+          if (isDraft) return;
+          openShareSelect(id);
+          onAfterNavigate?.();
+        })}
       >
         <IconShare /><span>{S.chat.shareSession}</span>
       </button>

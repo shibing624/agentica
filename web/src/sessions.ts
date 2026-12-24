@@ -430,6 +430,13 @@ export function awaitSessionHydration(id: string | null | undefined): Promise<vo
   return hydrateFlights.get(id)?.promise ?? Promise.resolve();
 }
 
+/** Enter in-chat turn picking for a whole-session share: the chat opens (or
+ *  stays on) the session and every loaded turn gets a checkbox in front of it. */
+export function openShareSelect(id: string) {
+  if (getState().curSess !== id) switchTo(id);
+  setState({ shareSelect: { sessionId: id, selected: null } });
+}
+
 /** Replay a session's transcript from the server log so a reload (or another
  *  machine) still shows history localStorage never had — including tool
  *  calls, matching the live web turn. */
