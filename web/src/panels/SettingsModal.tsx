@@ -6,15 +6,13 @@ import { openPasswordDialog } from "../components/ChangePasswordDialog";
 import { CopyIconButton } from "../components/CopyButton";
 import { getStrings, LANGS, setLang, useStrings, type Strings } from "../i18n";
 import {
-  IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconDatabase,
-  IconExpand, IconGear, IconPencil, IconPlug, IconProfiles, IconRestore, IconSearch, IconTrash, DefaultAvatar,
+  IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconDatabase,
+  IconExpand, IconGear, IconPencil, IconPlug, IconProfiles, IconTrash, DefaultAvatar,
 } from "../icons";
-import { filterArchivedSessions, groupArchivedByProject } from "../lib/archivedSessions";
-import { agoStr, lastQueryTs, shortenPath } from "../lib/format";
 import { FONT_SIZE_SPECS, type FontRole } from "../lib/fontSize";
-import { unarchiveSession, deleteSession, loadSessions } from "../sessions";
+import { loadSessions } from "../sessions";
 import {
-  askConfirm, emptyProfileForm, getState, normDir, projectNameForDir, setBusyEnter, setFoldedReplies, setFontSize,
+  askConfirm, emptyProfileForm, getState, setBusyEnter, setFoldedReplies, setFontSize,
   setShowCost, setState, setTheme, showToast, useAppState, type ProfileForm,
 } from "../store";
 import { PluginsPanel } from "./PluginsPanel";
@@ -29,7 +27,6 @@ const TABS: SettingsTabRow[] = [
   ["memory", (S) => S.nav.memory, () => <IconDatabase />],
   ["plugins", (S) => S.nav.plugins, () => <IconPlug />],
   ["assistant", (S) => S.nav.assistant, () => <IconChat />],
-  ["archived", (S) => S.settings.tabArchived, () => <IconArchive />],
 ];
 
 function patch(p: Partial<ProfileForm>) {
@@ -252,121 +249,9 @@ export function SettingsModal() {
           {activeTab === "memory" && <MemoryTab />}
           {activeTab === "profiles" && <ProfilesTab />}
           {activeTab === "plugins" && <PluginsPanel />}
-          {activeTab === "archived" && <ArchivedTab />}
         </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-function ArchivedTab() {
-  const s = useAppState();
-  const S = useStrings();
-  const [query, setQuery] = useState("");
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
-  const allArchived = filterArchivedSessions(s.sessions, "");
-  const searching = Boolean(query.trim());
-  const filtered = searching ? filterArchivedSessions(s.sessions, query) : allArchived;
-  const nameForDir = (dir: string) => {
-    if (!dir) return S.settings.ungroupedProject;
-    const key = normDir(dir);
-    const matched = (s.workspaces || []).find((w) => normDir(w.dir) === key);
-    return matched?.name || projectNameForDir(dir) || dir;
-  };
-  const groups = groupArchivedByProject(filtered, nameForDir);
-  const toggleGroup = (key: string) => {
-    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-  return (
-    <div className="settings-list">
-      {allArchived.length > 0 && (
-        <div className="settings-search-row">
-          <div className="settings-search">
-            <IconSearch />
-            <input
-              type="text"
-              aria-label={S.settings.searchArchived}
-              placeholder={S.settings.searchArchived}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && query) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setQuery("");
-                }
-              }}
-            />
-            {query && (
-              <button
-                type="button"
-                className="search-clear"
-                aria-label={S.common.close}
-                onClick={() => setQuery("")}
-              >
-                <IconClose />
-              </button>
-            )}
-          </div>
-          <span className="settings-search-count">
-            {searching ? `${filtered.length} / ${allArchived.length}` : String(allArchived.length)}
-          </span>
-        </div>
-      )}
-      {!allArchived.length && <div className="settings-empty">{S.settings.noArchived}</div>}
-      {allArchived.length > 0 && !filtered.length && (
-        <div className="settings-empty">{S.settings.noArchivedMatch}</div>
-      )}
-      {groups.map((group) => {
-        const expanded = searching || Boolean(openGroups[group.key]);
-        return (
-          <div key={group.key} className="archived-group">
-            <button
-              type="button"
-              className={"archived-group-head" + (expanded ? " open" : "")}
-              aria-expanded={expanded}
-              onClick={() => toggleGroup(group.key)}
-            >
-              <span className="archived-group-caret"><IconChevronRight /></span>
-              <span className="archived-group-name" title={group.dir}>{group.name}</span>
-              <span className="plugin-badge">{group.rows.length}</span>
-            </button>
-            {expanded && (
-              <div className="archived-group-rows">
-                {group.rows.map(([id, sess]) => (
-                  <div key={id} className="settings-item">
-                    <div className="settings-item-head">
-                      <span className="settings-name">{sess.title}</span>
-                      <div className="settings-item-actions">
-                        <button
-                          type="button"
-                          className="cron-act icon-btn"
-                          title={S.common.restore}
-                          aria-label={S.common.restore}
-                          onClick={() => unarchiveSession(id)}
-                        >
-                          <IconRestore />
-                        </button>
-                        <button
-                          type="button"
-                          className="cron-act icon-btn danger"
-                          title={S.common.delete}
-                          aria-label={S.common.delete}
-                          onClick={() => deleteSession(id)}
-                        >
-                          <IconTrash />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="settings-item-meta">{shortenPath(sess.dir)} · {agoStr(lastQueryTs(sess), S.chat)}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })}
     </div>
   );
 }

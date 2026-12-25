@@ -201,8 +201,12 @@ def test_session_search_can_be_scoped_to_one_session_with_a_higher_cap(tmp_path)
         deps.agent_service = svc
         try:
             everywhere = client.get("/api/sessions/search", params={"q": "needle"}).json()["results"]
-            # Archived sessions are not searched; the rest keep the small default cap.
+            # Default archived=hide excludes archived sessions and keeps the small default cap.
             assert set(everywhere) == {"a"} and len(everywhere["a"]) == 8
+            with_archived = client.get("/api/sessions/search", params={"q": "needle", "archived": "all"}).json()["results"]
+            assert set(with_archived) == {"a", "b"}
+            only_archived = client.get("/api/sessions/search", params={"q": "needle", "archived": "only"}).json()["results"]
+            assert set(only_archived) == {"b"}
             one = client.get("/api/sessions/search", params={"q": "needle", "session_id": "b", "per_session": 100}).json()["results"]
             # Naming a session searches exactly that one, and lifts the cap.
             assert set(one) == {"b"} and len(one["b"]) == 24

@@ -219,17 +219,21 @@ test("sidebar uses compact borderless new-chat button, per-project pinned orderi
   assert.match(tree, /Number\(!!b\.session\.pinned\) - Number\(!!a\.session\.pinned\)/);
   // Pin icon renders inline at the start of the session title, not in the caret-aligned left gutter.
   assert.match(tree, /pinned: false/);
-  assert.match(tree, /session\.pinned \? \(\["pinned"\] as const\) : \[\]/);
+  assert.match(tree, /session\.pinned && !isArchived \? \(\["pinned"\] as const\) : \[\]/);
   assert.match(tree, /<SessionHoverCard/);
   assert.match(card, /IconGitBranch/);
   assert.match(card, /abbreviateHomePath/);
   assert.match(card, /formatHoverTimestamp/);
   assert.doesNotMatch(card, /s-hover-copy/);
-  // Streamlined hover actions: pin + more only (no 4-button clutter).
+  // Streamlined hover actions: active rows get pin + more; archived rows get restore + delete + more.
   const actionsMatch = tree.match(/<div className="s-actions">([\s\S]*?)<\/div>/);
   assert.ok(actionsMatch, "expected .s-actions block");
+  assert.match(actionsMatch[1], /<IconRestore \/>/);
+  assert.match(actionsMatch[1], /<IconTrash \/>/);
+  assert.match(actionsMatch[1], /<IconPin \/>/);
+  assert.match(actionsMatch[1], /<IconMore \/>/);
   const actionButtons = actionsMatch[1].match(/<button\b/g) ?? [];
-  assert.equal(actionButtons.length, 2);
+  assert.equal(actionButtons.length, 4);
 });
 
 test("sidebar header height matches the 76px chat topbar so New Chat aligns right below the Chat/Trace divider", async () => {

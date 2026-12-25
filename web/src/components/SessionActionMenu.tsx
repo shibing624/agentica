@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStrings } from "../i18n";
 import {
-  IconArchive, IconCheck, IconCopyOutline, IconFork, IconPencil, IconPin, IconPinOff, IconPlus, IconSearch, IconShare, IconSnooze, IconTrash,
+  IconArchive, IconCheck, IconCopyOutline, IconFork, IconPencil, IconPin, IconPinOff, IconPlus, IconRestore, IconSearch, IconShare, IconSnooze, IconTrash,
 } from "../icons";
 import { computeSnoozeUntil, isSnoozeActive, type SnoozePreset } from "../lib/sessionTriage";
 import { computeFixedMenuPos } from "../lib/workspaceUi";
 import {
   archiveSession, deleteSession, forkSession, markSessionUnread, newChatInDir,
-  openShareSelect, pinSession, settleSession, snoozeSession, switchTo,
+  openShareSelect, pinSession, settleSession, snoozeSession, switchTo, unarchiveSession,
 } from "../sessions";
 import { getState, showToast } from "../store";
 import { openPageFind } from "./PageFind";
@@ -47,6 +47,7 @@ export function SessionActionMenu({
   });
 
   const sess = getState().sessions[id];
+  const isArchived = !!sess?.archived;
   const isSettled = !!sess?.settledAt;
   const isSnoozed = isSnoozeActive(sess?.snoozedUntil);
 
@@ -125,46 +126,50 @@ export function SessionActionMenu({
 
   return (
     <div ref={ref} className="p-menu s-menu" role="menu" style={{ left: pos.left, top: pos.top }}>
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => settleSession(id, !isSettled))}>
-        <IconCheck /><span>{isSettled ? S.chat.unsettleSession : S.chat.settleSession}</span>
-      </button>
-      {isSnoozed ? (
-        <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => snoozeSession(id, null))}>
-          <IconSnooze /><span>{S.chat.unsnoozeSession}</span>
-        </button>
-      ) : (
+      {!isArchived && (
         <>
-          <button
-            type="button"
-            role="menuitem"
-            className={"p-menu-item" + (showSnooze ? " on" : "")}
-            aria-expanded={showSnooze}
-            onClick={() => setShowSnooze((v) => !v)}
-          >
-            <IconSnooze /><span>{S.chat.snoozeSession}</span>
+          <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => settleSession(id, !isSettled))}>
+            <IconCheck /><span>{isSettled ? S.chat.unsettleSession : S.chat.settleSession}</span>
           </button>
-          {showSnooze && (
-            <div className="s-menu-snooze" role="group" aria-label={S.chat.snoozeSession}>
-              <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("1h")}>
-                <span>{S.chat.snooze1h}</span>
+          {isSnoozed ? (
+            <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => snoozeSession(id, null))}>
+              <IconSnooze /><span>{S.chat.unsnoozeSession}</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className={"p-menu-item" + (showSnooze ? " on" : "")}
+                aria-expanded={showSnooze}
+                onClick={() => setShowSnooze((v) => !v)}
+              >
+                <IconSnooze /><span>{S.chat.snoozeSession}</span>
               </button>
-              <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("tonight")}>
-                <span>{S.chat.snoozeTonight}</span>
-              </button>
-              <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("tomorrow")}>
-                <span>{S.chat.snoozeTomorrow}</span>
-              </button>
-              <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("next_week")}>
-                <span>{S.chat.snoozeNextWeek}</span>
-              </button>
-            </div>
+              {showSnooze && (
+                <div className="s-menu-snooze" role="group" aria-label={S.chat.snoozeSession}>
+                  <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("1h")}>
+                    <span>{S.chat.snooze1h}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("tonight")}>
+                    <span>{S.chat.snoozeTonight}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("tomorrow")}>
+                    <span>{S.chat.snoozeTomorrow}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="p-menu-item sub" onClick={handleSnoozePreset("next_week")}>
+                    <span>{S.chat.snoozeNextWeek}</span>
+                  </button>
+                </div>
+              )}
+            </>
           )}
+          <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => markSessionUnread(id))}>
+            <span className="s-menu-dot" aria-hidden="true" /><span>{S.chat.markUnread}</span>
+          </button>
+          <div className="p-menu-sep" role="separator" />
         </>
       )}
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => markSessionUnread(id))}>
-        <span className="s-menu-dot" aria-hidden="true" /><span>{S.chat.markUnread}</span>
-      </button>
-      <div className="p-menu-sep" role="separator" />
       <button type="button" role="menuitem" className="p-menu-item" onClick={run(handleFind)}>
         <IconSearch /><span>{S.chat.findInSession}</span>
       </button>
@@ -173,9 +178,11 @@ export function SessionActionMenu({
           <IconPlus /><span>{S.chat.newInBranch(gitBranch)}</span>
         </button>
       )}
-      <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => pinSession(id, !pinned))}>
-        {pinned ? <IconPinOff /> : <IconPin />}<span>{pinned ? S.chat.unpinSession : S.chat.pinSession}</span>
-      </button>
+      {!isArchived && (
+        <button type="button" role="menuitem" className="p-menu-item" onClick={run(() => pinSession(id, !pinned))}>
+          {pinned ? <IconPinOff /> : <IconPin />}<span>{pinned ? S.chat.unpinSession : S.chat.pinSession}</span>
+        </button>
+      )}
       <div className="p-menu-sep" role="separator" />
       <button type="button" role="menuitem" className="p-menu-item" onClick={run(onRename)}>
         <IconPencil /><span>{S.chat.rename}</span>
@@ -215,16 +222,27 @@ export function SessionActionMenu({
         <IconCopyOutline /><span>{S.chat.copySessionId}</span>
       </button>
       <div className="p-menu-sep" role="separator" />
-      <button
-        type="button"
-        role="menuitem"
-        className="p-menu-item"
-        disabled={isDraft}
-        aria-disabled={isDraft}
-        onClick={run(() => { if (!isDraft) archiveSession(id); })}
-      >
-        <IconArchive /><span>{S.chat.archiveSession}</span>
-      </button>
+      {isArchived ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="p-menu-item"
+          onClick={run(() => unarchiveSession(id))}
+        >
+          <IconRestore /><span>{S.chat.restoreSession}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          role="menuitem"
+          className="p-menu-item"
+          disabled={isDraft}
+          aria-disabled={isDraft}
+          onClick={run(() => { if (!isDraft) archiveSession(id); })}
+        >
+          <IconArchive /><span>{S.chat.archiveSession}</span>
+        </button>
+      )}
       <button type="button" role="menuitem" className="p-menu-item danger" onClick={run(() => deleteSession(id))}>
         <IconTrash /><span>{S.chat.deleteSession}</span>
       </button>

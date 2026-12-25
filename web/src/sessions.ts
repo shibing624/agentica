@@ -1250,15 +1250,16 @@ export async function searchAllSessionsContent(
   /** The session being read: it is searched again for every match (the others
    *  keep a handful), so the next hit is always a click away. */
   focusSessionId?: string | null,
+  archiveFilter: "hide" | "all" | "only" = "hide",
 ): Promise<Record<string, SessionContentHit[]>> {
   const q = query.trim();
   if (!q) return {};
   const out: Record<string, SessionContentHit[]> = {};
 
   const [{ ok, data }, focused] = await Promise.all([
-    api.searchSessionsApi(q, signal),
+    api.searchSessionsApi(q, signal, undefined, archiveFilter),
     focusSessionId
-      ? api.searchSessionsApi(q, signal, { sessionId: focusSessionId, perSession: FOCUS_SESSION_HITS })
+      ? api.searchSessionsApi(q, signal, { sessionId: focusSessionId, perSession: FOCUS_SESSION_HITS }, archiveFilter)
       : Promise.resolve(null),
   ]);
   if (signal?.aborted) return {};
@@ -1269,7 +1270,9 @@ export async function searchAllSessionsContent(
   }
   // Merge any in-memory live messages that haven't been flushed or hydrated yet.
   for (const [id, sess] of Object.entries(getState().sessions)) {
-    if (sess.archived || !sess.msgs.length) continue;
+    if (archiveFilter === "hide" && sess.archived) continue;
+    if (archiveFilter === "only" && !sess.archived) continue;
+    if (!sess.msgs.length) continue;
     const memHits = searchMsgsConversation(sess.msgs, sess.olderTurns || 0, q);
     if (!memHits.length) continue;
     const existing = out[id] || [];

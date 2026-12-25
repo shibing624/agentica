@@ -105,9 +105,10 @@ export const searchSessionsApi = (
   q: string,
   signal?: AbortSignal,
   only?: { sessionId: string; perSession: number },
+  archived: "hide" | "all" | "only" = "hide",
 ) =>
   request<{ results: Record<string, SessionContentHit[]> }>(
-    `/api/sessions/search?q=${encodeURIComponent(q)}&scope=all`
+    `/api/sessions/search?q=${encodeURIComponent(q)}&scope=all&archived=${archived}`
       + (only ? `&session_id=${encodeURIComponent(only.sessionId)}&per_session=${only.perSession}` : ""),
     { signal },
   );

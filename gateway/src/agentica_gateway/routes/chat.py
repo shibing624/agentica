@@ -718,6 +718,7 @@ async def search_sessions(
     q: str = Query("", max_length=200),
     scope: str = Query("recent", pattern="^(recent|all)$"),
     recent_days: int = Query(30, ge=1, le=365),
+    archived: str = Query("hide", pattern="^(hide|all|only)$"),
     session_id: Optional[str] = Query(None, max_length=200),
     per_session: int = Query(8, ge=1, le=200),
     svc: AgentService = Depends(deps.get_agent_service),
@@ -742,7 +743,12 @@ async def search_sessions(
                 account, scope=scope, recent_days=recent_days,
                 include_cli=include_cli, hide_temp_dirs=True,
             )
-            sids = [r["session_id"] for r in catalog.active]
+            if archived == "only":
+                sids = [r["session_id"] for r in catalog.rows if r["archived"]]
+            elif archived == "all":
+                sids = [r["session_id"] for r in catalog.rows]
+            else:
+                sids = [r["session_id"] for r in catalog.active]
         out: dict = {}
         for sid in sids:
             log = svc.session_log_for(sid, owner=account)
