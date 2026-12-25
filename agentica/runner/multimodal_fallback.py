@@ -230,7 +230,7 @@ async def _describe_single_image(
     if vision_tool is not None and vision_tool.vision_model is not None:
         try:
             described = await asyncio.wait_for(
-                vision_tool._describe_with_vision_model(url, question, source="attached image"),
+                vision_tool._describe_with_vision_model([url], question, sources=["attached image"]),
                 timeout=_VISION_FALLBACK_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError:
@@ -318,29 +318,50 @@ async def downgrade_multimodal_messages(
             continue
 
         question = _extract_question(raw_text)
-        if len(refs) == 1:
-            results = [await _describe_single_image(refs[0][0], refs[0][1], question, vision_tool)]
+        described_batch: Optional[str] = None
+        if len(refs) > 1 and vision_tool is not None and vision_tool.vision_model is not None:
+            try:
+                described_batch = await asyncio.wait_for(
+                    vision_tool._describe_with_vision_model(
+                        [url for url, _ in refs],
+                        question,
+                        sources=[f"attached image {idx + 1}" for idx in range(len(refs))],
+                    ),
+                    timeout=_VISION_FALLBACK_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("Fallback vision_model timed out while describing images")
+                described_batch = None
+
+        if described_batch:
+            total_images += len(refs)
+            modes.add("vision_model")
+            mode_label = "vision_model"
+            body = described_batch
         else:
-            results = list(
-                await asyncio.gather(
-                    *(
-                        _describe_single_image(url, local_path, question, vision_tool)
-                        for url, local_path in refs
+            if len(refs) == 1:
+                results = [await _describe_single_image(refs[0][0], refs[0][1], question, vision_tool)]
+            else:
+                results = list(
+                    await asyncio.gather(
+                        *(
+                            _describe_single_image(url, local_path, question, None)
+                            for url, local_path in refs
+                        )
                     )
                 )
-            )
 
-        total_images += len(results)
-        msg_modes = sorted({mode for _, mode in results})
-        modes.update(msg_modes)
-        mode_label = ", ".join(msg_modes)
+            total_images += len(results)
+            msg_modes = sorted({mode for _, mode in results})
+            modes.update(msg_modes)
+            mode_label = ", ".join(msg_modes)
 
-        if len(results) == 1:
-            body = results[0][0]
-        else:
-            body = "\n\n".join(
-                f"Image {idx + 1}:\n{desc}" for idx, (desc, _) in enumerate(results)
-            )
+            if len(results) == 1:
+                body = results[0][0]
+            else:
+                body = "\n\n".join(
+                    f"Image {idx + 1}:\n{desc}" for idx, (desc, _) in enumerate(results)
+                )
 
         if msg._tool_media:
             msg.content = f"[Image analysis via fallback ({mode_label})]\n{body}"

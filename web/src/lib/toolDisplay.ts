@@ -78,6 +78,13 @@ export function formatToolDisplay(name: string, args: Record<string, unknown>, c
   if (name === "fetch_url") {
     return collapseInline(String(args.url ?? ""));
   }
+  if (name === "analyze_image") {
+    const imgs = toolImageSources(name, args);
+    if (imgs.length) {
+      const shown = imgs.slice(0, 3).map((s) => (/^https?:\/\//i.test(s) ? collapseInline(s, 60) : shortenPath(s, cwd)));
+      return imgs.length > 3 ? `${shown.join(", ")} +${imgs.length - 3}` : shown.join(", ");
+    }
+  }
   if (name === "glob") {
     const pattern = String(args.pattern ?? "*");
     const path = String(args.path ?? ".");
@@ -169,12 +176,23 @@ function shortenPathsInCommand(command: string, cwd: string): string {
   return command;
 }
 
-/** The image a tool call looks at, as the model named it (a URL or a path), or
- *  `null` for any other call. The chat shows it as a thumbnail on the row. */
-export function toolImageSource(name: string, args: Record<string, unknown>): string | null {
-  if (name !== "analyze_image") return null;
-  const source = args.image_path_or_url;
-  return typeof source === "string" && source.trim() ? source.trim() : null;
+/** Image paths/URLs a tool call looks at (deduped, preserving order), or `[]`
+ *  for any other call. Used for both expanded tool rows and the folded
+ *  WorkGroup thumbnail strip. */
+export function toolImageSources(name: string, args: Record<string, unknown>): string[] {
+  if (name !== "analyze_image") return [];
+  const raw = args.images;
+  const items = typeof raw === "string" ? [raw] : (Array.isArray(raw) ? raw : []);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 /** Human-readable one-line summary for a subagent tool call (matches outer chat tools). */

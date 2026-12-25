@@ -7,7 +7,7 @@ import { normalizeMentionedPath } from "../lib/filePath";
 import { workSummary, type MsgPart } from "../lib/msgParts";
 import * as api from "../api";
 import { splitExternalTarget } from "../lib/filePath";
-import { formatToolDisplay, layoutToolDisplay, parseToolArgs, toolImageSource } from "../lib/toolDisplay";
+import { formatToolDisplay, layoutToolDisplay, parseToolArgs, toolImageSources } from "../lib/toolDisplay";
 import {
   analyzingDetail, diffStats, doneTitle, firstLine, groupCategories, latestCompletedParagraphFirstLine, parseShellOutput,
   parseTaskResult, parseTodos, runningTool, taskRunFor, type TaskResult,
@@ -211,6 +211,8 @@ export function WorkGroup({
     icon = <CategoryIcon cat={groupCategories(items)[0] || "thinking"} />;
   }
 
+  const groupImages = !open ? collectGroupImages(items) : [];
+
   return (
     <div ref={rootRef} className={"wg" + (running ? " running" : "") + (open ? " open" : "")}>
       <button
@@ -228,6 +230,13 @@ export function WorkGroup({
         <span className={"wg-title" + (running ? " shimmer" : "")}>{title}</span>
         {!open && summary && <><span className="wr-dot" /><span className="wg-sum">{summary}</span></>}
       </button>
+      {!open && groupImages.length > 0 && (
+        <div className="wg-thumbs">
+          {groupImages.map(({ source, url }) => (
+            <PreviewableImage key={url} className="wg-thumb" src={url} alt={source} loading="lazy" />
+          ))}
+        </div>
+      )}
       {open && (
         <div
           ref={body.bodyRef}
@@ -616,10 +625,18 @@ function ToolDetail({
   const diff = !isError && part.diff;
   // The call itself: full command / every argument, since the row only had room for one line.
   const call = layout.body.trim() ? layout.body : (layout.header.length > 60 || part.name === "execute" ? display : "");
-  const imageSrc = toolImageUrl(toolImageSource(part.name, args));
+  const imageItems = toolImageSources(part.name, args)
+    .map((source) => ({ source, url: toolImageUrl(source) }))
+    .filter((item): item is { source: string; url: string } => Boolean(item.url));
   return (
     <div className="wr-body">
-      {imageSrc ? <PreviewableImage className="tool-thumb" src={imageSrc} alt={String(args.image_path_or_url)} loading="lazy" /> : null}
+      {imageItems.length > 0 && (
+        <div className="tool-thumbs">
+          {imageItems.map(({ source, url }) => (
+            <PreviewableImage key={url} className="tool-thumb" src={url} alt={source} loading="lazy" />
+          ))}
+        </div>
+      )}
       {call && !diff && <pre className={layout.bodyKind === "call" ? "step-tool-call" : "step-pre"}>{call}</pre>}
       {(diff || resultText) && (
         <ToolResultBox text={diff || resultText}>
@@ -631,6 +648,23 @@ function ToolDetail({
       )}
     </div>
   );
+}
+
+/** Collect deduped image thumbnails across all vision tool calls in one WorkGroup. */
+function collectGroupImages(items: MsgPart[]): Array<{ source: string; url: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ source: string; url: string }> = [];
+  for (const p of items) {
+    if (p.kind !== "tool") continue;
+    const args = parseToolArgs(p.argsStr);
+    for (const source of toolImageSources(p.name, args)) {
+      const url = toolImageUrl(source);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      out.push({ source, url });
+    }
+  }
+  return out;
 }
 
 /** Where the browser can load a tool's image from: a URL as is, a file through the workspace content route. */

@@ -292,6 +292,18 @@ def format_tool_display(
         if len(url) > 60:
             return url[:57] + "..."
         return url
+
+    # Vision tool - show shortened image paths/URLs
+    if tool_name == "analyze_image":
+        raw_images = tool_args.get("images")
+        items = [raw_images] if isinstance(raw_images, str) else (raw_images if isinstance(raw_images, list) else [])
+        shown = [
+            s if s.startswith(("http://", "https://")) else _shorten_path(s, work_dir)
+            for s in (str(x).strip() for x in items) if s
+        ]
+        if shown:
+            head = ", ".join(shown[:3])
+            return f"{head} +{len(shown) - 3}" if len(shown) > 3 else head
     
     # glob/grep - show shortened path/pattern
     if tool_name == "glob":

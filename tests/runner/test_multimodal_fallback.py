@@ -145,7 +145,7 @@ def test_reactive_fallback_uses_vision_model_and_disables_supports_images(tmp_pa
                     "type": "function",
                     "function": {
                         "name": "analyze_image",
-                        "arguments": f'{{"image_path_or_url": "{img1}", "question": "Read revenue"}}',
+                        "arguments": f'{{"images": ["{img1}"], "question": "Read revenue"}}',
                     },
                 }
             ],
@@ -166,7 +166,7 @@ def test_reactive_fallback_uses_vision_model_and_disables_supports_images(tmp_pa
                     "type": "function",
                     "function": {
                         "name": "analyze_image",
-                        "arguments": f'{{"image_path_or_url": "{img2}", "question": "Read second chart"}}',
+                        "arguments": f'{{"images": ["{img2}"], "question": "Read second chart"}}',
                     },
                 }
             ],
@@ -219,7 +219,7 @@ def test_reactive_fallback_degrades_to_ocr_without_vision_model(tmp_path, monkey
                         "type": "function",
                         "function": {
                             "name": "analyze_image",
-                            "arguments": f'{{"image_path_or_url": "{img}", "question": "Read invoice"}}',
+                            "arguments": f'{{"images": ["{img}"], "question": "Read invoice"}}',
                         },
                     }
                 ],
@@ -338,3 +338,52 @@ def test_streaming_reactive_fallback(tmp_path):
     out = asyncio.run(_collect())
     assert "3 microservices" in out
     assert model.supports_images is False
+
+
+def test_reactive_fallback_sends_multi_image_batch_in_one_vision_call(tmp_path):
+    """Multi-image analyze_image falling back to vision_model passes all images in one request."""
+    img1 = tmp_path / "before.png"
+    img2 = tmp_path / "after.png"
+    img1.write_bytes(_png())
+    img2.write_bytes(_png())
+
+    image_counts: List[int] = []
+
+    class _CountingVision:
+        async def response(self, messages):
+            image_counts.append(len(messages[0].images or []))
+            return ModelResponse(content="Button moved right in after.png.")
+
+    vision_tool = BuiltinVisionTool(vision_model=_CountingVision(), work_dir=str(tmp_path))
+
+    def _turn1(msgs):
+        msgs.append(
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_multi",
+                        "type": "function",
+                        "function": {
+                            "name": "analyze_image",
+                            "arguments": f'{{"images": ["{img1}", "{img2}"], "question": "Compare UI"}}',
+                        },
+                    }
+                ],
+            )
+        )
+        return ModelResponse(content="")
+
+    def _turn2(msgs):
+        assert not messages_carry_images(msgs)
+        assert any("Button moved right" in str(m.content) for m in msgs)
+        msgs.append(Message(role="assistant", content="The button moved right."))
+        return ModelResponse(content="The button moved right.")
+
+    model = _FakeEndpointModel(script=[_turn1, _turn2])
+    agent = Agent(model=model, tools=[vision_tool], enable_session_log=False)
+
+    resp = asyncio.run(agent.run("Compare both screenshots"))
+    assert resp.content == "The button moved right."
+    assert image_counts == [2]

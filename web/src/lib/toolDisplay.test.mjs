@@ -16,7 +16,7 @@ const {
   formatTraceToolSummary,
   layoutToolDisplay,
   synthesizeToolDiff,
-  toolImageSource,
+  toolImageSources,
 } = await vite.ssrLoadModule("/src/lib/toolDisplay.ts");
 after(() => vite.close());
 
@@ -57,12 +57,19 @@ test("task rows show subagent_type without inventing a model", () => {
   assert.ok(!inherited.includes("model="));
 });
 
-test("an image analysis call names the image it looks at", () => {
-  assert.equal(toolImageSource("analyze_image", { image_path_or_url: " /tmp/a.png " }), "/tmp/a.png");
-  assert.equal(toolImageSource("analyze_image", { image_path_or_url: "https://x/y.png", question: "?" }), "https://x/y.png");
-  assert.equal(toolImageSource("analyze_image", { image_path_or_url: "  " }), null);
-  assert.equal(toolImageSource("analyze_image", {}), null);
-  assert.equal(toolImageSource("read_file", { image_path_or_url: "/tmp/a.png" }), null);
+test("an image analysis call lists deduped images and formats short display paths", () => {
+  assert.deepEqual(toolImageSources("analyze_image", { images: [" /tmp/a.png "] }), ["/tmp/a.png"]);
+  assert.deepEqual(
+    toolImageSources("analyze_image", { images: [" /tmp/a.png ", "https://x/y.png", "/tmp/a.png", "  "], question: "?" }),
+    ["/tmp/a.png", "https://x/y.png"],
+  );
+  assert.deepEqual(toolImageSources("analyze_image", { images: ["  "] }), []);
+  assert.deepEqual(toolImageSources("analyze_image", {}), []);
+  assert.deepEqual(toolImageSources("read_file", { images: ["/tmp/a.png"] }), []);
+  assert.equal(
+    formatToolDisplay("analyze_image", { images: ["/repo/a.png", "/repo/b.png", "/repo/c.png", "/repo/d.png"] }, "/repo"),
+    "a.png, b.png, c.png +1",
+  );
 });
 
 test("subagent and trace execute summaries prefer description over raw command/JSON", () => {

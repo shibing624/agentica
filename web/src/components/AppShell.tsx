@@ -76,7 +76,6 @@ export function AppShell({
   const s = useAppState();
   const S = useStrings();
   const nav = useNavigate();
-  const activeAutomations = s.cronJobs.filter((j) => j.status === "active").length;
   const newChatShortcut = s.serverPlatform === "darwin"
     || (typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent))
     ? "⌘N"
@@ -363,7 +362,6 @@ export function AppShell({
                   onClick={() => nav("/automations")} title={S.nav.cron}>
             <span className="nav-icon"><IconClock /></span>
             <span className="nav-label">{S.nav.cron}</span>
-            {activeAutomations ? <span className="nav-badge">{activeAutomations}</span> : null}
           </button>
           <button className="side-nav-item" onClick={() => void primeSettings("plugins")}
                   title={S.nav.plugins}>

@@ -30,13 +30,16 @@ const {
 } = await vite.ssrLoadModule("/src/lib/workspaceUi.ts");
 after(() => vite.close());
 
-test("sidebar session rows omit inline relative timestamps so titles stay clean", async () => {
-  const [tree, css] = await Promise.all([
+test("sidebar session rows omit inline relative timestamps and automations nav omits count badge", async () => {
+  const [shell, tree, css] = await Promise.all([
+    read("web/src/components/AppShell.tsx"),
     read("web/src/components/SessionTree.tsx"),
     read("web/src/style.css"),
   ]);
   assert.doesNotMatch(tree, /className="mt"/);
   assert.doesNotMatch(css, /\.s-item \.mt\b/);
+  assert.doesNotMatch(shell, /nav-badge|activeAutomations/);
+  assert.doesNotMatch(css, /\.nav-badge\b/);
 });
 
 test("selected session has a stronger fill than an unselected hover", async () => {

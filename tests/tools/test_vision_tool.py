@@ -18,7 +18,11 @@ from agentica.model.media import (
     multimodal_text_summary,
     multimodal_tool_result,
 )
-from agentica.tools.builtin.vision_tool import BuiltinVisionTool, _data_url
+from agentica.tools.builtin.vision_tool import (
+    BuiltinVisionTool,
+    MAX_IMAGES_PER_CALL,
+    _data_url,
+)
 
 
 def _png(width: int = 8, height: int = 8) -> bytes:
@@ -41,12 +45,30 @@ class TestRouting:
         tool = BuiltinVisionTool(vision_model=_unusable_vision_model())
         tool.set_agent_model(_model(supports_images=True))
 
-        result = asyncio.run(tool.analyze_image(str(png), "什么字符串？"))
+        result = asyncio.run(tool.analyze_image([str(png)], "什么字符串？"))
 
         assert is_multimodal_tool_result(result)
         assert result["images"][0]["url"].startswith("data:image/png;base64,")
         # The question travels with the image so the model knows what to answer.
         assert "什么字符串？" in result["text"]
+
+    def test_vision_capable_agent_receives_multiple_images_in_one_envelope(self, tmp_path):
+        """Multiple images ride in one multimodal envelope for joint reasoning."""
+        a = tmp_path / "before.png"
+        b = tmp_path / "after.jpg"
+        a.write_bytes(_png())
+        b.write_bytes(_jpeg())
+        tool = BuiltinVisionTool(vision_model=_unusable_vision_model())
+        tool.set_agent_model(_model(supports_images=True))
+
+        result = asyncio.run(tool.analyze_image([str(a), str(b)], "对比两张图的差异"))
+
+        assert is_multimodal_tool_result(result)
+        assert len(result["images"]) == 2
+        assert result["images"][0]["url"].startswith("data:image/png;base64,")
+        assert result["images"][1]["url"].startswith("data:image/jpeg;base64,")
+        assert "2 images attached" in result["text_summary"]
+        assert "对比两张图的差异" in result["text"]
 
     def test_text_only_agent_falls_back_to_the_vision_model(self, tmp_path):
         png = tmp_path / "shot.png"
@@ -62,11 +84,33 @@ class TestRouting:
         tool = BuiltinVisionTool(vision_model=_Vision())
         tool.set_agent_model(_model(supports_images=False))
 
-        result = asyncio.run(tool.analyze_image(str(png), "念出来"))
+        result = asyncio.run(tool.analyze_image([str(png)], "念出来"))
 
         assert result == "一张写着 ZX-41827 的图"
         assert asked["content"] == "念出来"
         assert asked["images"][0]["url"].startswith("data:image/png;base64,")
+
+    def test_text_only_agent_sends_all_images_in_one_vision_model_call(self, tmp_path):
+        a = tmp_path / "a.png"
+        b = tmp_path / "b.png"
+        a.write_bytes(_png())
+        b.write_bytes(_png())
+        calls = []
+
+        class _Vision:
+            async def response(self, messages):
+                calls.append((messages[0].content, list(messages[0].images)))
+                return SimpleNamespace(content="图2比图1多了一个按钮")
+
+        tool = BuiltinVisionTool(vision_model=_Vision())
+        tool.set_agent_model(_model(supports_images=False))
+
+        result = asyncio.run(tool.analyze_image([str(a), str(b)], "找差异"))
+
+        assert result == "图2比图1多了一个按钮"
+        assert len(calls) == 1
+        assert calls[0][0] == "找差异"
+        assert len(calls[0][1]) == 2
 
     def test_no_vision_anywhere_falls_back_to_ocr(self, tmp_path, monkeypatch):
         png = tmp_path / "shot.png"
@@ -78,11 +122,30 @@ class TestRouting:
         tool = BuiltinVisionTool()
         tool.set_agent_model(_model(supports_images=False))
 
-        result = asyncio.run(tool.analyze_image(str(png)))
+        result = asyncio.run(tool.analyze_image([str(png)]))
 
         assert "ZX-41827" in result
         # The model must not mistake extracted text for a description.
         assert "OCR" in result
+
+    def test_multi_image_ocr_labels_each_image(self, tmp_path, monkeypatch):
+        a = tmp_path / "p1.png"
+        b = tmp_path / "p2.png"
+        a.write_bytes(_png())
+        b.write_bytes(_png())
+        monkeypatch.setattr(
+            "agentica.tools.builtin.vision_tool.ocr_image_text",
+            lambda path, max_chars=None: f"text-of-{path.split('/')[-1]}",
+        )
+        tool = BuiltinVisionTool()
+        tool.set_agent_model(_model(supports_images=False))
+
+        result = asyncio.run(tool.analyze_image([str(a), str(b)]))
+
+        assert "[Image 1: p1.png]" in result
+        assert "text-of-p1.png" in result
+        assert "[Image 2: p2.png]" in result
+        assert "text-of-p2.png" in result
 
     def test_all_three_unavailable_raises_with_a_way_forward(self, tmp_path, monkeypatch):
         png = tmp_path / "shot.png"
@@ -95,7 +158,7 @@ class TestRouting:
         tool.set_agent_model(_model(supports_images=False))
 
         with pytest.raises(RuntimeError) as exc:
-            asyncio.run(tool.analyze_image(str(png)))
+            asyncio.run(tool.analyze_image([str(png)]))
 
         assert "imgocr" in str(exc.value)
 
@@ -115,15 +178,36 @@ class TestRouting:
         tool = BuiltinVisionTool(vision_model=_Broken())
         tool.set_agent_model(_model(supports_images=False))
 
-        assert "fallback text" in asyncio.run(tool.analyze_image(str(png)))
+        assert "fallback text" in asyncio.run(tool.analyze_image([str(png)]))
 
 
 class TestInputHandling:
+    def test_registered_as_read_only_and_concurrency_safe(self):
+        tool = BuiltinVisionTool()
+        fn = tool.functions["analyze_image"]
+        assert fn.is_read_only is True
+        assert fn.concurrency_safe is True
+
+    def test_empty_images_list_is_rejected(self):
+        tool = BuiltinVisionTool()
+        tool.set_agent_model(_model(supports_images=True))
+
+        with pytest.raises(ValueError, match="at least one"):
+            asyncio.run(tool.analyze_image([]))
+
+    def test_too_many_images_is_rejected(self):
+        tool = BuiltinVisionTool()
+        tool.set_agent_model(_model(supports_images=True))
+        urls = [f"https://example.com/{i}.png" for i in range(MAX_IMAGES_PER_CALL + 1)]
+
+        with pytest.raises(ValueError, match="Too many images"):
+            asyncio.run(tool.analyze_image(urls))
+
     def test_http_url_is_passed_through_without_reading_disk(self):
         tool = BuiltinVisionTool()
         tool.set_agent_model(_model(supports_images=True))
 
-        result = asyncio.run(tool.analyze_image("https://example.com/a.png"))
+        result = asyncio.run(tool.analyze_image(["https://example.com/a.png"]))
 
         assert result["images"][0]["url"] == "https://example.com/a.png"
 
@@ -132,7 +216,7 @@ class TestInputHandling:
         tool.set_agent_model(_model(supports_images=True))
 
         with pytest.raises(FileNotFoundError):
-            asyncio.run(tool.analyze_image(str(tmp_path / "nope.png")))
+            asyncio.run(tool.analyze_image([str(tmp_path / "nope.png")]))
 
     def test_non_image_file_is_rejected_before_any_model_call(self, tmp_path):
         """A text file named .png must not be base64'd into a vision request."""
@@ -142,7 +226,7 @@ class TestInputHandling:
         tool.set_agent_model(_model(supports_images=True))
 
         with pytest.raises(ValueError):
-            asyncio.run(tool.analyze_image(str(fake)))
+            asyncio.run(tool.analyze_image([str(fake)]))
 
     def test_mime_comes_from_magic_bytes_not_the_filename(self, tmp_path):
         """A JPEG named .png must be declared image/jpeg, or providers reject it."""
@@ -151,7 +235,7 @@ class TestInputHandling:
         tool = BuiltinVisionTool()
         tool.set_agent_model(_model(supports_images=True))
 
-        result = asyncio.run(tool.analyze_image(str(mislabelled)))
+        result = asyncio.run(tool.analyze_image([str(mislabelled)]))
 
         assert result["images"][0]["url"].startswith("data:image/jpeg;base64,")
 
@@ -161,7 +245,7 @@ class TestInputHandling:
         tool = BuiltinVisionTool(work_dir=str(tmp_path))
         tool.set_agent_model(_model(supports_images=True))
 
-        result = asyncio.run(tool.analyze_image("shot.png"))
+        result = asyncio.run(tool.analyze_image(["shot.png"]))
 
         assert is_multimodal_tool_result(result)
 

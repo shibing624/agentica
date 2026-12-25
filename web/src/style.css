@@ -969,8 +969,11 @@ code .chat-file-link .ft-icon{width:13px;height:13px;margin-inline-end:4px;verti
 .img-open{display:inline-block;padding:0;margin:0;border:0;background:none;cursor:zoom-in;border-radius:8px;line-height:0;max-width:100%}
 .img-open:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .img-open>img{max-width:100%}
-.wr-body .tool-thumb{margin:2px 0 8px}
-.wr-body .tool-thumb>img{max-height:120px;max-width:200px;object-fit:cover;border-radius:8px;border:var(--hair) solid var(--border)}
+.wr-body .tool-thumbs{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 8px}
+.wr-body .tool-thumb>img{max-height:120px;max-width:200px;object-fit:cover;border-radius:8px;border:var(--hair) solid var(--border);display:block}
+.wg-thumbs{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0 6px 22px}
+.wg-thumb>img{height:52px;min-width:52px;max-width:96px;object-fit:cover;border-radius:6px;border:var(--hair) solid var(--border);display:block;transition:border-color var(--t),opacity var(--t)}
+.wg-thumb:hover>img{border-color:var(--fg3)}
 .img-lightbox{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:40px}
 .img-lightbox-mask{position:absolute;inset:0;background:rgba(0,0,0,.6);backdrop-filter:blur(6px)}
 .img-lightbox-image{position:relative;max-width:min(100%,1600px);max-height:100%;object-fit:contain;border-radius:10px;background:var(--bg);box-shadow:var(--elev-pop)}
@@ -1226,7 +1229,6 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .panel-bar{display:flex;align-items:center;gap:8px;margin-bottom:10px}
 .panel-count{font-size:11px;color:var(--fg3);font-family:var(--mono)}
 .panel-bar-actions{margin-left:auto;display:flex;gap:6px}
-.nav-badge{margin-left:auto;font-size:10px;font-family:var(--mono);color:var(--fg3);background:var(--accent-soft);border-radius:999px;padding:0 6px}
 .settings-block{border:var(--hair) solid var(--border);border-radius:10px;background:var(--bg2);padding:12px}
 .settings-account-card{display:flex;align-items:center;gap:10px;margin-bottom:8px}
 .settings-account-meta{display:flex;align-items:center;gap:8px;min-width:0}

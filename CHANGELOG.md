@@ -12,7 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### features
 
-- **Web 侧边栏时间显示精简**：移除侧边栏会话行标题右侧的距今时间标签（为标题留出更完整宽度），并将悬浮卡片时间改为粗粒度大概时间（`刚刚`、`5分钟前`、`2小时前`、`1天前` 等），不再展示精确的 `HH:MM` 时刻。
+- **Web 侧边栏时间显示精简**：移除侧边栏会话行标题右侧的距今时间标签（为标题留出更完整宽度），隐藏左侧导航「定时任务」右侧的开启数量角标，并将悬浮卡片时间改为粗粒度大概时间（`刚刚`、`5分钟前`、`2小时前`、`1天前` 等），不再展示精确的 `HH:MM` 时刻。
+- **`analyze_image` 升级为原生多图分析，Web 过程区折叠态实时外显缩略图条**：
+  - `BuiltinVisionTool.analyze_image` 参数从单图 `image_path_or_url: str` 升级为多图 `images: List[str]`（单次上限 `MAX_IMAGES_PER_CALL = 8`），并标记 `is_read_only=True, concurrency_safe=True`；主模型原生识图、辅助 `vision_model` 联合对比、运行时多模态降级与本地 OCR 均支持单次多图分析。
+  - Web `WorkGroup` 折叠态下方新增只读多图缩略图条（`.wg-thumbs`），运行中无需展开思考过程即可实时看到分析的图片并点击放大，回答结束后随 `TurnProcess` 正常收起，不改动原有折叠状态机。
 
 ## [1.7.0] - 2026-12-25
 
