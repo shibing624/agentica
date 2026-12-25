@@ -30,9 +30,13 @@ const {
 } = await vite.ssrLoadModule("/src/lib/workspaceUi.ts");
 after(() => vite.close());
 
-test("sidebar timestamp uses dsh's smaller 10px step", async () => {
-  const css = await read("web/src/style.css");
-  assert.match(css, /\.s-item \.mt\{[^}]*font-size:10px/);
+test("sidebar session rows omit inline relative timestamps so titles stay clean", async () => {
+  const [tree, css] = await Promise.all([
+    read("web/src/components/SessionTree.tsx"),
+    read("web/src/style.css"),
+  ]);
+  assert.doesNotMatch(tree, /className="mt"/);
+  assert.doesNotMatch(css, /\.s-item \.mt\b/);
 });
 
 test("selected session has a stronger fill than an unselected hover", async () => {
@@ -174,16 +178,21 @@ test("middleTruncate keeps both prefix and leaf path intact", () => {
   assert.ok(out.includes("…"));
 });
 
-test("formatHoverTimestamp pairs relative age with concise localized clock stamp", () => {
+test("formatHoverTimestamp formats a coarse approximate relative age without exact HH:MM clock stamps", () => {
   const now = new Date(2026, 11, 22, 16, 0, 0).getTime();
-  const today = new Date(2026, 11, 22, 14, 5, 0).getTime();
-  const yesterday = new Date(2026, 11, 21, 9, 30, 0).getTime();
-  const olderYear = new Date(2025, 4, 3, 8, 7, 0).getTime();
 
-  assert.equal(formatHoverTimestamp(today, "zh", "2 小时前", now), "2 小时前 · 今天 14:05");
-  assert.equal(formatHoverTimestamp(today, "en", "2h", now), "2h · Today 14:05");
-  assert.equal(formatHoverTimestamp(yesterday, "zh", "1 天前", now), "1 天前 · 昨天 09:30");
-  assert.equal(formatHoverTimestamp(olderYear, "zh", "1 年前", now), "1 年前 · 2025/05/03 08:07");
+  assert.equal(formatHoverTimestamp(now - 90_000, "zh", now), "刚刚");
+  assert.equal(formatHoverTimestamp(now - 90_000, "en", now), "Just now");
+  assert.equal(formatHoverTimestamp(now - 12 * 60_000, "zh", now), "10分钟前");
+  assert.equal(formatHoverTimestamp(now - 12 * 60_000, "en", now), "10min ago");
+  assert.equal(formatHoverTimestamp(now - 2 * 3_600_000, "zh", now), "2小时前");
+  assert.equal(formatHoverTimestamp(now - 2 * 3_600_000, "en", now), "2h ago");
+  assert.equal(formatHoverTimestamp(now - 30 * 3_600_000, "zh", now), "1天前");
+  assert.equal(formatHoverTimestamp(now - 45 * 86_400_000, "zh", now), "1个月前");
+  assert.equal(formatHoverTimestamp(now - 400 * 86_400_000, "zh", now), "1年前");
+  assert.equal(formatHoverTimestamp(now - 400 * 86_400_000, "en", now), "1y ago");
+  assert.doesNotMatch(formatHoverTimestamp(now - 2 * 3_600_000, "zh", now), /\d{2}:\d{2}/);
+  assert.equal(formatHoverTimestamp(0, "zh", now), "");
 });
 
 test("computeHoverCardPos places card to the right of sidebar rows and flips left near right edge", () => {

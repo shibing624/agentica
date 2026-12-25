@@ -15,26 +15,10 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const {
-  agoStr, fmtDurationMs, fmtN, fmtRunDuration, fmtSpan, lastQueryTs, parseTokenBudget,
+  fmtDurationMs, fmtN, fmtRunDuration, fmtSpan, lastQueryTs, parseTokenBudget,
   sessionSideStatus, updateQueuedMessageText,
 } = await vite.ssrLoadModule("/src/lib/format.ts");
-const { setState } = await vite.ssrLoadModule("/src/store.ts");
-const { getStrings } = await vite.ssrLoadModule("/src/i18n.ts");
 after(() => vite.close());
-
-const agoLabels = () => {
-  const c = getStrings().chat;
-  return {
-    agoJustNow: c.agoJustNow,
-    agoMinutes: c.agoMinutes,
-    agoHours: c.agoHours,
-    agoDays: c.agoDays,
-    agoMonths: c.agoMonths,
-    agoYears: c.agoYears,
-  };
-};
-
-const now = Date.parse("2026-08-22T15:32:00Z");
 
 test("duration drops leading zeros", () => {
   assert.equal(fmtDurationMs(5 * 60_000 + 13_000), "5m13s");
@@ -45,30 +29,6 @@ test("duration drops leading zeros", () => {
   assert.equal(fmtDurationMs((26 * 3600 + 5 * 60) * 1000), "1d2h");
   assert.equal(fmtDurationMs(45 * 86_400_000), "1mo15d");
   assert.equal(fmtDurationMs(400 * 86_400_000), "1y1mo");
-});
-
-test("sidebar idle labels use dsh's compact bilingual form without ago suffixes", () => {
-  setState({ lang: "zh" });
-  assert.equal(agoStr(now - 30_000, agoLabels(), now), "刚刚");
-  assert.equal(agoStr(now - 7 * 60_000, agoLabels(), now), "5分钟");
-  assert.equal(agoStr(now - 2 * 3_600_000, agoLabels(), now), "2小时");
-  assert.equal(agoStr(now - 6 * 3_600_000, agoLabels(), now), "6小时");
-  assert.equal(agoStr(now - 86_400_000, agoLabels(), now), "1天");
-  assert.equal(agoStr(now - 2 * 86_400_000, agoLabels(), now), "2天");
-  assert.equal(agoStr(now - 45 * 86_400_000, agoLabels(), now), "1个月");
-
-  setState({ lang: "en" });
-  assert.equal(agoStr(now - 4 * 60_000, agoLabels(), now), "now");
-  assert.equal(agoStr(now - 7 * 60_000, agoLabels(), now), "5min");
-  assert.equal(agoStr(now - 12 * 60_000, agoLabels(), now), "10min");
-  assert.equal(agoStr(now - 2 * 3_600_000, agoLabels(), now), "2h");
-  assert.equal(agoStr(now - 11 * 3_600_000, agoLabels(), now), "11h");
-  assert.equal(agoStr(now - 86_400_000, agoLabels(), now), "1d");
-  assert.equal(agoStr(now - 45 * 86_400_000, agoLabels(), now), "1mo");
-  assert.equal(agoStr(now - 400 * 86_400_000, agoLabels(), now), "1y");
-  for (const delta of [7 * 60_000, 2 * 3_600_000, 86_400_000, 45 * 86_400_000]) {
-    assert.doesNotMatch(agoStr(now - delta, agoLabels(), now), /前|ago/);
-  }
 });
 
 test("lastQueryTs prefers the latest non-steer user turn", () => {

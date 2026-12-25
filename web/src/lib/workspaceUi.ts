@@ -91,45 +91,36 @@ export function middleTruncate(text: string, maxLen = 40): string {
 }
 
 /**
- * Format a sidebar hover-card timestamp combining relative age and a concise
- * absolute clock stamp (e.g. `3 分钟前 · 今天 14:22` / `3m · Today 14:22`).
+ * Format a sidebar hover-card timestamp as a calm, coarse relative age without
+ * an exact HH:MM clock stamp (e.g. `刚刚` / `5分钟前` / `2小时前` / `1天前`,
+ * `Just now` / `5min ago` / `2h ago` / `1d ago`), matching dsh's hover time.
  */
 export function formatHoverTimestamp(
   ts: number,
   lang: "zh" | "en",
-  agoText: string,
   nowMs = Date.now(),
 ): string {
-  if (!Number.isFinite(ts) || ts <= 0) return agoText;
-  const d = new Date(ts);
-  const now = new Date(nowMs);
-  const pad2 = (n: number) => String(n).padStart(2, "0");
-  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  const sameYear = d.getFullYear() === now.getFullYear();
-  const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  const isYesterday =
-    d.getFullYear() === yesterday.getFullYear()
-    && d.getMonth() === yesterday.getMonth()
-    && d.getDate() === yesterday.getDate();
-
-  let abs: string;
-  if (sameDay) {
-    abs = lang === "zh" ? `今天 ${hm}` : `Today ${hm}`;
-  } else if (isYesterday) {
-    abs = lang === "zh" ? `昨天 ${hm}` : `Yesterday ${hm}`;
-  } else if (sameYear) {
-    if (lang === "zh") {
-      abs = `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
-    } else {
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      abs = `${months[d.getMonth()]} ${d.getDate()}, ${hm}`;
-    }
-  } else {
-    abs = `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${hm}`;
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const d = Math.max(0, nowMs - ts);
+  if (d < 5 * 60_000) return lang === "zh" ? "刚刚" : "Just now";
+  if (d < 60 * 60_000) {
+    const mins = Math.max(5, Math.floor(Math.floor(d / 60_000) / 5) * 5);
+    return lang === "zh" ? `${mins}分钟前` : `${mins}min ago`;
   }
-
-  return agoText ? `${agoText} · ${abs}` : abs;
+  if (d < 24 * 3_600_000) {
+    const hrs = Math.floor(d / 3_600_000);
+    return lang === "zh" ? `${hrs}小时前` : `${hrs}h ago`;
+  }
+  if (d < 30 * 86_400_000) {
+    const days = Math.floor(d / 86_400_000);
+    return lang === "zh" ? `${days}天前` : `${days}d ago`;
+  }
+  if (d < 365 * 86_400_000) {
+    const months = Math.floor(d / (30 * 86_400_000));
+    return lang === "zh" ? `${months}个月前` : `${months}mo ago`;
+  }
+  const years = Math.floor(d / (365 * 86_400_000));
+  return lang === "zh" ? `${years}年前` : `${years}y ago`;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { getStrings, useStrings } from "../i18n";
-import { agoStr, lastQueryTs, sessionSideStatus } from "../lib/format";
+import { lastQueryTs, sessionSideStatus } from "../lib/format";
 import { collectNeedsYou } from "../lib/needsYou";
 import { collapseSessionRows, sessionMatches, sessionSourceBadge, sessionSourceTitle, type SessionContentHit } from "../lib/sessionRows";
 import {
@@ -527,9 +527,6 @@ export function SessionTree() {
                   title={sessionSourceTitle(session.source, session.origin, S.chat.sourceLabels, S.chat)}>
               {sourceBadge.label}
             </span>
-          )}
-          {editingSession !== id && !isSnoozed && (
-            <span className="mt">{agoStr(lastQueryTs(session), S.chat)}</span>
           )}
           {editingSession !== id && (
             <div className="s-actions">

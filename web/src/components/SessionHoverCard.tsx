@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStrings } from "../i18n";
 import { IconArchive, IconClock, IconFolder, IconFolderOpen, IconGitBranch } from "../icons";
-import { agoStr, lastQueryTs } from "../lib/format";
+import { lastQueryTs } from "../lib/format";
 import {
   abbreviateHomePath, computeHoverCardPos, formatHoverTimestamp, middleTruncate,
   type HoverStatusInfo,
@@ -58,9 +58,7 @@ export function SessionHoverCard({
   const branch = (session.gitBranch || "").trim();
   const displayBranch = branch ? middleTruncate(branch, 34) : "";
   const updatedTs = lastQueryTs(session);
-  const updatedText = updatedTs
-    ? formatHoverTimestamp(updatedTs, lang, agoStr(updatedTs, S.chat), nowMs)
-    : "";
+  const updatedText = updatedTs ? formatHoverTimestamp(updatedTs, lang, nowMs) : "";
   const hasFooter = !!(status || sourceLabel || session.archived);
 
   return createPortal(

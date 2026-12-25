@@ -137,15 +137,6 @@ export function shortenPath(p: string) {
   return "…/" + parts.slice(-2).join("/");
 }
 
-export type AgoLabels = {
-  agoJustNow: string;
-  agoMinutes: (n: number) => string;
-  agoHours: (n: number) => string;
-  agoDays: (n: number) => string;
-  agoMonths: (n: number) => string;
-  agoYears: (n: number) => string;
-};
-
 /** Last real user query (steer chips are mid-run). Falls back to lastTs then ts. */
 export function lastQueryTs(sess: {
   ts: number;
@@ -176,23 +167,6 @@ export function sessionSideStatus(opts: {
   if (opts.running || opts.busy) return "busy";
   if (opts.unread && opts.id !== opts.curSess) return "unread";
   return "idle";
-}
-
-/**
- * Coarse idle label: just now / 5-min steps / hours / days / months / years.
- * Exact minutes like ``7m`` made the sidebar feel twitchy.
- */
-export function agoStr(ts: number, labels: AgoLabels, now = Date.now()): string {
-  const d = Math.max(0, now - ts);
-  if (d < 5 * 60_000) return labels.agoJustNow;
-  if (d < 60 * 60_000) {
-    const mins = Math.floor(d / 60_000);
-    return labels.agoMinutes(Math.max(5, Math.floor(mins / 5) * 5));
-  }
-  if (d < 24 * 60 * 60_000) return labels.agoHours(Math.floor(d / 3_600_000));
-  if (d < 30 * 86_400_000) return labels.agoDays(Math.floor(d / 86_400_000));
-  if (d < 365 * 86_400_000) return labels.agoMonths(Math.floor(d / (30 * 86_400_000)));
-  return labels.agoYears(Math.floor(d / (365 * 86_400_000)));
 }
 
 export function fmtFileSize(n: number) {

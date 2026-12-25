@@ -209,11 +209,6 @@ html[data-desktop="mac"] .sidebar.collapsed .side-head{-webkit-app-region:no-dra
 .s-main{min-width:0;flex:1}
 .s-item .ti{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:18px;font-weight:420}
 .s-item.active .ti{font-weight:500;color:var(--fg)}
-/* In-flow so the title ellipsizes before the idle label. No fill — a
-   background here becomes a dark chip on the selected row. Hover hides
-   the label (keeps its width) and shows the action buttons over it.
-   Busy spinner / unread dot / leading pin & automation marks live in .s-lead. */
-.s-item .mt{flex-shrink:0;font-size:10px;color:var(--fg3);opacity:.78;font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
 /* Leading gutter slot: sits in the row's left indent, so titles stay
    aligned whether or not a row shows one. Stays visible on hover. */
 .s-lead{position:absolute;left:4px;top:50%;width:15px;height:15px;margin-top:-7.5px;display:flex;align-items:center;justify-content:center;pointer-events:none;color:var(--fg3)}
@@ -2344,10 +2339,9 @@ button.task-run{max-width:100%;padding:0;border:0;background:none;text-align:lef
 [data-theme="dark"] .step-pre.err{color:#f87171}
 /* Session row hover (deepseek-harness style): the buttons take their own
    space instead of covering the title, which ellipsizes before them; the
-   time / dot / CLI tag step aside while they show. */
+   source / background badges step aside while they show. */
 .s-actions{display:none;align-items:center;gap:0;flex-shrink:0;margin-right:-2px}
 .s-item:hover:not(.editing) .s-actions,.s-item.menu-open .s-actions,.s-item:focus-within:not(.editing) .s-actions{display:flex}
-.s-item:hover .mt,.s-item.menu-open .mt,.s-item:focus-within .mt,
 .s-item:hover .s-source,.s-item.menu-open .s-source,.s-item:focus-within .s-source,
 .s-item:hover .s-bg-badge,.s-item.menu-open .s-bg-badge,.s-item:focus-within .s-bg-badge{display:none}
 .s-item .db{width:22px;height:22px;border-radius:5px;color:var(--fg3)}

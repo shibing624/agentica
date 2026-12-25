@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+#### features
+
+- **Web 侧边栏时间显示精简**：移除侧边栏会话行标题右侧的距今时间标签（为标题留出更完整宽度），并将悬浮卡片时间改为粗粒度大概时间（`刚刚`、`5分钟前`、`2小时前`、`1天前` 等），不再展示精确的 `HH:MM` 时刻。
+
 ## [1.7.0] - 2026-12-25
 
 #### features
