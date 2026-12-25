@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-25
+
 #### features
 
 - **补齐 `Agent.stream()` / `Agent.stream_sync()` 与 `print_stream()` 原生强类型 `Event` 支持**：
@@ -28,7 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **修复多处静态检查缺陷与未定义类型注解**：修复 `agentica/tools/registry.py` 缺失 `Tool` 的 `TYPE_CHECKING` 导入、`agentica/mcp/server.py` 重复导入 `TypedDict`、`agentica/utils/tokens.py` 冗余内联 `base64` 导入、`agentica/model/base.py` 循环变量遮蔽 `dataclasses.field`，以及 CLI / Gateway / ACP 迁移后的未使用导入与空占位符 f-string。
 - **修复 ACP `tools/call` 工具工作目录绑定错误**：此前 `FileToolset` 与 `ShellToolset` 误绑定到进程 cwd 而非 `session.cwd`；现按会话 `session.cwd` 正确绑定，避免跨项目目录读写越界。
 
-## [1.7.0] - 2026-12-24
 
 ### Breaking Changes（SDK v2 架构收敛，直接 break change，不留兼容 shim）
 
