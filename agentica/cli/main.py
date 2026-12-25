@@ -23,6 +23,10 @@ _LAZY_CLI_MAIN = {
     "run_onboarding": "agentica.cli.setup",
     "refresh_model_catalog_in_background": "agentica.model.cost",
     "AgentCancelledError": "agentica.run.response",
+    "stream_sync": "agentica",
+    "TextDeltaEvent": "agentica.run.events",
+    "RunCancelledEvent": "agentica.run.events",
+    "RunFailedEvent": "agentica.run.events",
     "install_hook_egress": "agentica.shell_hooks",
     "suppress_console_logging": "agentica.utils.log",
     "enable_process_file_logging": "agentica.utils.log",
@@ -90,9 +94,8 @@ def main():
     # External hook egress (settings.hooks in ~/.agentica/config.yaml). Only
     # the CLI wires it — interactive, --query/--print, the
     # cron daemon and ACP are all this user's own runs. An SDK process never
-    # reads that file on its own, so a service embedding Agent/DeepAgent on
-    # this machine gets no recall injected and is not captured by the user's
-    # consumers.
+    # reads that file on its own, so a service embedding Agent on this machine
+    # gets no recall injected and is not captured by the user's consumers.
     _sym("install_hook_egress")()
 
     if getattr(args, "chat_only", False):
@@ -349,16 +352,22 @@ def main():
         )
         started_at = time.monotonic()
         cancelled_err = _sym("AgentCancelledError")
+        text_delta_cls = _sym("TextDeltaEvent")
+        run_cancelled_cls = _sym("RunCancelledEvent")
+        run_failed_cls = _sym("RunFailedEvent")
         try:
-            response = agent_instance.run_stream_sync(query)
-            for chunk in response:
-                if chunk and chunk.content:
+            for ev in _sym("stream_sync")(agent_instance, query):
+                if isinstance(ev, text_delta_cls) and ev.delta:
                     if args.print_only:
                         # Raw write: the answer may contain [brackets] that
                         # rich would read as markup and swallow.
-                        sys.stdout.write(chunk.content)
+                        sys.stdout.write(ev.delta)
                     else:
-                        con.print(chunk.content, end="")
+                        con.print(ev.delta, end="")
+                elif isinstance(ev, run_cancelled_cls):
+                    raise cancelled_err("Agent run cancelled")
+                elif isinstance(ev, run_failed_cls):
+                    raise RuntimeError(ev.error or "Agent run failed")
             if args.print_only:
                 sys.stdout.write("\n")
                 sys.stdout.flush()

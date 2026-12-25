@@ -12,8 +12,7 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, Message
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, Message, Tool
 from agentica.agent.config import ToolConfig
 from agentica.utils.tokens import (
     count_tokens,
@@ -60,8 +59,7 @@ def demo_token_counting():
         """Get the current weather for a city."""
         return f"Weather in {city}: 25°C, sunny"
 
-    from agentica.tools.base import Function
-    weather_func = Function.from_callable(get_weather)
+    weather_func = Tool.from_callable(get_weather)
     tool_tokens = count_tool_tokens([weather_func], model_id="gpt-4o")
     print(f"\n4. Tool token counting:")
     print(f"   Tool: get_weather")
@@ -110,7 +108,7 @@ def demo_agent_with_compression():
     print("Agent with Compression Demo")
     print("=" * 60)
 
-    agent1 = Agent(model=OpenAIChat(id="gpt-4o"), name="DefaultAgent")
+    agent1 = Agent(model="openai:gpt-4o", name="DefaultAgent")
     print("\n1. Default agent — Layer 2 is wired automatically:")
     print(f"   Manager: {type(agent1.tool_config.compression_manager).__name__}")
     print(f"   enable_evict={agent1.tool_config.enable_evict} "
@@ -118,7 +116,7 @@ def demo_agent_with_compression():
 
     custom_compression = CompressionManager(compact_token_limit=5000)
     Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model="openai:gpt-4o",
         tool_config=ToolConfig(compression_manager=custom_compression),
         name="CustomCompressedAgent",
     )

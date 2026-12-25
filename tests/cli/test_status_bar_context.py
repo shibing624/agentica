@@ -17,13 +17,12 @@ from agentica.cli.interactive.stream_loop import (
     _seed_context_tokens,
     _status_thinking_mode,
 )
-from agentica.model.message import Message
+from agentica import Agent, Message, RunResult
+from agentica.llm import OpenAIModel
 
 
 def _make_agent():
-    from agentica.agent import Agent
-    from agentica.model.openai import OpenAIChat
-    return Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"))
+    return Agent(model=OpenAIModel("gpt-4o-mini", api_key="fake_openai_key"))
 
 
 class TestStaticContextSeed(unittest.TestCase):
@@ -49,10 +48,8 @@ class TestStaticContextSeed(unittest.TestCase):
         tui_bare = {}
         _seed_context_tokens(bare, tui_bare)
 
-        from agentica.agent import Agent
-        from agentica.model.openai import OpenAIChat
         with_tool = Agent(
-            model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+            model=OpenAIModel("gpt-4o-mini", api_key="fake_openai_key"),
             tools=[sample_tool],
         )
         tui_tool = {}
@@ -71,12 +68,9 @@ class TestStaticContextSeed(unittest.TestCase):
         bar that divides by 1M while the runner evicts against 512k is exactly
         the mismatch the user sees as "61% and no compaction"."""
         from agentica.agent.config import ToolConfig
-        from agentica.model.openai import OpenAIChat
-
-        from agentica.agent import Agent
 
         agent = Agent(
-            model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+            model=OpenAIModel("gpt-4o-mini", api_key="fake_openai_key"),
             tool_config=ToolConfig(compact_token_limit=64_000),
         )
         agent.model.context_window = 128_000
@@ -95,19 +89,16 @@ class TestStaticContextSeed(unittest.TestCase):
 
     def test_resumed_history_counts_on_top_of_the_prefix(self):
         """/resume hydrates a whole conversation before the bar is reseeded."""
-        from agentica.agent import Agent
         from agentica.memory.models import AgentRun
-        from agentica.model.openai import OpenAIChat
-        from agentica.run.response import RunResponse
 
         agent = Agent(
-            model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+            model=OpenAIModel("gpt-4o-mini", api_key="fake_openai_key"),
             add_history_to_context=True,
         )
         empty = {}
         _seed_context_tokens(agent, empty)
 
-        agent.working_memory.add_run(AgentRun(response=RunResponse(messages=[
+        agent.working_memory.add_run(AgentRun(response=RunResult(messages=[
             Message(role="user", content="a long resumed question " * 200),
             Message(role="assistant", content="a long resumed answer " * 200),
         ])))
@@ -117,18 +108,15 @@ class TestStaticContextSeed(unittest.TestCase):
 
     def test_history_ignored_when_the_agent_does_not_replay_it(self):
         """The seed must mirror the prompt builder, which gates on this flag."""
-        from agentica.agent import Agent
         from agentica.memory.models import AgentRun
-        from agentica.model.openai import OpenAIChat
-        from agentica.run.response import RunResponse
 
         agent = Agent(
-            model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+            model=OpenAIModel("gpt-4o-mini", api_key="fake_openai_key"),
             add_history_to_context=False,
         )
         before = {}
         _seed_context_tokens(agent, before)
-        agent.working_memory.add_run(AgentRun(response=RunResponse(
+        agent.working_memory.add_run(AgentRun(response=RunResult(
             messages=[Message(role="user", content="ignored " * 500)]
         )))
         after = {}

@@ -989,11 +989,11 @@ class Model(ABC):
 
     def _record_usage_entry(self, assistant_message: Message, metrics: Metrics) -> None:
         """Commit populated ``metrics`` onto ``assistant_message``, ``self.metrics``, ``self.usage``, and cost tracker."""
-        for field in ("input_tokens", "output_tokens", "prompt_tokens", "completion_tokens", "total_tokens"):
-            val = getattr(metrics, field, 0)
+        for metric_field in ("input_tokens", "output_tokens", "prompt_tokens", "completion_tokens", "total_tokens"):
+            val = getattr(metrics, metric_field, 0)
             if val:
-                assistant_message.metrics[field] = val
-                self.metrics[field] = self.metrics.get(field, 0) + val
+                assistant_message.metrics[metric_field] = val
+                self.metrics[metric_field] = self.metrics.get(metric_field, 0) + val
 
         entry = RequestUsage(
             model_id=self.id or "",

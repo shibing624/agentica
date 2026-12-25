@@ -10,7 +10,10 @@ Usage:
     tool = get_tool("calculator")
     all_tools = list_tools()
 """
-from typing import Dict, Union, Callable, List
+from typing import TYPE_CHECKING, Callable, Dict, List, Union
+
+if TYPE_CHECKING:
+    from agentica.tools.base import Tool
 
 
 _TOOL_REGISTRY: Dict[str, Union[Callable, "Tool"]] = {}

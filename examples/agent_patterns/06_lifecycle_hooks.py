@@ -15,7 +15,7 @@ The demo creates:
 - A coordinator agent that delegates math tasks to the helper via Agent.as_tool()
 - Custom hooks that log every lifecycle event for observability
 - A workspace agent with auto-archive enabled (via WorkspaceMemoryConfig)
-- A workspace agent with ConversationArchiveHooks passed via RunConfig
+- A workspace agent with ConversationArchiveHooks passed via run(hooks=...)
 """
 import sys
 import os
@@ -28,11 +28,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 import asyncio
 from typing import Any, Dict, List, Optional
 
-from agentica import Agent
-from agentica.agent.hooks import AgentHooks, RunHooks, ConversationArchiveHooks
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, run
 from agentica.agent.config import WorkspaceMemoryConfig
-from agentica.run.config import RunConfig
+from agentica.agent.hooks import AgentHooks, ConversationArchiveHooks, RunHooks
 from agentica.workspace import Workspace
 
 
@@ -70,7 +68,7 @@ class MyAgentHooks(AgentHooks):
 # ---------------------------------------------------------------------------
 
 class MyRunHooks(RunHooks):
-    """Passed to agent.run(hooks=...) to observe the entire run."""
+    """Passed to run(agent, ..., hooks=...) to observe the entire run."""
 
     def __init__(self):
         self.event_counter = 0
@@ -121,7 +119,7 @@ class MyRunHooks(RunHooks):
 # Math helper agent with tools and per-agent hooks
 math_agent = Agent(
     name="Math Helper",
-    model=OpenAIChat(id="gpt-4o-mini"),
+    model="openai:gpt-4o-mini",
     description="A math assistant that can add and multiply integers.",
     tools=[add, multiply],
     hooks=MyAgentHooks(),
@@ -130,7 +128,7 @@ math_agent = Agent(
 # Coordinator agent that delegates math tasks via Agent.as_tool() composition
 coordinator = Agent(
     name="Coordinator",
-    model=OpenAIChat(id="gpt-4o-mini"),
+    model="openai:gpt-4o-mini",
     description="You coordinate tasks. For any math calculation, call the math_helper tool.",
     tools=[math_agent.as_tool(tool_name="math_helper", tool_description="Run the math helper agent.")],
     hooks=MyAgentHooks(),
@@ -148,10 +146,10 @@ async def main():
     print("=" * 60)
     print("Demo 1: Single agent with tool calls")
     print("=" * 60)
-    from agentica.run.config import RunConfig
-    response = await math_agent.run(
+    response = await run(
+        math_agent,
         "What is 3 + 5 and 4 * 7? Use the tools to compute.",
-        config=RunConfig(hooks=run_hooks),
+        hooks=run_hooks,
     )
     print(f"\nFinal response: {response.content}\n")
 
@@ -160,9 +158,10 @@ async def main():
     print("Demo 2: as_tool composition (coordinator -> math helper)")
     print("=" * 60)
     run_hooks_2 = MyRunHooks()
-    response = await coordinator.run(
+    response = await run(
+        coordinator,
         "Please calculate 12 + 8 for me.",
-        config=RunConfig(hooks=run_hooks_2),
+        hooks=run_hooks_2,
     )
     print(f"\nFinal response: {response.content}\n")
 
@@ -182,13 +181,13 @@ async def main():
     workspace.initialize()
 
     archive_agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         workspace=workspace,
         long_term_memory_config=WorkspaceMemoryConfig(auto_archive=True),
     )
     print(f"auto_archive=True, _default_run_hooks injected: {archive_agent._default_run_hooks is not None}")
 
-    response = await archive_agent.run("What is 2 + 2?")
+    response = await run(archive_agent, "What is 2 + 2?")
     print(f"Response: {response.content}")
 
     # Check that conversation was archived
@@ -197,11 +196,11 @@ async def main():
     for f in conv_files:
         print(f"  - {Path(f).name}: {Path(f).read_text(encoding='utf-8')[:100]}...")
 
-    # --- Demo 4: ConversationArchiveHooks via RunConfig ---
-    # For explicit control: pass ConversationArchiveHooks directly to RunConfig.
+    # --- Demo 4: ConversationArchiveHooks via run(..., hooks=...) ---
+    # For explicit control: pass ConversationArchiveHooks directly to run().
     # This works even when auto_archive=False.
     print("\n" + "=" * 60)
-    print("Demo 4: ConversationArchiveHooks via RunConfig (explicit)")
+    print("Demo 4: ConversationArchiveHooks via run(..., hooks=...) (explicit)")
     print("=" * 60)
 
     ws_path_2 = Path(tempfile.mkdtemp()) / "hooks_explicit_workspace"
@@ -209,15 +208,16 @@ async def main():
     workspace_2.initialize()
 
     explicit_agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         workspace=workspace_2,
         # auto_archive is False by default
     )
 
     archive_hooks = ConversationArchiveHooks()
-    response = await explicit_agent.run(
+    response = await run(
+        explicit_agent,
         "Tell me a fun fact about Python.",
-        config=RunConfig(hooks=archive_hooks),
+        hooks=archive_hooks,
     )
     print(f"Response: {response.content}")
 

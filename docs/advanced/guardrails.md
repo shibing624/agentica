@@ -1,155 +1,150 @@
-# Guardrails
+# Guardrails（安全守卫）
 
-Guardrails 提供 Agent 运行时的输入输出验证机制，防止不当内容通过。支持 Agent 级和 Tool 级两层守卫。
+Guardrails 为 Agent 运行时提供输入、输出与工具调用的多层验证，在不当内容进入模型、返回用户或执行危险工具之前及时拦截。
 
-## 四层守卫
+SDK v2 推荐首选 **`GuardrailMiddleware`**（统一运行在 Middleware 洋葱管线中，拦截时统一抛出 `GuardrailViolation`），同时也保留 `agentica.guardrails` 下的声明式装饰器原语。
 
+## 拦截管线
+
+```text
+用户输入 -> [InputGuardrail] -> LLM 推理 -> [OutputGuardrail] -> 返回用户
+                                   │
+                            [ToolGuardrail(stage="input")]  -> 工具执行
+                            [ToolGuardrail(stage="output")] <- 工具结果
 ```
-用户输入 -> [InputGuardrail] -> Agent 处理 -> [OutputGuardrail] -> 返回用户
-                                  |
-                          工具调用参数 -> [ToolInputGuardrail]
-                          工具返回值 -> [ToolOutputGuardrail]
-```
 
-## Agent 级守卫
+## 首选方式：`GuardrailMiddleware`（`agentica.middleware`）
 
-### 输入守卫
+`GuardrailMiddleware` 接收三组薄声明式守卫：`InputGuardrail`、`OutputGuardrail`、`ToolGuardrail`，也支持直接传普通 sync/async 函数。
 
-在 Agent 处理用户消息之前验证：
+守卫函数的返回值约定：
+- `True` / `None`：放行
+- `False`：使用默认消息拦截
+- `(False, "原因")` 或非空字符串 `"原因"`：以自定义原因拦截并抛出 `GuardrailViolation`
+- 直接 `raise GuardrailViolation(...)`：原样透传
 
 ```python
-from agentica import Agent, InputGuardrail, GuardrailFunctionOutput
-
-@input_guardrail
-async def block_sensitive_info(text: str) -> GuardrailFunctionOutput:
-    """阻止包含敏感信息的输入"""
-    sensitive_keywords = ["密码", "身份证", "银行卡"]
-    for kw in sensitive_keywords:
-        if kw in text:
-            return GuardrailFunctionOutput(
-                tripwire_triggered=True,
-                output_text=f"检测到敏感信息({kw}), 请勿输入个人隐私数据。",
-            )
-    return GuardrailFunctionOutput(tripwire_triggered=False)
-
-agent = Agent(
-    input_guardrails=[
-        InputGuardrail(guardrail_function=block_sensitive_info),
-    ],
-)
-```
-
-### 输出守卫
-
-在返回用户之前验证 Agent 的输出：
-
-```python
-from agentica import OutputGuardrail, GuardrailFunctionOutput
-
-@output_guardrail
-async def check_output_quality(text: str) -> GuardrailFunctionOutput:
-    """检查输出质量"""
-    if len(text) < 10:
-        return GuardrailFunctionOutput(
-            tripwire_triggered=True,
-            output_text="输出内容过短, 请提供更详细的回答。",
-        )
-    return GuardrailFunctionOutput(tripwire_triggered=False)
-
-agent = Agent(
-    output_guardrails=[
-        OutputGuardrail(guardrail_function=check_output_quality),
-    ],
-)
-```
-
-## Tool 级守卫
-
-### 工具输入守卫
-
-在工具执行前验证参数：
-
-```python
-from agentica import ToolInputGuardrail, ToolGuardrailFunctionOutput
-
-@tool_input_guardrail
-async def validate_shell_command(
-    tool_name: str, arguments: dict
-) -> ToolGuardrailFunctionOutput:
-    """阻止危险的 Shell 命令"""
-    if tool_name == "execute":
-        cmd = arguments.get("command", "")
-        dangerous = ["rm -rf", "sudo", "chmod 777", "mkfs"]
-        for d in dangerous:
-            if d in cmd:
-                return ToolGuardrailFunctionOutput(
-                    tripwire_triggered=True,
-                    output_text=f"阻止执行危险命令: {d}",
-                )
-    return ToolGuardrailFunctionOutput(tripwire_triggered=False)
-```
-
-### 工具输出守卫
-
-在工具返回结果后过滤：
-
-```python
-@tool_output_guardrail
-async def filter_sensitive_output(
-    tool_name: str, result: str
-) -> ToolGuardrailFunctionOutput:
-    """过滤工具输出中的敏感信息"""
-    import re
-    cleaned = re.sub(r'sk-[a-zA-Z0-9]{32,}', 'sk-***REDACTED***', result)
-    return ToolGuardrailFunctionOutput(
-        tripwire_triggered=False,
-        output_text=cleaned,
-    )
-```
-
-## 行为模式
-
-守卫触发时有三种行为：
-
-| 模式 | `tripwire_triggered` | 效果 |
-|------|:-------------------:|------|
-| **允许** | `False` | 正常继续 |
-| **拒绝并替换** | `True` + `output_text` | 用替换文本作为响应 |
-| **抛出异常** | raise `GuardrailTripwireTriggered` | 中止执行 |
-
-## 组合使用
-
-```python
-from agentica import (
-    Agent,
-    OpenAIChat,
-    BuiltinExecuteTool,
+import asyncio
+import re
+from agentica import Agent, run
+from agentica.toolsets import ShellToolset
+from agentica.middleware import (
+    GuardrailMiddleware,
     InputGuardrail,
     OutputGuardrail,
-    ToolInputGuardrail,
-    ToolOutputGuardrail,
+    ToolGuardrail,
+    GuardrailViolation,
 )
 
+def block_sensitive_input(text: str):
+    """阻止包含个人敏感信息的输入。"""
+    for kw in ("密码", "身份证", "银行卡"):
+        if kw in text:
+            return False, f"检测到敏感信息（{kw}），请勿输入个人隐私数据。"
+    return True
+
+def block_secret_output(output: str):
+    """阻止在最终回复中泄露 API Key。"""
+    if isinstance(output, str) and re.search(r"sk-[a-zA-Z0-9]{20,}", output):
+        return False, "输出疑似包含密钥，已拦截。"
+    return True
+
+def block_dangerous_shell(req):
+    """拦截高危 Shell 命令。"""
+    cmd = req.args.get("command", "")
+    for bad in ("rm -rf", "mkfs", "chmod 777"):
+        if bad in cmd:
+            return False, f"禁止执行高危命令片段: {bad}"
+    return True
+
+def check_tool_output(req, outcome):
+    """检查工具返回值是否泄露敏感凭证。"""
+    if isinstance(outcome.result, str) and "PRIVATE KEY" in outcome.result:
+        return False, "工具输出包含私钥内容，已阻断。"
+    return True
+
+async def main():
+    agent = Agent(
+        model="openai:gpt-4o-mini",
+        tools=[ShellToolset(work_dir=".")],
+        middleware=[
+            GuardrailMiddleware(
+                input_guardrails=[InputGuardrail(check=block_sensitive_input, name="pii_guard")],
+                output_guardrails=[OutputGuardrail(check=block_secret_output, name="secret_guard")],
+                tool_guardrails=[
+                    ToolGuardrail(check=block_dangerous_shell, tool_names=["execute"], stage="input"),
+                    ToolGuardrail(check=check_tool_output, stage="output"),
+                ],
+            ),
+        ],
+    )
+
+    try:
+        res = await run(agent, "请记住我的银行卡号 6222...")
+        print(res.content)
+    except GuardrailViolation as exc:
+        print(f"已拦截 [{exc.stage}/{exc.guardrail_name}]: {exc.reason}")
+
+asyncio.run(main())
+```
+
+### `GuardrailViolation` 属性
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `guardrail_name` | `str` | 触发拦截的守卫名称 |
+| `stage` | `"input" \| "output" \| "tool_input" \| "tool_output"` | 拦截发生的阶段 |
+| `reason` | `str` | 拦截原因说明 |
+| `details` | `Any` | 可选附加元数据 |
+
+## 原生 Guardrail 装饰器（`agentica.guardrails`）
+
+如果需要在 `Agent` 上直接挂载原生的 `input_guardrails` / `output_guardrails` / `tool_input_guardrails` / `tool_output_guardrails`（返回 `GuardrailOutput` / `ToolGuardrailFunctionOutput`），所有类型统一从 `agentica.guardrails` 导入：
+
+```python
+from agentica import Agent
+from agentica.toolsets import ShellToolset
+from agentica.guardrails import (
+    GuardrailOutput,
+    ToolGuardrailFunctionOutput,
+    ToolContext,
+    input_guardrail,
+    output_guardrail,
+    tool_input_guardrail,
+    tool_output_guardrail,
+)
+
+@input_guardrail
+async def no_empty_prompt(agent, user_input: str) -> GuardrailOutput:
+    if not user_input.strip():
+        return GuardrailOutput(tripwire_triggered=True, output_info="输入不能为空")
+    return GuardrailOutput(tripwire_triggered=False)
+
+@output_guardrail
+async def min_length_guard(agent, output: str) -> GuardrailOutput:
+    if isinstance(output, str) and len(output) < 5:
+        return GuardrailOutput(tripwire_triggered=True, output_info="回答过短")
+    return GuardrailOutput(tripwire_triggered=False)
+
+@tool_input_guardrail
+async def no_sudo(data) -> ToolGuardrailFunctionOutput:
+    if data.context.tool_name == "execute" and "sudo " in str(data.context.tool_arguments):
+        return ToolGuardrailFunctionOutput.reject_content("不允许执行 sudo 命令")
+    return ToolGuardrailFunctionOutput.allow()
+
 agent = Agent(
-    model=OpenAIChat(id="gpt-4o"),
-    tools=[BuiltinExecuteTool()],
-    input_guardrails=[
-        InputGuardrail(guardrail_function=block_sensitive_info),
-    ],
-    output_guardrails=[
-        OutputGuardrail(guardrail_function=check_output_quality),
-    ],
-    tool_input_guardrails=[
-        ToolInputGuardrail(guardrail_function=validate_shell_command),
-    ],
-    tool_output_guardrails=[
-        ToolOutputGuardrail(guardrail_function=filter_sensitive_output),
-    ],
+    model="openai:gpt-4o-mini",
+    tools=[ShellToolset(work_dir=".")],
+    input_guardrails=[no_empty_prompt],
+    output_guardrails=[min_length_guard],
+    tool_input_guardrails=[no_sudo],
 )
 ```
+
+> **命名提示**：顶层 `from agentica import ToolContext` 是泛型依赖注入上下文 `ToolContext[DepsT]`；Guardrail 专用的工具上下文请从 `from agentica.guardrails import ToolContext` 导入。
 
 ## 下一步
 
-- [Tools](../concepts/tools.md) -- 工具级守卫的更多细节
-- [Agent 概念](../concepts/agent.md) -- Agent 整体架构
-- [Hooks](hooks.md) -- 生命周期钩子
+- [Middleware & Hooks](hooks.md) -- 统一洋葱模型中间件
+- [Tools 与 Toolsets](../concepts/tools.md) -- 工具元数据与并发安全
+- [Agent 与 Presets](../concepts/agent.md) -- 在 `coding_agent()` / `deep_agent()` 中传入 `extra_middleware`

@@ -1105,6 +1105,7 @@ a.side-nav-item{text-decoration:none;color:inherit}
 /* ===== CRON JOBS (rendered inside the Settings modal's "Scheduled Jobs" tab) ===== */
 .cron-act{border:none;background:transparent;color:var(--fg2);cursor:pointer;font-size:13px;padding:2px 4px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center}
 .cron-act svg{width:14px;height:14px}
+.cron-act.icon-btn{width:26px;height:26px;padding:0;border-radius:6px;flex-shrink:0}
 .cron-act:hover{background:var(--bg3);color:var(--fg)}
 .cron-act.danger:hover{color:#dc2626}
 .cron-act:disabled{cursor:not-allowed;opacity:.6}
@@ -1170,9 +1171,14 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .settings-head-actions{display:flex;align-items:center;gap:6px}
 .settings-body{padding:12px 18px;overflow-y:auto;flex:1}
 .settings-list{display:flex;flex-direction:column;gap:10px}
-.archived-group{display:flex;flex-direction:column;gap:8px}
-.archived-group-head{display:flex;align-items:center;gap:6px;padding:2px 2px 0}
-.archived-group-name{font-size:11.5px;font-weight:700;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.archived-group{display:flex;flex-direction:column;gap:6px}
+.archived-group-head{width:100%;display:flex;align-items:center;gap:6px;padding:7px 10px;border:var(--hair) solid var(--border);border-radius:10px;background:var(--bg);color:var(--fg);text-align:left;cursor:pointer;transition:background var(--t),border-color var(--t)}
+.archived-group-head:hover{background:var(--hover);border-color:var(--fg3)}
+.archived-group-caret{width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg3);flex-shrink:0;transition:transform var(--t)}
+.archived-group-caret svg{width:12px;height:12px}
+.archived-group-head.open .archived-group-caret{transform:rotate(90deg)}
+.archived-group-name{font-size:12.5px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.archived-group-rows{display:flex;flex-direction:column;gap:6px;padding-left:12px}
 .settings-search-row{display:flex;align-items:center;gap:8px}
 .settings-search{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:var(--hair) solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg3)}
 .settings-search:focus-within{border-color:var(--fg2);color:var(--fg2)}
@@ -1309,6 +1315,7 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .plugin-loc.ro{color:#16a34a;border-color:rgba(34,197,94,.4)}
 .plugin-readonly{font-size:10px;color:var(--fg3)}
 .plugin-row-actions .cron-act{border:var(--hair) solid var(--border);background:var(--bg);font-size:11px;padding:2px 8px}
+.plugin-row-actions .cron-act.icon-btn{padding:0}
 .mcp-form textarea,.skill-form textarea{resize:vertical}
 
 /* ===== MCP IMPORT BOX ===== */
@@ -1589,10 +1596,12 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .asst-qr-img{width:196px;height:196px;background:#fff;padding:10px;border-radius:8px;display:block;margin:0 auto}
 .asst-qr-ttl{margin-top:14px;font-size:13px}
 .asst-url-row .cron-act{border:var(--hair) solid var(--border);background:var(--bg2);font-size:11px;padding:2px 8px;flex-shrink:0}
+.asst-url-row .cron-act.icon-btn{padding:0}
 .asst-row-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;padding-top:2px}
 .asst-guide{font-size:12px;color:#3b82f6;text-decoration:none}
 .asst-guide:hover{text-decoration:underline}
 .asst-row-actions .cron-act{border:var(--hair) solid var(--border);background:var(--bg2);font-size:11px;padding:3px 10px}
+.asst-row-actions .cron-act.icon-btn{padding:0}
 .asst-badge{display:inline-flex;align-items:center;font-size:10px;font-weight:600;border-radius:999px;padding:1px 7px}
 .asst-badge.on{color:#16a34a;background:rgba(34,197,94,.12)}
 .asst-badge.rec{color:#16a34a;background:transparent;border:1px solid rgba(34,197,94,.45)}
@@ -1600,6 +1609,7 @@ a.side-nav-item{text-decoration:none;color:inherit}
 .asst-badge.off{color:var(--fg3);background:var(--bg3)}
 .asst-env-head{display:flex;align-items:center;justify-content:space-between;margin:10px 0 6px;font-size:12px;font-weight:600}
 .asst-env-head .cron-act{border:var(--hair) solid var(--border);background:var(--bg2);font-size:11px;padding:2px 8px}
+.asst-env-head .cron-act.icon-btn{padding:0}
 .asst-env{margin:0;font-family:var(--mono);font-size:12px;line-height:1.5;background:var(--bg2);border:var(--hair) solid var(--border);border-radius:8px;padding:10px 12px;white-space:pre-wrap;word-break:break-all}
 .dlg-foot .asst-guide{align-self:center;margin-right:auto}
 

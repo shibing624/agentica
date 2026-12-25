@@ -345,9 +345,11 @@ class FakeAgent:
     def set_permission_mode(self, mode):
         pass
 
-    async def run_stream(self, prompt, config=None):
+    async def run_stream(self, prompt=None, config=None, **_kwargs):
+        from agentica.run.response import RunEvent, RunResponse
+
         for chunk in self._chunks:
-            yield SimpleNamespace(content=chunk)
+            yield RunResponse(event=RunEvent.run_response.value, content=chunk)
 
 
 class TestACPStdioContract:
@@ -517,9 +519,8 @@ class TestT3CodeACPCompatibility:
         assert model_opt["currentValue"] == "fast"
 
     def test_streaming_emits_thoughts_tool_calls_and_usage(self, tmp_path):
-        from agentica.agent import Agent
-        from agentica.model.cost import CostTracker
-        from agentica.model.openai import OpenAIChat
+        from agentica import Agent
+        from agentica.llm import CostTracker, OpenAIModel
         from agentica.run.response import RunEvent, RunResponse, ToolCallInfo
 
         protocol = Mock()
@@ -530,13 +531,15 @@ class TestT3CodeACPCompatibility:
         ct = CostTracker()
         ct.record("gpt-4o-mini", input_tokens=80, output_tokens=20, cache_read_tokens=500)
         ct.record("gpt-4o-mini", input_tokens=20, output_tokens=10, cache_read_tokens=500)
-        agent = Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake_key"), enable_session_log=False)
+        agent = Agent(model=OpenAIModel("gpt-4o-mini", api_key="fake_key"), enable_session_log=False)
         agent.model.context_window = 128000
         agent.run_response = RunResponse(cost_tracker=ct)
 
         observed_started = []
 
         async def _fake_stream(*_a, **_k):
+            import asyncio
+
             # Lifecycle run_started / updating_memory / run_completed must be filtered out.
             yield RunResponse(event=RunEvent.run_started.value, content="Run started", reasoning_content="dup")
             yield RunResponse(event=RunEvent.run_response.value, reasoning_content="thinking...")
@@ -544,6 +547,7 @@ class TestT3CodeACPCompatibility:
                 event=RunEvent.tool_call_started.value,
                 tool_call=ToolCallInfo(tool_call_id="tc1", tool_name="read_file", tool_args={"file_path": "a.py"}),
             )
+            await asyncio.sleep(0)
             # Verify tool_call in_progress is emitted immediately when started, before completion.
             observed_started.extend(
                 c.args[1]["update"]["sessionUpdate"] for c in protocol.send_notification.call_args_list
@@ -645,8 +649,10 @@ class TestT3CodeACPCompatibility:
             def cancel(self):
                 pass
 
-            async def run_stream(self, prompt, config=None):
-                yield SimpleNamespace(content="partial ")
+            async def run_stream(self, prompt=None, config=None, **_kwargs):
+                from agentica.run.response import RunEvent, RunResponse
+
+                yield RunResponse(event=RunEvent.run_response.value, content="partial ")
                 raise RuntimeError("upstream 500")
 
         handlers._agent = _CrashingAgent()
@@ -672,16 +678,23 @@ class TestT3CodeACPCompatibility:
         class _OrderedAgent:
             def __init__(self):
                 self.turn = 0
+                self._cancelled = False
 
             def cancel(self):
+                self._cancelled = True
                 order.append("cancel")
 
-            async def run_stream(self, prompt, config=None):
+            async def run_stream(self, prompt=None, config=None, **_kwargs):
+                from agentica.run.response import RunEvent, RunResponse
+
+                self._cancelled = False
                 self.turn += 1
                 idx = self.turn
                 order.append(f"start-{idx}")
                 await asyncio.sleep(0.05)
-                yield SimpleNamespace(content=f"reply-{idx}")
+                if self._cancelled:
+                    return
+                yield RunResponse(event=RunEvent.run_response.value, content=f"reply-{idx}")
                 order.append(f"end-{idx}")
 
         handlers._agent = _OrderedAgent()
@@ -705,7 +718,7 @@ class TestT3CodeACPCompatibility:
     async def test_approve_applies_path_grant_to_live_file_tool_and_preserves_cwd_on_restore(self, tmp_path):
         from agentica.agent.config import SandboxConfig
         from agentica.model.base import Function, FunctionCall
-        from agentica.tools.builtin import BuiltinFileTool
+        from agentica.toolsets import FileToolset
 
         wd = tmp_path / "proj"
         outside = tmp_path / "outside"
@@ -722,7 +735,7 @@ class TestT3CodeACPCompatibility:
         sid = handlers.handle_session_new({"cwd": str(wd), "mode": "auto"})["sessionId"]
         session = handlers._session_manager.get_session(sid)
 
-        file_tool = BuiltinFileTool(
+        file_tool = FileToolset(
             work_dir=str(wd),
             sandbox_config=SandboxConfig(enabled=True, writable_dirs=[str(wd)]),
             permission_mode="auto",
@@ -743,8 +756,8 @@ class TestT3CodeACPCompatibility:
 
     @pytest.mark.asyncio
     async def test_real_agent_run_stream_filters_lifecycle_chunks(self, tmp_path):
-        from agentica.agent import Agent
-        from agentica.model.openai import OpenAIChat
+        from agentica import Agent
+        from agentica.llm import OpenAIModel
         from agentica.model.response import ModelResponse, ModelResponseEvent
 
         protocol = Mock()
@@ -752,7 +765,7 @@ class TestT3CodeACPCompatibility:
         handlers.handle_initialize({"protocolVersion": 1})
         sid = handlers.handle_session_new({"cwd": str(tmp_path)})["sessionId"]
 
-        model = OpenAIChat(id="gpt-4o-mini", api_key="fake_key")
+        model = OpenAIModel("gpt-4o-mini", api_key="fake_key")
         model.context_window = 128000
 
         async def _fake_model_stream(*_args, **_kwargs):
@@ -844,8 +857,10 @@ class TestT3CodeACPCompatibility:
                 def cancel(self):
                     self.cancelled = True
 
-                async def run_stream(self, prompt, config=None):
-                    yield SimpleNamespace(content="part1")
+                async def run_stream(self, prompt=None, config=None, **_kwargs):
+                    from agentica.run.response import RunEvent, RunResponse
+
+                    yield RunResponse(event=RunEvent.run_response.value, content="part1")
                     for _ in range(50):
                         if self.cancelled:
                             return
@@ -964,6 +979,107 @@ class TestT3CodeACPCompatibility:
             client_in.close()
             server._protocol._in.close()
             server._protocol._out.close()
+
+
+class TestACPv2StreamingAndWorkDir:
+    """Verify SDK v2 stream() integration and per-session work_dir binding in tools/call."""
+
+    @pytest.mark.asyncio
+    async def test_tools_call_binds_work_dir_to_session_cwd(self, tmp_path):
+        import os
+        from pathlib import Path
+
+        project_dir = tmp_path / "isolated_project"
+        project_dir.mkdir()
+        assert str(project_dir.resolve()) != os.getcwd()
+
+        handlers = ACPHandlers(protocol=Mock(), session_dir=str(tmp_path / "sessions"))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(project_dir)})["sessionId"]
+
+        write_res = await handlers.handle_tools_call({
+            "sessionId": sid,
+            "name": "write_file",
+            "arguments": {"file_path": "note.txt", "content": "bound to session cwd"},
+        })
+        assert not write_res["isError"]
+        assert (project_dir / "note.txt").read_text(encoding="utf-8") == "bound to session cwd"
+        assert not (Path(os.getcwd()) / "note.txt").exists()
+
+        read_res = await handlers.handle_tools_call({
+            "sessionId": sid,
+            "name": "read_file",
+            "arguments": {"file_path": "note.txt"},
+        })
+        assert not read_res["isError"]
+        assert "bound to session cwd" in read_res["content"]
+
+        exec_res = await handlers.handle_tools_call({
+            "sessionId": sid,
+            "name": "execute",
+            "arguments": {"command": "pwd"},
+        })
+        assert not exec_res["isError"]
+        assert str(project_dir.resolve()) in exec_res["content"]
+
+    @pytest.mark.asyncio
+    async def test_session_prompt_streams_typed_events_via_stream(self, tmp_path):
+        from unittest.mock import patch
+        from agentica import Agent, RunResult
+        from agentica.llm import CostTracker, OpenAIModel
+        from agentica.run.events import (
+            ReasoningDeltaEvent,
+            RunFinishedEvent,
+            RunStartedEvent,
+            TextDeltaEvent,
+            ToolCallEndEvent,
+            ToolCallStartEvent,
+        )
+
+        protocol = Mock()
+        handlers = ACPHandlers(protocol=protocol, session_dir=str(tmp_path / "sessions"))
+        handlers.handle_initialize({"protocolVersion": 1})
+        sid = handlers.handle_session_new({"cwd": str(tmp_path)})["sessionId"]
+
+        ct = CostTracker()
+        ct.record("gpt-4o-mini", input_tokens=40, output_tokens=15, cache_read_tokens=100)
+        final_result = RunResult(content="all set", cost_tracker=ct)
+
+        agent = Agent(model=OpenAIModel("gpt-4o-mini", api_key="fake_key"), enable_session_log=False)
+        agent.model.context_window = 64000
+        handlers._agent = agent
+
+        async def _fake_stream(target_agent, prompt_arg, **_kwargs):
+            assert target_agent is agent
+            assert prompt_arg == "check status"
+            yield RunStartedEvent(run_id="r1")
+            yield ReasoningDeltaEvent(delta="inspecting")
+            yield ToolCallStartEvent(call_id="c1", name="read_file", args={"file_path": "a.py"})
+            yield ToolCallEndEvent(call_id="c1", name="read_file", args={"file_path": "a.py"}, result="ok")
+            yield TextDeltaEvent(delta="all ")
+            yield TextDeltaEvent(delta="set")
+            yield RunFinishedEvent(result=final_result, run_id="r1")
+
+        with patch("agentica.acp.handlers.stream", side_effect=_fake_stream):
+            res = await handlers.handle_session_prompt_async({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": "check status"}],
+            })
+
+        assert res["stopReason"] == "end_turn"
+        assert res["usage"]["inputTokens"] == 40
+        assert res["usage"]["outputTokens"] == 15
+        assert res["usage"]["cachedReadTokens"] == 100
+        assert handlers._session_manager.get_session(sid).messages[-1].content == "all set"
+        updates = [c.args[1]["update"]["sessionUpdate"] for c in protocol.send_notification.call_args_list]
+        assert updates == [
+            "agent_thought_chunk",
+            "tool_call",
+            "tool_call_update",
+            "agent_message_chunk",
+            "agent_message_chunk",
+            "usage_update",
+        ]
 
 
 if __name__ == "__main__":

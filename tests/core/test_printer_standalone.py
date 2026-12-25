@@ -507,6 +507,52 @@ class TestAgentPrintSurface:
         assert "📤 execute: BETA_CONTENT" in out
         assert "all done" in out
 
+    def test_print_stream_renders_typed_v2_events(self, capsys):
+        from agentica.run.events import (
+            ReasoningDeltaEvent,
+            RunFinishedEvent,
+            RunStartedEvent,
+            TextDeltaEvent,
+            ToolCallEndEvent,
+            ToolCallStartEvent,
+        )
+
+        async def _events():
+            yield RunStartedEvent(run_id="r1")
+            yield ReasoningDeltaEvent(delta="thinking...", run_id="r1")
+            yield ToolCallStartEvent(call_id="c1", name="execute", args={"command": "echo hi"}, run_id="r1")
+            yield ToolCallEndEvent(
+                call_id="c1",
+                name="execute",
+                args={"command": "echo hi"},
+                result="hi",
+                run_id="r1",
+            )
+            yield TextDeltaEvent(delta="Final ", run_id="r1")
+            yield TextDeltaEvent(delta="answer", run_id="r1")
+            yield RunFinishedEvent(run_id="r1")
+
+        asyncio.run(print_stream(_events()))
+        out = capsys.readouterr().out
+        assert "💭 THINKING" in out
+        assert "thinking..." in out
+        assert "🔧 execute echo hi" in out
+        assert "📤 execute: hi" in out
+        assert "💬 ANSWER" in out
+        assert "Final answer" in out
+
+    def test_print_stream_sync_renders_typed_v2_events(self, capsys):
+        from agentica.run.events import RunFinishedEvent, TextDeltaEvent
+
+        def _sync_events():
+            yield TextDeltaEvent(delta="hello ")
+            yield TextDeltaEvent(delta="sync")
+            yield RunFinishedEvent()
+
+        print_stream_sync(_sync_events())
+        out = capsys.readouterr().out
+        assert "hello sync" in out
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

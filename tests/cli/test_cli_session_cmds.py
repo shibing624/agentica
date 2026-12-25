@@ -283,12 +283,12 @@ class TestStatusSessionIdentity(unittest.TestCase):
         resumed session printed ``Messages: 0`` while its prompt carried
         thousands — the same empty-store trap that made /compact refuse to run.
         """
-        from agentica.agent import Agent
+        from agentica import Agent
+        from agentica.llm import OpenAIModel
         from agentica.memory.working import WorkingMemory
-        from agentica.model.openai import OpenAIChat
 
         agent = Agent(
-            model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+            model=OpenAIModel("gpt-4o-mini", api_key="fake_openai_key"),
             add_history_to_context=True,
         )
         # A resumed session: runs hydrated, the flat archive starts empty.

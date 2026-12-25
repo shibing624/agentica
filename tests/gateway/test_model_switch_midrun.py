@@ -21,7 +21,12 @@ def _service(tmp_path, monkeypatch):
     built = []
 
     def build(session_id, owner=None, under_own_lock=False):
-        agent = SimpleNamespace(user_id=svc._owner(owner), session_id=session_id, n=len(built))
+        agent = SimpleNamespace(
+            user_id=svc._owner(owner),
+            session_id=session_id,
+            n=len(built),
+            subscribe=lambda *a, **k: (lambda: None),
+        )
         agent.set_permission_mode = lambda mode: None
         built.append(agent)
         return agent

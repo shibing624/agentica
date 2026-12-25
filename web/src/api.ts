@@ -50,6 +50,7 @@ export const savePrefsApi = (body: {
   theme?: string; lang?: string; approval_mode?: string; last_session_id?: string | null;
   auto_extract_memory?: boolean;
   show_cli_sessions?: boolean;
+  show_cost?: boolean;
   font_size?: number;
   code_font_size?: number;
   terminal_font_size?: number;

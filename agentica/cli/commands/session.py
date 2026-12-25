@@ -48,11 +48,10 @@ from agentica.cli.setup import apply_named_profile_to_agent_config
 from agentica.compression.manager import apply_idle_compact
 from agentica.compression.new_window import notes_path_for
 from agentica.config.profiles import set_project_profile
+from agentica import Message, RunResult
 from agentica.agent.goals import GoalManager
 from agentica.memory.models import AgentRun
 from agentica.session.log import SessionLog, local_turn_stamp
-from agentica.model.message import Message
-from agentica.run.response import RunResponse
 from agentica.utils.log import logger
 from agentica.utils.string import format_file_size
 
@@ -78,7 +77,7 @@ def _canonical_history_runs(agent) -> list[AgentRun]:
     if working_memory.messages:
         return [
             AgentRun(
-                response=RunResponse(
+                response=RunResult(
                     messages=[message.model_copy(deep=True) for message in working_memory.messages]
                 )
             )

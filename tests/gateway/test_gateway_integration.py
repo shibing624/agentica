@@ -643,6 +643,7 @@ class TestWebPrefs:
             "lang": "zh",
             "approval_mode": "allow-all",
             "last_session_id": "s1",
+            "show_cost": True,
             "garbage": 1,
         })
         assert saved.status_code == 200
@@ -652,6 +653,7 @@ class TestWebPrefs:
             "lang": "zh",
             "approval_mode": "allow-all",
             "last_session_id": "s1",
+            "show_cost": True,
         }
         assert client.get("/api/prefs").json() == body
         assert (tmp_path / "gateway" / "prefs" / "default.json").is_file()

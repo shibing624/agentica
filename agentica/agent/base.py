@@ -33,6 +33,7 @@ from typing import (
 )
 
 if TYPE_CHECKING:
+    from agentica.run.events import Event
     from agentica.sessions.session import Session
 import copy
 import os
@@ -49,6 +50,7 @@ from agentica.model.message import Message
 from agentica.tools.base import ModelTool, Tool, Function
 from agentica.tools.skill_tool import SkillTool
 from agentica.model.base import Model
+from agentica.run import streaming
 from agentica.run.response import RunResponse, AgentCancelledError
 from agentica.run.config import RunConfig, RunOptions
 from agentica.run.context import RunContext, TaskAnchor
@@ -248,7 +250,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
     # parent_run_id + RunSource.subagent in its RunContext. None for top-level runs.
     _parent_run_id: Optional[str] = field(default=None, init=False, repr=False)
     run_response: RunResponse = field(default_factory=RunResponse, init=False, repr=False)
-    stream: Optional[bool] = field(default=None, init=False, repr=False)
+    _is_streaming: Optional[bool] = field(default=None, init=False, repr=False)
     stream_intermediate_steps: bool = field(default=False, init=False, repr=False)
     _cancelled: bool = field(default=False, init=False, repr=False)
     _running: bool = field(default=False, init=False, repr=False)
@@ -705,7 +707,7 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
         self._event_subscribers_subagent: List[Callable[[Any], None]] = []
         self._subagent_event_callback_legacy: Optional[Callable[[Dict[str, Any]], None]] = None
         self._subagent_idle_approve: Callable | None = None
-        self.stream = None
+        self._is_streaming = None
         self.stream_intermediate_steps = False
         self._cancelled = False
         self._running = False
@@ -2261,6 +2263,43 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
             **kwargs,
         )
 
+    async def stream(
+        self,
+        message: Optional[Union[str, List, Dict, Message]] = None,
+        *,
+        messages: Optional[Sequence[Union[Dict, Message]]] = None,
+        audio: Optional[Any] = None,
+        images: Optional[Sequence[Any]] = None,
+        videos: Optional[Sequence[Any]] = None,
+        timeout: Optional[float] = None,
+        hooks: Optional[RunHooks] = None,
+        config: Optional[RunConfig] = None,
+        options: Optional[RunOptions] = None,
+        session: Optional["Session"] = None,
+        deps: Optional[Any] = None,
+        **kwargs: Any,
+    ) -> AsyncIterator["Event"]:
+        """Run the Agent and yield a typed SDK v2 ``Event`` stream.
+
+        Method-style counterpart of top-level ``agentica.stream(agent, ...)``.
+        """
+        async for event in streaming.stream(
+            self,
+            message=message,
+            messages=messages,
+            audio=audio,
+            images=images,
+            videos=videos,
+            timeout=timeout,
+            hooks=hooks,
+            config=config,
+            options=options,
+            session=session,
+            deps=deps,
+            **kwargs,
+        ):
+            yield event
+
     async def run_stream(
         self,
         message: Optional[Union[str, List, Dict, Message]] = None,
@@ -2319,6 +2358,42 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
     ) -> RunResponse:
         """Synchronous wrapper for `run()` (non-streaming only)."""
         return self._runner.run_sync(
+            message=message,
+            messages=messages,
+            audio=audio,
+            images=images,
+            videos=videos,
+            timeout=timeout,
+            hooks=hooks,
+            config=config,
+            options=options,
+            session=session,
+            deps=deps,
+            **kwargs,
+        )
+
+    def stream_sync(
+        self,
+        message: Optional[Union[str, List, Dict, Message]] = None,
+        *,
+        messages: Optional[Sequence[Union[Dict, Message]]] = None,
+        audio: Optional[Any] = None,
+        images: Optional[Sequence[Any]] = None,
+        videos: Optional[Sequence[Any]] = None,
+        timeout: Optional[float] = None,
+        hooks: Optional[RunHooks] = None,
+        config: Optional[RunConfig] = None,
+        options: Optional[RunOptions] = None,
+        session: Optional["Session"] = None,
+        deps: Optional[Any] = None,
+        **kwargs: Any,
+    ) -> Iterator["Event"]:
+        """Synchronous wrapper for ``stream()`` yielding typed SDK v2 ``Event``s.
+
+        Method-style counterpart of top-level ``agentica.stream_sync(agent, ...)``.
+        """
+        return streaming.stream_sync(
+            self,
             message=message,
             messages=messages,
             audio=audio,

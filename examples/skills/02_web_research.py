@@ -12,10 +12,9 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.tools.builtin import get_builtin_tools
-from agentica.skills import register_skill, get_skill_registry
+from agentica import Agent, run_sync
+from agentica.skills import get_skill_registry, register_skill
+from agentica.toolsets import FileToolset, ShellToolset, SubagentToolset, WebToolset
 
 pwd_path = os.path.dirname(os.path.abspath(__file__))
 
@@ -62,9 +61,9 @@ def demo_research_agent():
         skill = register_skill(skill_dir, location="project")
 
     if skill:
-        # Create Agent with skill instructions and built-in tools
+        # Create Agent with skill instructions and built-in toolsets
         agent = Agent(
-            model=OpenAIChat(id="gpt-4o-mini"),
+            model="openai:gpt-4o-mini",
             name="Research-Assistant",
             instructions=[
                 "You are a research assistant that conducts thorough web research.",
@@ -72,17 +71,17 @@ def demo_research_agent():
                 "# Research Skill Instructions",
                 skill.get_prompt(),
             ],
-            tools=get_builtin_tools(),
+            tools=[FileToolset(), ShellToolset(), WebToolset(), SubagentToolset()],
         )
 
         print(f"\nAgent: {agent.name}")
         print(f"Model: {agent.model}")
-        print(f"Tools available: {len(agent.tools)}")
+        print(f"Toolsets available: {len(agent.tools)}")
 
         # Example research question (uncomment to run)
         # question = "帮我调研 2024 年人工智能的主要发展趋势，写出简短的中文报告。"
         # print(f"\nResearch Question: {question}")
-        # response = agent.run_sync(question)
+        # response = run_sync(agent, question)
         # print(f"\nResearch Report:\n{response.content}")
 
         print("\nTo run actual research, uncomment the code above.")

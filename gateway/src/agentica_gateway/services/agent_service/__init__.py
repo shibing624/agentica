@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from agentica.agent.deep import DeepAgent
+from agentica.presets import deep_agent
 from agentica.config.profiles import (
     get_active_profile_name,
     get_profile,
@@ -32,14 +32,13 @@ from .types import (
     _log_report_failure,
     _profile_model_config,
     _read_compact_notes,
-    dispatch_stream_chunk,
+    dispatch_stream_event,
     goal_event_payload,
 )
 
 __all__ = [
     "AgentService",
     "ChatResult",
-    "DeepAgent",
     "LRUAgentCache",
     "_AGENT_BUILD_TIMEOUT_S",
     "_COMPACT_NOTES_LIMIT",
@@ -51,7 +50,8 @@ __all__ = [
     "_read_compact_notes",
     "chat_images",
     "create_model",
-    "dispatch_stream_chunk",
+    "deep_agent",
+    "dispatch_stream_event",
     "extract_metrics",
     "format_tool_call_args",
     "format_tool_result",

@@ -141,7 +141,7 @@ Rules:
 
 async def _refine_cron_prompt(model, raw_prompt: str, schedule_human: str) -> str:
     """One-shot LLM rewrite of a cron task prompt. Returns "" on any failure."""
-    from agentica.model.message import Message
+    from agentica import Message
 
     user = (
         f"Rough task description: {raw_prompt}\n"

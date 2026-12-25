@@ -10,12 +10,11 @@ from typing import List, Optional
 
 from rich.markup import escape as rich_escape
 
+from agentica import Message, RunResult, run_sync
 from agentica.cli.commands.context import queue_ahead_of_goal_continuation
 from agentica.cli.display.tool_format import _wrap_command_lines
 from agentica.cli.runtime import _generate_session_id, get_console
 from agentica.memory.models import AgentRun
-from agentica.model.message import Message
-from agentica.run.response import RunResponse
 from agentica.tools.background_processes import (
     BackgroundProcessCompleted,
     _watch_outcome,
@@ -234,11 +233,11 @@ def _run_btw_concurrent(agent, question: str, tui_state: dict):
         # Inject context snapshot so the BTW agent can see prior conversation
         if context_snapshot:
             synthetic_run = AgentRun(
-                response=RunResponse(messages=context_snapshot),
+                response=RunResult(messages=context_snapshot),
             )
             btw_agent.working_memory.runs.append(synthetic_run)
 
-        response = btw_agent.run_sync(question)
+        response = run_sync(btw_agent, question)
         result_text = str(response.content) if response and response.content is not None else "(no answer)"
     except Exception as e:
         result_text = f"Error: {e}"

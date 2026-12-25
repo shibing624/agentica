@@ -2,7 +2,7 @@
 
 Agentica 自己的跨会话记忆写在 `MEMORY.md` 和 `memory/*.md` 里，常驻规则写在 `AGENTS.md` 里。这一套不需要另接服务，用法见 [记忆与常驻规则](../concepts/memory.md)。
 
-记忆 MCP 是另一条路：把一个外部记忆服务接到 Agent 的工具列表里。桌面版、本机网页和 CLI 读的是同一份 `~/.agentica/mcp.json`（兼容旧的 `mcp_config.json`）。`DeepAgent` 启动时会加载这份文件里启用的服务，下一轮对话就能调用它提供的工具。本机的 `save_memory` / `search_memory` 仍然在，外部服务不会替换它们。
+记忆 MCP 是另一条路：把一个外部记忆服务接到 Agent 的工具列表里。桌面版、本机网页和 CLI 读的是同一份 `~/.agentica/mcp.json`（兼容旧的 `mcp_config.json`）。`deep_agent()`（`agentica.presets`）与 CLI 启动时会加载这份文件里启用的服务，下一轮对话就能调用它提供的工具；在普通 `Agent` 中也可用 `agentica.toolsets.MCPToolset.from_config()` 显式加载。本机的 `save_memory` / `search_memory`（`MemoryToolset`）仍然在，外部服务不会替换它们。
 
 ## 在桌面版或网页里添加
 

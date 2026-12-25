@@ -51,10 +51,10 @@ def _agent(*, mode="read-only", work_dir="/tmp/work", cancelled=False):
 
 @pytest.fixture
 def file_approval_cli(tmp_path, monkeypatch):
-    from agentica.agent import Agent
+    from agentica import Agent
     from agentica.agent.config import SandboxConfig
-    from agentica.model.openai import OpenAIChat
-    from agentica.tools.builtin.file_tool import BuiltinFileTool
+    from agentica.llm import OpenAIModel
+    from agentica.toolsets import FileToolset
 
     work, outside = tmp_path / "work", tmp_path / "outside"
     work.mkdir()
@@ -62,8 +62,13 @@ def file_approval_cli(tmp_path, monkeypatch):
     monkeypatch.setattr("agentica.agent.approvals.writable_temp_roots", tuple)
     monkeypatch.setattr("agentica.tools.builtin.file_tool.writable_temp_roots", tuple)
     sandbox = SandboxConfig(enabled=True, writable_dirs=[str(work)])
-    tool = BuiltinFileTool(work_dir=str(work), sandbox_config=sandbox)
-    agent = Agent(model=OpenAIChat(id="gpt-4o-mini"), tools=[tool], work_dir=str(work), sandbox_config=sandbox)
+    tool = FileToolset(work_dir=str(work), sandbox_config=sandbox)
+    agent = Agent(
+        model=OpenAIModel("gpt-4o-mini", api_key="fake_openai_key"),
+        tools=[tool],
+        work_dir=str(work),
+        sandbox_config=sandbox,
+    )
     agent.set_permission_mode("auto")
     state = SessionState(current_agent=agent, agent_running=True)
     state.local_user_turn = True

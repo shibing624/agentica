@@ -76,6 +76,20 @@ test("ContextUsageTip renders subagent usage without crashing when React is not 
       subagent_cost_usd: 0.023,
     });
 
+    setState({ showCost: false });
+    const hiddenHtml = renderToStaticMarkup(
+      React.createElement(ContextUsageTip, { sessionId: "sess-subagent-1", fallback: null }),
+    );
+    assert.match(hiddenHtml, /explore-aux/);
+    assert.match(hiddenHtml, /code-main/);
+    assert.match(hiddenHtml, /21%/);
+    assert.match(hiddenHtml, /ctx-subagents/);
+    assert.doesNotMatch(hiddenHtml, /\$/);
+    assert.doesNotMatch(hiddenHtml, /费用/);
+    assert.match(hiddenHtml, /3 次调用/);
+    assert.match(hiddenHtml, /6\.2K tok/);
+
+    setState({ showCost: true });
     const html = renderToStaticMarkup(
       React.createElement(ContextUsageTip, { sessionId: "sess-subagent-1", fallback: null }),
     );
@@ -83,10 +97,12 @@ test("ContextUsageTip renders subagent usage without crashing when React is not 
     assert.match(html, /code-main/);
     assert.match(html, /21%/);
     assert.match(html, /ctx-subagents/);
+    assert.match(html, /费用/);
     assert.match(html, /4 次调用 · ~\$0\.02/);
     assert.match(html, /3 次调用/);
     assert.match(html, /6\.2K tok/);
     assert.doesNotMatch(html, /·\s*<\/span>/);
+    setState({ showCost: false });
   } finally {
     if (hadReact) globalThis.React = prevReact;
   }

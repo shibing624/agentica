@@ -15,8 +15,7 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, run
 from agentica.utils.tokens import count_text_tokens
 
 
@@ -27,16 +26,16 @@ async def basic_token_tracking():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         name="TokenTracker",
         debug=True,
     )
 
     # Run a query
-    response = await agent.run("What is machine learning? Explain in 2-3 sentences.")
+    response = await run(agent, "What is machine learning? Explain in 2-3 sentences.")
 
     # Get token usage from response
-    if hasattr(response, 'metrics') and response.metrics:
+    if response.metrics:
         print(f"\nToken Usage:")
         print(f"  Input tokens: {response.metrics.get('input_tokens', 'N/A')}")
         print(f"  Output tokens: {response.metrics.get('output_tokens', 'N/A')}")
@@ -52,7 +51,7 @@ async def multi_turn_token_tracking():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         name="MultiTurnTracker",
         add_history_to_context=True,
         debug=True,
@@ -71,9 +70,9 @@ async def multi_turn_token_tracking():
         print(f"\n--- Turn {i} ---")
         print(f"Question: {question}")
 
-        response = await agent.run(question)
+        response = await run(agent, question)
 
-        if hasattr(response, 'metrics') and response.metrics:
+        if response.metrics:
             input_tokens = response.metrics.get('input_tokens', 0)
             output_tokens = response.metrics.get('output_tokens', 0)
             # Handle case where tokens might be a list (cumulative) or int
@@ -185,11 +184,12 @@ async def token_compression_demo():
     print(f"\nOriginal conversation tokens: {original_tokens}")
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         name="Summarizer",
     )
-    summary = await agent.run(
-        f"Please summarize the following conversation in 2-3 sentences:\n{long_conversation}"
+    summary = await run(
+        agent,
+        f"Please summarize the following conversation in 2-3 sentences:\n{long_conversation}",
     )
 
     if summary and summary.content:

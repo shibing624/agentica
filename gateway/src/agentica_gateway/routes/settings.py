@@ -20,13 +20,14 @@ from io import StringIO
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .. import deps
 from ..config import settings
 from ..services import live_turn
 from agentica.version import __version__
-from agentica.model.providers import list_providers, get_provider_factory
+from agentica.llm import list_llm_providers
+from agentica.model.providers import list_providers
 from agentica.config.profiles import (
     get_profiles,
     get_active_profile_name,
@@ -320,6 +321,8 @@ def _clean_prefs(raw: dict) -> dict:
         out["auto_extract_memory"] = raw["auto_extract_memory"]
     if isinstance(raw.get("show_cli_sessions"), bool):
         out["show_cli_sessions"] = raw["show_cli_sessions"]
+    if isinstance(raw.get("show_cost"), bool):
+        out["show_cost"] = raw["show_cost"]
     for key in _FONT_PREF_BOUNDS:
         val = raw.get(key)
         if _valid_font_size(key, val):
@@ -439,6 +442,11 @@ async def list_models():
     }
 
 
+def _supported_providers() -> list[str]:
+    """Return sorted provider slugs from ``agentica.llm`` plus custom plugins."""
+    return sorted(set(list_llm_providers()) | set(list_providers()))
+
+
 @router.post("/api/model")
 async def switch_model(
     request: ModelSwitchRequest,
@@ -448,12 +456,14 @@ async def switch_model(
     # "doubao" instead of "ark") fails here with a helpful list, not lazily
     # on the next agent build. For full profile-based switches use
     # POST /api/profile/switch.
-    if get_provider_factory(request.model_provider) is None:
+    normalized = (request.model_provider or "").strip().lower()
+    supported = _supported_providers()
+    if normalized not in supported:
         raise HTTPException(
             status_code=400,
             detail=(
                 f"Unknown model_provider '{request.model_provider}'. "
-                f"Supported: {list_providers()}"
+                f"Supported: {supported}"
             ),
         )
     # AgentService.model_provider/model_name proxy directly to settings, so a
@@ -469,7 +479,7 @@ async def switch_model(
 @router.get("/api/providers")
 async def list_providers_api():
     """Return all SDK-supported provider slugs (single source of truth)."""
-    return {"providers": list_providers()}
+    return {"providers": _supported_providers()}
 
 
 def _mask_key(key: str) -> str:

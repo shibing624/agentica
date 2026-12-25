@@ -7,12 +7,11 @@ cached Agent is the source for billed tokens, API calls, and cost.
 """
 from typing import Any, Dict, Iterable, Optional
 
-from agentica.agent import Agent
+from agentica import Agent, RunResult
 from agentica.compression.context_usage import measure_context
 from agentica.model.usage_summary import ProviderUsageSummary, subagent_usage_rows
 from agentica.model.cost import CostTracker
 from agentica.model.usage import RequestUsage, split_prompt_usage
-from agentica.run.response import RunResponse
 
 
 def _cost_from_entries(model_id: str, entries: Iterable[RequestUsage]) -> float:
@@ -94,7 +93,7 @@ def turn_usage_payload(agent: Any) -> Optional[Dict[str, Any]]:
     turn's cache read / hit, which live on ``run_response.cost_tracker``.
     """
     tracker = agent.run_response.cost_tracker if agent.run_response else None
-    sub_tracker = agent.run_response.subagent_cost_tracker if isinstance(agent.run_response, RunResponse) else None
+    sub_tracker = agent.run_response.subagent_cost_tracker if isinstance(agent.run_response, RunResult) else None
     if not isinstance(tracker, CostTracker) and not isinstance(sub_tracker, CostTracker):
         return None
     summary = ProviderUsageSummary.from_cost_tracker(tracker) if isinstance(tracker, CostTracker) else ProviderUsageSummary()
@@ -114,7 +113,7 @@ def turn_usage_payload(agent: Any) -> Optional[Dict[str, Any]]:
     sub_rows = subagent_usage_rows(sub_tracker)
     if sub_rows:
         out["subagent_usage"] = sub_rows
-    if isinstance(agent.run_response, RunResponse) and agent.run_response.cache_cliff:
+    if isinstance(agent.run_response, RunResult) and agent.run_response.cache_cliff:
         out["cache_cliff"] = True
         if agent.run_response.prefix_reuse_ratio is not None:
             out["prefix_reuse_ratio"] = agent.run_response.prefix_reuse_ratio

@@ -12,14 +12,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 os.environ.setdefault("OPENAI_API_KEY", "fake_openai_key")
 
 from agentica.cli.commands.context import CommandContext
+from agentica import Message, RunResult
 from agentica.agent.hooks import MemoryExtractHooks
 from agentica.cli.commands.session import _cmd_compact
+from agentica.llm import OpenAIModel
 from agentica.memory.models import AgentRun
 from agentica.session.log import SessionLog
 from agentica.memory.working import WorkingMemory
-from agentica.model.message import Message
-from agentica.model.openai import OpenAIChat
-from agentica.run.response import RunResponse
 
 
 def _run(turn: int) -> AgentRun:
@@ -28,7 +27,7 @@ def _run(turn: int) -> AgentRun:
     return AgentRun(
         message=user,
         messages=[user],
-        response=RunResponse(messages=[user, assistant]),
+        response=RunResult(messages=[user, assistant]),
     )
 
 
@@ -36,7 +35,7 @@ def _agent_with_log_in(base: str, n_runs: int = 3):
     from agentica import Agent
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o", api_key="fake_openai_key"),
+        model=OpenAIModel("gpt-4o", api_key="fake_openai_key"),
         add_history_to_context=True,
     )
     wm = WorkingMemory()

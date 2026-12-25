@@ -8,16 +8,10 @@ import importlib
 import inspect
 import dataclasses
 import os
-import sys
 from typing import Any, Callable, Dict, List, Optional
 
 from rich.console import Console
 
-from agentica.agent.config import (
-    ExperienceConfig,
-    ToolConfig,
-    WorkspaceMemoryConfig,
-)
 from agentica.agent.runtime_spec import (
     build_fallback_models as _shared_build_fallback_models,
     build_product_agent_configs,
@@ -27,7 +21,7 @@ from agentica.agent.runtime_spec import (
     resolve_compression_flags as _shared_resolve_compression_flags,
     resolve_sandbox_settings as _shared_resolve_sandbox_settings,
 )
-from agentica.cli.args import parse_args
+from agentica.cli.args import parse_args  # noqa: F401
 from agentica.config import AGENTICA_CACHE_DIR
 from agentica.config.profiles import get_setting, session_reasoning_kwargs
 from agentica.skills import load_system_skills
@@ -75,12 +69,11 @@ def _generate_session_id() -> str:
 
 
 # Builtin tools — single source of truth for all CLI display/listing.
-# Mirrors the default DeepAgent toolset assembled by get_builtin_tools()
-# (file/execute/web/todos/task/skills) plus the CLI conditionals: save_memory/search_memory
-# (enable_long_term_memory, agent/base.py), ask_user_question (CLI turns it
-# on explicitly), and wait (registered with the background process registry).
-# Keep in sync — tests/cli/test_builtin_tools_listing.py fails if the factory
-# grows a function this list misses.
+# Mirrors the default deep_agent preset toolset (file/execute/web/todos/task/skills)
+# plus the CLI conditionals: save_memory/search_memory (enable_long_term_memory),
+# ask_user_question (CLI turns it on explicitly), and wait (registered with the
+# background process registry). Keep in sync — tests/cli/test_builtin_tools_listing.py
+# fails if the preset grows a function this list misses.
 BUILTIN_TOOLS = [
     "read_file",
     "write_file",
@@ -152,14 +145,13 @@ TOOL_ICONS = {
     "default": "🔧",
 }
 
-# Direct provider model classes (loaded lazily to keep CLI startup fast and
+# Direct provider model factories (loaded lazily to keep CLI startup fast and
 # avoid importing unrelated provider SDKs). OpenAI-compatible providers route
-# through ``agentica.llm.factory.create_model`` without touching legacy
-# top-level aliases.
+# through ``agentica.llm.factory.create_model``.
 _DIRECT_MODEL_IMPORTS = {
-    "openai": ("agentica.model.openai.chat", "OpenAIChat"),
+    "openai": ("agentica.llm", "OpenAIModel"),
     "azure": ("agentica.model.azure.openai_chat", "AzureOpenAIChat"),
-    "anthropic": ("agentica.model.anthropic.claude", "Claude"),
+    "anthropic": ("agentica.llm", "AnthropicModel"),
 }
 
 _CLI_MODEL_PROVIDERS = (
@@ -293,7 +285,7 @@ def get_model(
     Delegates provider construction to ``agentica.llm.factory.create_model`` so
     provider SDK modules are imported lazily only when a model is actually built.
     """
-    from agentica.llm.factory import create_model as llm_create_model, list_llm_providers
+    from agentica.llm.factory import create_model, list_llm_providers
 
     effective_wire_api = wire_api or "chat_completions"
     if effective_wire_api not in ("chat_completions", "responses"):
@@ -373,13 +365,13 @@ def get_model(
         if normalized_provider == "openai" and effective_wire_api == "responses"
         else normalized_provider
     )
-    model = llm_create_model(f"{spec_provider}:{model_name}", **params)
+    model = create_model(f"{spec_provider}:{model_name}", **params)
 
     # Prompt caching. ``enable_cache_control`` applies to any model class that
-    # declares it (OpenAIChat for OpenAI-compatible proxies fronting Claude,
-    # Claude itself for native Anthropic caching) — filling it in CLI/config
-    # takes effect everywhere. The OpenAIChat-only message/header knobs are not
-    # passed to Claude, which manages its own message caching natively.
+    # declares it (OpenAIModel for OpenAI-compatible proxies fronting Claude,
+    # AnthropicModel for native Anthropic caching) — filling it in CLI/config
+    # takes effect everywhere. The OpenAI chat-only message/header knobs are
+    # not passed to AnthropicModel, which manages message caching natively.
     if dataclasses.is_dataclass(model):
         model_fields = type(model).__dataclass_fields__
         if enable_cache_control is not None and "enable_cache_control" in model_fields:
@@ -401,7 +393,7 @@ def _build_sibling_model(agent_config: dict, prefix: str):
     """Build an auxiliary/task sibling model from CLI args.
 
     Returns None when no `{prefix}_model_name` was provided — in that case
-    the caller should either not pass the arg to DeepAgent (so it reuses
+    the caller should either not pass the arg to deep_agent (so it reuses
     the main model) or pass the main model explicitly.
 
     Fields fall through to main-model values when a sibling field is None AND
@@ -437,7 +429,7 @@ def _resolve_compact_token_limit(agent_config: dict) -> Optional[int]:
 
 
 def _resolve_sandbox(agent_config: dict) -> tuple[str, bool]:
-    """``(sandbox mode, network access)`` for ``DeepAgent``."""
+    """``(sandbox mode, network access)`` for ``deep_agent``."""
     return _shared_resolve_sandbox_settings(agent_config, get_setting_fn=get_setting)
 
 
@@ -528,7 +520,7 @@ def create_agent(
     # Auxiliary model: the cheap/fast model for all background LLM work (memory
     # extraction, compression, classification, goal judging, skill upgrade) AND
     # the `task` subagent tool. When --auxiliary_model_name is unset this stays None
-    # and DeepAgent falls back to the main model for auxiliary work.
+    # and deep_agent falls back to the main model for auxiliary work.
     auxiliary_model = _build_sibling_model(agent_config, "auxiliary")
     # The task subagent tool shares the auxiliary model (one cheap model for all
     # non-user-facing LLM work), so the CLI exposes only main + auxiliary.
@@ -565,13 +557,11 @@ def create_agent(
     # explicitly (instead of leaving user_id=None) makes the CLI's session
     # directory match the Web gateway's (which uses the same default partition,
     # "default") without relying on downstream None->"default" normalization.
-    from agentica.workspace import Workspace as _Workspace
-
     cli_user_id = agent_config.get("user_id")
     if cli_user_id is None and workspace is not None:
         cli_user_id = workspace.user_id
     if cli_user_id is None:
-        cli_user_id = _Workspace.DEFAULT_USER_ID
+        cli_user_id = Workspace.DEFAULT_USER_ID
     if background_process_registry is not None:
         background_process_registry.set_user_id(cli_user_id)
 
@@ -602,9 +592,9 @@ def create_agent(
             agent_config["session_id"] = session_id
 
     if background_process_registry is not None and enable_session_log and bind_background_session:
-        from agentica.session.log import SessionLog as _BgSessionLog
+        from agentica.session.log import SessionLog
 
-        _bg_log = _BgSessionLog(
+        _bg_log = SessionLog(
             session_id, base_dir=session_base_dir, work_dir=work_dir, user_id=cli_user_id,
         )
         background_process_registry.bind_session(
@@ -612,9 +602,10 @@ def create_agent(
             records_dir=_bg_log.base_dir / session_id / "background",
         )
 
-    # Use DeepAgent for full-featured CLI experience.
-    from agentica.agent.deep import DeepAgent
+    # Use deep_agent preset for the full-featured CLI experience.
+    from agentica.presets import deep_agent
     from agentica.tools.skill_tool import SkillTool
+    from agentica.toolsets import SkillToolset
 
     # Immediate-run executor for the cronjob tool: builds a fresh CLI agent per
     # run (mirrors the `/cron run` command) so `action='run'` is a real trial run
@@ -649,7 +640,7 @@ def create_agent(
         for tool in cli_tools:
             if tool.name == "worktree_tool":
                 tool._binder = worktree_binder
-    new_agent = DeepAgent(
+    new_agent = deep_agent(
         model=model,
         auxiliary_model=auxiliary_model,
         task_model=task_model,
@@ -686,7 +677,9 @@ def create_agent(
     )
 
     if skills_registry and len(skills_registry) > 0:
-        has_skill_tool = any(isinstance(tool, SkillTool) for tool in (new_agent.tools or []))
+        has_skill_tool = any(
+            isinstance(tool, (SkillToolset, SkillTool)) for tool in (new_agent.tools or [])
+        )
         if not has_skill_tool:
             skills_summary = skills_registry.get_skills_summary()
             if skills_summary:

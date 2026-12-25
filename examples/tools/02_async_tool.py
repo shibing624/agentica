@@ -14,9 +14,7 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.tools.base import Tool
+from agentica import Agent, Toolset, run
 from agentica.agent.printer import print_result
 
 
@@ -104,8 +102,8 @@ def sync_multiply(x: float, y: float) -> str:
 # Async class-based tools
 # ============================================================================
 
-class AsyncDataTool(Tool):
-    """A tool with async methods for data operations."""
+class AsyncDataTool(Toolset):
+    """A toolset with async methods for data operations."""
 
     def __init__(self):
         super().__init__(name="async_data_tool")
@@ -140,35 +138,35 @@ class AsyncDataTool(Tool):
 async def main():
     """Demonstrate async and sync tools working together."""
     agent = Agent(
-        model=OpenAIChat(id='gpt-4o-mini'),
+        model="openai:gpt-4o-mini",
         tools=[
-            async_fetch_data,     # async → directly awaited
-            async_process_data,   # async → directly awaited
-            async_calculate,      # async → directly awaited
-            sync_multiply,        # sync → auto run_in_executor
-            AsyncDataTool(),      # async class-based tool
+            async_fetch_data,     # async -> directly awaited
+            async_process_data,   # async -> directly awaited
+            async_calculate,      # async -> directly awaited
+            sync_multiply,        # sync -> auto run_in_executor
+            AsyncDataTool(),      # async class-based toolset
         ],
     )
 
     print("=" * 60)
     print("Example 1: Async fetch tool")
     print("=" * 60)
-    print_result(await agent.run('Fetch data from https://api.example.com/users'))
+    print_result(await run(agent, "Fetch data from https://api.example.com/users"))
 
     print("\n" + "=" * 60)
     print("Example 2: Async calculation tool")
     print("=" * 60)
-    print_result(await agent.run('Calculate 100 add 200 using async_calculate'))
+    print_result(await run(agent, "Calculate 100 add 200 using async_calculate"))
 
     print("\n" + "=" * 60)
     print("Example 3: Mix of async and sync tools")
     print("=" * 60)
-    print_result(await agent.run('Use sync_multiply to multiply 5 and 10, then use async_calculate to add 100 to the result'))
+    print_result(await run(agent, "Use sync_multiply to multiply 5 and 10, then use async_calculate to add 100 to the result"))
 
     print("\n" + "=" * 60)
     print("Example 4: Async class-based tool")
     print("=" * 60)
-    print_result(await agent.run('Use AsyncDataTool to fetch and process data from https://example.com with uppercase transform'))
+    print_result(await run(agent, "Use AsyncDataTool to fetch and process data from https://example.com with uppercase transform"))
 
 
 if __name__ == "__main__":

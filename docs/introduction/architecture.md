@@ -4,31 +4,38 @@
 
 ---
 
-## 五层架构总览
+## 分层架构总览（SDK v2 Layer 0–3 + Product Surfaces）
 
-Agentica 采用自底向上的模块化分层设计：
+Agentica 采用自底向上、严格正交的模块化分层设计：
 
 ```text
 +-------------------------------------------------------------------+
-|                        编排层 (Orchestration)                      |
-|           Agent.as_tool()  ·  Subagent (task)                     |
-|           agentica.session: log / rows / trace / index / search / catalog |
+|                   Product Surfaces (产品入口层)                    |
+|   CLI (`agentica.cli`) · Gateway (`agentica-gateway`)             |
+|   Web / Desktop · IM (WeChat/Feishu/...) · ACP · Cron             |
 +-------------------------------------------------------------------+
-|                           代理层 (Agent)                           |
-|   Agent / DeepAgent  ·  Runner (Agentic Loop)  ·  PromptsMixin    |
+|               Layer 3: Presets (`agentica.presets`)               |
+|   coding_agent()  ·  workspace_agent()  ·  deep_agent()           |
 +-------------------------------------------------------------------+
-|                工具层 (Tools)       |        记忆层 (Memory)        |
-|   Function / Tool / @tool          |   WorkingMemory / SessionLog |
-|   Builtin Tools / MCP              |   Workspace (MEMORY/AGENTS)  |
+|          Layer 2: Composable Capabilities (可组合能力层)           |
+|   agentica.middleware : Middleware / Permission / Compaction /    |
+|                         Guardrail / Memory / Skill / Evolution    |
+|   agentica.toolsets   : File / Shell / Web / Todo / Memory /      |
+|                         Vision / Subagent / Skill / MCP / ...     |
+|   agentica.sessions   : Session / InMemorySessionStore /          |
+|                         JsonlSessionStore                         |
+|   agentica.sandbox    : SandboxPolicy / OSSandboxPolicy / Safety  |
+|   Long-running        : execute(background) · watch · supervise   |
 +-------------------------------------------------------------------+
-|                 长程任务层 (Long-running Supervision)              |
-|   execute(background) · agentica watch · supervise · cron review   |
+|        Layer 1: Execution Loop & Events (`agentica.run`)          |
+|   Agent · run / stream / run_sync / stream_sync                   |
+|   agent_loop / iter_run / TurnStep · 15-variant typed Event       |
+|   RunResult · RunOptions · RunMetadata · RunBreakReason           |
 +-------------------------------------------------------------------+
-|                     安全与可观测层 (Safety & Trace)                 |
-|   Guardrails  ·  OS Sandbox  ·  ApprovalRegistry  ·  Langfuse v5  |
-+-------------------------------------------------------------------+
-|                           模型层 (Model)                           |
-|   OpenAIChat / OpenAIResponses / Claude / DeepSeek / Ollama / ... |
+|            Layer 0: Pure LLM Protocol (`agentica.llm`)            |
+|   create_model · OpenAIModel · OpenAIResponsesModel ·             |
+|   AnthropicModel · OllamaModel · LiteLLMModel · KimiModel         |
+|   complete / stream_llm / complete_sync · Message · Usage         |
 +-------------------------------------------------------------------+
 ```
 
@@ -38,15 +45,15 @@ Agentica 采用自底向上的模块化分层设计：
 
 ---
 
-## Runner 执行循环 (`agentica/runner/`)
+## Runner 与 Middleware 执行循环 (`agentica/runner/`, `agentica/middleware/`)
 
-每次 `Agent.run()` / `Agent.run_stream()` 都由 `Runner` 驱动：
+每次 `run()` / `stream()` / `iter_run()` 都通过 `MiddlewareChain` 与 `Runner` 驱动：
 
 ```text
-User Message
+User Message (+ Session / Deps / RunOptions)
     │
     ▼
-[InputGuardrail]
+[Middleware.transform_messages] & [GuardrailMiddleware (input)]
     │
     ▼
 Runner._run_impl()
@@ -55,24 +62,23 @@ Runner._run_impl()
     │       ├── Semi-static Zone: workspace context (AGENTS.md) + skills 目录（首轮冻结）
     │       └── Volatile Zone:    冻结的 memory/experiences + YYYY-MM-DD 日期
     │
-    ├─► 上下文压缩检查 (CompressMixin)
+    ├─► 上下文压缩检查 (CompressMixin / CompactionMiddleware)
     │       ├── 唯一触发线: min(compact_token_limit, 窗口×95%)，线以下不改历史
     │       ├── Layer 1: prune_tool_results() — 旧工具结果保留头尾，能降到 50% 才应用
     │       └── Layer 2: CompressionManager.auto_compact() — 修剪不够时换空窗 + 重写 notes
     │
-    ├─► 模型调用 (RetryMixin._call_with_retry)
+    ├─► 模型调用 (Middleware.wrap_model_call -> RetryMixin._call_with_retry)
     │       └── 自动处理流式首包重试、跨 provider fallback、thinking 签名修复、reactive compact
     │
     ▼
 Model Response
     ├─[有 tool_calls]─► 拆分为并发组 (concurrency_safe=True → asyncio.gather)
     │                   与串行组 (按顺序执行，支持 sibling-abort)
-    │                   ├─► ToolInputGuardrail & Approval 审批检查
-    │                   ├─► 执行工具 → Layer 0 输出预算限流 (tool_result_storage)
-    │                   ├─► ToolOutputGuardrail
-    │                   └─► 追加结果并继续下一轮循环（中途可注入 steer / peer 消息）
+    │                   ├─► Middleware.wrap_tool_call (Permission / Guardrail / Audit)
+    │                   ├─► 执行工具 (自动注入 ToolContext[DepsT]) → Layer 0 输出预算限流
+    │                   └─► 追加结果、发射 typed Event 并继续下一轮循环（中途可注入 steer / peer）
     │
-    └─[无 tool_calls]─► OutputGuardrail ─► 写入 WorkingMemory & SessionLog ─► 返回 RunResponse
+    └─[无 tool_calls]─► GuardrailMiddleware (output) ─► 写入 Session / SessionLog ─► 返回 RunResult
 ```
 
 ---

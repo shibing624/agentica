@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: Interactive REPL demo - Demonstrates multi-turn terminal chat with standalone print_stream_sync
+@description: Interactive REPL demo using SDK v2 ``Session`` + ``stream_sync()``.
 
 This example shows how to build a minimal multi-turn interactive REPL using
-``Agent(add_history_to_context=True)`` and ``print_stream_sync``.
+``Session`` and ``stream_sync()`` over typed ``Event`` instances.
 
-For full-featured CLI with tools, skills, and session management, use:
+For the full-featured CLI with tools, skills, and session management, use:
     from agentica.cli import main
 
 Usage:
@@ -14,32 +14,28 @@ Usage:
 
 Type 'exit', 'quit', or 'bye' to exit.
 """
-import sys
 import os
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.agent.printer import print_stream_sync
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, Session, stream_sync
+from agentica.run.events import TextDeltaEvent
 
 
 def main():
-    # Create a multi-turn agent that preserves conversation history across turns
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model="openai:gpt-4o",
         description="You are a helpful assistant.",
-        add_history_to_context=True,
     )
+    session = Session()
 
-    # Start interactive CLI (streaming by default for better experience)
     print("=" * 60)
     print("Agent CLI - Type your message and press Enter")
     print("Commands: exit, quit, bye - to exit")
     print("=" * 60)
     print()
 
-    # Simple interactive REPL using standalone print_stream_sync
     while True:
         try:
             user_input = input("😎 User: ").strip()
@@ -47,7 +43,11 @@ def main():
             break
         if not user_input or user_input.lower() in {"exit", "quit", "bye"}:
             break
-        print_stream_sync(agent.run_stream_sync(user_input))
+        print("🤖 Assistant: ", end="", flush=True)
+        for ev in stream_sync(agent, user_input, session=session):
+            if isinstance(ev, TextDeltaEvent):
+                print(ev.delta, end="", flush=True)
+        print("\n")
 
 
 if __name__ == "__main__":

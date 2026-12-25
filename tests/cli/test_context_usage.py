@@ -7,17 +7,16 @@ import asyncio
 import unittest
 
 from agentica.agent import Agent
+from agentica import Message, RunResult
 from agentica.agent.config import ToolConfig
 from agentica.compression.context_usage import COMPACT_SUMMARY_PREFIX, measure_context
+from agentica.llm import OpenAIModel
 from agentica.memory.models import AgentRun
-from agentica.model.message import Message
-from agentica.model.openai import OpenAIChat
-from agentica.run.response import RunResponse
 from agentica.utils.tokens import count_tokens
 
 
 def _agent(**kwargs) -> Agent:
-    return Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"), **kwargs)
+    return Agent(model=OpenAIModel("gpt-4o-mini", api_key="fake_openai_key"), **kwargs)
 
 
 def _measure(agent):
@@ -53,7 +52,7 @@ class TestMeasureContext(unittest.TestCase):
 
     def test_compacted_summary_is_split_from_ordinary_conversation(self):
         agent = _agent(add_history_to_context=True)
-        agent.working_memory.add_run(AgentRun(response=RunResponse(messages=[
+        agent.working_memory.add_run(AgentRun(response=RunResult(messages=[
             Message(role="user", content=f"{COMPACT_SUMMARY_PREFIX}\n\nearlier turns " * 50),
             Message(role="assistant", content="Understood."),
             Message(role="user", content="and now the live question " * 50),
@@ -64,7 +63,7 @@ class TestMeasureContext(unittest.TestCase):
 
     def test_new_window_preamble_is_split_from_ordinary_conversation(self):
         agent = _agent(add_history_to_context=True)
-        agent.working_memory.add_run(AgentRun(response=RunResponse(messages=[
+        agent.working_memory.add_run(AgentRun(response=RunResult(messages=[
             Message(
                 role="user",
                 content="<context_window>\nCurrent context window 1.\n</context_window>\n\n"
@@ -78,7 +77,7 @@ class TestMeasureContext(unittest.TestCase):
         self.assertGreater(_row(b, "Conversation"), 0)
 
     def test_history_only_counts_when_the_agent_replays_it(self):
-        run = AgentRun(response=RunResponse(
+        run = AgentRun(response=RunResult(
             messages=[Message(role="user", content="ignored " * 200)]
         ))
         off = _agent(add_history_to_context=False)
@@ -127,7 +126,7 @@ class TestMeasureContext(unittest.TestCase):
                 role="tool", tool_call_id=f"call_{i}",
                 content=" ".join(f"body{i}_{j}" for j in range(1500)),
             ))
-        agent.working_memory.add_run(AgentRun(response=RunResponse(messages=msgs)))
+        agent.working_memory.add_run(AgentRun(response=RunResult(messages=msgs)))
 
         from agentica.utils.tokens import count_tokens
         raw = count_tokens(msgs, None, "gpt-4o-mini")
@@ -168,7 +167,7 @@ class TestWorkingCapIsTheCompressionReference(unittest.TestCase):
                 role="tool", tool_call_id=f"call_{i}",
                 content="file body " * 400,
             ))
-        agent.working_memory.add_run(AgentRun(response=RunResponse(messages=msgs)))
+        agent.working_memory.add_run(AgentRun(response=RunResult(messages=msgs)))
         return agent, msgs
 
     def test_cap_is_the_denominator_not_the_provider_window(self):
@@ -210,7 +209,7 @@ class TestReportedHistoryWindow(unittest.TestCase):
     def _agent_with_runs(self, num_runs: int, **kwargs) -> Agent:
         agent = _agent(add_history_to_context=True, **kwargs)
         for i in range(num_runs):
-            agent.working_memory.add_run(AgentRun(response=RunResponse(messages=[
+            agent.working_memory.add_run(AgentRun(response=RunResult(messages=[
                 Message(role="user", content=f"question {i} " * 20),
                 Message(role="assistant", content=f"answer {i} " * 20),
             ])))
@@ -238,7 +237,7 @@ class TestReportedHistoryWindow(unittest.TestCase):
     def test_history_off_reports_no_turns_however_many_are_stored(self):
         """Nothing is replayed, so the window covered nothing."""
         agent = _agent(add_history_to_context=False)
-        agent.working_memory.add_run(AgentRun(response=RunResponse(
+        agent.working_memory.add_run(AgentRun(response=RunResult(
             messages=[Message(role="user", content="stored but not replayed " * 20)]
         )))
         b = _measure(agent)

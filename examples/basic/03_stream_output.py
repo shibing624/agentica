@@ -1,111 +1,126 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: Stream output demo — sync first, async further down.
+@description: Stream output demo — SDK v2 typed Event streaming.
 
-▶ Sync (recommended starting point):
-    Example 1: print_stream_sync(agent.run_stream_sync("...")) # one-liner pretty print
-    Example 2: for chunk in agent.run_stream_sync("..."):     # manual iteration
-
-▶ Async (use inside an event loop):
-    Example 3: await print_stream(agent.run_stream("..."))
-    Example 4: async for chunk in agent.run_stream("...")
-    Example 5: await agent.run("...")  # non-streaming
+Demonstrates:
+    Example 1: ``stream()`` + ``match ev:`` over typed ``Event``s (recommended)
+    Example 2: Reasoning + text deltas with ``stream()`` (e.g. deepseek-reasoner)
+    Example 3: Sync typed streaming with ``stream_sync()``
+    Example 4: Pretty terminal streaming with ``print_stream_sync`` / ``print_result``
 """
-import sys
-import os
 import asyncio
+import os
+import sys
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, create_model
-from agentica.agent.printer import print_stream, print_stream_sync
-from agentica.model.openai.chat import OpenAIChat
-
-# Example 1: Simple streaming with print_stream_sync
-print("=" * 60)
-print("Example 1: Streaming with print_stream_sync")
-print("=" * 60)
-
-agent = Agent(
-    model=OpenAIChat(id="gpt-4o-mini"),
+from agentica import Agent, RunOptions, run, stream, stream_sync, tool
+from agentica.agent.printer import print_result
+from agentica.run.events import (
+    ReasoningDeltaEvent,
+    RunFinishedEvent,
+    TextDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
 )
 
-print_stream_sync(agent.run_stream_sync("hi"))
 
-# Example 2: Manual streaming iteration (sync)
-print("\n" + "=" * 60)
-print("Example 2: Manual Streaming Iteration (sync)")
-print("=" * 60)
-
-print("Response: ", end="")
-for chunk in agent.run_stream_sync("hi"):
-    if chunk.content:
-        print(chunk.content, end="", flush=True)
-print()
-
-# Example 3: Async streaming with print_stream
-print("\n" + "=" * 60)
-print("Example 3: Async Streaming with print_stream")
-print("=" * 60)
+@tool(read_only=True, concurrency_safe=True)
+def lookup_capital(country: str) -> str:
+    """Return the capital city for a country."""
+    capitals = {"China": "Beijing", "France": "Paris", "Japan": "Tokyo"}
+    return capitals.get(country, f"Unknown capital for {country}")
 
 
-async def async_print_demo():
+async def demo_typed_stream():
+    """Example 1: Async streaming with ``stream()`` + ``match ev:``."""
+    print("=" * 60)
+    print("Example 1: stream() + match Event (recommended)")
+    print("=" * 60)
+
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
+        tools=[lookup_capital],
+        instructions="Use lookup_capital when asked about capitals.",
     )
-    
-    # Use print_stream for async streaming output
-    await print_stream(agent.run_stream("hi"))
+
+    async for ev in stream(
+        agent,
+        "What is the capital of Japan? Answer in one sentence.",
+        options=RunOptions(max_turns=5),
+    ):
+        match ev:
+            case ToolCallStartEvent(name=name, args=args):
+                print(f"\n[tool start] {name}({args})")
+            case ToolCallEndEvent(name=name, result=result, elapsed_s=elapsed):
+                print(f"[tool end]   {name} -> {result} ({elapsed:.2f}s)")
+            case TextDeltaEvent(delta=text):
+                print(text, end="", flush=True)
+            case RunFinishedEvent(result=res, break_reason=reason):
+                print(f"\n[finished] break_reason={reason}, content_len={len(res.content or '') if res else 0}")
 
 
-asyncio.run(async_print_demo())
+async def demo_reasoning_stream():
+    """Example 2: Streaming reasoning + text deltas."""
+    print("\n" + "=" * 60)
+    print("Example 2: Reasoning + Text Deltas with stream()")
+    print("=" * 60)
 
-# Example 4: Async streaming with run_stream (recommended)
-print("\n" + "=" * 60)
-print("Example 4: Async Streaming with run_stream (recommended)")
-print("=" * 60)
+    if not os.getenv("DEEPSEEK_API_KEY"):
+        print("[Skipped: set DEEPSEEK_API_KEY to run deepseek-reasoner demo]")
+        return
 
-
-async def async_stream_demo():
-    agent = Agent(
-        model=create_model('deepseek:deepseek-reasoner'),
-    )
-    
-    # Use run_stream for async streaming - this is the recommended way
-    # run_stream is an async generator, can be used directly with async for
+    agent = Agent(model="deepseek:deepseek-reasoner")
     reasoning_printed = False
     content_started = False
-    async for chunk in agent.run_stream("9.18比9.01大吗"):
-        # Stream reasoning content (thinking process)
-        if chunk.reasoning_content:
-            if not reasoning_printed:
-                print("💭 Thinking:")
-                reasoning_printed = True
-            print(chunk.reasoning_content, end="", flush=True)
-        # Stream final content
-        if chunk.content:
-            if not content_started:
-                print("\n\n--- Final Response ---")
-                content_started = True
-            print(chunk.content, end="", flush=True)
+
+    async for ev in stream(agent, "9.18比9.01大吗"):
+        match ev:
+            case ReasoningDeltaEvent(delta=delta):
+                if not reasoning_printed:
+                    print("💭 Thinking:")
+                    reasoning_printed = True
+                print(delta, end="", flush=True)
+            case TextDeltaEvent(delta=delta):
+                if not content_started:
+                    print("\n\n--- Final Response ---")
+                    content_started = True
+                print(delta, end="", flush=True)
     print()
 
-asyncio.run(async_stream_demo())
 
-# Example 5: Async non-streaming with run
-print("\n" + "=" * 60)
-print("Example 5: Async Non-Streaming with run")
-print("=" * 60)
+def demo_sync_stream():
+    """Example 3: Synchronous typed streaming with ``stream_sync()``."""
+    print("\n" + "=" * 60)
+    print("Example 3: Synchronous stream_sync()")
+    print("=" * 60)
 
-
-async def async_run_demo():
-    agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
-    )
-    
-    # Use run without streaming - returns a single RunResponse
-    response = await agent.run("hi")
-    print(f"Response: {response.content}")
+    agent = Agent(model="openai:gpt-4o-mini")
+    print("Response: ", end="", flush=True)
+    for ev in stream_sync(agent, "Say hi in one short sentence."):
+        if isinstance(ev, TextDeltaEvent):
+            print(ev.delta, end="", flush=True)
+    print()
 
 
-asyncio.run(async_run_demo())
+async def demo_non_streaming():
+    """Example 4: Non-streaming ``run()`` with ``print_result()``."""
+    print("\n" + "=" * 60)
+    print("Example 4: Non-streaming run() + print_result()")
+    print("=" * 60)
+
+    agent = Agent(model="openai:gpt-4o-mini")
+    result = await run(agent, "hi")
+    print_result(result)
+
+
+async def main():
+    await demo_typed_stream()
+    await demo_reasoning_stream()
+    await demo_non_streaming()
+
+
+if __name__ == "__main__":
+    demo_sync_stream()
+    asyncio.run(main())

@@ -63,7 +63,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, create_model
+from agentica import Agent, create_model, run
 from agentica.workspace import Workspace
 from agentica.agent.config import ExperienceConfig, SkillUpgradeConfig
 from agentica.experience.compiler import _RULE_STOPWORDS, _rule_to_title, _stem
@@ -74,8 +74,7 @@ from agentica.agent.hooks import (
     MemoryExtractHooks,
     _CompositeRunHooks,
 )
-from agentica.tools.builtin import get_builtin_tools
-from agentica.tools.skill_tool import SkillTool
+from agentica.toolsets import FileToolset, SkillToolset
 
 
 WS_PATH = Path("./tmp/self_evo_ds").resolve()
@@ -207,14 +206,7 @@ def build_evo_agent(workspace: Workspace) -> Agent:
             "Report concisely whether the file exists and what it contains.",
             "When reporting file contents, reproduce them verbatim — do not summarize or paraphrase.",
         ],
-        tools=get_builtin_tools(
-            include_file_tools=True,
-            include_execute=False,
-            include_web_search=False,
-            include_fetch_url=False,
-            include_todos=False,
-            include_task=False,
-        ),
+        tools=[FileToolset()],
         workspace=workspace,
     )
     agent._default_run_hooks = hooks
@@ -223,7 +215,7 @@ def build_evo_agent(workspace: Workspace) -> Agent:
 
 async def run_turn(agent: Agent, turn_idx: int, label: str, user_msg: str) -> None:
     print_section(f"Turn {turn_idx} [{label}]: {user_msg[:80]!r}")
-    response = await agent.run(user_msg)
+    response = await run(agent, user_msg)
     anchor = agent.run_context.task_anchor
     print(f"[run_id]       {response.run_id}")
     print(f"[anchor.goal]  {anchor.goal[:80]!r}")
@@ -279,20 +271,13 @@ def build_consumer_agent(workspace: Workspace, generated_skills_dir: Path):
     """
     model = _make_model()
 
-    skill_tool = SkillTool(
+    skill_tool = SkillToolset(
         custom_skill_dirs=[str(generated_skills_dir)],
         auto_load=False,
     )
     skill_tool.initialize()
 
-    tools = get_builtin_tools(
-        include_file_tools=True,
-        include_execute=False,
-        include_web_search=False,
-        include_fetch_url=False,
-        include_todos=False,
-        include_task=False,
-    ) + [skill_tool]
+    tools = [FileToolset(), skill_tool]
 
     agent = Agent(
         model=model,
@@ -554,9 +539,10 @@ async def main() -> None:
     target_file = "agent_design_notes_v3.md"
     target_content_marker = "Hot-key invariant"
     print_section("Session 2: real task — agent must apply the new skill")
-    response = await consumer_agent.run(
+    response = await run(
+        consumer_agent,
         f"I need the content of the agent design notes file under {DATA_DIR}. "
-        "I don't remember the exact filename. Use any relevant skill if it helps."
+        "I don't remember the exact filename. Use any relevant skill if it helps.",
     )
     print(f"[reply] {(response.content or '').strip()[:600]}")
 

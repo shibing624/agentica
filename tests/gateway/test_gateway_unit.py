@@ -53,14 +53,15 @@ class TestAgentServiceApprovalMode:
 
         agent.set_permission_mode.assert_called_once_with("read-only")
 
-    def test_run_config_no_longer_carries_enabled_tools(self, tmp_path):
+    def test_run_options_no_longer_carries_enabled_tools(self, tmp_path):
         from agentica_gateway.services.agent_service import AgentService
         from agentica.run.context import RunSource
 
         svc = AgentService(workspace_path=str(tmp_path))
         svc.set_session_approval_mode("s1", "read-only")
-        run_config = svc._run_config_for_session("s1", RunSource.gateway)
-        assert run_config.enabled_tools is None
+        run_options = svc._run_options_for_session("s1", RunSource.gateway)
+        assert run_options.enabled_tools is None
+        assert run_options.to_run_config().enabled_tools is None
 
 
 class TestAgentServiceSteer:
@@ -205,7 +206,7 @@ class TestAgentServiceSteer:
 
 
 class TestAgentServiceRunSource:
-    """AgentService passes gateway/cron run source into RunConfig."""
+    """AgentService passes gateway/cron run source into RunOptions -> RunConfig."""
 
     def test_chat_uses_gateway_source_by_default(self, tmp_path):
         from agentica_gateway.services.agent_service import AgentService
@@ -270,7 +271,7 @@ class TestAgentServiceChatMedia:
         assert len(images) == 1
         assert images[0]["url"].startswith("data:image/jpeg;base64,")
         assert agent.run.call_args.kwargs["audio"] is None
-        assert agent.run.call_args.args[0] == "这是什么"
+        assert agent.run.call_args.kwargs["message"] == "这是什么"
         assert result.media_notes == []
 
     def test_fallback_voice_transcript_appended_and_noted(self, tmp_path, monkeypatch):
@@ -303,7 +304,7 @@ class TestAgentServiceChatMedia:
             media=[InboundMedia(kind="voice", data=b"RIFF" + b"\x00" * 40)],
         ))
 
-        sent_message = agent.run.call_args.args[0]
+        sent_message = agent.run.call_args.kwargs["message"]
         assert "[语音: " in sent_message
         assert "[语音转写]\n你好，世界" in sent_message
         assert agent.run.call_args.kwargs["audio"] is None
@@ -442,33 +443,29 @@ class TestAgentServiceStreamToolDispatch:
         assert seen["config"].channel == "wechat"
 
     def test_write_file_completed_carries_unified_diff(self):
-        from agentica_gateway.services.agent_service import dispatch_stream_chunk
-        from agentica.run.response import RunEvent, RunResponse, ToolCallInfo
+        from agentica.run.events import ToolCallEndEvent
+        from agentica_gateway.services.agent_service import dispatch_stream_event
 
         extras = []
 
         async def on_tool_result(name, result, extra=None):
             extras.append(extra)
 
-        chunk = RunResponse(
-            event=RunEvent.tool_call_completed.value,
-            tool_call=ToolCallInfo(
-                tool_name="write_file",
-                content="Created file, absolute path: hello.py",
-                tool_display_meta={"files": [{
-                    "path": "hello.py", "action": "add", "before": "", "after": "hi\n",
-                }]},
-            ),
+        ev = ToolCallEndEvent(
+            name="write_file",
+            result="Created file, absolute path: hello.py",
+            display_meta={"files": [{
+                "path": "hello.py", "action": "add", "before": "", "after": "hi\n",
+            }]},
         )
-        asyncio.run(dispatch_stream_chunk(chunk, on_tool_result=on_tool_result))
+        asyncio.run(dispatch_stream_event(ev, on_tool_result=on_tool_result))
         assert extras[0]["diff"].startswith("diff -- hello.py")
         assert "+hi" in extras[0]["diff"]
 
     def test_browser_navigation_uses_successful_structured_results_only(self):
+        from agentica.run.events import ToolCallEndEvent
         from agentica_gateway.routes.chat import _sse_stream_hooks
-        from agentica_gateway.services.agent_service import dispatch_stream_chunk
-
-        from agentica.run.response import RunEvent, RunResponse, ToolCallInfo
+        from agentica_gateway.services.agent_service import dispatch_stream_event
 
         events = []
         _, _, on_result, _ = _sse_stream_hooks(events.append)
@@ -484,12 +481,11 @@ class TestAgentServiceStreamToolDispatch:
                 ("http://localhost:3000/done?mode=demo", False),
                 ("https://example.test/start", False),
             ]:
-                await dispatch_stream_chunk(RunResponse(
-                    event=RunEvent.tool_call_completed.value,
-                    tool_call=ToolCallInfo(
-                        tool_name="browser_observe", content="url=https://ignored.test/",
-                        tool_display_meta={"browser_url": url}, is_error=failed,
-                    ),
+                await dispatch_stream_event(ToolCallEndEvent(
+                    name="browser_observe",
+                    result="url=https://ignored.test/",
+                    display_meta={"browser_url": url},
+                    is_error=failed,
                 ), on_tool_result=on_result)
 
         asyncio.run(run())
@@ -518,7 +514,7 @@ def test_gateway_browser_tool_is_opt_in_and_isolated_by_owner_and_session(tmp_pa
     svc = AgentService(workspace_path=str(tmp_path))
     svc._workspace = None
     with patch("agentica_gateway.services.agent_service.create_model"), \
-         patch("agentica_gateway.services.agent_service.DeepAgent") as build:
+         patch("agentica_gateway.services.agent_service.deep_agent") as build:
         build.return_value._session_log = None
 
         def browser_tools(session_id, owner):
@@ -536,11 +532,11 @@ def test_gateway_browser_tool_is_opt_in_and_isolated_by_owner_and_session(tmp_pa
 
 def test_browser_tool_url_reaches_the_frontend_as_a_navigation_event():
     """display_meta -> format_tool_result -> SSE browser_navigate."""
-    from agentica.run.response import RunEvent, RunResponse, ToolCallInfo
+    from agentica.run.events import ToolCallEndEvent
     from agentica.tools.browser_tool import BrowserTool
     from agentica.tools.helpers import ToolDisplayOutput
     from agentica_gateway.routes.chat import _sse_stream_hooks
-    from agentica_gateway.services.agent_service import dispatch_stream_chunk
+    from agentica_gateway.services.agent_service import dispatch_stream_event
 
     class Driver:
         async def run(self, *args):
@@ -559,13 +555,10 @@ def test_browser_tool_url_reaches_the_frontend_as_a_navigation_event():
 
     events = []
     _, _, on_result, _ = _sse_stream_hooks(events.append)
-    asyncio.run(dispatch_stream_chunk(RunResponse(
-        event=RunEvent.tool_call_completed.value,
-        tool_call=ToolCallInfo(
-            tool_name="browser_observe",
-            content=str(observed),
-            tool_display_meta=observed.display_meta,
-        ),
+    asyncio.run(dispatch_stream_event(ToolCallEndEvent(
+        name="browser_observe",
+        result=str(observed),
+        display_meta=observed.display_meta,
     ), on_tool_result=on_result))
 
     assert [ev["data"] for ev in events if ev["event"] == "browser_navigate"] == [
@@ -614,6 +607,7 @@ class TestAgentServiceCronUsesAuxiliaryModel:
     auxiliary model never becomes a session's main model."""
 
     def test_interactive_session_ignores_auxiliary_model_shortcut(self, tmp_path):
+        from agentica.llm import OpenAIModel
         from agentica_gateway.services.agent_service import AgentService
         from agentica_gateway.config import settings
 
@@ -622,12 +616,13 @@ class TestAgentServiceCronUsesAuxiliaryModel:
         with patch.object(settings, "auxiliary_model_provider", "zhipuai"), \
              patch.object(settings, "auxiliary_model_name", "glm-4.7-flash"), \
              patch("agentica_gateway.services.agent_service.create_model") as mock_create:
-            mock_create.return_value = MagicMock()
+            mock_create.return_value = OpenAIModel(id="gpt-4o", api_key="test")
             svc._build_agent("chat123")
 
         assert mock_create.call_args_list[0].args == (svc.model_provider, svc.model_name)
 
     def test_interactive_session_passes_responses_protocol(self, tmp_path):
+        from agentica.llm import OpenAIModel
         from agentica_gateway.services.agent_service import AgentService
         from agentica_gateway.config import settings
 
@@ -640,7 +635,7 @@ class TestAgentServiceCronUsesAuxiliaryModel:
              patch.object(settings, "model_reasoning_effort", ""), \
              patch.object(settings, "auxiliary_model_name", ""), \
              patch("agentica_gateway.services.agent_service.create_model") as mock_create:
-            mock_create.return_value = MagicMock()
+            mock_create.return_value = OpenAIModel(id="gpt-5.6-sol", api_key="test")
             svc._build_agent("chat123")
 
         kwargs = mock_create.call_args.kwargs
@@ -663,7 +658,7 @@ class TestAgentServiceNumHistoryTurns:
         svc._workspace = None
         with patch.object(settings, "num_history_turns", 9), \
              patch("agentica_gateway.services.agent_service.create_model"), \
-             patch("agentica_gateway.services.agent_service.DeepAgent") as mock_agent_cls:
+             patch("agentica_gateway.services.agent_service.deep_agent") as mock_agent_cls:
             mock_agent_cls.return_value = MagicMock(tools=[])
             svc._build_agent("chat123")
 
@@ -680,14 +675,14 @@ class TestAgentServiceNumHistoryTurns:
         svc._workspace = None
         with patch.object(settings, "num_history_turns", 3), \
              patch("agentica_gateway.services.agent_service.create_model"), \
-             patch("agentica_gateway.services.agent_service.DeepAgent") as mock_agent_cls:
+             patch("agentica_gateway.services.agent_service.deep_agent") as mock_agent_cls:
             mock_agent_cls.return_value = MagicMock(tools=[])
             svc._build_agent("chat123")
         assert mock_agent_cls.call_args.kwargs["num_history_turns"] == 3
 
         with patch.object(settings, "num_history_turns", 12), \
              patch("agentica_gateway.services.agent_service.create_model"), \
-             patch("agentica_gateway.services.agent_service.DeepAgent") as mock_agent_cls:
+             patch("agentica_gateway.services.agent_service.deep_agent") as mock_agent_cls:
             mock_agent_cls.return_value = MagicMock(tools=[])
             svc._build_agent("chat123")
         assert mock_agent_cls.call_args.kwargs["num_history_turns"] == 12
@@ -815,7 +810,7 @@ class TestAgentServiceRunCron:
         first.append("user", "old turn")
         svc.set_session_work_dir("s-bind-history", str(bound), owner)
         with patch("agentica_gateway.services.agent_service.create_model"), \
-             patch("agentica_gateway.services.agent_service.DeepAgent") as build:
+             patch("agentica_gateway.services.agent_service.deep_agent") as build:
             build.return_value._session_log = None
             svc._build_agent("s-bind-history", owner)
         assert build.call_args.kwargs["session_base_dir"] == str(first.base_dir)
@@ -2236,14 +2231,15 @@ class TestGatewayEmptyResponseSurfacing:
     """Break reasons with empty reply must surface to ChatResult, SSE, and IM."""
 
     def test_chat_and_chat_stream_surface_break_error_when_content_empty(self, tmp_path):
-        from agentica.run.response import RunBreakReason, RunEvent, RunResponse
+        from agentica import RunBreakReason, RunResult
+        from agentica.run.response import RunEvent
         from agentica_gateway.services.agent_service import AgentService
 
         svc = AgentService(workspace_path=str(tmp_path))
         break_msg = "No reply 4 times. Type continue or 继续."
 
         fake_agent = MagicMock()
-        fake_agent.run_response = RunResponse(
+        fake_agent.run_response = RunResult(
             content=None,
             break_reason=RunBreakReason.EMPTY_RESPONSE.value,
             break_message=break_msg,
@@ -2253,7 +2249,12 @@ class TestGatewayEmptyResponseSurfacing:
             return fake_agent.run_response
 
         async def _fake_run_stream(*_args, **_kwargs):
-            yield RunResponse(event=RunEvent.run_completed, content=None)
+            yield RunResult(
+                event=RunEvent.run_completed.value,
+                content=None,
+                break_reason=RunBreakReason.EMPTY_RESPONSE.value,
+                break_message=break_msg,
+            )
 
         fake_agent.run = _fake_run
         fake_agent.run_stream = _fake_run_stream
@@ -2369,3 +2370,199 @@ class TestGatewayEmptyResponseSurfacing:
         doc = asyncio.run(svc.read_memory_index("default"))
         assert doc["builtin_memory"] is False
         assert doc["auto_extract"] is False
+
+
+class TestGatewaySdkV2Integration:
+    """Gateway chat_stream, IM turns, /api/tools, and /api/providers on SDK v2 primitives."""
+
+    def test_chat_stream_consumes_typed_v2_events_and_maps_to_sse_wire(self, tmp_path, monkeypatch):
+        from agentica import RunBreakReason, RunResult
+        from agentica.run.events import (
+            ReasoningDeltaEvent,
+            RunFinishedEvent,
+            TextDeltaEvent,
+            ToolCallEndEvent,
+            ToolCallStartEvent,
+        )
+        from agentica_gateway.routes.chat import _sse_stream_hooks
+        from agentica_gateway.services.agent_service import AgentService
+        from agentica_gateway.services.agent_service import execution as exec_mod
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+
+        unsubscribed = []
+
+        class _FakeAgent:
+            def __init__(self):
+                self.run_response = None  # Must NOT be read when RunFinishedEvent supplies result.
+
+            def subscribe(self, cb, channel="main"):
+                def _unsub():
+                    unsubscribed.append(channel)
+                return _unsub
+
+        final_res = RunResult(
+            content="All good.",
+            break_reason=RunBreakReason.MAX_TURNS.value,
+            break_message="Stopped at max turns.",
+        )
+
+        async def _fake_stream(agent, message, *, options=None, images=None, audio=None, **kw):
+            assert options is not None
+            yield ReasoningDeltaEvent(delta="checking files")
+            yield ToolCallStartEvent(call_id="tc-1", name="read_file", args={"file_path": "README.md"})
+            yield ToolCallEndEvent(
+                call_id="tc-1",
+                name="read_file",
+                args={"file_path": "README.md"},
+                result="1\thello",
+                is_error=False,
+                elapsed_s=0.05,
+            )
+            yield TextDeltaEvent(delta="All ")
+            yield TextDeltaEvent(delta="good.")
+            yield RunFinishedEvent(result=final_res, break_reason=RunBreakReason.MAX_TURNS.value)
+
+        monkeypatch.setattr(exec_mod, "stream", _fake_stream)
+
+        svc = AgentService(workspace_path=str(tmp_path / "ws"))
+        svc._ensure_initialized = AsyncMock()
+        svc._workspace = None
+        svc._get_agent = AsyncMock(return_value=_FakeAgent())
+
+        sse_events = []
+        on_content, on_tool_call, on_tool_result, on_thinking = _sse_stream_hooks(sse_events.append)
+
+        with (
+            patch("agentica_gateway.services.agent_service.usage_payload", AsyncMock(return_value=None)),
+            patch("agentica_gateway.services.agent_service.turn_usage_payload", return_value=None),
+            patch("agentica_gateway.services.agent_service.extract_metrics", return_value={}),
+        ):
+            res = asyncio.run(svc.chat_stream(
+                "check readme",
+                session_id="s-v2",
+                user_id="default",
+                on_content=on_content,
+                on_tool_call=on_tool_call,
+                on_tool_result=on_tool_result,
+                on_thinking=on_thinking,
+            ))
+
+        assert res.content == "All good."
+        assert res.reasoning == "checking files"
+        assert res.tool_calls == 1
+        assert res.tools_used == ["read_file"]
+        assert res.break_reason == RunBreakReason.MAX_TURNS.value
+        assert res.break_message == "Stopped at max turns."
+        assert unsubscribed == ["main"]
+        assert [e["event"] for e in sse_events] == [
+            "thinking",
+            "tool_call",
+            "tool_result",
+            "content",
+            "content",
+        ]
+        assert sse_events[0]["data"] == "checking files"
+        assert sse_events[1]["data"]["name"] == "read_file"
+        assert sse_events[1]["data"]["tool_call_id"] == "tc-1"
+        assert sse_events[2]["data"]["result"] == "1\thello"
+        assert sse_events[3]["data"] == "All "
+        assert sse_events[4]["data"] == "good."
+
+    def test_chat_stream_handles_run_failed_and_run_cancelled_events(self, tmp_path, monkeypatch):
+        from agentica.run.events import RunCancelledEvent, RunFailedEvent
+        from agentica.run.response import AgentCancelledError
+        from agentica_gateway.services.agent_service import AgentService
+        from agentica_gateway.services.agent_service import execution as exec_mod
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+
+        class _FakeAgent:
+            def subscribe(self, cb, channel="main"):
+                return lambda: None
+
+        svc = AgentService(workspace_path=str(tmp_path / "ws"))
+        svc._ensure_initialized = AsyncMock()
+        svc._workspace = None
+        svc._get_agent = AsyncMock(return_value=_FakeAgent())
+
+        async def _fail_stream(*_a, **_k):
+            yield RunFailedEvent(error="upstream 503")
+
+        monkeypatch.setattr(exec_mod, "stream", _fail_stream)
+        failed = asyncio.run(svc.chat_stream("hi", session_id="s-fail"))
+        assert failed.error == "upstream 503"
+        assert failed.content == "Error: upstream 503"
+
+        async def _cancel_stream(*_a, **_k):
+            yield RunCancelledEvent()
+
+        monkeypatch.setattr(exec_mod, "stream", _cancel_stream)
+        with pytest.raises(AgentCancelledError):
+            asyncio.run(svc.chat_stream("hi", session_id="s-cancel"))
+
+    def test_im_bot_turn_runs_through_v2_agent_service_stream(self, tmp_path, monkeypatch):
+        from agentica import RunResult
+        from agentica.run.events import RunFinishedEvent, TextDeltaEvent, ToolCallEndEvent, ToolCallStartEvent
+        from agentica_gateway.services.agent_service import AgentService
+        from agentica_gateway.services.agent_service import execution as exec_mod
+        from agentica_gateway.services.im_bot.controller import ImBotController
+        from tests.gateway.test_gateway_im_bot import FakeChannel, FakeChannelManager, _msg
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+
+        class _FakeAgent:
+            run_response = None
+
+            def subscribe(self, cb, channel="main"):
+                return lambda: None
+
+        async def _fake_stream(agent, message, *, options=None, **kw):
+            assert options is not None
+            assert options.metadata.channel == "wechat"
+            yield ToolCallStartEvent(call_id="im-tc-1", name="grep", args={"pattern": "foo"})
+            yield ToolCallEndEvent(call_id="im-tc-1", name="grep", args={"pattern": "foo"}, result="a.py:1:foo")
+            yield TextDeltaEvent(delta="Found foo in a.py.")
+            yield RunFinishedEvent(result=RunResult(content="Found foo in a.py."))
+
+        monkeypatch.setattr(exec_mod, "stream", _fake_stream)
+
+        svc = AgentService(workspace_path=str(tmp_path / "ws"))
+        svc._ensure_initialized = AsyncMock()
+        svc._workspace = None
+        svc._get_agent = AsyncMock(return_value=_FakeAgent())
+
+        ch = FakeChannel()
+        bot = ImBotController(
+            channel_manager=FakeChannelManager(ch),
+            agent_service=svc,
+            state_file=tmp_path / "im_state.json",
+        )
+        work = tmp_path / "proj"
+        work.mkdir()
+        state = bot.state_for(_msg("find foo"))
+        with (
+            patch("agentica_gateway.services.agent_service.usage_payload", AsyncMock(return_value=None)),
+            patch("agentica_gateway.services.agent_service.turn_usage_payload", return_value=None),
+            patch("agentica_gateway.services.agent_service.extract_metrics", return_value={}),
+        ):
+            res = asyncio.run(bot._run_gateway_turn(state, str(work), "s-im-v2", "find foo", []))
+
+        assert res.content == "Found foo in a.py."
+        assert res.tool_calls == 1
+        assert any("Found foo in a.py." in text for _, text in ch.sent)
+
+    def test_plugins_tools_and_settings_providers_use_v2_registries(self):
+        from agentica_gateway.routes.plugins import list_builtin_tools
+        from agentica_gateway.routes.settings import list_providers_api
+
+        tools_payload = asyncio.run(list_builtin_tools())
+        names = {t["name"] for t in tools_payload["tools"]}
+        assert {"read_file", "write_file", "apply_patch", "glob", "grep", "execute", "web_search", "fetch_url", "task", "analyze_image"} <= names
+
+        providers_payload = asyncio.run(list_providers_api())
+        providers = set(providers_payload["providers"])
+        assert {"openai", "anthropic", "deepseek", "ollama", "litellm"} <= providers

@@ -4,7 +4,7 @@ Optional third-party and community integration tools split out of the core
 [`agentica`](https://github.com/shibing624/agentica) package as part of the
 Agentica SDK v2 refactor.
 
-Core `agentica` ships lean with built-in agent tools and essential web/MCP/CLI
+Core `agentica` ships lean with built-in agent toolsets and essential web/MCP/CLI
 integrations. Install `agentica-contrib-tools` when you want ready-made wrappers
 for academic databases, finance, media generation, SQL, cloud sandboxes, or
 other third-party APIs.
@@ -35,13 +35,19 @@ All tool classes are exported lazily from `agentica_contrib_tools`, so importing
 the package does not eagerly pull optional third-party SDKs:
 
 ```python
-from agentica import Agent, OpenAIChat
+import asyncio
+from agentica import Agent, run, create_model
 from agentica_contrib_tools import ArxivTool, WeatherTool, WikipediaTool
 
-agent = Agent(
-    model=OpenAIChat(id="gpt-4o-mini"),
-    tools=[ArxivTool(), WeatherTool(), WikipediaTool()],
-)
+async def main():
+    agent = Agent(
+        model="openai:gpt-4o-mini",  # or create_model("openai:gpt-4o-mini", temperature=0.2)
+        tools=[ArxivTool(), WeatherTool(), WikipediaTool()],
+    )
+    res = await run(agent, "Search recent papers on prompt caching on arXiv")
+    print(res.content)
+
+asyncio.run(main())
 ```
 
 Or import directly from the individual tool module:

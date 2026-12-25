@@ -16,8 +16,7 @@ import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, Message, run
 from agentica.memory import WorkingMemory
 
 
@@ -31,7 +30,7 @@ async def demo1_basic_session():
     # One line: create agent with session capability
     # Compare: OpenAI SDK needs Runner.run(agent, input, session=Session())
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
         num_history_turns=5,
         instructions="You are a helpful assistant. Remember what the user tells you.",
@@ -39,17 +38,17 @@ async def demo1_basic_session():
 
     # Turn 1: introduce yourself
     print("\n[Turn 1] User: My name is Alice, I'm a machine learning engineer")
-    r1 = await agent.run("My name is Alice, I'm a machine learning engineer")
+    r1 = await run(agent, "My name is Alice, I'm a machine learning engineer")
     print(f"Agent: {r1.content[:200]}")
 
     # Turn 2: add more context
     print("\n[Turn 2] User: I'm working on a RAG system using LangChain")
-    r2 = await agent.run("I'm working on a RAG system using LangChain")
+    r2 = await run(agent, "I'm working on a RAG system using LangChain")
     print(f"Agent: {r2.content[:200]}")
 
     # Turn 3: test recall - agent should remember both turns
     print("\n[Turn 3] User: What do you know about me and my project?")
-    r3 = await agent.run("What do you know about me and my project?")
+    r3 = await run(agent, "What do you know about me and my project?")
     print(f"Agent: {r3.content[:300]}")
 
     # Inspect internal state
@@ -75,31 +74,31 @@ async def demo2_session_isolation():
 
     # Session A: Alice's conversation
     session_a = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
     )
 
     # Session B: Bob's conversation
     session_b = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
     )
 
     # Alice talks
     print("\n[Session A] Alice: I prefer Python and TensorFlow")
-    await session_a.run("I prefer Python and TensorFlow")
+    await run(session_a, "I prefer Python and TensorFlow")
 
     # Bob talks
     print("[Session B] Bob: I prefer Rust and low-level systems programming")
-    await session_b.run("I prefer Rust and low-level systems programming")
+    await run(session_b, "I prefer Rust and low-level systems programming")
 
     # Each session recalls its own context
     print("\n[Session A] Alice: What's my tech stack?")
-    ra = await session_a.run("What's my tech stack?")
+    ra = await run(session_a, "What's my tech stack?")
     print(f"  Agent -> Alice: {ra.content[:200]}")
 
     print("\n[Session B] Bob: What's my tech stack?")
-    rb = await session_b.run("What's my tech stack?")
+    rb = await run(session_b, "What's my tech stack?")
     print(f"  Agent -> Bob: {rb.content[:200]}")
 
     # Verify isolation
@@ -116,7 +115,7 @@ async def demo3_resume_conversation():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
         num_history_turns=10,
         instructions="You are a coding tutor. Track the student's learning progress.",
@@ -133,7 +132,7 @@ async def demo3_resume_conversation():
 
     for i, msg in enumerate(conversations, 1):
         print(f"\n[Turn {i}] Student: {msg}")
-        r = await agent.run(msg)
+        r = await run(agent, msg)
         print(f"  Tutor: {r.content[:200]}...")
 
     # The agent automatically tracked the entire learning progression
@@ -159,30 +158,31 @@ async def demo4_shared_memory():
 
     # Agent 1: Sales agent collects requirements
     sales_agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         working_memory=shared_memory,
         add_history_to_context=True,
         instructions="You are a sales agent. Collect customer requirements for a software project.",
     )
 
     print("\n[Sales Agent] Collecting requirements...")
-    await sales_agent.run("I need a web app for managing my restaurant's orders and inventory")
-    await sales_agent.run("It should support real-time order tracking and have a mobile-friendly interface")
+    await run(sales_agent, "I need a web app for managing my restaurant's orders and inventory")
+    await run(sales_agent, "It should support real-time order tracking and have a mobile-friendly interface")
 
     print(f"  Sales agent recorded {len(shared_memory.runs)} runs")
 
     # Agent 2: Technical architect picks up the conversation
     # Same memory = same session context, different agent personality
     tech_agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         working_memory=shared_memory,
         add_history_to_context=True,
         instructions="You are a technical architect. Based on conversation history, propose a technical solution.",
     )
 
     print("\n[Tech Agent] Proposing solution based on sales conversation...")
-    r = await tech_agent.run(
-        "Based on the customer requirements discussed earlier, propose a technical architecture"
+    r = await run(
+        tech_agent,
+        "Based on the customer requirements discussed earlier, propose a technical architecture",
     )
     print(f"  Tech Agent: {r.content[:400]}...")
 
@@ -199,7 +199,7 @@ async def demo5_history_control():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
         num_history_turns=2,  # only last 2 runs
         instructions="Answer briefly.",
@@ -214,13 +214,13 @@ async def demo5_history_control():
     ]
 
     for topic in topics:
-        await agent.run(f"Remember: {topic}")
+        await run(agent, f"Remember: {topic}")
 
     print(f"Total runs recorded: {len(agent.working_memory.runs)}")
 
     # With num_history_turns=2, only last 2 runs are visible
     print("\n[Query] What capitals have I told you about?")
-    r = await agent.run("List ALL the capitals I've told you about")
+    r = await run(agent, "List ALL the capitals I've told you about")
     print(f"  Agent (window=2): {r.content[:300]}")
     print("  (Agent only sees last 2 runs, so it may miss earlier ones)")
 
@@ -244,8 +244,6 @@ async def demo6_max_messages_limit():
     print("Demo 6: WorkingMemory.max_messages soft limit")
     print("  Prevents unbounded memory growth in long sessions")
     print("=" * 60)
-
-    from agentica.model.message import Message
 
     # Small limit for demo purposes
     memory = WorkingMemory(max_messages=5)

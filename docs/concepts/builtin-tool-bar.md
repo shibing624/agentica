@@ -1,9 +1,9 @@
 # 新增内置工具的判据（开发者选读）
 
-> **阅读提示**：本文档面向参与 Agentica 框架开发的贡献者，说明向 `DeepAgent` / CLI 新增默认内置工具的工程判据与同步清单。如果只是在自己的项目中编写自定义工具，请看 [工具与自定义工具](tools.md)。
+> **阅读提示**：本文档面向参与 Agentica 框架开发的贡献者，说明向 `deep_agent()`（`agentica.presets`）/ CLI 新增默认内置工具的工程判据与同步清单。如果只是在自己的项目中编写自定义工具，请看 [Tools 与 Toolsets](tools.md)。
 
-[Tools](tools.md) 讲的是**怎么写**一个工具。这篇讲**该不该把它做成内置**——
-即默认装进 `DeepAgent` / CLI、每个用户每一轮都带着它的那种工具。
+[Tools 与 Toolsets](tools.md) 讲的是**怎么写**一个工具。这篇讲**该不该把它做成内置**——
+即默认装进 `deep_agent()` / CLI、每个用户每一轮都带着它的那种工具。
 
 这不是打分表。agentica 不按「这个能力有多基础」投票，因为那种判据不可证伪：
 档位的边界、词条的取舍，组合起来没有穷尽，而每一次判错都是静默的。
@@ -119,11 +119,11 @@ OCR 没有单独暴露成 tool，因为「走哪条路」是这套安装的能�
 ## 为什么没有「总开关」
 
 `builtin_tools=False` 作为一个总开关被提过，并且被否决了
-（`CLAUDE.md:284`）。因为 `DeepAgent` 即使关掉它，仍会 `auto_load_mcp`
-并注入 `BuiltinMemoryTool`——**这个名字会承诺一个它保证不了的保证。**
+（`CLAUDE.md:284`）。因为 `deep_agent()`（底层 `DeepAgent`）即使关掉它，仍会 `auto_load_mcp`
+并注入记忆工具集（`MemoryToolset` / `BuiltinMemoryTool`）——**这个名字会承诺一个它保证不了的保证。**
 
 需要白名单的调用方要的不是这个预设，而是 plain `Agent` 加上真正需要的那几个
-预设，外加一条构造期对最终工具表的断言。
+`agentica.toolsets`（或 `coding_agent()`），外加一条构造期对最终工具表的断言。
 只有后者才拦得住「新加了一个默认开启的内置工具」这种情况。
 
 ---

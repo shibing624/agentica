@@ -25,9 +25,8 @@ from pathlib import Path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from agentica import Agent
-from agentica.agent.config import SandboxConfig
-from agentica.model.openai.chat import OpenAIChat
-from agentica.tools.builtin import BuiltinFileTool, BuiltinExecuteTool
+from agentica.sandbox import SandboxConfig, SandboxPolicy
+from agentica.toolsets import FileToolset, ShellToolset
 
 
 # ---------------------------------------------------------------------------
@@ -35,22 +34,22 @@ from agentica.tools.builtin import BuiltinFileTool, BuiltinExecuteTool
 # ---------------------------------------------------------------------------
 
 async def demo_sandbox_file_tool():
-    """Demonstrate SandboxConfig on BuiltinFileTool: path blocking and write restriction."""
+    """Demonstrate SandboxPolicy / SandboxConfig on FileToolset."""
     print("=" * 60)
-    print("Demo 1: SandboxConfig + BuiltinFileTool")
+    print("Demo 1: SandboxPolicy + FileToolset")
     print("=" * 60)
 
     work_dir = tempfile.mkdtemp()
     allowed_dir = os.path.join(work_dir, "allowed")
     os.makedirs(allowed_dir, exist_ok=True)
 
-    sandbox = SandboxConfig(
+    sandbox = SandboxPolicy(
         enabled=True,
         writable_dirs=[allowed_dir],
         blocked_paths=[".ssh", ".aws", "id_rsa"],
     )
 
-    file_tool = BuiltinFileTool(work_dir=work_dir, sandbox_config=sandbox)
+    file_tool = FileToolset(work_dir=work_dir, sandbox_policy=sandbox)
 
     # Test 1: Write to allowed directory
     print("\n[Test 1] Write to allowed directory:")
@@ -98,9 +97,9 @@ async def demo_sandbox_file_tool():
 
 
 async def demo_sandbox_execute_tool():
-    """Demonstrate SandboxConfig on BuiltinExecuteTool: command blocking."""
+    """Demonstrate SandboxConfig on ShellToolset: command blocking."""
     print("\n" + "=" * 60)
-    print("Demo 2: SandboxConfig + BuiltinExecuteTool")
+    print("Demo 2: SandboxConfig + ShellToolset")
     print("=" * 60)
 
     sandbox = SandboxConfig(
@@ -109,7 +108,7 @@ async def demo_sandbox_execute_tool():
         max_execution_time=10,
     )
 
-    exec_tool = BuiltinExecuteTool(work_dir=tempfile.mkdtemp(), sandbox_config=sandbox)
+    exec_tool = ShellToolset(work_dir=tempfile.mkdtemp(), sandbox_config=sandbox)
 
     # Test 1: Safe command
     print("\n[Test 1] Safe command (echo):")
@@ -148,7 +147,7 @@ async def demo_sandbox_allowed_commands():
         allowed_commands=["python", "pytest", "echo"],  # only these prefixes allowed
     )
 
-    exec_tool = BuiltinExecuteTool(work_dir=tempfile.mkdtemp(), sandbox_config=sandbox)
+    exec_tool = ShellToolset(work_dir=tempfile.mkdtemp(), sandbox_config=sandbox)
 
     # Test 1: Allowed command — python
     print("\n[Test 1] Allowed command (python3 --version):")
@@ -200,7 +199,7 @@ async def demo_agent_with_sandbox():
     )
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         sandbox_config=sandbox,
     )
 

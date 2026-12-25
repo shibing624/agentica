@@ -14,9 +14,8 @@ import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
+from agentica import Agent, run
 from agentica.memory import WorkingMemory
-from agentica.model.openai.chat import OpenAIChat
 
 
 def get_weather(city: str) -> str:
@@ -50,14 +49,14 @@ async def main():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(),
+        model="openai:gpt-4o-mini",
         tools=[get_weather, get_population],
         add_history_to_context=False,
     )
 
-    r = await agent.run("帮我查一下北京的天气")
+    r = await run(agent, "帮我查一下北京的天气")
     print(r)
-    r = await agent.run("我刚才让你查了哪个城市的什么信息？用了什么工具？")
+    r = await run(agent, "我刚才让你查了哪个城市的什么信息？用了什么工具？")
     print(r)
     print("(Agent has no history, so it doesn't remember the tool call)")
 
@@ -69,7 +68,7 @@ async def main():
     print("=" * 60)
 
     agent2 = Agent(
-        model=OpenAIChat(),
+        model="openai:gpt-4o-mini",
         tools=[get_weather, get_population],
         add_history_to_context=True,
         num_history_turns=5,
@@ -77,13 +76,13 @@ async def main():
     )
 
     print("\n--- Turn 1: query weather ---")
-    print(await agent2.run("帮我查一下北京的天气"))
+    print(await run(agent2, "帮我查一下北京的天气"))
 
     print("\n--- Turn 2: query population ---")
-    print(await agent2.run("再查一下上海的人口"))
+    print(await run(agent2, "再查一下上海的人口"))
 
     print("\n--- Turn 3: ask about previous tool calls ---")
-    print(await agent2.run("我前面让你查了哪些城市的什么信息？分别用了什么工具？请列出来"))
+    print(await run(agent2, "我前面让你查了哪些城市的什么信息？分别用了什么工具？请列出来"))
 
     # ============================================================
     # Part 3: Session summary with tool context
@@ -94,14 +93,14 @@ async def main():
 
     memory = WorkingMemory.with_summary()
     agent3 = Agent(
-        model=OpenAIChat(),
+        model="openai:gpt-4o-mini",
         tools=[get_weather, get_population],
         working_memory=memory,
         add_history_to_context=True,
     )
 
-    print(await agent3.run("查一下深圳的天气和杭州的人口"))
-    print(await agent3.run("对比一下刚才查到的深圳天气和杭州人口数据，哪个城市更适合居住？"))
+    print(await run(agent3, "查一下深圳的天气和杭州的人口"))
+    print(await run(agent3, "对比一下刚才查到的深圳天气和杭州人口数据，哪个城市更适合居住？"))
 
     summary = await memory.update_summary()
     if summary:

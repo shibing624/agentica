@@ -99,11 +99,16 @@ export type SubagentUsageRow = {
  * source the provider never reported are left out rather than shown as 0.
  * Subagent usage is returned separately so main-model counts stay unpolluted.
  */
-export function turnUsageRows(m: TurnUsageInput, L: TurnUsageLabels): {
+export function turnUsageRows(
+  m: TurnUsageInput,
+  L: TurnUsageLabels,
+  opts?: { showCost?: boolean },
+): {
   total: string;
   rows: TurnUsageRow[];
   subagents: SubagentUsageRow[];
 } {
+  const showCost = Boolean(opts?.showCost);
   const prompt = m.tokIn || 0;
   const output = m.tokOut || 0;
   const cacheRead = m.cacheRead || 0;
@@ -117,7 +122,7 @@ export function turnUsageRows(m: TurnUsageInput, L: TurnUsageLabels): {
   rows.push({ label: L.ctxOutput, value: tok(output) });
   if (m.requests) rows.push({ label: L.turnUsageRequests, value: String(m.requests) });
   if (m.llmMs && output) rows.push({ label: L.turnUsageSpeed, value: `${(output / (m.llmMs / 1000)).toFixed(1)} tok/s` });
-  if ((m.costUsd || 0) > 0) rows.push({ label: L.costUsdTip, value: fmtCost(m.costUsd || 0) });
+  if (showCost && (m.costUsd || 0) > 0) rows.push({ label: L.costUsdTip, value: fmtCost(m.costUsd || 0) });
   const subagents: SubagentUsageRow[] = [];
   for (const sub of m.subagentUsage || []) {
     const parts: string[] = [];
@@ -126,7 +131,7 @@ export function turnUsageRows(m: TurnUsageInput, L: TurnUsageLabels): {
     }
     parts.push(tok(sub.inputTokens + sub.outputTokens));
     if (sub.cacheHitPercent != null) parts.push(`${sub.cacheHitPercent.toFixed(1)}%`);
-    if ((sub.costUsd || 0) > 0) parts.push(fmtCost(sub.costUsd || 0));
+    if (showCost && (sub.costUsd || 0) > 0) parts.push(fmtCost(sub.costUsd || 0));
     subagents.push({ model: sub.model, summary: parts.join(" · ") });
   }
   return { total: exact(prompt + output), rows, subagents };

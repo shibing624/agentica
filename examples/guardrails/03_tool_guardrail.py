@@ -15,6 +15,7 @@ import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from agentica import Toolset
 from agentica.guardrails import (
     ToolGuardrailFunctionOutput,
     ToolInputGuardrailData,
@@ -23,7 +24,6 @@ from agentica.guardrails import (
     tool_input_guardrail,
     tool_output_guardrail,
 )
-from agentica.tools.base import Tool
 
 
 # ============================================================================
@@ -82,8 +82,8 @@ def reject_phone_numbers(data: ToolOutputGuardrailData) -> ToolGuardrailFunction
 # Define Tools with Guardrails
 # ============================================================================
 
-class EmailTool(Tool):
-    """A tool for sending emails with input guardrails."""
+class EmailTool(Toolset):
+    """A toolset for sending emails with input guardrails."""
 
     def __init__(self):
         super().__init__(name="email_tool")
@@ -95,8 +95,8 @@ class EmailTool(Tool):
         return f"Email sent to {to} with subject '{subject}'"
 
 
-class UserDataTool(Tool):
-    """A tool for getting user data with output guardrails."""
+class UserDataTool(Toolset):
+    """A toolset for getting user data with output guardrails."""
 
     def __init__(self):
         super().__init__(name="user_data_tool")

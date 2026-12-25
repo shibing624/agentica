@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import time
@@ -15,6 +14,12 @@ from pathlib import Path
 from time import perf_counter
 from typing import Optional
 
+from agentica import (
+    RunMetadata,
+    RunOptions,
+    RunResult,
+    stream_sync,
+)
 from agentica.compression.context_usage import measure_context
 from agentica.cli.rewind import extract_rewrite_paths, get_turn_checkpointer
 from agentica.cli.display import (
@@ -24,9 +29,17 @@ from agentica.cli.display import (
     resumable_session_id,
 )
 from agentica.cli.runtime import get_console
-from agentica.run.response import RunResponse
 from agentica.model.usage_summary import ProviderUsageSummary
-from agentica.run.display import RunDisplayEventKind, classify_run_response
+from agentica.run.context import RunSource
+from agentica.run.events import (
+    ReasoningDeltaEvent,
+    RunCancelledEvent,
+    RunFailedEvent,
+    RunFinishedEvent,
+    TextDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+)
 from agentica.run.response import AgentCancelledError
 from agentica.utils.async_utils import run_sync
 from agentica.utils.log import logger
@@ -34,49 +47,19 @@ from agentica.utils.log import logger
 from .attachments import _ocr_images_parallel
 
 
-def _completed_tool_payload(chunk) -> Optional[dict]:
-    """Build the completed-tool payload for one TOOL_COMPLETED event.
-
-    Prefer ``chunk.tool_call`` — it is the event subject and the only place
-    ``tool_display_meta`` survives. ``chunk.tools`` is the cumulative run list
-    and deliberately omits those snapshots so session logs don't store full
-    file copies. Falling back to ``chunk.tools`` would make every later write
-    to the same file render as the batch-start-vs-final-disk diff.
-    """
-    subject = chunk.tool_call
-    if subject is None or not subject.tool_call_id:
-        return None
-    info = {
-        "tool_call_id": subject.tool_call_id,
-        "tool_name": subject.tool_name,
-        "tool_args": subject.tool_args or {},
-        "content": "" if subject.content is None else subject.content,
-        "tool_call_error": subject.is_error,
-        "metrics": {"time": subject.elapsed} if subject.elapsed else {},
-    }
-    if subject.tool_display_meta:
-        info["tool_display_meta"] = subject.tool_display_meta
-    return info
-
-
-def _show_completed_tool(display: StreamDisplayManager, info: dict) -> None:
+def _show_completed_tool_event(display: StreamDisplayManager, ev: ToolCallEndEvent) -> None:
     """Finish one live tool block (prefix-flush happens inside the manager)."""
-    tool_name = info.get("tool_name") or info.get("name", "unknown")
-    result_content = info.get("content", "")
-    is_error = info.get("tool_call_error", False)
-    elapsed = (info.get("metrics") or {}).get("time")
-    tool_args = info.get("tool_args") or info.get("arguments") or {}
     display_kwargs = {
-        "is_error": is_error,
-        "tool_args": tool_args,
-        "tool_call_id": info.get("tool_call_id"),
-        "tool_display_meta": info.get("tool_display_meta"),
+        "is_error": ev.is_error,
+        "tool_args": ev.args or {},
+        "tool_call_id": ev.call_id,
+        "tool_display_meta": ev.display_meta,
     }
-    if elapsed is not None:
-        display_kwargs["elapsed"] = float(elapsed)
+    if ev.elapsed_s:
+        display_kwargs["elapsed"] = float(ev.elapsed_s)
     display.display_tool_result(
-        tool_name,
-        str(result_content) if result_content else "",
+        ev.name or "unknown",
+        str(ev.result) if ev.result else "",
         **display_kwargs,
     )
 
@@ -170,7 +153,7 @@ def _refresh_live_status(
     tui_state["active_seconds"] = active_baseline + elapsed
     run_response = agent.run_response if agent is not None else None
     ct = run_response.cost_tracker if run_response is not None else None
-    sub_ct = run_response.subagent_cost_tracker if isinstance(run_response, RunResponse) else None
+    sub_ct = run_response.subagent_cost_tracker if isinstance(run_response, RunResult) else None
     if ct is None and sub_ct is None:
         return
     main_turns = ct.turns if ct is not None else 0
@@ -408,20 +391,18 @@ def _process_stream_response(
     display = None
     unsub_agent_events = None
     try:
-        from agentica.run.config import RunConfig
-        from agentica.run.context import RunSource
-
-        run_config = RunConfig(
-            stream_intermediate_steps=True,
-            source=RunSource.cli,
-            automated_input=automated_input,
-            ticket_id=ticket_id,
+        run_options = RunOptions(
+            metadata=RunMetadata(
+                source=RunSource.cli,
+                automated_input=automated_input,
+                ticket_id=ticket_id,
+            ),
         )
 
         # ── Per-turn rewind checkpoint ─────────────────────────────
         # Open a turn checkpoint BEFORE the run: msg_index = the conversation
         # length right now, so a later /rewind truncates back to here. The
-        # file-tool snapshot happens below on each TOOL_STARTED event, before
+        # file-tool snapshot happens below on each ToolCallStartEvent, before
         # the tool actually writes (Phase 1 yields started events, Phase 2
         # executes — see Model._run_function_calls_impl).
         turn_checkpointer = get_turn_checkpointer(
@@ -436,7 +417,7 @@ def _process_stream_response(
         # permission_mode + sandbox_config, see agentica.agent.permissions) —
         # set once at build time by create_agent() and switchable at runtime
         # via current_agent.set_permission_mode() (/permissions command).
-        # No per-run RunConfig override needed here.
+        # No per-run RunOptions override needed here.
 
         image_paths_for_model: list[str] | None = None
 
@@ -507,96 +488,78 @@ def _process_stream_response(
         if callable(subscribe):
             unsub_agent_events = subscribe(_on_agent_event, channel="main")
 
-        response_stream = current_agent.run_stream_sync(
+        final_result = None
+
+        for ev in stream_sync(
+            current_agent,
             final_input,
-            config=run_config,
             images=image_paths_for_model,
-        )
-
-        shown_tool_count = 0
-
-        for chunk in response_stream:
+            options=run_options,
+        ):
             if current_agent._cancelled:
                 raise AgentCancelledError("Agent run cancelled by user")
 
-            if chunk is None:
+            if isinstance(ev, ToolCallStartEvent):
+                tool_name = ev.name or "unknown"
+                tool_args = ev.args or {}
+
+                # Snapshot pre-edit content of any file this tool will
+                # write, before Phase 2 execution mutates it. first-touch
+                # dedup in TurnCheckpointer means repeated edits to the
+                # same file in one turn still yield one turn-start capture.
+                for path in extract_rewrite_paths(tool_name, tool_args, work_dir or os.getcwd()):
+                    try:
+                        turn_checkpointer.snapshot(path)
+                    except OSError:
+                        pass
+
+                display.display_tool(
+                    tool_name,
+                    tool_args,
+                    tool_call_id=ev.call_id,
+                )
+                _set_phase("tool", f"🔧 {tool_name}")
                 continue
 
-            display_event = classify_run_response(chunk)
-
-            if display_event.kind == RunDisplayEventKind.METADATA_SKIP:
-                continue
-            if display_event.kind == RunDisplayEventKind.TELEMETRY_ONLY:
-                continue
-
-            if display_event.kind == RunDisplayEventKind.TOOL_STARTED:
-                if chunk.tools and len(chunk.tools) > shown_tool_count:
-                    for tool_info in chunk.tools[shown_tool_count:]:
-                        tool_name = tool_info.get("tool_name") or tool_info.get("name", "unknown")
-                        tool_args = tool_info.get("tool_args") or tool_info.get("arguments", {})
-                        if isinstance(tool_args, str):
-                            try:
-                                tool_args = json.loads(tool_args)
-                            except ValueError:
-                                tool_args = {"args": tool_args}
-
-                        # Snapshot pre-edit content of any file this tool will
-                        # write, before Phase 2 execution mutates it. first-touch
-                        # dedup in TurnCheckpointer means repeated edits to the
-                        # same file in one turn still yield one turn-start capture.
-                        for path in extract_rewrite_paths(tool_name, tool_args, work_dir or os.getcwd()):
-                            try:
-                                turn_checkpointer.snapshot(path)
-                            except OSError:
-                                pass
-
-                        display.display_tool(
-                            tool_name, tool_args,
-                            tool_call_id=tool_info.get("tool_call_id"),
-                        )
-                        _set_phase("tool", f"🔧 {tool_name}")
-                    shown_tool_count = len(chunk.tools)
-                continue
-
-            if display_event.kind == RunDisplayEventKind.TOOL_COMPLETED:
+            if isinstance(ev, ToolCallEndEvent):
                 _set_phase("thinking")
-                payload = _completed_tool_payload(chunk)
-                if payload is not None:
-                    _show_completed_tool(display, payload)
-                elif chunk.tools:
-                    for tool_info in chunk.tools:
-                        if "content" not in tool_info:
-                            continue
-                        _show_completed_tool(display, tool_info)
+                _show_completed_tool_event(display, ev)
                 continue
 
-            has_content = chunk.content and isinstance(chunk.content, str)
-            has_reasoning = chunk.reasoning_content
-
-            if not has_content and not has_reasoning:
-                continue
-
-            if has_reasoning and not has_content:
-                if tui_state.get("show_reasoning", True):
+            if isinstance(ev, ReasoningDeltaEvent):
+                if ev.delta and tui_state.get("show_reasoning", True):
                     _set_phase("reasoning")
                     display.start_thinking()
-                    display.stream_thinking(chunk.reasoning_content)
+                    display.stream_thinking(ev.delta)
                 continue
 
-            if has_content:
-                _set_phase("answering")
-                display.stream_response(chunk.content)
+            if isinstance(ev, TextDeltaEvent):
+                if ev.delta:
+                    _set_phase("answering")
+                    display.stream_response(ev.delta)
+                continue
+
+            if isinstance(ev, RunFinishedEvent):
+                final_result = ev.result
+                continue
+
+            if isinstance(ev, RunCancelledEvent):
+                raise AgentCancelledError("Agent run cancelled by user")
+
+            if isinstance(ev, RunFailedEvent):
+                raise RuntimeError(ev.error or "Agent run failed")
 
         # Compute per-turn cost/token deltas BEFORE closing the turn, so we
         # can hand them to ``display.finalize`` for the closing separator.
         #
-        # Note: ``agent.run_response.cost_tracker`` is scoped to a single
-        # ``agent.run()`` invocation, so its ``total_*`` fields ARE the
-        # per-turn deltas we want — no snapshot/subtract dance needed.
-        cost_tracker = current_agent.run_response.cost_tracker
+        # Note: ``run_result.cost_tracker`` is scoped to a single run
+        # invocation, so its ``total_*`` fields ARE the per-turn deltas we
+        # want — no snapshot/subtract dance needed.
+        run_result = final_result if final_result is not None else current_agent.run_response
+        cost_tracker = run_result.cost_tracker if run_result is not None else None
         sub_cost_tracker = (
-            current_agent.run_response.subagent_cost_tracker
-            if isinstance(current_agent.run_response, RunResponse)
+            run_result.subagent_cost_tracker
+            if isinstance(run_result, RunResult)
             else None
         )
         delta_tokens: int | None = None
@@ -632,14 +595,16 @@ def _process_stream_response(
         # Surface loop-break reasons (death spiral / max turns / cost budget).
         # These no longer ride inside the response content, so render a notice
         # here to keep the CLI user informed about a truncated run.
-        if current_agent.run_response.break_reason:
+        break_reason = run_result.break_reason if run_result is not None else None
+        break_message = run_result.break_message if run_result is not None else None
+        if break_reason:
             stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
             con.print(
                 f"\n[yellow]⚠ Run stopped early "
-                f"({current_agent.run_response.break_reason}) - {stamp}[/yellow]"
+                f"({break_reason}) - {stamp}[/yellow]"
             )
-            if current_agent.run_response.break_message:
-                con.print(f"[yellow]  {current_agent.run_response.break_message}[/yellow]")
+            if break_message:
+                con.print(f"[yellow]  {break_message}[/yellow]")
 
         # Final reconcile of the live status fields. Same idempotent helper
         # the spinner loop calls mid-turn — overwrites with exact end-of-turn
@@ -660,7 +625,7 @@ def _process_stream_response(
         tui_state.pop("_turn_goal_tokens_baseline", None)
 
         if (
-            not current_agent.run_response.break_reason
+            not break_reason
             and not display.has_content_output
             and display.tool_count == 0
             and not display.thinking_shown

@@ -12,13 +12,12 @@ from unittest.mock import AsyncMock
 os.environ.setdefault("OPENAI_API_KEY", "fake_openai_key")
 
 from agentica.cli.commands.context import CommandContext
+from agentica import Message, RunResult
 from agentica.cli.commands.session import _cmd_compact
 from agentica.compression.context_usage import measure_context
+from agentica.llm import OpenAIModel, OpenAIResponsesModel
 from agentica.memory.models import AgentRun
 from agentica.memory.working import WorkingMemory
-from agentica.model.message import Message
-from agentica.model.openai import OpenAIChat
-from agentica.run.response import RunResponse
 
 
 def _fat_run(turn: int) -> AgentRun:
@@ -28,7 +27,7 @@ def _fat_run(turn: int) -> AgentRun:
     return AgentRun(
         message=user,
         messages=[user],
-        response=RunResponse(messages=[user, assistant, tool]),
+        response=RunResult(messages=[user, assistant, tool]),
     )
 
 
@@ -36,7 +35,7 @@ def _build_agent(num_runs: int = 5):
     from agentica import Agent
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o", api_key="fake_openai_key"),
+        model=OpenAIModel("gpt-4o", api_key="fake_openai_key"),
         add_history_to_context=True,
     )
     wm = WorkingMemory()
@@ -115,7 +114,7 @@ class TestCmdCompactShrinksNextRequest(unittest.TestCase):
     def test_next_request_folds_preamble_into_the_user_turn(self):
         agent = _build_agent(num_runs=3)
         self._run_compact(agent)
-        agent.run_response = RunResponse()
+        agent.run_response = RunResult()
         _, user_messages, messages_for_model = asyncio.run(
             agent.get_messages_for_run(message="what is the ticket id?")
         )
@@ -146,16 +145,14 @@ class TestCmdCompactShrinksNextRequest(unittest.TestCase):
     def test_compact_is_noop_on_empty_history(self):
         from agentica import Agent
 
-        agent = Agent(model=OpenAIChat(id="gpt-4o", api_key="fake_openai_key"))
+        agent = Agent(model=OpenAIModel("gpt-4o", api_key="fake_openai_key"))
         agent.working_memory = WorkingMemory()
         ctx = self._run_compact(agent)
         self.assertEqual(ctx.tui_state["context_tokens"], 120000)
 
     def test_compact_ignores_native_endpoint_and_instructions(self):
-        from agentica.model.openai import OpenAIResponses
-
         agent = _build_agent(num_runs=2)
-        model = OpenAIResponses(id="gpt-5.6-sol", api_key="fake_openai_key")
+        model = OpenAIResponsesModel("gpt-5.6-sol", api_key="fake_openai_key")
         model.compact_context = AsyncMock(side_effect=AssertionError("native compact is deleted"))
         agent.model = model
         ctx = self._run_compact(agent, "Keep decisions")

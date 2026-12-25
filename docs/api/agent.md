@@ -1,6 +1,25 @@
-# Agent API 参考
+# SDK API 参考
 
-> 基于源码的完整 API 文档。后续将通过 docstring 自动生成。
+> 一页纸 AI-Agent-First 速查规范见 [`docs/SDK_V2_SPEC.md`](../SDK_V2_SPEC.md)；完整稳定度分层见 [`docs/API.md`](../API.md)。
+
+## Tier 1 顶层导出（24 个符号）
+
+```python
+from agentica import (
+    __version__,
+    Agent,
+    run, stream, run_sync, stream_sync,
+    agent_loop, iter_run, TurnStep,
+    Tool, Toolset, HostedTool, tool, ToolContext,
+    Middleware,
+    Event,
+    RunResult, RunOptions, RunMetadata, RunBreakReason,
+    Session,
+    Model, Message, create_model,
+)
+```
+
+---
 
 ## Agent
 
@@ -8,7 +27,7 @@
 from agentica import Agent
 ```
 
-核心 Agent 类，将模型、工具和记忆连接在一起。使用 `@dataclass(init=False)` + mixin 多继承架构。
+核心 Agent 类，声明模型、指令、工具集与中间件链。
 
 ### 构造参数
 
@@ -16,452 +35,275 @@ from agentica import Agent
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `model` | `Model` | `None` | LLM 模型实例。未指定时使用默认 OpenAI 模型 |
-| `name` | `str` | `None` | Agent 名称，用于日志和多智能体协作标识 |
+| `model` | `str \| Model` | `None` | `"provider:model_id"` 字符串或 `Model` 实例 |
+| `auxiliary_model` | `Model` | `None` | 低成本副模型（记忆抽取、自动审查、goal 裁判等） |
+| `fallback_models` | `List[Model]` | `[]` | 跨厂商备用模型链（按调用切换） |
+| `name` | `str` | `None` | Agent 名称 |
 | `agent_id` | `str` | 自动 UUID | Agent 唯一标识 |
-| `description` | `str` | `None` | Agent 描述，在多智能体协作（`as_tool()`）中帮助协调者理解成员能力 |
-| `instructions` | `str \| List[str] \| Callable` | `None` | 行为指令，注入到 system prompt |
-| `tools` | `List[Tool \| Callable]` | `None` | 工具列表 |
-| `workspace` | `Workspace \| str` | `None` | 工作空间（传 str 会自动创建 Workspace） |
-| `response_model` | `Type[BaseModel]` | `None` | Pydantic 模型，启用结构化输出 |
+| `description` | `str` | `None` | Agent 描述（用于 `as_tool()` / 多代理协作） |
+| `instructions` | `str \| List[str] \| Callable` | `None` | 行为指令 |
+| `tools` | `List[Tool \| Toolset \| HostedTool \| Callable]` | `None` | 工具与工具集列表 |
+| `middleware` | `List[Middleware]` | `None` | 洋葱模型中间件列表 |
+| `workspace` | `Workspace \| str` | `None` | 持久化工作空间 |
+| `session_id` | `str` | `None` | 会话 ID（启用 JSONL SessionLog） |
+| `response_model` | `Type[BaseModel]` | `None` | Pydantic 结构化输出模型 |
 
-#### 第二层：通用配置
+#### 第二层：会话历史与可观测性
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `enable_long_term_memory` | `bool` | `False` | 启用长期记忆工具、检索和相关 hooks |
-| `enable_experience_capture` | `bool` | `False` | 启用 experience 捕获与自进化 hooks |
+| `enable_long_term_memory` | `bool` | `False` | 启用长期记忆工具与 hooks |
+| `enable_experience_capture` | `bool` | `False` | 启用经验捕获 hooks |
 | `add_history_to_context` | `bool` | `False` | 将历史消息加入上下文 |
-| `num_history_turns` | `Optional[int]` | `None` | 保留的历史轮数上限；默认 `None` 表示重放当前上下文窗口内的全部轮次（由 Layer 1/2 按 token 水位压缩） |
-| `use_structured_outputs` | `bool` | `False` | 使用 OpenAI 严格结构化输出模式 |
-| `debug` | `bool` | `False` | 调试模式（详细日志） |
-| `enable_tracing` | `bool` | `False` | 启用 Langfuse 追踪 |
+| `num_history_turns` | `Optional[int]` | `None` | 保留历史轮数上限（`None` 表示当前窗口全部轮次） |
+| `use_structured_outputs` | `bool` | `False` | 严格 JSON 结构化输出 |
+| `debug` | `bool` | `False` | 调试日志 |
+| `enable_tracing` | `bool` | `False` | Langfuse 追踪 |
 
 #### 第三层：打包配置
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `prompt_config` | `PromptConfig` | `PromptConfig()` | 提示词构建配置 |
-| `tool_config` | `ToolConfig` | `ToolConfig()` | 工具调用配置 |
+| `tool_config` | `ToolConfig` | `ToolConfig()` | 工具调用与压缩底层配置 |
 | `long_term_memory_config` | `WorkspaceMemoryConfig` | `WorkspaceMemoryConfig()` | 工作空间记忆配置 |
 
-#### 运行时
+### 常用方法
 
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `working_memory` | `WorkingMemory` | `WorkingMemory()` | 工作记忆（会话消息历史） |
-| `context` | `Dict[str, Any]` | `None` | 运行时上下文，传递给工具和动态指令 |
-
-### 方法
-
-#### `async run(message, **kwargs) -> RunResponse`
-
-异步非流式运行。
-
-```python
-result = await agent.run("你好")
-print(result.content)
-```
-
-**参数：**
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `message` | `str \| List \| Dict \| Message` | 输入消息 |
-| `stream` | `bool` | 是否流式（内部使用） |
-| `stream_intermediate_steps` | `bool` | 流式中间步骤 |
-| `session_id` | `str` | 会话 ID |
-| `user_id` | `str` | 用户 ID |
-| `save_response_to_file` | `str` | 保存响应到文件 |
-| `**kwargs` | | 传递给模型的额外参数 |
-
-**返回：** `RunResponse`
+| 方法 | 说明 |
+|------|------|
+| `as_tool(tool_name=None, tool_description=None)` | 将 Agent 封装为可被其他 Agent 调用的工具 |
+| `clone()` | 创建独立副本（重置运行时状态与模型连接，用于并发） |
+| `cancel()` | 协作式取消当前运行 |
+| `working_memory.messages` | 当前会话消息列表（`List[Message]`） |
 
 ---
 
-#### `async run_stream(message, **kwargs) -> AsyncIterator[RunResponse]`
-
-异步流式运行。返回异步生成器。
+## 执行入口（Layer 1：`agentica` / `agentica.run`）
 
 ```python
-async for chunk in agent.run_stream("你好"):
-    if chunk.content:
-        print(chunk.content, end="")
+from agentica import run, stream, run_sync, stream_sync, agent_loop, iter_run, TurnStep
 ```
 
-参数与 `run()` 相同。
-
----
-
-#### `run_sync(message, **kwargs) -> RunResponse`
-
-同步非流式运行。内部通过 `asyncio` 适配器调用 `run()`。
+### `async run(...) -> RunResult`
 
 ```python
-result = agent.run_sync("你好")
-print(result.content)
+res = await run(
+    agent,
+    "分析当前目录代码",
+    session=session,              # 可选 Session
+    deps=my_deps,                 # 可选 DI 依赖，注入到 ToolContext[DepsT]
+    options=RunOptions(max_turns=10, max_cost_usd=0.5),
+)
 ```
 
----
-
-#### `run_stream_sync(message, **kwargs) -> Iterator[RunResponse]`
-
-同步流式运行。通过后台线程驱动异步迭代器。
+### `async stream(...) -> AsyncIterator[Event]`
 
 ```python
-for chunk in agent.run_stream_sync("你好"):
-    if chunk.content:
-        print(chunk.content, end="")
+from agentica.run.events import TextDeltaEvent, ToolCallStartEvent, ToolCallEndEvent, RunFinishedEvent
+
+async for ev in stream(agent, "总结 README.md", session=session, deps=my_deps, options=opts):
+    match ev:
+        case TextDeltaEvent(delta=t):
+            print(t, end="", flush=True)
+        case ToolCallStartEvent(name=n):
+            print(f"\n[tool] {n}")
+        case RunFinishedEvent(result=res):
+            print(f"\nDone ({res.break_reason})")
 ```
 
----
+### `run_sync(...)` / `stream_sync(...)` 及 `Agent` 实例方法
 
-#### 终端格式化打印（独立函数，`agentica.agent.printer`）
+- 同步包装 `run_sync(agent, ...)` / `stream_sync(agent, ...)` 的签名与 `run()` / `stream()` 一致，适合脚本与 Jupyter。
+- `Agent` 实例也提供对称的方法式入口：`await agent.run(...)`、`async for ev in agent.stream(...)`、`agent.run_sync(...)`、`agent.stream_sync(...)`，语义与顶层函数完全一致。
 
-v2.0 已从 `Agent` 移除 `PrinterMixin`（不再提供 `agent.print_response*()` / `agent.cli_app()`）。终端渲染请使用独立函数：
+### `agent_loop(...) -> AsyncIterator[Event]`
+
+无状态 ReAct 循环，直接驱动 `Model` + `messages` + `tools`，零 `Workspace` / 零磁盘 I/O，不修改调用方传入的列表和模型：
 
 ```python
+async for ev in agent_loop(
+    "deepseek:deepseek-chat",
+    [Message(role="user", content="计算 17 * 29")],
+    tools=[my_tool],
+    system="Be concise.",
+    transform_messages=lambda ms: ms[-20:],
+    max_turns=10,
+    max_cost_usd=0.2,
+    deps=my_deps,
+    middleware=[my_mw],
+):
+    ...
+```
+
+### `iter_run(...)`
+
+逐轮异步上下文管理器，每轮产出 `TurnStep`，支持在轮间观察、中途纠偏或中止：
+
+```python
+async with iter_run(agent, "重构 parser.py", session=session, options=opts) as steps:
+    async for step in steps:
+        print(step.turn, len(step.tool_calls))
+```
+
+### 终端格式化打印（`agentica.agent.printer`）
+
+使用模块级独立函数渲染运行结果或流式输出：
+
+```python
+from agentica import run, stream, stream_sync
 from agentica.agent.printer import print_result, print_stream, print_stream_sync
 
-print_result(await agent.run("解释量子计算"))
-await print_stream(agent.run_stream("解释量子计算"))
-print_stream_sync(agent.run_stream_sync("解释量子计算"))
+print_result(await run(agent, "解释量子计算"), work_dir=agent.work_dir)
+await print_stream(stream(agent, "解释量子计算"), work_dir=agent.work_dir)
+print_stream_sync(stream_sync(agent, "解释量子计算"))
 ```
 
 ---
 
-#### `as_tool(tool_name=None, tool_description=None) -> Function`
-
-将 Agent 转换为工具，供其他 Agent 使用。
+## RunOptions 与 RunMetadata
 
 ```python
-tool = agent.as_tool(
-    tool_name="research",
-    tool_description="深度研究指定主题",
+from agentica import RunOptions, RunMetadata
+```
+
+### `RunOptions`
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `max_turns` | `Optional[int]` | `None` | 最大循环轮数 |
+| `max_cost_usd` | `Optional[float]` | `None` | 单次运行费用上限（USD） |
+| `timeout` | `Optional[float]` | `None` | 总运行超时秒数 |
+| `first_token_timeout` | `Optional[float]` | `None` | 首 token 超时秒数 |
+| `idle_timeout` | `Optional[float]` | `None` | 流式静默超时秒数 |
+| `output_type` | `Optional[Type[Any]]` | `None` | 本次运行的结构化输出 Pydantic 类型 |
+| `tool_choice` | `Optional[str \| Dict]` | `None` | 工具选择策略 |
+| `enabled_tools` | `Optional[List[str]]` | `None` | 本次运行允许的工具白名单 |
+| `fallback_models` | `List[Model \| str]` | `[]` | 本次运行的备用模型链 |
+| `metadata` | `Optional[RunMetadata]` | `None` | 产品面来源与调度元数据 |
+
+### `RunMetadata`
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `source` | `RunSource` | `RunSource.sdk` | 运行来源（sdk / cli / gateway / cron / acp） |
+| `channel` | `Optional[str]` | `None` | 具体渠道（如 `"wechat"` / `"web"`） |
+| `automated_input` | `bool` | `False` | 是否为软件自动投递消息 |
+| `input_meta` | `Optional[Dict[str, Any]]` | `None` | 写入 session log 的附加结构化元数据 |
+| `ticket_id` | `Optional[str]` | `None` | 调度追踪 ID |
+| `on_user_logged` | `Optional[Callable[[], None]]` | `None` | `user` 条目落盘后的回调 |
+
+---
+
+## RunResult 与 RunBreakReason
+
+```python
+from agentica import RunResult, RunBreakReason
+```
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `content` | `Any` | 响应正文（`str` 或 Pydantic `BaseModel`） |
+| `model` | `str` | 实际应答的模型 ID |
+| `run_id` | `str` | 运行 ID |
+| `session_id` | `str` | 会话 ID |
+| `messages` | `List[Message]` | 消息历史 |
+| `usage` | `Optional[Usage]` | 标准化 Token 用量 |
+| `metrics` | `Dict` | 性能指标（token、耗时） |
+| `tool_calls` | `List[ToolCallInfo]` | 扁平化的工具调用列表（`tool_name`, `tool_args`, `content`, `is_error`, `elapsed`） |
+| `reasoning_content` | `Optional[str]` | 推理模型思考链 |
+| `is_complete` | `bool` | 是否正常完成 |
+| `break_reason` | `Optional[RunBreakReason]` | 中断原因（`DEATH_SPIRAL` / `MAX_TURNS` / `COST_BUDGET` / `OUTPUT_TRUNCATED` / `EMPTY_RESPONSE`） |
+| `context_compactions` | `int` | Layer 2 换窗次数 |
+| `fallback_used` | `bool` | 是否使用了备用模型 |
+
+---
+
+## Event（15 种强类型判别联合）
+
+```python
+from agentica.run.events import (
+    Event,
+    RunStartedEvent,
+    TextDeltaEvent,
+    ReasoningDeltaEvent,
+    ToolCallStartEvent,
+    ToolCallEndEvent,
+    CompactionStartEvent,
+    CompactionEndEvent,
+    ApprovalRequestedEvent,
+    SteerInjectedEvent,
+    SubagentEvent,
+    GoalEvent,
+    RetryEvent,
+    RunFailedEvent,
+    RunCancelledEvent,
+    RunFinishedEvent,
+)
+```
+
+每个事件均带有字面量 `ev.type`（如 `"text.delta"`、`"tool.call.start"`、`"run.finished"`）和 `ev.to_dict()`。
+
+---
+
+## Presets（`agentica.presets`）
+
+```python
+from agentica.presets import coding_agent, workspace_agent, deep_agent
+```
+
+| 工厂函数 | 说明 |
+|----------|------|
+| `coding_agent(model=None, *, work_dir=None, permission="auto", os_sandbox=False, sandbox_policy=None, approval_handler=None, extra_tools=None, extra_middleware=None, ...)` | 透明组合的代码开发 Agent |
+| `workspace_agent(model=None, *, workspace=None, permission="auto", auto_archive=True, auto_extract=True, recall_memories=False, extra_tools=None, extra_middleware=None, ...)` | 轻量工作区记忆助手（无文件写/Shell 工具） |
+| `deep_agent(model=None, *, work_dir=None, workspace=None, permission=None, os_sandbox=False, sandbox_policy=None, approval_handler=None, extra_tools=None, extra_middleware=None, ...)` | 完整产品级 `DeepAgent` 工厂 |
+
+---
+
+## Session（`agentica.sessions`）
+
+```python
+from agentica import Session
+from agentica.sessions import SessionStore, InMemorySessionStore, JsonlSessionStore
+
+session = Session("my-session", store=JsonlSessionStore("./sessions"))
+await run(agent, "你好", session=session)
+```
+
+---
+
+## Model 与 LLM 层（`agentica.llm`）
+
+```python
+from agentica import create_model, Model, Message
+from agentica.llm import (
+    OpenAIModel, OpenAIResponsesModel, AnthropicModel,
+    OllamaModel, LiteLLMModel, KimiModel,
+    complete, stream_llm, complete_sync,
+    register_llm_provider, list_llm_providers,
 )
 ```
 
 ---
 
-#### `cancel()`
-
-取消当前运行。通过协作式取消通知 Agent 在下一个检查点停止。
+## PromptConfig / ToolConfig / WorkspaceMemoryConfig
 
 ```python
-agent.cancel()
+from agentica.agent.config import PromptConfig, ToolConfig, WorkspaceMemoryConfig
 ```
 
----
-
-#### `agent.working_memory.messages -> List[Message]`
-
-获取当前会话的消息历史（替代已移除的 `get_chat_history()`）：
-
-```python
-# 获取全部消息
-messages = agent.working_memory.messages
-
-# 获取最近 N 轮的消息（dict 格式）
-recent = agent.working_memory.get_messages_from_last_n_runs(n=5)
-
-# 获取所有消息（dict 格式，含 role/content）
-all_msgs = agent.working_memory.get_messages()
-```
-
-!!! note "`get_chat_history()` 已移除"
-    原 `get_chat_history()` 方法已不存在。直接访问 `agent.working_memory.messages`（返回 `List[Message]`）或调用 `agent.working_memory.get_messages()`（返回 `List[Dict]`）。
-
----
-
-## PromptConfig
-
-```python
-from agentica.agent.config import PromptConfig
-```
-
-提示词构建的高级配置。大多数场景只需 `Agent.instructions`。
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `system_prompt` | `str \| Callable` | `None` | 自定义 system prompt（覆盖默认构建） |
-| `task` | `str` | `None` | 任务描述 |
-| `role` | `str` | `None` | 角色描述 |
-| `guidelines` | `List[str]` | `None` | 行为准则 |
-| `expected_output` | `str` | `None` | 期望输出格式 |
-| `additional_context` | `str` | `None` | 额外上下文 |
-| `add_datetime_to_instructions` | `bool` | `False` | 在会话首条用户消息里注入当天日期（`<session_date>`），不进 system prompt；DeepAgent 默认开启 |
-| `enable_agentic_prompt` | `bool` | `False` | 启用增强 prompt（适合 DeepAgent） |
-| `output_language` | `str` | `None` | 指定输出语言 |
-| `markdown` | `bool` | `False` | Markdown 格式输出 |
-
-## ToolConfig
-
-```python
-from agentica.agent.config import ToolConfig
-```
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `support_tool_calls` | `bool` | `True` | 是否支持工具调用 |
-| `tool_call_limit` | `int` | `None` | 工具调用次数限制 |
-| `tool_choice` | `str \| Dict` | `None` | 工具选择策略 |
-| `compression_manager` | `CompressionManager` | `None` | 自定义 Layer 2 压缩管理器；留空时自动创建 |
-
-## WorkspaceMemoryConfig
-
-```python
-from agentica.agent.config import WorkspaceMemoryConfig
-```
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `load_workspace_context` | `bool` | `True` | 加载 workspace 上下文（AGENTS.md 等文件） |
-| `load_workspace_memory` | `bool` | `True` | 会话开始时把 MEMORY.md 索引（标题 + hook）冻结进 System Prompt |
-| `recall_memories` | `bool` | `False` | 每轮用辅助模型（`memory_recall` 任务）从实时索引挑选相关记忆，正文以 `<memory_recall>` 拼在本轮用户消息前（`message=` 与 `messages=` 两种入参都生效）；窗口内已召回的不重复。CLI / Web / DeepAgent 默认开启 |
-| `max_memory_entries` | `int` | `5` | 单轮召回的最大条数 |
-| `recall_timeout` | `float` | `5.0` | 召回选择调用的超时秒数，超时或失败时本轮不召回；同一会话连续失败 3 次后本会话停止召回；0 不限 |
-| `auto_archive` | `bool` | `False` | 每次 run() 后自动归档对话（零 LLM 成本） |
-| `auto_extract_memory` | `bool` | `False` | 每次 run() 后自动提取记忆（有 LLM 成本，仅在 LLM 未主动调用 save_memory 时触发） |
-
----
-
-## DeepAgent
-
-```python
-from agentica import DeepAgent
-```
-
-`DeepAgent` 是预配置的 product preset，继承自 `Agent`，内置文件操作、命令执行、网页搜索、Workspace memory、压缩和经验捕获等产品默认能力。它适合 CLI、Gateway 和无人值守任务；嵌入式 SDK 集成默认仍应使用 `Agent`。
-
-### 构造参数
-
-继承 Agent 所有参数，额外提供：
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `include_file_tools` | `bool` | `True` | 启用文件操作工具 |
-| `include_execute` | `bool` | `True` | 启用命令执行工具 |
-| `include_web_search` | `bool` | `True` | 启用网页搜索工具 |
-| `include_fetch_url` | `bool` | `True` | 启用网页抓取工具 |
-| `include_todos` | `bool` | `True` | 启用 TODO 管理 |
-| `include_task` | `bool` | `True` | 启用子任务委派 |
-| `include_skills` | `bool` | `True` | 启用 Skill 查询工具 |
-| `include_ask_user_question` | `bool` | `False` | 启用 Human-in-the-loop 工具 |
-
-### 内置工具
-
-| 工具 | 函数 | 说明 |
-|------|------|------|
-| 文件 | `ls`, `glob`, `grep`, `read_file`, `write_file`, `edit_file`, `apply_patch` | 文件系统操作 |
-| 执行 | `execute` | 运行 Shell 命令 |
-| 搜索 | `web_search`, `fetch_url` | 网页搜索和抓取 |
-| 任务 | `task` | 委派子任务给子 Agent |
-| TODO | `write_todos` | 任务列表管理（写入即读取，单工具设计） |
-| 记忆 | `save_memory`, `search_memory` | 持久化记忆读写（需配合 Workspace） |
-| 用户输入 | `ask_user_question` | Human-in-the-loop 请求用户确认或输入 |
-
-!!! note "`read_todos` 已移除"
-    历史版本有 `read_todos` 工具，当前版本只有 `write_todos`。`write_todos` 采用"写即读"设计：
-    每次调用返回完整的当前 todo 列表状态，LLM 通过返回值获取最新状态，无需单独的读工具。
-
----
-
-## RunResponse
-
-```python
-from agentica import RunResponse
-```
-
-Agent 运行的返回值。
-
-### 属性
-
-| 属性 | 类型 | 说明 |
-|------|------|------|
-| `content` | `Any` | 响应内容（str 或 BaseModel） |
-| `event` | `RunEvent` | 事件类型 |
-| `model` | `str` | 模型名称 |
-| `run_id` | `str` | 运行 ID |
-| `session_id` | `str` | 会话 ID |
-| `messages` | `List[Message]` | 消息列表 |
-| `metrics` | `Dict` | 指标（token 用量、耗时） |
-| `tool_calls` | `List[ToolCallInfo]` | 工具调用详情 |
-| `tool_call_times` | `Dict[str, float]` | 各工具耗时 |
-| `reasoning_content` | `str` | 推理内容（思考过程） |
-| `images` | `List[Image]` | 生成的图片 |
-
-### 方法
-
-| 方法 | 返回 | 说明 |
-|------|------|------|
-| `to_json()` | `str` | 转为 JSON 字符串 |
-| `to_dict()` | `Dict` | 转为字典 |
-
----
-
-## RunEvent
-
-```python
-from agentica import RunEvent
-```
-
-运行事件枚举（`str` + `Enum`，事件值为驼峰字符串）：
-
-| 事件 | 值 | 说明 |
-|------|-----|------|
-| `run_started` | `"RunStarted"` | 运行开始 |
-| `run_response` | `"RunResponse"` | 正常响应内容 token |
-| `run_completed` | `"RunCompleted"` | 运行完成（最后一个 chunk） |
-| `tool_call_started` | `"ToolCallStarted"` | 工具调用开始 |
-| `tool_call_completed` | `"ToolCallCompleted"` | 工具调用完成 |
-| `reasoning_started` | `"ReasoningStarted"` | 推理链开始（DeepSeek-R1 等） |
-| `reasoning_step` | `"ReasoningStep"` | 推理链步骤 token |
-| `reasoning_completed` | `"ReasoningCompleted"` | 推理链完成 |
-| `updating_memory` | `"UpdatingMemory"` | 正在更新记忆 |
-
-```python
-from agentica import Agent, ZhipuAI, RunEvent
-
-agent = Agent(model=ZhipuAI())
-async for chunk in agent.run_stream("帮我写一个排序"):
-    match chunk.event:
-        case RunEvent.run_response:
-            print(chunk.content, end="", flush=True)
-        case RunEvent.tool_call_started:
-            print(f"\n🔧 {chunk.content}")
-        case RunEvent.reasoning_step:
-            print(f"[think] {chunk.content}", end="")  # 推理模型思考过程
-        case RunEvent.run_completed:
-            print(f"\n✓ tokens: {chunk.metrics}")
-```
-
----
-
-## ToolCallInfo
-
-```python
-from agentica import ToolCallInfo
-```
-
-工具调用信息的扁平化访问：
-
-| 属性 | 类型 | 说明 |
-|------|------|------|
-| `tool_name` | `str` | 工具名称 |
-| `tool_args` | `Dict` | 调用参数 |
-| `tool_result` | `str` | 返回结果 |
-| `call_id` | `str` | 调用 ID |
-
----
-
-## Model
-
-```python
-from agentica import Model
-```
-
-所有模型的抽象基类，定义四个 async 抽象方法：
-
-| 方法 | 说明 |
-|------|------|
-| `invoke()` | 单次调用（不处理工具） |
-| `invoke_stream()` | 流式调用 |
-| `response()` | 完整响应（含工具循环） |
-| `response_stream()` | 流式响应（含工具循环） |
-
-### 通用参数
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `id` | `str` | 模型 ID |
-| `api_key` | `str` | API 密钥 |
-| `base_url` | `str` | API 地址 |
-| `temperature` | `float` | 温度 |
-| `max_tokens` | `int` | 最大输出 token |
-| `timeout` | `int` | 超时秒数 |
-
-### 内置模型
-
-| 类 | 提供商 | 默认模型 |
-|----|--------|---------|
-| `OpenAIChat` | OpenAI | gpt-4o-mini |
-| `AzureOpenAIChat` | Azure OpenAI | — |
-| `DeepSeek` | DeepSeek | deepseek-chat |
-| `Claude` | Anthropic | claude-3.5-sonnet |
-| `ZhipuAI` | 智谱 AI | glm-4.7-flash |
-| `Qwen` | 通义千问 | qwen-plus |
-| `Moonshot` | 月之暗面 | moonshot-v1-128k |
-| `Doubao` | 豆包 | doubao-pro-32k |
-| `Yi` | 零一万物 | yi-large |
-| `Grok` | xAI | grok-beta |
-| `Ollama` | 本地 | llama3 |
-| `Together` | Together AI | — |
-| `OpenAIChat` + `base_url` | 通用适配 | — |
-
----
-
-## WorkingMemory
-
-```python
-from agentica.memory import WorkingMemory
-```
-
-运行时工作记忆，维护会话消息历史。
-
-### 构造参数
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `max_messages` | `int` | `200` | 保留的最大消息数 |
-| `create_session_summary` | `bool` | `False` | 是否生成会话摘要 |
-
----
-
-## Tool / Function / FunctionCall
-
-```python
-from agentica import Tool, Function, FunctionCall
-```
-
-三层工具架构：
-
-| 类 | 说明 |
-|----|------|
-| `Tool` | 工具容器，注册多个 Function |
-| `Function` | 函数定义（schema + 入口点） |
-| `FunctionCall` | 单次函数调用实例 |
-
-### Function.from_callable
-
-```python
-func = Function.from_callable(my_function, strict=True)
-```
-
-从 Python 函数自动生成工具定义。
+- `PromptConfig`：`system_prompt`, `task`, `role`, `guidelines`, `expected_output`, `additional_context`, `add_datetime_to_instructions`, `enable_agentic_prompt`, `output_language`, `markdown`, `minimal`。
+- `ToolConfig`：`support_tool_calls`, `tool_call_limit`, `tool_choice`, `enable_evict`, `enable_auto_compact`, `compact_token_limit`, `compression_manager`（压缩相关字段推荐通过 `CompactionMiddleware` 配置）。
+- `WorkspaceMemoryConfig`：`load_workspace_context`, `load_workspace_memory`, `recall_memories`, `max_memory_entries`, `recall_timeout`, `auto_archive`, `auto_extract_memory`（推荐通过 `MemoryMiddleware` 配置）。
 
 ---
 
 ## 实用工具
 
-### Token 计数
-
 ```python
-from agentica import count_tokens, count_text_tokens
+from agentica.utils.tokens import count_tokens, count_text_tokens
+from agentica.utils.log import set_log_level_to_debug, set_log_level_to_info, logger
 
 tokens = count_text_tokens("Hello, world!", model_id="gpt-4o")
 tokens = count_tokens(messages, tools=tools, model_id="gpt-4o")
-```
-
-### 日志
-
-```python
-from agentica import set_log_level_to_debug, set_log_level_to_info, logger
-```
-
-### 格式化打印
-
-```python
-from agentica import pprint_run_response
-
-pprint_run_response(response, markdown=True)
 ```

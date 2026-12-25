@@ -25,7 +25,7 @@ const { setState } = await vite.ssrLoadModule("/src/store.ts");
 setState({ lang: "zh" });
 after(() => vite.close());
 
-// Real tool output, as `BuiltinFileTool` returns it.
+// Real tool output, as `FileToolset` (`read_file`) returns it.
 const READ = "     1\timport os\n     2\tprint('hello')\n     3\t# TODO fix";
 const READ_PAGED = "     2\tprint('hello')\n\n[Showing lines 2-2 of 3 total lines]";
 const GREP = "/repo/a.py:3:# TODO fix\n/repo/b.ts:1:// TODO later";

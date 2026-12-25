@@ -19,8 +19,8 @@ from agentica.cli.runtime import parse_args
 # `agentica.cli.main` as a dotted patch target resolves to the `main` function
 # re-exported by `agentica.cli` on Python 3.10; patch the module object instead.
 cli_main = importlib.import_module("agentica.cli.main")
-from agentica.model.usage import Usage
-from agentica.run.response import RunResponse
+from agentica.llm import Usage
+from agentica.run.response import RunEvent, RunResponse
 
 
 def _run_one_shot(chunks, *, print_mode, query="say hi", stream=None, captured=None, resolved_extra=None, configs=None):
@@ -40,13 +40,13 @@ def _run_one_shot(chunks, *, print_mode, query="say hi", stream=None, captured=N
     with patch.object(sys, "argv", argv):
         args = parse_args()
 
-    def default_stream(_query):
+    async def default_stream(*_args, **_kwargs):
         for chunk in chunks:
-            yield RunResponse(content=chunk)
+            yield RunResponse(event=RunEvent.run_response.value, content=chunk)
 
     stream = stream or default_stream
     agent = SimpleNamespace(
-        run_stream_sync=stream,
+        run_stream=stream,
         model=SimpleNamespace(usage=Usage()),
         session_id="session-1",
         _session_log=SimpleNamespace(exists=lambda: True),
@@ -92,7 +92,7 @@ class TestPrintMode:
         assert capsys.readouterr().out == "the log says [warn] retrying\n"
 
     def test_a_failed_run_exits_non_zero(self):
-        def exploding_stream(_query):
+        async def exploding_stream(*_args, **_kwargs):
             raise RuntimeError("model refused")
             yield
 
@@ -150,6 +150,37 @@ class TestPrintMode:
         capsys.readouterr()
         cfg = configs[0]
         assert cfg["default_headers"] == {"X-Sticky-Routing": "acct-1"}
+
+    def test_print_mode_consumes_only_text_delta_events_from_stream_sync(self, capsys):
+        from agentica.run.events import (
+            ReasoningDeltaEvent,
+            RunFailedEvent,
+            RunFinishedEvent,
+            TextDeltaEvent,
+            ToolCallStartEvent,
+        )
+
+        def _typed_events(_agent, _query):
+            yield ReasoningDeltaEvent(delta="internal thought")
+            yield ToolCallStartEvent(call_id="t1", name="read_file", args={"file_path": "a.py"})
+            yield TextDeltaEvent(delta="answer ")
+            yield TextDeltaEvent(delta="[ok]")
+            yield RunFinishedEvent(run_id="r1")
+
+        with patch.object(cli_main, "stream_sync", side_effect=_typed_events):
+            _run_one_shot([], print_mode=True)
+
+        assert capsys.readouterr().out == "answer [ok]\n"
+
+        def _failed_events(_agent, _query):
+            yield RunFailedEvent(error="upstream boom")
+
+        with (
+            patch.object(cli_main, "stream_sync", side_effect=_failed_events),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            _run_one_shot([], print_mode=True)
+        assert exit_info.value.code == 1
 
 
 if __name__ == "__main__":

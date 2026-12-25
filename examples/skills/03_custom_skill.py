@@ -6,7 +6,7 @@
 This example shows how to:
 1. Create custom skills from directories
 2. Create skills programmatically with YAML frontmatter
-3. Use SkillTool for runtime skill management
+3. Use SkillToolset for runtime skill management
 """
 import sys
 import os
@@ -14,9 +14,9 @@ import tempfile
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, create_model
-from agentica.skills import register_skill, get_skill_registry, reset_skill_registry
-from agentica.tools.skill_tool import SkillTool
+from agentica import Agent, create_model, run_sync
+from agentica.skills import get_skill_registry, register_skill, reset_skill_registry
+from agentica.toolsets import SkillToolset
 
 
 def demo_create_skill_directory():
@@ -198,19 +198,19 @@ When summarizing:
 
 
 def demo_skill_tool_usage():
-    """Demo: Use SkillTool for runtime skill management."""
+    """Demo: Use SkillToolset for runtime skill management."""
     print("\n" + "=" * 60)
-    print("Demo 3: SkillTool Usage")
+    print("Demo 3: SkillToolset Usage")
     print("=" * 60)
 
-    # Create SkillTool with custom skill directory
+    # Create SkillToolset with custom skill directory
     pwd_path = os.path.dirname(os.path.abspath(__file__))
     custom_skill_dir = os.path.join(pwd_path, "../data/skills/python-lib-analyzer")
 
     if os.path.exists(custom_skill_dir):
-        skill_tool = SkillTool(custom_skill_dirs=[custom_skill_dir])
+        skill_tool = SkillToolset(custom_skill_dirs=[custom_skill_dir])
 
-        print("\nAvailable skills via SkillTool:")
+        print("\nAvailable skills via SkillToolset:")
         skills_list = skill_tool.list_skills()
         print(skills_list)
 
@@ -291,7 +291,7 @@ When analyzing data:
                 print("Ready to analyze data...")
 
                 # Uncomment to run actual analysis
-                # response = agent.run_sync("Analyze: Sales Q1=100k, Q2=150k, Q3=120k, Q4=200k")
+                # response = run_sync(agent, "Analyze: Sales Q1=100k, Q2=150k, Q3=120k, Q4=200k")
                 # print(response.content)
 
 

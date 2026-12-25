@@ -14,7 +14,7 @@ from rich.pretty import pprint
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
+from agentica import Agent, run
 
 
 # Define a Pydantic model for the response
@@ -49,11 +49,12 @@ async def main():
     print("=" * 60)
 
     agent = Agent(
+        model="openai:gpt-4o-mini",
         description="You help write movie scripts.",
         response_model=MovieScript,
     )
 
-    response = await agent.run("Write a movie script about a time traveler.")
+    response = await run(agent, "Write a movie script about a time traveler.")
     pprint(response)
     print(f"\nMovie name: {response.content.name}")
     print(f"Genre: {response.content.genre}")
@@ -64,11 +65,12 @@ async def main():
     print("=" * 60)
 
     agent2 = Agent(
+        model="openai:gpt-4o-mini",
         description="You are a book recommendation expert.",
         response_model=BookRecommendation,
     )
 
-    response2 = await agent2.run("推荐3本关于人工智能的书籍")
+    response2 = await run(agent2, "推荐3本关于人工智能的书籍")
     pprint(response2)
 
     print("\nRecommended books:")

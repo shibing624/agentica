@@ -9,7 +9,7 @@ making them easy to test and reuse across different response paths
 (SSE streaming, WebSocket, non-streaming chat).
 """
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 from agentica.utils.timer import format_turn_clock
@@ -18,10 +18,10 @@ from agentica.tools.helpers import files_unified_diff
 
 
 def extract_metrics(agent: Optional[Any]) -> Optional[Dict[str, Any]]:
-    """Extract metrics from the agent's last run_response.
+    """Extract metrics from the agent's last ``RunResult``.
 
     Args:
-        agent: A DeepAgent instance (or None).
+        agent: An ``Agent`` instance (or None).
 
     Returns:
         The metrics dict from the agent's last run, or None.

@@ -23,8 +23,8 @@ Modular subsystems (import from their dedicated namespace)::
     from agentica.middleware import Middleware, PermissionMiddleware, CompactionMiddleware
     from agentica.toolsets import FileToolset, ShellToolset, WebToolset, MemoryToolset
     from agentica.sessions import Session, JsonlSessionStore, InMemorySessionStore
-    from agentica.sandbox import Sandbox, SandboxPolicy, LocalSandbox
-    from agentica.presets import coding_agent, deep_agent, research_agent
+    from agentica.sandbox import SandboxPolicy, SandboxConfig, OSSandboxPolicy
+    from agentica.presets import coding_agent, workspace_agent, deep_agent
 
 See ``docs/SDK_V2_SPEC.md`` and ``docs/API.md`` for the complete v2.0 surface.
 """

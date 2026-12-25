@@ -4,7 +4,7 @@ import { useStrings } from "../i18n";
 import { IconDatabase } from "../icons";
 import { fmtN } from "../lib/format";
 import { placeAbove, turnUsageRows } from "../lib/turnUsage";
-import type { ChatMsg } from "../store";
+import { useAppState, type ChatMsg } from "../store";
 
 /** Laid out but invisible, so the first pass can measure the panel. */
 const MEASURE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
@@ -66,7 +66,8 @@ export function TurnUsagePanel({ m, onOpenChange }: { m: ChatMsg; onOpenChange?:
 
   useEffect(() => () => onOpenChange?.(false), []);
 
-  const { total, rows, subagents } = turnUsageRows(m, S.chat);
+  const showCost = useAppState().showCost;
+  const { total, rows, subagents } = turnUsageRows(m, S.chat, { showCost });
   const compact = fmtN((m.tokIn || 0) + (m.tokOut || 0));
 
   return (

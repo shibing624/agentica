@@ -8,4 +8,4 @@ def test_surface_parity_doc_explains_the_sdk_boundary():
     assert 'build_product_tools(surface="web", ...)' not in text
     assert "## Python SDK" in text
     assert "from agentica import Agent" in text
-    assert "WorktreeTool(WorktreeBinder(agent_config=" in text
+    assert "WorktreeToolset(WorktreeBinder(agent_config=" in text

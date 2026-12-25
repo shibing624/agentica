@@ -12,8 +12,9 @@ import inspect
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Optional, Callable, get_args
+from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Optional, Callable
 
+from agentica import Event, RunResult, run, stream
 from agentica.acp.permissions import PermissionDecision, ToolPermissionPolicy
 from agentica.agent.permissions import migrate_permission_mode
 from agentica.middleware.permission import PERMISSION_MODES
@@ -29,24 +30,22 @@ from agentica.acp.types import (
     ACPMethod,
 )
 from agentica.acp.session import SessionManager, ACPSession, SessionStatus
-from agentica.run.config import RunConfig
 from agentica.run.events import (
-    Event,
     ReasoningDeltaEvent,
+    RunCancelledEvent,
+    RunFailedEvent,
+    RunFinishedEvent,
     TextDeltaEvent,
     ToolCallEndEvent,
     ToolCallStartEvent,
 )
-from agentica.run.response import AgentCancelledError, RunEvent
-
-_TYPED_EVENT_CLASSES = get_args(Event)
+from agentica.run.response import AgentCancelledError
 from agentica.utils.log import logger
 from agentica.version import __version__
 
 if TYPE_CHECKING:
     from agentica.agent import Agent
-    from agentica.model.base import Model
-    from agentica.acp.protocol import ACPProtocolHandler
+    from agentica.llm import Model
 
 
 def _format_prompt_block(block: Any) -> str:
@@ -183,34 +182,55 @@ class ACPHandlers:
         self._permission_policy = permission_policy or ToolPermissionPolicy()
         self._permission_callback = permission_callback
 
-        # Lazy-initialized tool instances (avoid repeated instantiation)
-        self._file_tool = None
-        self._execute_tool_instance = None
-        self._web_search_tool = None
+        # Lazy-initialized toolsets keyed by resolved work_dir
+        self._file_tools: Dict[Optional[str], Any] = {}
+        self._execute_tools: Dict[Optional[str], Any] = {}
+        self._web_toolset = None
         
         # Initialize default tools
         self._setup_tools()
     
-    def _get_file_tool(self):
-        """Get or create file tool instance (singleton pattern)"""
-        if self._file_tool is None:
+    def _resolve_tool_work_dir(self, params: Dict[str, Any]) -> Optional[str]:
+        """Resolve the workspace directory for a ``tools/call`` request.
+
+        Prefers the bound ACP session's ``cwd`` when ``sessionId`` is provided,
+        falling back to an explicit ``cwd`` parameter or ``None`` (process cwd).
+        """
+        session_id = params.get("sessionId")
+        if isinstance(session_id, str) and session_id.strip():
+            session = (
+                self._session_manager.get_session(session_id)
+                or self._session_manager.restore_session(session_id)
+            )
+            if session is not None and session.cwd:
+                return str(Path(session.cwd).expanduser().resolve())
+        raw_cwd = params.get("cwd")
+        if isinstance(raw_cwd, str) and raw_cwd.strip():
+            return str(Path(raw_cwd).expanduser().resolve())
+        return None
+
+    def _get_file_tool(self, work_dir: Optional[str] = None):
+        """Get or create a FileToolset bound to ``work_dir``."""
+        key = str(Path(work_dir).expanduser().resolve()) if work_dir else None
+        if key not in self._file_tools:
             from agentica.toolsets import FileToolset
-            self._file_tool = FileToolset()
-        return self._file_tool
+            self._file_tools[key] = FileToolset(work_dir=key)
+        return self._file_tools[key]
     
-    def _get_execute_tool(self):
-        """Get or create execute tool instance"""
-        if self._execute_tool_instance is None:
+    def _get_execute_tool(self, work_dir: Optional[str] = None):
+        """Get or create a ShellToolset bound to ``work_dir``."""
+        key = str(Path(work_dir).expanduser().resolve()) if work_dir else None
+        if key not in self._execute_tools:
             from agentica.toolsets import ShellToolset
-            self._execute_tool_instance = ShellToolset()
-        return self._execute_tool_instance
+            self._execute_tools[key] = ShellToolset(work_dir=key)
+        return self._execute_tools[key]
     
-    def _get_web_search_tool(self):
-        """Get or create web search tool instance"""
-        if self._web_search_tool is None:
-            from agentica.tools.builtin import BuiltinWebSearchTool
-            self._web_search_tool = BuiltinWebSearchTool()
-        return self._web_search_tool
+    def _get_web_toolset(self):
+        """Get or create WebToolset for ``web_search``."""
+        if self._web_toolset is None:
+            from agentica.toolsets import WebToolset
+            self._web_toolset = WebToolset(include_search=True, include_fetch=False)
+        return self._web_toolset
     
     def _make_approve(self, session: ACPSession):
         """Bridge Agentica's 3-tier approval gate to ACP's ``session/request_permission``."""
@@ -291,7 +311,7 @@ class ACPHandlers:
         return approve
 
     def _new_agent(self, session_id: Optional[str] = None, *, session: Optional[ACPSession] = None):
-        """Build a DeepAgent wired to the ACP session's cwd, mode, profile, and transcript."""
+        """Build a deep_agent wired to the ACP session's cwd, mode, profile, and transcript."""
         from agentica.presets import deep_agent
 
         transcript_dir = str(Path(self._session_dir) / "transcripts") if self._session_dir else None
@@ -330,7 +350,7 @@ class ACPHandlers:
         return self._agents[session.id]
 
     async def _ensure_agent_async(self, session: ACPSession):
-        """Construct DeepAgent off the event loop so MCP discovery cannot stall cancel/approval."""
+        """Construct the session agent off the event loop so MCP discovery cannot stall cancel/approval."""
         if self._agent is not None:
             return self._agent
         cached = self._agents.get(session.id)
@@ -562,9 +582,10 @@ class ACPHandlers:
             raise RuntimeError("Server not initialized")
         
         tool_call = ACPToolCall.from_dict(params)
+        work_dir = self._resolve_tool_work_dir(params)
         
         # Execute the tool
-        result = await self._execute_tool(tool_call)
+        result = await self._execute_tool(tool_call, work_dir=work_dir)
         
         return result.to_dict()
     
@@ -596,7 +617,12 @@ class ACPHandlers:
             )
         return None
 
-    async def _execute_tool(self, tool_call: ACPToolCall) -> ACPToolResult:
+    async def _execute_tool(
+        self,
+        tool_call: ACPToolCall,
+        *,
+        work_dir: Optional[str] = None,
+    ) -> ACPToolResult:
         """Execute a tool call (async, since all builtin tools are async)"""
         tool_name = tool_call.name
         arguments = tool_call.arguments
@@ -607,11 +633,11 @@ class ACPHandlers:
             return denied
 
         try:
-            # File operations - use singleton instance
+            # File operations bound to the session's workspace directory
             if tool_name in (
                 "read_file", "write_file", "apply_patch", "glob", "grep"
             ):
-                file_tool = self._get_file_tool()
+                file_tool = self._get_file_tool(work_dir=work_dir)
                 dispatch = {
                     "read_file": file_tool.read_file,
                     "write_file": file_tool.write_file,
@@ -622,16 +648,17 @@ class ACPHandlers:
                 result = await dispatch[tool_name](**arguments)
                 return ACPToolResult(content=result)
             
-            # Shell execution
+            # Shell execution bound to the session's workspace directory
             elif tool_name == "execute":
-                execute_tool = self._get_execute_tool()
+                execute_tool = self._get_execute_tool(work_dir=work_dir)
                 result = await execute_tool.execute(**arguments)
                 return ACPToolResult(content=result)
             
             # Web search
             elif tool_name == "web_search":
-                web_tool = self._get_web_search_tool()
-                result = await web_tool.web_search(**arguments)
+                web_tool = self._get_web_toolset()
+                assert web_tool.search_tool is not None
+                result = await web_tool.search_tool.web_search(**arguments)
                 return ACPToolResult(content=result)
             
             else:
@@ -660,8 +687,7 @@ class ACPHandlers:
             agent = self._get_or_create_agent()
             from agentica.agent import Agent
             if isinstance(agent, Agent):
-                from agentica.run import run as run_agent
-                response = await run_agent(agent, exec_params.task)
+                response = await run(agent, exec_params.task)
             else:
                 response = await agent.run(exec_params.task)
             
@@ -941,7 +967,7 @@ class ACPHandlers:
             "stats": stats,
         }
     
-    def _emit_chunk(self, session: ACPSession, chunk: Any, chunks: List[str], seen_tools: set) -> None:
+    def _emit_chunk(self, session: ACPSession, chunk: Event, chunks: List[str], seen_tools: set) -> None:
         if chunk is None:
             return
         if isinstance(chunk, TextDeltaEvent):
@@ -1012,97 +1038,6 @@ class ACPHandlers:
                 },
             })
             return
-        if isinstance(chunk, _TYPED_EVENT_CLASSES):
-            # Lifecycle / non-rendered typed Event (e.g. RunStartedEvent,
-            # RunFinishedEvent, CompactionStartEvent, SubagentEvent): ignore
-            # cleanly instead of falling through to legacy chunk.content access.
-            return
-        from agentica.run.response import RunResponse
-
-        if not isinstance(chunk, RunResponse):
-            text = chunk.content
-            if isinstance(text, str) and text:
-                chunks.append(text)
-                self._send_notification(ACPMethod.SESSION_UPDATE.value, {
-                    "sessionId": session.id,
-                    "update": {
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": text},
-                    },
-                })
-            return
-
-        event = chunk.event
-        # Only stream actual content/reasoning on RunEvent.run_response; lifecycle
-        # chunks (run_started / updating_memory / run_completed) duplicate text/reasoning.
-        if event == RunEvent.tool_call_started.value and chunk.tool_call is not None:
-            tc = chunk.tool_call
-            call_id = tc.tool_call_id or str(uuid.uuid4())
-            seen_tools.add(call_id)
-            self._send_notification(ACPMethod.SESSION_UPDATE.value, {
-                "sessionId": session.id,
-                "update": {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": call_id,
-                    "title": tc.tool_name or "tool",
-                    "kind": _acp_tool_kind(tc.tool_name or ""),
-                    "status": "in_progress",
-                    "rawInput": tc.tool_args or {},
-                    "locations": _tool_locations(tc.tool_name or "", tc.tool_args),
-                },
-            })
-            return
-        if event == RunEvent.tool_call_completed.value and chunk.tool_call is not None:
-            tc = chunk.tool_call
-            call_id = tc.tool_call_id or str(uuid.uuid4())
-            if call_id not in seen_tools:
-                seen_tools.add(call_id)
-                self._send_notification(ACPMethod.SESSION_UPDATE.value, {
-                    "sessionId": session.id,
-                    "update": {
-                        "sessionUpdate": "tool_call",
-                        "toolCallId": call_id,
-                        "title": tc.tool_name or "tool",
-                        "kind": _acp_tool_kind(tc.tool_name or ""),
-                        "status": "in_progress",
-                        "rawInput": tc.tool_args or {},
-                    },
-                })
-            out_text = str(tc.content or "")
-            self._send_notification(ACPMethod.SESSION_UPDATE.value, {
-                "sessionId": session.id,
-                "update": {
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": call_id,
-                    "status": "failed" if tc.is_error else "completed",
-                    "rawOutput": out_text,
-                    "content": (
-                        [{"type": "content", "content": {"type": "text", "text": out_text}}]
-                        if out_text
-                        else []
-                    ),
-                },
-            })
-            return
-        if event != RunEvent.run_response.value:
-            return
-        if isinstance(chunk.reasoning_content, str) and chunk.reasoning_content:
-            self._send_notification(ACPMethod.SESSION_UPDATE.value, {
-                "sessionId": session.id,
-                "update": {
-                    "sessionUpdate": "agent_thought_chunk",
-                    "content": {"type": "text", "text": chunk.reasoning_content},
-                },
-            })
-        if isinstance(chunk.content, str) and chunk.content:
-            chunks.append(chunk.content)
-            self._send_notification(ACPMethod.SESSION_UPDATE.value, {
-                "sessionId": session.id,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": chunk.content},
-                },
-            })
 
     async def _execute_with_streaming_async(
         self,
@@ -1122,15 +1057,24 @@ class ACPHandlers:
         if abort_event is None:
             abort_event = session.abort_event
         stop_reason = "end_turn"
+        final_result: Optional[RunResult] = None
         if (abort_event is not None and abort_event.is_set()) or session.status == SessionStatus.CANCELLED:
             stop_reason = "cancelled"
         else:
             try:
-                async for chunk in agent.run_stream(prompt, config=RunConfig(stream_intermediate_steps=True)):
+                async for ev in stream(agent, prompt):
                     if (abort_event is not None and abort_event.is_set()) or session.status == SessionStatus.CANCELLED:
                         stop_reason = "cancelled"
                         break
-                    self._emit_chunk(session, chunk, chunks, seen_tools)
+                    if isinstance(ev, RunFinishedEvent):
+                        final_result = ev.result if isinstance(ev.result, RunResult) else None
+                        continue
+                    if isinstance(ev, RunCancelledEvent):
+                        stop_reason = "cancelled"
+                        break
+                    if isinstance(ev, RunFailedEvent):
+                        raise RuntimeError(ev.error or "Agent run failed")
+                    self._emit_chunk(session, ev, chunks, seen_tools)
             except AgentCancelledError:
                 stop_reason = "cancelled"
 
@@ -1140,7 +1084,11 @@ class ACPHandlers:
         content = "".join(chunks)
 
         usage_out: Optional[Dict[str, Any]] = None
-        rr = agent.run_response if isinstance(agent, Agent) else None
+        rr = (
+            final_result
+            if (final_result is not None and final_result.cost_tracker is not None)
+            else (agent.run_response if isinstance(agent, Agent) else final_result)
+        )
         ct = rr.cost_tracker if rr is not None else None
         if ct is not None and ct.turns > 0:
             usage_out = {

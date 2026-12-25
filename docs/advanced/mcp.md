@@ -1,13 +1,13 @@
-# MCP Integration
+# MCP 集成（`MCPToolset` / `MultiMCPToolset`）
 
-[Model Context Protocol (MCP)](https://spec.modelcontextprotocol.io/) 是一个标准化的工具集成协议，让 Agent 能调用外部服务提供的工具。
+[Model Context Protocol (MCP)](https://spec.modelcontextprotocol.io/) 是标准化的工具集成协议，让 Agent 能安全调用外部 MCP Server 提供的工具。
 
-## Features
+## 特性
 
-- 支持 stdio 和 SSE 两种传输模式
-- Async context manager API
-- 工具自动发现和注册
-- 工具缓存和过滤
+- 支持 stdio 与 SSE 传输模式
+- `async with MCPToolset(...)` 显式连接生命周期管理
+- 多服务聚合：`MultiMCPToolset` / `MCPToolset.combine([...])` / `MCPToolset.from_config(...)`
+- 工具自动发现、白名单/黑名单过滤与延迟加载（`defer_loading`）
 
 ## 安装
 
@@ -18,46 +18,78 @@ uv add "agentica[mcp]"
 
 ## 基本用法
 
-### McpTool（推荐）
+### `MCPToolset`（单服务）
 
 ```python
-from agentica import Agent, OpenAIChat
-from agentica.tools.mcp_tool import McpTool
+import asyncio
+from agentica import Agent, run
+from agentica.toolsets import MCPToolset
 
-# SSE 传输（连接已运行的服务器）
-mcp_tool = McpTool(
-    url="http://localhost:8081/sse",
-    sse_timeout=5.0,
-    sse_read_timeout=300.0,
-)
+async def main():
+    # stdio 传输（启动本地子进程）
+    async with MCPToolset(command="python path/to/mcp_server.py") as mcp:
+        agent = Agent(model="openai:gpt-4o", tools=[mcp])
+        res = await run(agent, "查询北京天气")
+        print(res.content)
 
-# stdio 传输（启动子进程）
-mcp_tool = McpTool(
-    command="python path/to/mcp_server.py",
-)
+    # SSE 传输（连接已运行的远程服务）
+    async with MCPToolset(
+        url="http://localhost:8081/sse",
+        sse_timeout=5.0,
+        sse_read_timeout=300.0,
+    ) as mcp:
+        agent = Agent(model="openai:gpt-4o", tools=[mcp])
+        res = await run(agent, "查询上海天气")
+        print(res.content)
 
-# 使用
-async with mcp_tool:
-    agent = Agent(
-        model=OpenAIChat(id="gpt-4o"),
-        tools=[mcp_tool],
-    )
-    await agent.print_response("查询北京天气")
+asyncio.run(main())
 ```
 
-### MCPClient（低级 API）
+### `MultiMCPToolset`（多服务组合）
+
+使用 `MCPToolset.combine([...])` 或 `MCPToolset.from_config(...)` 同时管理多个 MCP Server，`async with` 会并发建立与关闭全部连接：
+
+```python
+import asyncio
+from agentica import Agent, run
+from agentica.toolsets import MCPToolset, MultiMCPToolset
+
+async def main():
+    # 方式一：显式组合多个 MCPToolset
+    multi: MultiMCPToolset = MCPToolset.combine([
+        MCPToolset(command="python weather_server.py"),
+        MCPToolset(url="http://localhost:8081/sse"),
+    ])
+    async with multi:
+        agent = Agent(model="openai:gpt-4o", tools=[multi])
+        res = await run(agent, "结合天气和日历帮我安排明天行程")
+        print(res.content)
+
+    # 方式二：直接从 mcp.json / mcp_config.json 加载指定或全部服务
+    configured = MCPToolset.from_config(
+        server_names=["filesystem", "github"],
+        config_path="/path/to/mcp.json",
+    )
+    async with configured:
+        agent = Agent(model="openai:gpt-4o", tools=[configured])
+        res = await run(agent, "列出最近打开的 issue")
+        print(res.content)
+
+asyncio.run(main())
+```
+
+### `MCPClient`（底层协议 API）
+
+如需不经过 `Agent` 直接调用 MCP Server：
 
 ```python
 from agentica.mcp.client import MCPClient
-from agentica.mcp.server import MCPServerStdio, MCPServerSse
+from agentica.mcp.server import MCPServerStdio
 
 async def stdio_example():
     server = MCPServerStdio(
         name="MathTools",
-        params={
-            "command": "python",
-            "args": ["mcp_server.py"],
-        }
+        params={"command": "python", "args": ["mcp_server.py"]},
     )
     async with MCPClient(server=server) as client:
         tools = await client.list_tools()
@@ -65,9 +97,9 @@ async def stdio_example():
         print(client.extract_result_text(result))
 ```
 
-### JSON 配置文件与自动发现
+## JSON 配置文件与自动发现
 
-Agentica 按当前目录向上查找，最后兜底用户目录 `$AGENTICA_HOME`（默认 `~/.agentica/`），支持的文件名优先级为：
+CLI 与 `MCPToolset.from_config()` 按当前目录向上查找，最后兜底 `$AGENTICA_HOME`（默认 `~/.agentica/`），支持文件名优先级：
 
 `mcp.json` → `mcp_config.json` → `mcp_config.yaml` → `mcp_config.yml`
 
@@ -83,16 +115,7 @@ Agentica 按当前目录向上查找，最后兜底用户目录 `$AGENTICA_HOME`
 }
 ```
 
-```python
-from agentica import Agent, MCPConfig
-
-config = MCPConfig(config_path="/path/to/mcp.json")
-agent = Agent(mcp_config=config)
-```
-
 ### 从 Claude Code / Codex 导入
-
-可以直接把外部工具里已配置的 MCP 服务导入 Agentica（也可在 Web 插件页预览并一键导入）：
 
 ```bash
 agentica mcp list
@@ -103,33 +126,35 @@ agentica mcp import --overwrite
 
 ### 延迟加载（`defer_loading`）与 `use_capability` 代理
 
-为避免动态增删大型 MCP 服务破坏 Prompt Cache 前缀，可以将单个 server 设为 `"defer_loading": true`；未显式设置时，满足以下任一预算阈值也会自动延迟加载：
+为避免大型 MCP 服务撑爆工具列表或破坏 Prompt Cache 前缀，可将 server 设为 `"defer_loading": true`；未显式设置时，满足以下任一阈值也会自动延迟加载：
 
 - 单服务工具数阈值：`AUTO_DEFER_MCP_TOOL_THRESHOLD = 8`
 - 单服务 schema 字符阈值：`AUTO_DEFER_MCP_SCHEMA_CHARS_THRESHOLD = 6000`
 - 总 schema 字符阈值：`AUTO_DEFER_MCP_TOTAL_SCHEMA_CHARS_THRESHOLD = 12000`
 
-被延迟的 MCP 工具不会直接展开到顶层 tools schema，而是通过固定三字段的 `use_capability` 代理工具按需访问：
+被延迟的 MCP 工具通过固定三字段的 `use_capability` 代理工具按需访问：
 
 | `action` | 作用 |
-|---|---|
+|----------|------|
 | `search` | 按关键词检索匹配的 deferred 工具 |
 | `list` | 列出所有 deferred 工具名与简介 |
 | `inspect` | 查看单个 deferred 工具的完整 JSON schema |
-| `call` | 按名称与参数调用（仍走原有审批与护栏） |
+| `call` | 按名称与参数调用（仍走审批与护栏） |
 | `decline` | 显式拒绝调用某个工具 |
 
 ## 工具过滤
 
 ```python
-mcp_tool = McpTool(
+from agentica.toolsets import MCPToolset
+
+mcp_tool = MCPToolset(
     url="http://localhost:8081/sse",
     include_tools=["get_weather", "get_forecast"],
     exclude_tools=["admin_tool"],
 )
 ```
 
-## MCP Server 实现
+## MCP Server 实现示例
 
 ```python
 from mcp.server.mcpserver import MCPServer
@@ -138,21 +163,15 @@ mcp = MCPServer("My MCP Server")
 
 @mcp.tool()
 def get_weather(city: str) -> str:
-    """Get weather for a city"""
+    """Get weather for a city."""
     return f"Weather for {city}: Sunny, 25C"
 
 if __name__ == "__main__":
     mcp.run(transport="sse", host="0.0.0.0", port=8081)
 ```
 
-## 示例
-
-- `examples/41_mcp_stdio_demo.py` -- stdio 传输示例
-- `examples/42_mcp_sse_server.py` -- SSE 服务器示例
-- `examples/42_mcp_sse_client.py` -- SSE 客户端示例
-
 ## 下一步
 
 - [ACP 集成](acp.md) -- Agent Client Protocol
-- [Tools](../concepts/tools.md) -- 工具系统
-- [Agent 概念](../concepts/agent.md) -- Agent 工具集成
+- [Tools 与 Toolsets](../concepts/tools.md) -- 工具系统
+- [Agent 与 Presets](../concepts/agent.md) -- Agent 组合方式

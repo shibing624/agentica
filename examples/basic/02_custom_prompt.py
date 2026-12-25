@@ -5,18 +5,24 @@
 
 This example shows:
 1. Custom system prompt (instructions)
-2. Custom user messages
-3. Message list input format
+2. Custom user messages with message list input
+3. Agent description and multi-line instructions
 """
-import sys
-import os
 import asyncio
+import os
+import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.agent.printer import print_stream
+from agentica import Agent, create_model, run, stream
+from agentica.run.events import TextDeltaEvent
+
+
+async def _print_text_stream(agent: Agent, message: str) -> None:
+    async for ev in stream(agent, message):
+        if isinstance(ev, TextDeltaEvent):
+            print(ev.delta, end="", flush=True)
+    print()
 
 
 async def main():
@@ -26,12 +32,12 @@ async def main():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         instructions="你是一个专业的中国历史专家，请用简洁的语言回答问题。",
         debug=True,
     )
 
-    await print_stream(agent.run_stream('介绍一下唐朝'))
+    await _print_text_stream(agent, "介绍一下唐朝")
 
     # Example 2: Custom user messages with message list input
     print("\n" + "=" * 60)
@@ -39,17 +45,18 @@ async def main():
     print("=" * 60)
 
     agent2 = Agent(
-        model=OpenAIChat(id="gpt-4o-mini", stop="</answer>"),
+        model=create_model("openai:gpt-4o-mini", stop="</answer>"),
         debug=True,
     )
 
-    response = await agent2.run(
+    response = await run(
+        agent2,
         messages=[
             {"role": "user", "content": "What is the color of a banana? Provide your answer in the xml tag <answer>."},
             {"role": "assistant", "content": "<answer>"},
         ],
     )
-    print(response)
+    print(response.content)
 
     # Example 3: Using description for agent persona
     print("\n" + "=" * 60)
@@ -57,7 +64,7 @@ async def main():
     print("=" * 60)
 
     agent3 = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         description="You are a helpful coding assistant specialized in Python.",
         instructions=[
             "Always provide code examples when explaining concepts.",
@@ -65,7 +72,7 @@ async def main():
         ],
     )
 
-    await print_stream(agent3.run_stream('如何用Python实现快速排序?'))
+    await _print_text_stream(agent3, "如何用Python实现快速排序?")
 
 
 if __name__ == "__main__":

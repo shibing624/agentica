@@ -7,7 +7,7 @@ import { CopyIconButton } from "../components/CopyButton";
 import { getStrings, LANGS, setLang, useStrings, type Strings } from "../i18n";
 import {
   IconArchive, IconChat, IconChevronDown, IconChevronRight, IconChevronUp, IconClose, IconDatabase,
-  IconExpand, IconGear, IconPlug, IconProfiles, IconSearch, DefaultAvatar,
+  IconExpand, IconGear, IconPencil, IconPlug, IconProfiles, IconRestore, IconSearch, IconTrash, DefaultAvatar,
 } from "../icons";
 import { filterArchivedSessions, groupArchivedByProject } from "../lib/archivedSessions";
 import { agoStr, lastQueryTs, shortenPath } from "../lib/format";
@@ -15,7 +15,7 @@ import { FONT_SIZE_SPECS, type FontRole } from "../lib/fontSize";
 import { unarchiveSession, deleteSession, loadSessions } from "../sessions";
 import {
   askConfirm, emptyProfileForm, getState, normDir, projectNameForDir, setBusyEnter, setFoldedReplies, setFontSize,
-  setState, setTheme, showToast, useAppState, type ProfileForm,
+  setShowCost, setState, setTheme, showToast, useAppState, type ProfileForm,
 } from "../store";
 import { PluginsPanel } from "./PluginsPanel";
 import { AssistantPanel } from "../pages/AssistantPage";
@@ -264,8 +264,10 @@ function ArchivedTab() {
   const s = useAppState();
   const S = useStrings();
   const [query, setQuery] = useState("");
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const allArchived = filterArchivedSessions(s.sessions, "");
-  const filtered = query.trim() ? filterArchivedSessions(s.sessions, query) : allArchived;
+  const searching = Boolean(query.trim());
+  const filtered = searching ? filterArchivedSessions(s.sessions, query) : allArchived;
   const nameForDir = (dir: string) => {
     if (!dir) return S.settings.ungroupedProject;
     const key = normDir(dir);
@@ -273,6 +275,9 @@ function ArchivedTab() {
     return matched?.name || projectNameForDir(dir) || dir;
   };
   const groups = groupArchivedByProject(filtered, nameForDir);
+  const toggleGroup = (key: string) => {
+    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
   return (
     <div className="settings-list">
       {allArchived.length > 0 && (
@@ -305,7 +310,7 @@ function ArchivedTab() {
             )}
           </div>
           <span className="settings-search-count">
-            {query.trim() ? `${filtered.length} / ${allArchived.length}` : String(allArchived.length)}
+            {searching ? `${filtered.length} / ${allArchived.length}` : String(allArchived.length)}
           </span>
         </div>
       )}
@@ -313,26 +318,55 @@ function ArchivedTab() {
       {allArchived.length > 0 && !filtered.length && (
         <div className="settings-empty">{S.settings.noArchivedMatch}</div>
       )}
-      {groups.map((group) => (
-        <div key={group.key} className="archived-group">
-          <div className="archived-group-head">
-            <span className="archived-group-name" title={group.dir}>{group.name}</span>
-            <span className="plugin-badge">{group.rows.length}</span>
-          </div>
-          {group.rows.map(([id, sess]) => (
-            <div key={id} className="settings-item">
-              <div className="settings-item-head">
-                <span className="settings-name">{sess.title}</span>
-                <div className="settings-item-actions">
-                  <button className="cron-act" onClick={() => unarchiveSession(id)}>{S.common.restore}</button>
-                  <button className="cron-act danger" onClick={() => deleteSession(id)}>{S.common.delete}</button>
-                </div>
+      {groups.map((group) => {
+        const expanded = searching || Boolean(openGroups[group.key]);
+        return (
+          <div key={group.key} className="archived-group">
+            <button
+              type="button"
+              className={"archived-group-head" + (expanded ? " open" : "")}
+              aria-expanded={expanded}
+              onClick={() => toggleGroup(group.key)}
+            >
+              <span className="archived-group-caret"><IconChevronRight /></span>
+              <span className="archived-group-name" title={group.dir}>{group.name}</span>
+              <span className="plugin-badge">{group.rows.length}</span>
+            </button>
+            {expanded && (
+              <div className="archived-group-rows">
+                {group.rows.map(([id, sess]) => (
+                  <div key={id} className="settings-item">
+                    <div className="settings-item-head">
+                      <span className="settings-name">{sess.title}</span>
+                      <div className="settings-item-actions">
+                        <button
+                          type="button"
+                          className="cron-act icon-btn"
+                          title={S.common.restore}
+                          aria-label={S.common.restore}
+                          onClick={() => unarchiveSession(id)}
+                        >
+                          <IconRestore />
+                        </button>
+                        <button
+                          type="button"
+                          className="cron-act icon-btn danger"
+                          title={S.common.delete}
+                          aria-label={S.common.delete}
+                          onClick={() => deleteSession(id)}
+                        >
+                          <IconTrash />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="settings-item-meta">{shortenPath(sess.dir)} · {agoStr(lastQueryTs(sess), S.chat)}</div>
+                  </div>
+                ))}
               </div>
-              <div className="settings-item-meta">{shortenPath(sess.dir)} · {agoStr(lastQueryTs(sess), S.chat)}</div>
-            </div>
-          ))}
-        </div>
-      ))}
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -438,11 +472,8 @@ function MemoryTab() {
 
   return (
     <div className="mem-page">
-      <p className="mem-intro">{M.intro}</p>
-
       <div className="mem-section">
         <div className="settings-block-title">{M.rulesTitle}</div>
-        <p className="mem-hint">{M.rulesHint}</p>
         <div className="mem-source-head">
           <span>{M.sourceLabel}</span>
           <div className="mem-source-actions">
@@ -464,7 +495,6 @@ function MemoryTab() {
           )}
           <span className="mem-preview-expand" title={M.previewLabel}><IconExpand /></span>
         </div>
-        <div className="mem-preview-label">{M.sourceHint}</div>
       </div>
 
       <div className="mem-section">
@@ -477,8 +507,6 @@ function MemoryTab() {
           </button>
         </div>
         {!builtinMemory && <p className="mem-hint">{M.builtinDisabledHint}</p>}
-        <p className="mem-hint">{M.extractHint}</p>
-        <p className="mem-hint">{M.entriesHint}</p>
         {entries.length === 0 ? (
           <div className="mem-preview-empty">{M.extractEmpty}</div>
         ) : (
@@ -629,7 +657,6 @@ function GeneralTab() {
         <div className="settings-row">
           <div className="settings-row-text">
             <div className="settings-row-title">{S.settings.language}</div>
-            <div className="settings-row-hint">{S.settings.languageMeta}</div>
           </div>
           <div className="seg">
             {LANGS.map(({ id, label }) => (
@@ -688,6 +715,17 @@ function GeneralTab() {
           </button>
         </div>
 
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <div className="settings-row-title">{S.settings.showCost}</div>
+          </div>
+          <button type="button" className={"mem-switch" + (s.showCost ? " on" : "")}
+                  role="switch" aria-checked={s.showCost} aria-label={S.settings.showCost}
+                  onClick={() => setShowCost(!s.showCost)}>
+            <i />
+          </button>
+        </div>
+
         {/* Rendering, not behaviour: it decides what survives collapsing a turn's
             process line. Default is "all replies" — a reply between tool calls is
             the model reporting to the reader, and folding it hides the only
@@ -695,7 +733,6 @@ function GeneralTab() {
         <div className="settings-row">
           <div className="settings-row-text">
             <div className="settings-row-title">{S.settings.foldedReplies}</div>
-            <div className="settings-row-hint">{S.settings.foldedRepliesHint}</div>
           </div>
           <div className="seg">
             {([["all", S.settings.foldedRepliesAll], ["final", S.settings.foldedRepliesFinal]] as const).map(([v, label]) => (
@@ -712,7 +749,6 @@ function GeneralTab() {
         <div className="settings-row">
           <div className="settings-row-text">
             <div className="settings-row-title">{S.settings.busyEnter}</div>
-            <div className="settings-row-hint">{S.settings.busyEnterHint}</div>
           </div>
           <div className="seg">
             {([["queue", S.settings.busyEnterQueue], ["steer", S.settings.busyEnterSteer]] as const).map(([v, label]) => (
@@ -791,8 +827,8 @@ function ProfilesTab() {
               </span>
               <div className="settings-item-actions">
                 {p.name !== active && <button className="cron-act" onClick={() => void switchProfile(p.name)}>{S.settings.switch}</button>}
-                <button className="cron-act" onClick={() => void editProfile(p.name)}>{S.common.edit}</button>
-                <button className="cron-act danger" onClick={() => removeProfile(p.name)}>{S.common.delete}</button>
+                <button type="button" className="cron-act icon-btn" title={S.common.edit} aria-label={S.common.edit} onClick={() => void editProfile(p.name)}><IconPencil /></button>
+                <button type="button" className="cron-act icon-btn danger" title={S.common.delete} aria-label={S.common.delete} onClick={() => removeProfile(p.name)}><IconTrash /></button>
               </div>
             </div>
             <div className="settings-item-meta">

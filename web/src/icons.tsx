@@ -23,6 +23,19 @@ export const IconRefresh = () => (
     <path d="M13.25 8a5.25 5.25 0 11-1.54-3.71" /><path d="M13.25 2.75v2.5h-2.5" />
   </S>
 );
+export const IconRestore = () => (
+  <S strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2.75 8a5.25 5.25 0 101.54-3.71" /><path d="M2.75 2.75v2.5h2.5" />
+  </S>
+);
+export const IconSliders = () => (
+  <S strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2.5 4.5h3.5M9 4.5h4.5M2.5 8h6.5M12 8h1.5M2.5 11.5h1.5M7 11.5h6.5" />
+    <circle cx="7.5" cy="4.5" r="1.5" />
+    <circle cx="10.5" cy="8" r="1.5" />
+    <circle cx="5.5" cy="11.5" r="1.5" />
+  </S>
+);
 export const IconUpload = () => (
   <S strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
     <path d="M8 10.5V3M4.75 6.25L8 3l3.25 3.25M3 13.25h10" />

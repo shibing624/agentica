@@ -15,14 +15,12 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.utils.log import logger
+from agentica import Agent, run
 from agentica.agent.config import PromptConfig
-from agentica.mcp.server import MCPServerStreamableHttp
-from agentica.mcp.client import MCPClient
-from agentica.tools.mcp_tool import McpTool
 from agentica.agent.printer import print_result
+from agentica.mcp.client import MCPClient
+from agentica.mcp.server import MCPServerStreamableHttp
+from agentica.toolsets import MCPToolset
 
 
 async def low_level_http_demo():
@@ -55,7 +53,7 @@ async def low_level_http_demo():
 async def agent_with_http_demo():
     """Demo 2: Agent with MCP tools via StreamableHttp transport."""
     print("\n=== Demo 2: Agent with MCP StreamableHttp tools ===")
-    mcp_tool = McpTool(
+    mcp_tool = MCPToolset(
         url="http://localhost:8000/mcp",
         sse_timeout=5.0,
         sse_read_timeout=300.0,
@@ -63,7 +61,7 @@ async def agent_with_http_demo():
 
     async with mcp_tool:
         agent = Agent(
-            model=OpenAIChat(id="gpt-4o-mini"),
+            model="openai:gpt-4o-mini",
             tools=[mcp_tool],
             prompt_config=PromptConfig(add_datetime_to_instructions=True),
         )
@@ -72,8 +70,8 @@ async def agent_with_http_demo():
         for tool in agent.get_tools():
             print(f"  - {tool.name}: {list(tool.functions.keys())}")
 
-        print_result(await agent.run('计算 2 的 20 次方，再对结果开平方，使用工具分步完成'))
-        print_result(await agent.run("获取当前时间，并统计 'Hello World from Agentica MCP' 有多少个单词"))
+        print_result(await run(agent, "计算 2 的 20 次方，再对结果开平方，使用工具分步完成"))
+        print_result(await run(agent, "获取当前时间，并统计 'Hello World from Agentica MCP' 有多少个单词"))
 
 
 async def main():

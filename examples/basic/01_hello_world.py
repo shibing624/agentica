@@ -1,43 +1,41 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: Hello World — the simplest Agent example.
+@description: Hello World — the simplest Agentica SDK v2 Agent example.
 
 Two ways to run an Agent. Pick whichever matches your code style.
 
-▶ Sync (default, recommended for scripts / Jupyter / Gateway / FastAPI):
-      result = agent.run_sync("...")
-   No asyncio knowledge required. Internally Agentica still runs the
-   tool loop concurrently — the `_sync` wrapper just hides the event loop.
+▶ Async (default, recommended inside an asyncio event loop or for parallel runs):
+      result = await run(agent, "...")
 
-▶ Async (when you're already inside an asyncio event loop, or want to
-   await multiple agents in parallel):
-      result = await agent.run("...")
+▶ Sync (for scripts / Jupyter / non-async entrypoints):
+      result = run_sync(agent, "...")
+   No asyncio knowledge required. Internally Agentica still runs the
+   tool loop concurrently — ``run_sync`` just hides the event loop.
 """
+import asyncio
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
+
+from agentica import Agent, run, run_sync
 
 
 def sync_demo():
-    """Sync style — no asyncio, no await. Recommended starting point."""
-    agent = Agent(model=OpenAIChat(id="gpt-4o-mini"))
-    result = agent.run_sync("一句话介绍北京")
+    """Sync style — no asyncio, no await."""
+    agent = Agent(model="openai:gpt-4o-mini")
+    result = run_sync(agent, "一句话介绍北京")
     print("[sync]", result.content)
 
 
 async def async_demo():
     """Async style — for code that already lives inside an event loop."""
-    agent = Agent(model=OpenAIChat(id="gpt-4o-mini"))
-    result = await agent.run("一句话介绍上海")
+    agent = Agent(model="openai:gpt-4o-mini")
+    result = await run(agent, "一句话介绍上海")
     print("[async]", result.content)
 
 
 if __name__ == "__main__":
     sync_demo()
-
-    import asyncio
     asyncio.run(async_demo())

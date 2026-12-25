@@ -257,31 +257,30 @@ async def demo_agentica_agent():
       4. 重复 2-3 直到 LLM 不再请求工具调用
       5. 返回最终响应
 
-    你只需一行：await agent.run("...")
+    你只需一行：await run(agent, "...")
     """
-    from agentica import Agent
-    from agentica.model.openai.chat import OpenAIChat
-    from agentica.run.response import RunEvent
+    from agentica import Agent, run, stream
+    from agentica.run.events import TextDeltaEvent, ToolCallEndEvent, ToolCallStartEvent
 
     print("\n" + "=" * 70)
     print("方式 2: Agentica Agent (Runner 自动驱动 agentic loop)")
     print("=" * 70)
 
     agent = Agent(
-        model=OpenAIChat(id='gpt-4o-mini'),
+        model="openai:gpt-4o-mini",
         tools=[get_weather, calculate, search_knowledge],
     )
 
-    # ---- Demo 2a: 非流式 — 多轮链式推理 ----
+    # Demo 2a: Non-streaming multi-turn tool chaining
     print("\n【非流式】多轮链式推理")
     print("-" * 70)
 
     query = "查询北京和上海的天气，然后计算两地温差"
     print(f"用户查询: {query}\n")
 
-    response = await agent.run(query)
+    response = await run(agent, query)
 
-    # 通过 response.tool_calls 回顾完整的工具调用链
+    # Inspect the complete tool-call chain on RunResult
     if response.tool_calls:
         print(f"📊 Runner 自动完成了 {response.tool_call_count} 次工具调用:")
         for i, tc in enumerate(response.tool_calls, 1):
@@ -292,20 +291,21 @@ async def demo_agentica_agent():
     if response.total_cost_usd:
         print(f"\n   💰 总成本: ${response.total_cost_usd:.6f}")
 
-    # ---- Demo 2b: 流式 — 实时观察 agentic loop 每一步 ----
+    # Demo 2b: Streaming — observe every step of the agentic loop via typed Events
     print("\n\n【流式】实时观察 agentic loop 每一步")
     print("-" * 70)
 
     query2 = "查查什么是 Agentic Loop，然后告诉我北京和深圳的天气，最后算出两地温差"
     print(f"用户查询: {query2}\n")
 
-    async for chunk in agent.run_stream(query2):
-        if chunk.event == RunEvent.tool_call_started:
-            print(f"   🔧 [工具开始] {chunk.content}")
-        elif chunk.event == RunEvent.tool_call_completed:
-            print(f"   ✅ [工具完成] {chunk.content}")
-        elif chunk.event == RunEvent.run_response and chunk.content:
-            print(chunk.content, end="", flush=True)
+    async for ev in stream(agent, query2):
+        match ev:
+            case ToolCallStartEvent(name=name, args=args):
+                print(f"   🔧 [工具开始] {name}({args})")
+            case ToolCallEndEvent(name=name, result=result):
+                print(f"   ✅ [工具完成] {name} -> {result}")
+            case TextDeltaEvent(delta=text):
+                print(text, end="", flush=True)
 
     print()
 
@@ -335,7 +335,7 @@ def print_comparison():
 │ max_tokens 恢复    │ 需要自己检测 length      │ 自动注入 "Continue" 续写     │
 │ Hooks 生命周期     │ 无                      │ on_llm_start/end + tool      │
 │ 流式输出           │ 可自定义                │ run_stream() + events        │
-│ 代码复杂度         │ ~60 行 (仅基础功能)      │ 1 行: await agent.run()     │
+│ 代码复杂度         │ ~60 行 (仅基础功能)      │ 1 行: await run(agent, ...) │
 │ 适用场景           │ 学习原理 / 深度定制       │ 生产环境                    │
 └───────────────────┴─────────────────────────┴─────────────────────────────┘
 

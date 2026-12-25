@@ -71,14 +71,12 @@ class SubagentFeed:
         prev_unsub = self._event_unsubs.pop(agent_key, None)
         if prev_unsub is not None:
             prev_unsub()
-        subscribe = getattr(agent, "subscribe", None)
-        if callable(subscribe):
-            unsub = subscribe(self.on_event, channel="subagent")
-            self._event_unsubs[agent_key] = unsub
-            try:
-                weakref.finalize(agent, self._event_unsubs.pop, agent_key, None)
-            except TypeError:
-                pass
+        unsub = agent.subscribe(self.on_event, channel="subagent")
+        self._event_unsubs[agent_key] = unsub
+        try:
+            weakref.finalize(agent, self._event_unsubs.pop, agent_key, None)
+        except TypeError:
+            pass
         if self.service.background_report_handler is not None:
             agent._subagent_report_callback = self.on_report
 

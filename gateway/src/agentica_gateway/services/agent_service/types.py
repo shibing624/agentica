@@ -13,10 +13,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from agentica.agent.deep import DeepAgent
+from agentica import Agent, Event
 from agentica.compression.new_window import notes_path_for
 from agentica.config.context_window import resolve_context_window
-from agentica.run.display import RunDisplayEventKind, classify_run_response
+from agentica.run.events import (
+    ReasoningDeltaEvent,
+    TextDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+)
+from agentica.run.response import ToolCallInfo
 from agentica.utils.log import logger
 
 from ...accounts import DEFAULT_ACCOUNT_ID
@@ -160,8 +166,8 @@ def _cache_key_is_pinned(key: str) -> bool:
     return _pkg().live_turn.active(session_id, owner) is not None
 
 
-async def dispatch_stream_chunk(
-    chunk,
+async def dispatch_stream_event(
+    event: Optional[Event],
     on_content: Optional[Callable[[str], Any]] = None,
     on_tool_call: Optional[Callable[[str, dict], Any]] = None,
     on_tool_result: Optional[Callable[..., Any]] = None,
@@ -171,8 +177,8 @@ async def dispatch_stream_chunk(
     session_id: str = "",
     owner: str = "",
 ) -> None:
-    """Fan a ``run_stream`` chunk out to the same callbacks chat uses."""
-    if chunk is None:
+    """Fan a typed v2 ``Event`` out to the same callbacks chat uses."""
+    if event is None:
         return
 
     async def _emit(fn, *args):
@@ -182,61 +188,62 @@ async def dispatch_stream_chunk(
         if inspect.isawaitable(maybe):
             await maybe
 
-    display_event = classify_run_response(chunk)
-
-    if display_event.kind == RunDisplayEventKind.TOOL_STARTED:
-        tool_info = chunk.tool_call
-        if tool_info:
-            tool_name = tool_info.tool_name or "unknown"
-            display_args = format_tool_call_args(tool_name, tool_info.tool_args)
-            await _emit(
-                on_tool_call, tool_name, display_args, tool_info.tool_call_id or "",
+    if isinstance(event, ToolCallStartEvent):
+        tool_name = event.name or "unknown"
+        display_args = format_tool_call_args(tool_name, event.args)
+        await _emit(
+            on_tool_call, tool_name, display_args, event.call_id or "",
+        )
+        if on_cua_activity is not None and session_id:
+            activity = cua_store.on_tool_started(
+                owner,
+                session_id,
+                tool_name,
+                event.args,
+                event.call_id or "",
             )
-            if on_cua_activity is not None and session_id:
-                activity = cua_store.on_tool_started(
-                    owner,
-                    session_id,
-                    tool_name,
-                    tool_info.tool_args,
-                    tool_info.tool_call_id or "",
-                )
-                if activity is not None:
-                    await _emit(on_cua_activity, activity)
+            if activity is not None:
+                await _emit(on_cua_activity, activity)
         return
 
-    if display_event.kind == RunDisplayEventKind.TOOL_COMPLETED:
-        if chunk.tool_call:
-            if on_tool_result:
-                t_name, result_str, extra = format_tool_result(chunk.tool_call)
-                await _emit(on_tool_result, t_name, result_str, extra)
-            if on_cua_activity is not None and session_id:
-                tool_info = chunk.tool_call
-                meta = tool_info.tool_display_meta or {}
-                activity = cua_store.on_tool_completed(
-                    owner,
-                    session_id,
-                    tool_info.tool_name or "unknown",
-                    tool_info.tool_args,
-                    tool_info.tool_call_id or "",
-                    str(tool_info.content or ""),
-                    is_error=bool(tool_info.is_error),
-                    images=meta.get("images") if isinstance(meta, dict) else None,
-                )
-                if activity is not None:
-                    await _emit(on_cua_activity, activity)
+    if isinstance(event, ToolCallEndEvent):
+        tool_info = ToolCallInfo(
+            tool_call_id=event.call_id,
+            tool_name=event.name,
+            tool_args=dict(event.args),
+            content=event.result,
+            is_error=event.is_error,
+            elapsed=event.elapsed_s,
+            exit_code=event.exit_code,
+            tool_display_meta=event.display_meta,
+        )
+        if on_tool_result:
+            t_name, result_str, extra = format_tool_result(tool_info)
+            await _emit(on_tool_result, t_name, result_str, extra)
+        if on_cua_activity is not None and session_id:
+            meta = event.display_meta or {}
+            activity = cua_store.on_tool_completed(
+                owner,
+                session_id,
+                event.name or "unknown",
+                event.args,
+                event.call_id or "",
+                str(event.result or ""),
+                is_error=bool(event.is_error),
+                images=meta.get("images") if isinstance(meta, dict) else None,
+            )
+            if activity is not None:
+                await _emit(on_cua_activity, activity)
         return
 
-    if display_event.kind in (
-        RunDisplayEventKind.METADATA_SKIP,
-        RunDisplayEventKind.TELEMETRY_ONLY,
-    ):
+    if isinstance(event, ReasoningDeltaEvent):
+        if event.delta:
+            await _emit(on_thinking, event.delta)
         return
 
-    if display_event.kind == RunDisplayEventKind.CONTENT_DELTA:
-        if chunk.reasoning_content:
-            await _emit(on_thinking, chunk.reasoning_content)
-        if chunk.content:
-            await _emit(on_content, chunk.content)
+    if isinstance(event, TextDeltaEvent):
+        if event.delta:
+            await _emit(on_content, event.delta)
 
 
 def goal_event_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -293,34 +300,34 @@ class ChatResult:
 
 
 class LRUAgentCache:
-    """Thread-unsafe but asyncio-safe LRU cache for DeepAgent instances."""
+    """Thread-unsafe but asyncio-safe LRU cache for Agent instances."""
 
     def __init__(
         self,
         max_size: int = 50,
         on_evict: Optional[Callable[[str], None]] = None,
-        on_dispose: Optional[Callable[[str, DeepAgent], None]] = None,
+        on_dispose: Optional[Callable[[str, Agent], None]] = None,
         is_pinned: Optional[Callable[[str], bool]] = None,
     ):
-        self._cache: OrderedDict[str, DeepAgent] = OrderedDict()
+        self._cache: OrderedDict[str, Agent] = OrderedDict()
         self.max_size = max_size
         self.on_evict = on_evict
         self.on_dispose = on_dispose
         self.is_pinned = is_pinned
 
-    def _release(self, key: str, agent: Optional[DeepAgent] = None) -> None:
+    def _release(self, key: str, agent: Optional[Agent] = None) -> None:
         if agent is not None and self.on_dispose is not None:
             self.on_dispose(key, agent)
         if self.on_evict is not None:
             self.on_evict(key)
 
-    def get(self, session_id: str) -> Optional[DeepAgent]:
+    def get(self, session_id: str) -> Optional[Agent]:
         if session_id not in self._cache:
             return None
         self._cache.move_to_end(session_id)
         return self._cache[session_id]
 
-    def put(self, session_id: str, agent: DeepAgent) -> None:
+    def put(self, session_id: str, agent: Agent) -> None:
         if session_id in self._cache:
             # A rebuild reuses the same daemon session name, so its browser
             # tool must stay registered instead of being closed here.
@@ -366,7 +373,7 @@ class LRUAgentCache:
         """
         return session_id in self._cache
 
-    def peek(self, session_id: str) -> Optional[DeepAgent]:
+    def peek(self, session_id: str) -> Optional[Agent]:
         """Return cached Agent without modifying LRU ordering."""
         return self._cache.get(session_id)
 

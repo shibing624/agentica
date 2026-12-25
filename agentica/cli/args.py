@@ -242,7 +242,7 @@ def parse_args():
         help="Additional tools to enable (on top of built-in tools)",
     )
     parser.add_argument(
-        "--no-experience", action="store_true", help="Disable DeepAgent experience capture and self-evolution hooks"
+        "--no-experience", action="store_true", help="Disable experience capture and self-evolution hooks"
     )
     parser.add_argument(
         "--evict",

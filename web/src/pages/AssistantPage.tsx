@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import * as api from "../api";
+import { CopyIconButton } from "../components/CopyButton";
 import { Dialog } from "../components/Dialog";
-import { getStrings, useStrings, type Strings } from "../i18n";
+import { useStrings, type Strings } from "../i18n";
+import { IconSliders, IconSpinner } from "../icons";
 import { showToast } from "../store";
 
 type EnvVar = { name: string; example: string };
@@ -118,7 +120,7 @@ function WebCard({
           <button type="button" className="config-path-link asst-url-link" onClick={() => void open()} title={url}>
             {url}
           </button>
-          <button className="cron-act" onClick={() => void copyText(url)}>{S.common.copy}</button>
+          <CopyIconButton className="cron-act icon-btn" title={S.common.copy} text={url} />
         </div>
         <div className="asst-meta">
           {S.assistant.bind(listen.host, listen.port)}
@@ -211,8 +213,15 @@ function WeChatRow({
           <a className="asst-guide" href={guideUrl} target="_blank" rel="noreferrer">{S.assistant.guide}</a>
         </div>
         <div className="asst-row-actions">
-          <button className="cron-act" onClick={() => void start()} disabled={busy}>
-            {busy ? S.assistant.qrBusy : S.assistant.configure}
+          <button
+            type="button"
+            className="cron-act icon-btn"
+            title={busy ? S.assistant.qrBusy : S.assistant.configure}
+            aria-label={busy ? S.assistant.qrBusy : S.assistant.configure}
+            onClick={() => void start()}
+            disabled={busy}
+          >
+            {busy ? <IconSpinner /> : <IconSliders />}
           </button>
         </div>
       </div>
@@ -247,7 +256,15 @@ function ImRow({
       </div>
       <div className="asst-row-actions">
         <a className="asst-guide" href={guideUrl} target="_blank" rel="noreferrer">{S.assistant.guide}</a>
-        <button className="cron-act" onClick={onConfigure}>{S.assistant.configure}</button>
+        <button
+          type="button"
+          className="cron-act icon-btn"
+          title={S.assistant.configure}
+          aria-label={S.assistant.configure}
+          onClick={onConfigure}
+        >
+          <IconSliders />
+        </button>
       </div>
     </div>
   );
@@ -278,7 +295,7 @@ function HowToDialog({
         <>
           <div className="asst-env-head">
             <span>{S.assistant.envTitle}</span>
-            <button className="cron-act" onClick={() => void copyText(envBlock)}>{S.assistant.copyEnv}</button>
+            <CopyIconButton className="cron-act icon-btn" title={S.assistant.copyEnv} text={envBlock} />
           </div>
           <pre className="asst-env">{envBlock}</pre>
         </>
@@ -297,9 +314,4 @@ function statusBadge(S: Strings, ch: ChannelRow): { kind: string; label: string 
   if (ch.connected) return { kind: "on", label: S.assistant.connected };
   if (ch.configured) return { kind: "fail", label: S.assistant.failed };
   return { kind: "off", label: S.assistant.off };
-}
-
-async function copyText(text: string) {
-  await navigator.clipboard.writeText(text);
-  showToast(getStrings().common.copied);
 }

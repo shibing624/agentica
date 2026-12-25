@@ -79,7 +79,7 @@ Agent 会自动调用 `save_memory` 把它分类存进 `~/.agentica/workspace/us
 
 索引平时随会话日志同步写入。第一次用时，后台会把已有的会话记录补进索引，之后只读新增部分（实测约 6000 条提问，首次 3.6 秒，之后约 0.05 秒）。
 
-在 Python 里打开同一套记忆，见 [Agent 与 DeepAgent](agent.md#长期记忆)。
+在 Python 里打开同一套记忆，见 [Agent 与 Presets](agent.md#长期记忆workspace--memorymiddleware)（或直接使用 `agentica.presets.workspace_agent()` 与 `agentica.toolsets.MemoryToolset`）。
 
 ---
 

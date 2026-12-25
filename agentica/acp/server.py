@@ -29,7 +29,7 @@ from agentica.utils.log import logger, route_console_logging_to_stderr
 
 if TYPE_CHECKING:
     from agentica.agent import Agent
-    from agentica.model.base import Model
+    from agentica.llm import Model
 
 
 class ACPServer:

@@ -39,7 +39,7 @@ Every surface shares the same local memory, skills, and session history on your 
 | **⌨️ CLI Terminal** | Coding, debugging, and running parallel sessions in the terminal | [CLI installation & terminal guide](https://shibing624.github.io/agentica/getting-started/terminal) |
 | **🌐 Local Web** | Browser workspaces and multiple accounts | [Web & Desktop](https://shibing624.github.io/agentica/advanced/gateway) |
 | **📱 WeChat / IM** | Control this machine from WeChat, Feishu, WeCom, or Telegram | [WeChat & IM](https://shibing624.github.io/agentica/advanced/im) |
-| **🐍 Python SDK & 📦 npm SDK** | Embedding agents in Python services or calling the gateway from Node / TypeScript | [Python Quickstart](https://shibing624.github.io/agentica/getting-started/quickstart) · [TypeScript SDK (`@agentica-ai/sdk`)](https://shibing624.github.io/agentica/advanced/gateway) |
+| **🐍 Python SDK v2 & 📦 npm SDK** | Four-layer Python SDK (`create_model`, `run`/`stream`/`Event`, `Middleware`, `Toolsets`, `Presets`, `agentica-contrib-tools`) or TypeScript client | [Python Quickstart](https://shibing624.github.io/agentica/getting-started/quickstart) · [SDK v2 Spec](https://github.com/shibing624/agentica/blob/main/docs/SDK_V2_SPEC.md) · [TypeScript SDK (`@agentica-ai/sdk`)](https://shibing624.github.io/agentica/advanced/gateway) |
 
 <p align="center">
   <a href="https://shibing624.github.io/agentica/desktop/">
@@ -92,12 +92,47 @@ Link WeChat with a QR code (plus Feishu, WeCom, Telegram, QQ, DingTalk, and Slac
 
 ---
 
+## Python SDK v2 at a Glance
+
+Lean core with zero heavy eager imports, cleanly layered (`agentica.llm` → `agentica.run` → `middleware`/`toolsets`/`sessions`/`sandbox` → `presets`), plus optional third-party tools in `agentica-contrib-tools`:
+
+```python
+import asyncio
+from agentica import Agent, run, stream, RunOptions
+from agentica.presets import coding_agent
+from agentica.run.events import TextDeltaEvent, ToolCallStartEvent
+
+async def main():
+    # 1) Minimal Agent + run()
+    res = await run(
+        Agent(model="openai:gpt-4o-mini", instructions="Be concise."),
+        "Explain prompt caching in one sentence.",
+        options=RunOptions(max_turns=5),
+    )
+    print(res.content)
+
+    # 2) Composable preset + typed Event stream
+    coder = coding_agent(model="deepseek:deepseek-chat", work_dir=".", permission="auto")
+    async for ev in stream(coder, "Summarize the repository layout"):
+        match ev:
+            case TextDeltaEvent(delta=t):
+                print(t, end="", flush=True)
+            case ToolCallStartEvent(name=n):
+                print(f"\n[tool] {n}")
+
+asyncio.run(main())
+```
+
+See the single-page spec in [`docs/SDK_V2_SPEC.md`](https://github.com/shibing624/agentica/blob/main/docs/SDK_V2_SPEC.md) and optional integrations in [`contrib-tools/README.md`](https://github.com/shibing624/agentica/blob/main/contrib-tools/README.md).
+
+---
+
 ## Documentation & Examples
 
 - **Documentation site**: **https://shibing624.github.io/agentica**
-- **Popular guides**: [Download the Desktop App](https://shibing624.github.io/agentica/desktop/) · [Installation & Configuration](https://shibing624.github.io/agentica/getting-started/installation) · [Web & IM](https://shibing624.github.io/agentica/advanced/gateway) · [CLI Terminal](https://shibing624.github.io/agentica/getting-started/terminal) · [Long-running tasks](https://shibing624.github.io/agentica/guides/long_running_tasks) · [Python SDK Quickstart](https://shibing624.github.io/agentica/getting-started/quickstart)
-- **Runnable examples**: [examples/](https://github.com/shibing624/agentica/tree/main/examples) (basics, multi-agent patterns, MCP, and end-to-end applications)
-- **Developer internals**: [Architecture & Execution Engine](https://shibing624.github.io/agentica/introduction/architecture)
+- **Popular guides**: [Download the Desktop App](https://shibing624.github.io/agentica/desktop/) · [Installation & Configuration](https://shibing624.github.io/agentica/getting-started/installation) · [Web & IM](https://shibing624.github.io/agentica/advanced/gateway) · [CLI Terminal](https://shibing624.github.io/agentica/getting-started/terminal) · [Long-running tasks](https://shibing624.github.io/agentica/guides/long_running_tasks) · [Python SDK v2 Quickstart](https://shibing624.github.io/agentica/getting-started/quickstart) · [SDK v2 Spec](https://github.com/shibing624/agentica/blob/main/docs/SDK_V2_SPEC.md)
+- **Runnable examples**: [examples/](https://github.com/shibing624/agentica/tree/main/examples) (basics, middleware/toolsets, multi-agent patterns, MCP, and end-to-end applications)
+- **Developer internals**: [Architecture & Execution Engine](https://shibing624.github.io/agentica/introduction/architecture) · [Public API Contract](https://github.com/shibing624/agentica/blob/main/docs/API.md)
 
 ---
 

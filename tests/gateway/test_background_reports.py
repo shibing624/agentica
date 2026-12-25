@@ -223,6 +223,9 @@ def test_an_automated_turn_does_not_name_the_chat(tmp_path, monkeypatch):
     class Agent:
         tools = []
 
+        def subscribe(self, *_a, **_k):
+            return lambda: None
+
         async def run_stream(self, *_a, **_k):
             if False:
                 yield None
@@ -632,9 +635,9 @@ def test_the_web_report_is_waited_for_in_the_log_and_not_forever(tmp_path, monke
 
 def test_chat_stream_fires_on_user_logged_before_llm_reply_finishes(tmp_path, monkeypatch):
     """End-to-end wiring: Runner._persist_and_notify_user_message fires the
-    RunConfig.on_user_logged callback right when SessionLog appends the report,
+    RunMetadata.on_user_logged callback right when SessionLog appends the report,
     while the model call itself is still suspended."""
-    from agentica.model.openai import OpenAIChat
+    from agentica.llm import OpenAIModel
     from agentica.model.response import ModelResponse
 
     monkeypatch.setattr(svc_mod, "get_profiles", lambda: {})
@@ -647,10 +650,9 @@ def test_chat_stream_fires_on_user_logged_before_llm_reply_finishes(tmp_path, mo
 
     llm_gate = asyncio.Event()
 
-    class _WaitModel(OpenAIChat):
-        async def response_stream(self, messages, **kwargs):
-            await llm_gate.wait()
-            yield ModelResponse(content="ok")
+    async def _wait_response_stream(messages, **kwargs):
+        await llm_gate.wait()
+        yield ModelResponse(content="ok")
 
     async def scenario():
         svc = AgentService(workspace_path=str(tmp_path / "ws"))
@@ -663,7 +665,9 @@ def test_chat_stream_fires_on_user_logged_before_llm_reply_finishes(tmp_path, mo
         work.mkdir()
         svc.set_session_work_dir("s-wire", str(work))
         agent = await svc._get_agent("s-wire", for_run=True)
-        agent.model = _WaitModel(id="gpt-4o-mini", api_key="sk-test")
+        wait_model = OpenAIModel(model="gpt-4o-mini", api_key="sk-test")
+        monkeypatch.setattr(wait_model, "response_stream", _wait_response_stream)
+        agent.model = wait_model
         agent.auxiliary_model = agent.model
 
         logged = asyncio.Event()

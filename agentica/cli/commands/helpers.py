@@ -108,18 +108,19 @@ def _run_async_safe(coro):
 
 
 def _count_enabled_skills(agent) -> Optional[int]:
-    """Count enabled skills on the agent's SkillTool, or None when no SkillTool.
+    """Count enabled skills on the agent's SkillToolset, or None when absent.
 
-    External boundary: SkillTool registry / disk-backed usage loading can fail
+    External boundary: SkillToolset registry / disk-backed usage loading can fail
     in odd environments, and /status must never crash on it, so any failure
     reports "unavailable" (None) instead of raising.
     """
     from agentica.tools.skill_tool import SkillTool
+    from agentica.toolsets import SkillToolset
 
     if not agent or not agent.tools:
         return None
     for tool in agent.tools:
-        if isinstance(tool, SkillTool):
+        if isinstance(tool, (SkillToolset, SkillTool)):
             try:
                 return len(tool._get_enabled_skills())
             except Exception:
@@ -223,13 +224,14 @@ def _set_skill_runtime_state(ctx: CommandContext, name: str, enabled: bool) -> O
 
 
 def _update_task_tool_auxiliary_model(agent, auxiliary_model) -> None:
-    """Repoint the BuiltinTaskTool's cheap-tier model on the live agent."""
+    """Repoint the SubagentToolset's cheap-tier model on the live agent."""
     from agentica.tools.builtin_task_tool import BuiltinTaskTool
+    from agentica.toolsets import SubagentToolset
 
     if not agent or not agent.tools:
         return
     for tool in agent.tools:
-        if isinstance(tool, BuiltinTaskTool):
+        if isinstance(tool, (SubagentToolset, BuiltinTaskTool)):
             tool._auxiliary_model = auxiliary_model
             return
 

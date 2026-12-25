@@ -23,7 +23,7 @@
 | **用桌面端，打开即用** | [下载桌面版](https://shibing624.github.io/agentica/desktop/) |
 | **用网页** | [Web 与桌面端](advanced/gateway.md)（`uv tool install "agentica[gateway]"` → `agentica-gateway`） |
 | **在手机微信里遥控电脑上的会话** | [微信与 IM](advanced/im.md) |
-| **在自己的 Python 项目里嵌入 Agent** | 1. [5 分钟上手 (SDK)](getting-started/quickstart.md)（`uv add agentica`）<br>2. [Agent 与 DeepAgent](concepts/agent.md) · [最佳实践配方](guides/best_practices.md) |
+| **在自己的 Python 项目里嵌入 Agent** | 1. [5 分钟上手 (SDK v2)](getting-started/quickstart.md)（`uv add agentica`）<br>2. [Agent 与 Presets](concepts/agent.md) · [SDK v2 速查规范](SDK_V2_SPEC.md) · [最佳实践配方](guides/best_practices.md) |
 | **了解内部架构与设计原因（开发者选读）** | [架构与内部实现](introduction/architecture.md) · [内置工具设计判据](concepts/builtin-tool-bar.md) |
 
 ---
@@ -64,20 +64,23 @@ agentica
 
 | 文档 | 内容 |
 |------|------|
-| [5 分钟上手 (SDK)](getting-started/quickstart.md) | 同步/异步、流式输出、绑定工具 |
-| [Agent 与 DeepAgent](concepts/agent.md) | 轻量 `Agent` 与全功能预设 |
-| [工具与自定义工具](concepts/tools.md) | 内置工具、`@tool`、搜索引擎 |
-| [MCP](advanced/mcp.md) | stdio / SSE / HTTP |
-| [最佳实践](guides/best_practices.md) | 即拷即用的配方 |
+| [5 分钟上手 (SDK v2)](getting-started/quickstart.md) | `create_model`、`run`/`stream`、`@tool`、`ToolContext` |
+| [Agent 与 Presets](concepts/agent.md) | `Agent`、`Session` 与 `coding_agent` / `workspace_agent` / `deep_agent` |
+| [Tools 与 Toolsets](concepts/tools.md) | `agentica.toolsets`、`@tool`、DI 依赖注入与 `agentica-contrib-tools` |
+| [Middleware 与 Hooks](advanced/hooks.md) | 洋葱模型中间件、权限、压缩与守卫 |
+| [MCP](advanced/mcp.md) | `MCPToolset` / `MultiMCPToolset`（stdio / SSE） |
+| [最佳实践](guides/best_practices.md) | 即拷即用的 SDK v2 配方 |
 
 ### 参考
 
 | 文档 | 内容 |
 |------|------|
+| [SDK v2 速查规范](SDK_V2_SPEC.md) | 一页纸完整分层与 5 个规范模式 |
+| [Public API](API.md) | Tier 1–3 稳定度分层与 Layer 0–3 导出表 |
+| [SDK API](api/agent.md) | `Agent`、`run`/`stream`/`agent_loop`、`RunOptions`、`Event`、`Presets` |
 | [配置文件](guides/config.md) | `~/.agentica/config.yaml` |
-| [模型速查](guides/models.md) | 各家模型的配置示例 |
-| [Agent API](api/agent.md) | `Agent`、`PromptConfig`、`ToolConfig`、`RunResponse` |
-| [架构](introduction/architecture.md) | 执行循环、缓存快照、压缩不变量 |
+| [模型速查](guides/models.md) | `agentica.llm` 各家模型配置示例 |
+| [架构](introduction/architecture.md) | Layer 0–3 分层架构、执行循环、缓存快照与压缩不变量 |
 
 ---
 

@@ -43,7 +43,7 @@ def _create_agent(config, work_dir):
     }
     with (
         patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
-        patch("agentica.agent.deep.DeepAgent", FakeDeepAgent),
+        patch("agentica.presets.deep_agent", FakeDeepAgent),
     ):
         agent = create_agent(
             full_config,

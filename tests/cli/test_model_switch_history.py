@@ -9,16 +9,13 @@ import pytest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agentica.agent import Agent
+from agentica import Agent, Message, RunResult
 from agentica.agent.history_filter import ensure_history_portable, model_identity
 from agentica.guardrails import GuardrailOutput, InputGuardrailTripwireTriggered, input_guardrail
+from agentica.llm import AnthropicModel, OpenAIModel
 from agentica.memory.models import AgentRun
 from agentica.memory.working import WorkingMemory
-from agentica.model.anthropic.claude import Claude
-from agentica.model.message import Message
-from agentica.model.openai.chat import OpenAIChat
 from agentica.model.response import ModelResponse
-from agentica.run.response import RunResponse
 
 
 def _claude_round_memory() -> WorkingMemory:
@@ -42,7 +39,7 @@ def _claude_round_memory() -> WorkingMemory:
     ]
     memory = WorkingMemory()
     memory.add_messages(history)
-    memory.add_run(AgentRun(response=RunResponse(messages=list(history))))
+    memory.add_run(AgentRun(response=RunResult(messages=list(history))))
     return memory
 
 
@@ -61,8 +58,8 @@ def test_rebuilding_the_same_model_leaves_history_untouched():
     """A profile switch that lands on the same model keeps the signed thinking
     and the exact prefix the provider has cached."""
     before, memory = _switch(
-        Claude(id="claude-opus-5", api_key="k", base_url="https://gw/a"),
-        Claude(id="claude-opus-5", api_key="k", base_url="https://gw/a"),
+        AnthropicModel(id="claude-opus-5", api_key="k", base_url="https://gw/a"),
+        AnthropicModel(id="claude-opus-5", api_key="k", base_url="https://gw/a"),
     )
     after = memory.runs[0].response.messages
     assert all(a is b for a, b in zip(after, before)) and len(after) == len(before)
@@ -70,8 +67,8 @@ def test_rebuilding_the_same_model_leaves_history_untouched():
 
 def test_another_model_gets_the_tool_round_without_thinking():
     _, memory = _switch(
-        Claude(id="claude-opus-5", api_key="k"),
-        OpenAIChat(id="gpt-5", api_key="k"),
+        AnthropicModel(id="claude-opus-5", api_key="k"),
+        OpenAIModel(id="gpt-5", api_key="k"),
     )
     messages = memory.runs[0].response.messages
     assert [m.role for m in messages] == ["user", "assistant", "tool", "assistant"]
@@ -81,19 +78,19 @@ def test_another_model_gets_the_tool_round_without_thinking():
 
 
 def test_same_id_on_another_endpoint_counts_as_a_switch():
-    assert model_identity(Claude(id="claude-opus-5", api_key="k", base_url="https://gw/a")) != model_identity(
-        Claude(id="claude-opus-5", api_key="k", base_url="https://gw/b")
+    assert model_identity(AnthropicModel(id="claude-opus-5", api_key="k", base_url="https://gw/a")) != model_identity(
+        AnthropicModel(id="claude-opus-5", api_key="k", base_url="https://gw/b")
     )
     _, memory = _switch(
-        Claude(id="claude-opus-5", api_key="k", base_url="https://gw/a"),
-        Claude(id="claude-opus-5", api_key="k", base_url="https://gw/b"),
+        AnthropicModel(id="claude-opus-5", api_key="k", base_url="https://gw/a"),
+        AnthropicModel(id="claude-opus-5", api_key="k", base_url="https://gw/b"),
     )
     assert not any(isinstance(m.content, list) for m in memory.runs[0].response.messages)
 
 
 def test_same_id_on_another_wire_counts_as_a_switch():
-    assert model_identity(Claude(id="claude-opus-5", api_key="k")) != model_identity(
-        OpenAIChat(id="claude-opus-5", api_key="k")
+    assert model_identity(AnthropicModel(id="claude-opus-5", api_key="k")) != model_identity(
+        OpenAIModel(id="claude-opus-5", api_key="k")
     )
 
 
@@ -101,7 +98,7 @@ def test_a_fresh_history_is_left_alone_and_claimed_by_the_model():
     """No request yet (or history replayed from the log, already portable):
     there is nothing model-bound to strip."""
     agent = SimpleNamespace(
-        model=OpenAIChat(id="gpt-5", api_key="k"),
+        model=OpenAIModel(id="gpt-5", api_key="k"),
         working_memory=_claude_round_memory(),
         _history_model_identity=None,
     )
@@ -150,7 +147,7 @@ def _history_signatures(agent):
 
 
 def _opus():
-    return Claude(id="claude-opus-5", api_key="k", base_url="https://gw/a")
+    return AnthropicModel(id="claude-opus-5", api_key="k", base_url="https://gw/a")
 
 
 def test_switching_away_and_back_before_any_request_keeps_signed_thinking():
@@ -160,7 +157,7 @@ def test_switching_away_and_back_before_any_request_keeps_signed_thinking():
     _run(agent, agent.model, "first")
     assert _history_signatures(agent) == ["sig-claude-opus-5"]
 
-    agent.model = OpenAIChat(id="gpt-5", api_key="k")  # /model B, no request
+    agent.model = OpenAIModel(id="gpt-5", api_key="k")  # /model B, no request
     request = _run(agent, _opus(), "second")  # /model A, then a request
 
     assert _history_signatures(agent)[0] == "sig-claude-opus-5"
@@ -171,7 +168,7 @@ def test_the_next_request_on_another_model_carries_the_history_over():
     agent = Agent(model=_opus(), add_history_to_context=True)
     _run(agent, agent.model, "first")
 
-    request = _run(agent, OpenAIChat(id="gpt-5", api_key="k"), "second")
+    request = _run(agent, OpenAIModel(id="gpt-5", api_key="k"), "second")
 
     assert "sig-claude-opus-5" not in repr([m.content for m in request])
     assert "done" in repr([m.content for m in request if m.role == "assistant"])
@@ -188,7 +185,7 @@ def test_guardrail_block_on_another_model_does_not_claim_or_rewrite_history():
     _run(agent, opus, "first")
     original_identity = agent._history_model_identity
 
-    agent.model = OpenAIChat(id="gpt-5", api_key="k")
+    agent.model = OpenAIModel(id="gpt-5", api_key="k")
     agent.input_guardrails = [block]
     with pytest.raises(InputGuardrailTripwireTriggered):
         agent.run_sync("blocked")
@@ -207,7 +204,7 @@ def test_explicit_messages_request_does_not_rewrite_unused_working_history():
     _run(agent, opus, "first")
     original_identity = agent._history_model_identity
 
-    other = OpenAIChat(id="gpt-5", api_key="k")
+    other = OpenAIModel(id="gpt-5", api_key="k")
     agent.model = other
     with patch.object(other, "response", new=_scripted(other, [])):
         agent.run_sync(messages=[Message(role="user", content="standalone")])

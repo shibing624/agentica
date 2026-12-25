@@ -158,7 +158,7 @@ class TestRunUnderMandate:
         seen = {}
 
         class _Agent:
-            async def run(self, message, config=None):
+            async def run(self, message, config=None, **_kwargs):
                 seen["message"], seen["config"] = message, config
                 return SimpleNamespace(content="ok", cost_tracker=None)
 
@@ -184,7 +184,7 @@ class TestRunUnderMandate:
         seen = {}
 
         class _Agent:
-            async def run(self, message, config=None):
+            async def run(self, message, config=None, **_kwargs):
                 return SimpleNamespace(content="ok", cost_tracker=None)
 
         def factory(**kw):
@@ -194,6 +194,48 @@ class TestRunUnderMandate:
         with patch("agentica.cron.cli_runner.live_cli_peer", return_value=None):
             out = asyncio.run(CliAgentRunner(factory).run("p", {"job_id": "j1", "session_id": ""}))
         assert seen["session_id"] and out.session_id == seen["session_id"]
+
+    def test_cli_runner_invokes_v2_run_with_run_options_and_metadata(self):
+        from agentica import RunMetadata, RunOptions, RunResult
+        from agentica.cron.cli_runner import CliAgentRunner
+        from agentica.run.context import RunSource
+
+        fake_agent = SimpleNamespace(_session_log=None)
+        captured = {}
+
+        async def _fake_run(agent, message, *, options=None, **_kwargs):
+            captured["agent"] = agent
+            captured["message"] = message
+            captured["options"] = options
+            return RunResult(content="cron done")
+
+        with (
+            patch("agentica.cron.cli_runner.live_cli_peer", return_value=None),
+            patch("agentica.cron.cli_runner.run", side_effect=_fake_run),
+        ):
+            out = asyncio.run(
+                CliAgentRunner(lambda **_kw: fake_agent).run(
+                    "nightly report",
+                    {
+                        "job_id": "j7",
+                        "job_name": "nightly",
+                        "session_id": "s-cron",
+                        "ticket_id": "tk-cron",
+                    },
+                )
+            )
+
+        assert out.content == "cron done"
+        assert out.session_id == "s-cron"
+        assert captured["agent"] is fake_agent
+        assert captured["message"] == "nightly report"
+        opts = captured["options"]
+        assert isinstance(opts, RunOptions)
+        assert isinstance(opts.metadata, RunMetadata)
+        assert opts.metadata.source == RunSource.cron
+        assert opts.metadata.automated_input is True
+        assert opts.metadata.input_meta == {"cron_job": {"id": "j7", "name": "nightly"}}
+        assert opts.metadata.ticket_id == "tk-cron"
 
     def test_cli_runner_hands_the_prompt_to_a_terminal_that_has_the_conversation_open(self):
         from agentica.cron.cli_runner import CliAgentRunner

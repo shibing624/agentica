@@ -31,8 +31,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
 
 from pydantic import BaseModel, Field
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, run
 from agentica.tools.search_bocha_tool import SearchBochaTool
 
 
@@ -87,7 +86,7 @@ class VerificationResult(BaseModel):
 # 1. Planner Agent
 planner_agent = Agent(
     name="FinancialPlanner",
-    model=OpenAIChat(),
+    model="openai:gpt-4o-mini",
     description=(
         "Given a financial research query, produce a list of web searches to gather "
         "comprehensive data: financials, competitors, industry trends, risks, news. "
@@ -99,7 +98,7 @@ planner_agent = Agent(
 # 2. Search Agent
 search_agent = Agent(
     name="FinancialSearcher",
-    model=OpenAIChat(),
+    model="openai:gpt-4o-mini",
     description=(
         "Search the web for the given query and produce a concise summary of findings. "
         "Focus on financial data, metrics, and facts. 2-3 paragraphs, 300 words max."
@@ -110,7 +109,7 @@ search_agent = Agent(
 # 3. Fundamentals Analysis Agent (will be used as tool)
 fundamentals_agent = Agent(
     name="FundamentalsAnalyst",
-    model=OpenAIChat(),
+    model="openai:gpt-4o-mini",
     description=(
         "Analyze the provided financial data and produce a summary of key fundamental metrics: "
         "revenue, profit margins, growth rates, P/E ratio, debt levels, and competitive position."
@@ -121,7 +120,7 @@ fundamentals_agent = Agent(
 # 4. Risk Analysis Agent (will be used as tool)
 risk_agent = Agent(
     name="RiskAnalyst",
-    model=OpenAIChat(),
+    model="openai:gpt-4o-mini",
     description=(
         "Analyze the provided data for risk factors: market risk, regulatory risk, "
         "competition, supply chain vulnerabilities, and macro-economic threats."
@@ -132,7 +131,7 @@ risk_agent = Agent(
 # 5. Writer Agent (tools will be injected at runtime)
 writer_agent = Agent(
     name="FinancialWriter",
-    model=OpenAIChat(id="gpt-4o"),
+    model="openai:gpt-4o",
     description=(
         "Write a comprehensive financial research report based on the provided search results.\n\n"
         "STRICT RULES:\n"
@@ -156,7 +155,7 @@ writer_agent = Agent(
 # 6. Verifier Agent
 verifier_agent = Agent(
     name="ReportVerifier",
-    model=OpenAIChat(),
+    model="openai:gpt-4o-mini",
     description=(
         "Audit the financial research report for:\n"
         "1. Internal consistency (no contradicting statements)\n"
@@ -190,7 +189,7 @@ def summary_extractor(run_response) -> str:
 async def plan_searches(query: str) -> SearchPlan:
     """Stage 1: Generate a financial search plan."""
     print("[Stage 1] Planning financial research searches...")
-    result = await planner_agent.run(f"Financial research query: {query}")
+    result = await run(planner_agent, f"Financial research query: {query}")
     plan = result.content
     if not isinstance(plan, SearchPlan):
         # Fallback: create a minimal default plan
@@ -205,8 +204,9 @@ async def plan_searches(query: str) -> SearchPlan:
 async def execute_single_search(item: SearchItem, index: int, total: int) -> str:
     """Execute a single search."""
     try:
-        result = await search_agent.run(
-            f"Search for: {item.query}\nReason: {item.reason}"
+        result = await run(
+            search_agent,
+            f"Search for: {item.query}\nReason: {item.reason}",
         )
         return result.content or ""
     except Exception as e:
@@ -271,7 +271,7 @@ async def write_report(query: str, search_results: List[str]) -> FinancialReport
     )
     prompt = f"Financial Research Query: {query}\n\nSearch Results:\n{search_text}"
 
-    result = await writer_with_tools.run(prompt)
+    result = await run(writer_with_tools, prompt)
     report = result.content
     if isinstance(report, FinancialReportData):
         print("  -> Report generated (structured)")
@@ -290,7 +290,7 @@ async def write_report(query: str, search_results: List[str]) -> FinancialReport
 async def verify_report(report: FinancialReportData) -> VerificationResult:
     """Stage 4: Verify the report for consistency and reliability."""
     print("\n[Stage 4] Verifying report...")
-    result = await verifier_agent.run(report.markdown_report)
+    result = await run(verifier_agent, report.markdown_report)
     verification = result.content
     if isinstance(verification, VerificationResult):
         status = "PASSED" if verification.verified else "FAILED"

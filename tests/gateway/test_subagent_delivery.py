@@ -7,9 +7,9 @@ import pytest
 
 pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
 
-from agentica.agent.base import Agent
+from agentica import Agent, RunResult
 from agentica.config import profiles
-from agentica.model.openai import OpenAIChat
+from agentica.llm import OpenAIModel
 from agentica.model.response import ModelResponse
 from agentica_gateway import deps, main
 from agentica_gateway.services import live_turn
@@ -57,13 +57,13 @@ async def test_finished_report_steers_once_or_wakes_original_session_after_last_
 async def test_late_report_opens_one_automated_web_turn_without_command_dispatch(svc, tmp_path, monkeypatch):
     seen = []
 
-    class Model(OpenAIChat):
-        async def response_stream(self, messages, **kwargs):
-            seen.append(messages[-1].content)
-            yield ModelResponse(content="noted")
+    async def _fake_response_stream(messages, **kwargs):
+        seen.append(messages[-1].content)
+        yield ModelResponse(content="noted")
 
-    agent = Agent(user_id="alice", session_id="s", session_base_dir=str(tmp_path),
-                  model=Model(id="gpt-4o-mini", api_key="sk-test"))
+    model = OpenAIModel(model="gpt-4o-mini", api_key="sk-test")
+    monkeypatch.setattr(model, "response_stream", _fake_response_stream)
+    agent = Agent(user_id="alice", session_id="s", session_base_dir=str(tmp_path), model=model)
     monkeypatch.setattr(svc, "_build_agent", lambda *args: agent)
     monkeypatch.setattr(svc, "expand_skill_invocation", lambda text: pytest.fail("automated commands are inert"))
     monkeypatch.setattr(deps, "im_bot", None)
@@ -249,7 +249,6 @@ async def test_idle_subagent_honors_quiet_and_shared_wake_budget(svc, monkeypatc
 
 @pytest.mark.asyncio
 async def test_cache_invalidation_and_eviction_do_not_kill_active_subagents(svc, tmp_path, monkeypatch):
-    from agentica.run.response import RunResponse
     from agentica.subagents import SubagentRegistry
 
     started = asyncio.Event()
@@ -259,11 +258,11 @@ async def test_cache_invalidation_and_eviction_do_not_kill_active_subagents(svc,
         started.set()
         while not release.is_set():
             await asyncio.sleep(0.01)
-        yield RunResponse(content="child survived eviction")
+        yield RunResult(content="child survived eviction")
 
     monkeypatch.setattr(Agent, "run_stream", stream)
     real_agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini", api_key="sk-test"),
+        model=OpenAIModel(model="gpt-4o-mini", api_key="sk-test"),
         user_id="alice",
         session_id="s-active",
         session_base_dir=str(tmp_path / "sess"),
@@ -302,7 +301,7 @@ async def test_cache_invalidation_and_eviction_do_not_kill_active_subagents(svc,
 
     # Even if a replacement agent is built and put into cache, the old agent is not closed mid-child.
     replacement = Agent(
-        model=OpenAIChat(id="gpt-4o-mini", api_key="sk-test"),
+        model=OpenAIModel(model="gpt-4o-mini", api_key="sk-test"),
         user_id="alice",
         session_id="s-active",
         session_base_dir=str(tmp_path / "sess"),
@@ -616,7 +615,6 @@ async def test_delete_session_after_work_dir_rebind_cleans_subagents_and_blocks_
     from pathlib import Path
 
     from agentica.compression.tool_result_storage import get_tool_results_dir
-    from agentica.run.response import RunResponse
     from agentica.subagents import SubagentRegistry
     from agentica_gateway.services.agent_service import AgentService
 
@@ -637,7 +635,7 @@ async def test_delete_session_after_work_dir_rebind_cleans_subagents_and_blocks_
         started.set()
         while not release.is_set():
             await asyncio.sleep(0.01)
-        yield RunResponse(content="done")
+        yield RunResult(content="done")
 
     monkeypatch.setattr(Agent, "run_stream", stream)
 

@@ -175,5 +175,40 @@ class TestStreamSync:
         assert not asyncio.iscoroutinefunction(agent.run_stream_sync)
 
 
+class TestAgentTypedStreamMethods:
+    """Tests for SDK v2 Agent.stream() and Agent.stream_sync() yielding typed Events."""
+
+    @pytest.mark.asyncio
+    async def test_agent_stream_yields_typed_events(self):
+        from agentica.run.events import RunFinishedEvent, TextDeltaEvent
+
+        async def mock_stream(messages, **kwargs):
+            for p in ["Hello", " v2"]:
+                yield ModelResponse(content=p, event=ModelResponseEvent.assistant_response.value)
+
+        with patch.object(OpenAIChat, "response_stream", side_effect=mock_stream):
+            agent = Agent(name="A", model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"))
+            events = [ev async for ev in agent.stream("Hi")]
+
+        deltas = [ev.delta for ev in events if isinstance(ev, TextDeltaEvent)]
+        assert "".join(deltas) == "Hello v2"
+        assert isinstance(events[-1], RunFinishedEvent)
+
+    def test_agent_stream_sync_yields_typed_events(self):
+        from agentica.run.events import RunFinishedEvent, TextDeltaEvent
+
+        async def mock_stream(messages, **kwargs):
+            for p in ["Sync", " v2"]:
+                yield ModelResponse(content=p, event=ModelResponseEvent.assistant_response.value)
+
+        with patch.object(OpenAIChat, "response_stream", side_effect=mock_stream):
+            agent = Agent(name="A", model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"))
+            events = list(agent.stream_sync("Hi"))
+
+        deltas = [ev.delta for ev in events if isinstance(ev, TextDeltaEvent)]
+        assert "".join(deltas) == "Sync v2"
+        assert isinstance(events[-1], RunFinishedEvent)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

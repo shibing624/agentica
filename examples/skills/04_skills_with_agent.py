@@ -5,7 +5,7 @@
 
 This example shows how to:
 1. Match trigger commands and inject skill prompts into Agent
-2. Use SkillTool(custom_skill_dirs=...) to load SKILL.md folders at runtime
+2. Use SkillToolset(custom_skill_dirs=...) to load SKILL.md folders at runtime
 3. Use Agent.add_instruction() for dynamic prompt injection
 4. Handle skill-based conversations
 """
@@ -16,15 +16,15 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, create_model
-from agentica.tools.skill_tool import SkillTool
-from agentica.tools.builtin import BuiltinExecuteTool
+from agentica import Agent, create_model, run_sync
 from agentica.skills import (
     SkillLoader,
-    load_skills,
     get_skill_registry,
+    load_skills,
+    register_skill,
     reset_skill_registry,
 )
+from agentica.toolsets import ShellToolset, SkillToolset
 
 
 def demo_skill_injection():
@@ -42,7 +42,7 @@ def demo_skill_injection():
     agent = Agent(
         model=create_model("zhipuai:glm-4-flash"),
         instructions="You are a helpful coding assistant.",
-        tools=[BuiltinExecuteTool()],
+        tools=[ShellToolset()],
     )
 
     # Simulate user input with trigger
@@ -70,7 +70,7 @@ def demo_skill_injection():
         print(f"Skill prompt loaded ({len(message)} chars)")
 
         print(f"\nProcessing arguments: '{arguments}'")
-        # In real usage, you would call: agent.run_sync(message)
+        # In real usage, you would call: run_sync(agent, message)
 
     else:
         print(f"\nNo skill trigger detected in: '{user_input}'")
@@ -78,9 +78,9 @@ def demo_skill_injection():
 
 
 def demo_skill_tool_custom_dirs():
-    """Demo: Load a folder of SKILL.md packages through SkillTool."""
+    """Demo: Load a folder of SKILL.md packages through SkillToolset."""
     print("\n" + "=" * 60)
-    print("Demo 2: SkillTool custom_skill_dirs")
+    print("Demo 2: SkillToolset custom_skill_dirs")
     print("=" * 60)
 
     reset_skill_registry()
@@ -109,16 +109,16 @@ def normalize_name(value: str) -> str:
             encoding="utf-8",
         )
 
-        # Point at the parent folder. SkillTool discovers any child directory
+        # Point at the parent folder. SkillToolset discovers any child directory
         # that contains SKILL.md, matching the common "drop in a skill folder"
         # workflow used by coding agents.
-        skill_tool = SkillTool(custom_skill_dirs=[str(skills_root)])
+        skill_tool = SkillToolset(custom_skill_dirs=[str(skills_root)])
         skill_tool.initialize()
 
         agent = Agent(
             model=create_model("zhipuai:glm-4-flash"),
             instructions="You are a Python coding assistant.",
-            tools=[skill_tool, BuiltinExecuteTool()],
+            tools=[skill_tool, ShellToolset()],
         )
 
         print(f"Agent created: {agent.name or 'unnamed'}")
@@ -153,7 +153,7 @@ def demo_skill_based_agent():
             "Available skills:",
             skills_summary,
         ],
-        tools=[BuiltinExecuteTool()],
+        tools=[ShellToolset()],
     )
 
     def process_with_skills(user_message: str):
@@ -174,7 +174,7 @@ def demo_skill_based_agent():
 
         # Process the message
         print(f"Message: {actual_message}")
-        # response = agent.run_sync(actual_message)
+        # response = run_sync(agent, actual_message)
         # return response
 
     # Test with different inputs
@@ -197,8 +197,6 @@ def demo_custom_skill_with_agent():
     print("Demo 4: Custom Skill with Agent Execution")
     print("=" * 60)
 
-    from agentica.skills import register_skill
-
     # Register custom skill
     pwd_path = os.path.dirname(os.path.abspath(__file__))
     custom_skill_dir = os.path.join(pwd_path, "../data/skills/python-lib-analyzer")
@@ -217,11 +215,11 @@ def demo_custom_skill_with_agent():
                     "# Skill Instructions",
                     skill.get_prompt(),
                 ],
-                tools=[BuiltinExecuteTool()],
+                tools=[ShellToolset()],
             )
             query = "What are the main modules in numpy ?"
             if os.environ.get("RUN_SKILL_AGENT_LLM") == "1":
-                response = agent.run_sync(query)
+                response = run_sync(agent, query)
                 print(response.content)
             else:
                 print(f"Ready to run with injected skill. Query: {query}")

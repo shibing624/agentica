@@ -11,8 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from agentica import Agent
-from agentica.agent.deep import DeepAgent
+from agentica import Agent, RunMetadata, RunOptions
 from agentica.agent.approvals import (
     SessionGrants,
     apply_path_grant_on_agent,
@@ -20,8 +19,6 @@ from agentica.agent.approvals import (
     make_approve,
     sync_grants_from_project,
 )
-from agentica.agent.config import ExperienceConfig, ToolConfig, WorkspaceMemoryConfig
-from agentica.agent.permissions import validate_sandbox_mode
 from agentica.middleware.permission import validate_permission_mode
 from agentica.agent.runtime_spec import (
     build_product_agent_configs,
@@ -32,7 +29,6 @@ from agentica.agent.runtime_spec import (
 )
 from agentica.config.prefs import normalize_cli_prefs
 from agentica.config.profiles import get_setting, human_wait_timeout
-from agentica.run.config import RunConfig
 from agentica.run.context import RunSource
 from agentica.skills import load_system_skills
 from agentica.subagents import SubagentRegistry
@@ -52,9 +48,9 @@ def _pkg():
 
 
 class AgentBuilderMixin:
-    """Workspace init, DeepAgent construction, session locks, approvals, and ask callback."""
+    """Workspace init, Agent construction, session locks, approvals, and ask callback."""
 
-    _agent_builds: Dict[str, "asyncio.Future[DeepAgent]"]
+    _agent_builds: Dict[str, "asyncio.Future[Agent]"]
 
     def _has_active_subagents(self, key: str) -> bool:
         registry = SubagentRegistry()
@@ -219,8 +215,8 @@ class AgentBuilderMixin:
             )
             raise RuntimeError(f"AgentService init failed: {e}") from e
 
-    def _build_agent(self, session_id: str, owner: Optional[str] = None, under_own_lock: bool = False) -> DeepAgent:
-        """Build a new DeepAgent instance (sync, runs in thread)."""
+    def _build_agent(self, session_id: str, owner: Optional[str] = None, under_own_lock: bool = False) -> Agent:
+        """Build a new Agent instance via ``deep_agent()`` (sync, runs in thread)."""
         from agentica.model.cost import refresh_model_catalog_if_stale_in_background
         refresh_model_catalog_if_stale_in_background()
         pkg = _pkg()
@@ -299,7 +295,7 @@ class AgentBuilderMixin:
             builtin_memory=builtin_memory,
         )
         load_system_skills()
-        agent = pkg.DeepAgent(
+        agent = pkg.deep_agent(
             session_id=session_id,
             session_base_dir=log_dir,
             model=model,
@@ -319,7 +315,7 @@ class AgentBuilderMixin:
             debug=settings.debug,
             enable_long_term_memory=builtin_memory,
             # memory, skills, experience capture, workspace memory all on by
-            # DeepAgent default. ask_user_question is the builtin one, mounted
+            # deep_agent default. ask_user_question is the builtin one, mounted
             # where the CLI mounts it (same tool order); its callback answers
             # through the session's live turn instead of stdin.
             include_ask_user_question=True,
@@ -358,12 +354,12 @@ class AgentBuilderMixin:
 
         tool_count = len(agent.tools) if agent.tools else 0
         logger.info(
-            f"DeepAgent built: {tool_count} tools "
+            f"Agent built: {tool_count} tools "
             f"(extra={len(extra)})"
         )
         return agent
 
-    async def _get_agent(self, session_id: str, owner: Optional[str] = None, *, for_run: bool = False) -> DeepAgent:
+    async def _get_agent(self, session_id: str, owner: Optional[str] = None, *, for_run: bool = False) -> Agent:
         """Return the cached Agent for a session, creating one if absent.
 
         Concurrent callers share one build. Otherwise a usage poll racing a
@@ -372,7 +368,7 @@ class AgentBuilderMixin:
         """
         key = self._sk(session_id, owner)
 
-        def current(agent: DeepAgent) -> bool:
+        def current(agent: Agent) -> bool:
             return (
                 key not in self._stale_agents
                 and agent._session_model_selection == self.session_log_for(session_id, owner).model_selection()
@@ -405,7 +401,7 @@ class AgentBuilderMixin:
 
     async def _build_and_cache_agent(
         self, key: str, session_id: str, owner: Optional[str], under_own_lock: bool = False,
-    ) -> DeepAgent:
+    ) -> Agent:
         self._stale_agents.discard(key)
         selection = self.session_log_for(session_id, owner).model_selection()
 
@@ -602,7 +598,7 @@ class AgentBuilderMixin:
         return grants
 
     def _restore_path_grants(
-        self, agent: DeepAgent, session_id: str, owner: Optional[str] = None,
+        self, agent: Agent, session_id: str, owner: Optional[str] = None,
     ) -> None:
         """Re-apply in-session path grants after an Agent rebuild."""
         grants = self._grants_for(session_id, owner)
@@ -645,8 +641,7 @@ class AgentBuilderMixin:
 
         async def review(fc):
             agent = self._cache.get(self._sk(session_id, owner))
-            review_fn = getattr(agent, "review_tool_call", None) if agent is not None else None
-            return None if review_fn is None else await review_fn(fc)
+            return None if agent is None else await agent.review_tool_call(fc)
 
         return make_approve(
             get_mode=lambda: self.get_session_approval_mode(session_id, owner),
@@ -660,18 +655,22 @@ class AgentBuilderMixin:
             review=review,
         )
 
-    def _run_config_for_session(
+    def _run_options_for_session(
         self,
         session_id: str,
         source: RunSource,
         *,
         channel: Optional[str] = None,
-        stream_intermediate_steps: bool = False,
         automated: bool = False,
         input_meta: Optional[Dict[str, Any]] = None,
         on_user_logged: Optional[Callable[[], None]] = None,
-    ) -> RunConfig:
-        return RunConfig(
-            stream_intermediate_steps=stream_intermediate_steps, source=source, channel=channel,
-            automated_input=automated, input_meta=input_meta, on_user_logged=on_user_logged,
+    ) -> RunOptions:
+        return RunOptions(
+            metadata=RunMetadata(
+                source=source,
+                channel=channel,
+                automated_input=automated,
+                input_meta=input_meta,
+                on_user_logged=on_user_logged,
+            ),
         )

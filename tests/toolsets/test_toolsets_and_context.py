@@ -801,3 +801,12 @@ def test_web_toolset_clone_for_background_and_multi_mcp_toolset_clone():
     bg_multi = multi.clone_for_background()
     assert isinstance(bg_multi, MultiMCPToolset)
     assert len(bg_multi.tools) == 2
+
+
+def test_toolsets_exports_register_web_search_backend():
+    from agentica.tools.builtin.web_tools import register_web_search_backend as canonical
+    from agentica.toolsets import register_web_search_backend
+    from agentica.toolsets.web import register_web_search_backend as web_export
+
+    assert register_web_search_backend is canonical
+    assert web_export is canonical

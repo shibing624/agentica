@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+#### features
+
+- **补齐 `Agent.stream()` / `Agent.stream_sync()` 与 `print_stream()` 原生强类型 `Event` 支持**：
+  - `Agent` 新增 `agent.stream()` 与 `agent.stream_sync()` 方法，直接委托给 `agentica.run.streaming.stream()` / `stream_sync()`，与 `agent.run()` / `agent.run_sync()` 及顶层 `run()` / `stream()` 完全对称。
+  - `agentica.agent.printer.print_stream()` / `print_stream_sync()` 现同时支持 SDK v2 强类型 `Event` 流（`TextDeltaEvent`、`ReasoningDeltaEvent`、`ToolCallStartEvent`、`ToolCallEndEvent`）与旧 `RunResponse` 分块流，可直接 `await print_stream(stream(agent, ...))`。
+  - `agentica.toolsets` 与 `agentica.toolsets.web` 导出 `register_web_search_backend`，自定义搜索后端无需再从内部 `agentica.tools.builtin` 导入。
+- **CLI、Gateway/IM、ACP 与 Cron 产品层全面适配 SDK v2**：统一采用 `agentica.presets.deep_agent()` 构造产品级 Agent，迁移至 `run()` / `stream()` / `stream_sync()` 与强类型判别联合 `Event`、`RunOptions` / `RunMetadata`、`agentica.llm` 统一模型工厂及 `agentica.toolsets` 标准工具集。
+- **全面升级 SDK 文档与 `examples/` 至 SDK v2**：重写 `docs/`、`README.md`、`README_EN.md`、`contrib-tools/README.md` 与 `mkdocs.yml`（新增 `docs/SDK_V2_SPEC.md` 导航并更新分层架构与示例），并将 `examples/` 迁移至 SDK v2 且补充自动化 v2 契约校验测试。
+- **Web 设置与费用展示精简优化**：
+  - 常规设置新增「显示费用」（`show_cost`）开关且**默认关闭**，关闭后隐藏单轮用量面板、上下文总览（含子代理）及 Traces 页的 USD 费用显示，用户可按需在设置中开启。
+  - 常规设置隐藏「语言」「收起后的回复」「回合运行中按 Enter」下的长段说明文案；「记忆」页移除多余介绍与多行提示文案。
+  - 「归档」页按 Project 分组改为可折叠/展开（搜索时自动展开），并将归档、模型配置、插件（Skills / MCP / CLI 工具）与个人助理中的编辑、删除、恢复、复制及配置按钮统一替换为图标按钮。
+
+#### fixes
+
+- **修复多处静态检查缺陷与未定义类型注解**：修复 `agentica/tools/registry.py` 缺失 `Tool` 的 `TYPE_CHECKING` 导入、`agentica/mcp/server.py` 重复导入 `TypedDict`、`agentica/utils/tokens.py` 冗余内联 `base64` 导入、`agentica/model/base.py` 循环变量遮蔽 `dataclasses.field`，以及 CLI / Gateway / ACP 迁移后的未使用导入与空占位符 f-string。
+- **修复 ACP `tools/call` 工具工作目录绑定错误**：此前 `FileToolset` 与 `ShellToolset` 误绑定到进程 cwd 而非 `session.cwd`；现按会话 `session.cwd` 正确绑定，避免跨项目目录读写越界。
+
 ## [1.7.0] - 2026-12-24
 
 ### Breaking Changes（SDK v2 架构收敛，直接 break change，不留兼容 shim）

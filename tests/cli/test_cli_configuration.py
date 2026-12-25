@@ -146,7 +146,7 @@ class TestCLIConfiguration(unittest.TestCase):
                 captured.update(kwargs)
                 self.tools = []
 
-        with patch("agentica.agent.deep.DeepAgent", FakeDeepAgent):
+        with patch("agentica.presets.deep_agent", FakeDeepAgent):
             create_agent(
                 {
                     "model_provider": "deepseek",
@@ -175,7 +175,7 @@ class TestCLIConfiguration(unittest.TestCase):
         with (
             patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
             patch(
-                "agentica.agent.deep.DeepAgent",
+                "agentica.presets.deep_agent",
                 FakeDeepAgent,
             ),
         ):
@@ -210,7 +210,7 @@ class TestCLIConfiguration(unittest.TestCase):
         review_model = MagicMock(id="review")
         with (
             patch("agentica.cli.runtime.get_model", side_effect=[MagicMock(), review_model]),
-            patch("agentica.agent.deep.DeepAgent", FakeDeepAgent),
+            patch("agentica.presets.deep_agent", FakeDeepAgent),
         ):
             create_agent(
                 {
@@ -705,7 +705,7 @@ class TestCLIConfiguration(unittest.TestCase):
         with (
             patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
             patch(
-                "agentica.agent.deep.DeepAgent",
+                "agentica.presets.deep_agent",
                 FakeDeepAgent,
             ),
         ):
@@ -743,7 +743,7 @@ class TestCLIConfiguration(unittest.TestCase):
         with (
             patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
             patch(
-                "agentica.agent.deep.DeepAgent",
+                "agentica.presets.deep_agent",
                 FakeDeepAgent,
             ),
         ):
@@ -782,7 +782,7 @@ class TestCLIConfiguration(unittest.TestCase):
 
         with (
             patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
-            patch("agentica.agent.deep.DeepAgent", FakeDeepAgent),
+            patch("agentica.presets.deep_agent", FakeDeepAgent),
         ):
             create_agent(
                 {
@@ -842,7 +842,7 @@ class TestCLIConfiguration(unittest.TestCase):
 
         with (
             patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
-            patch("agentica.agent.deep.DeepAgent", FakeDeepAgent),
+            patch("agentica.presets.deep_agent", FakeDeepAgent),
         ):
             create_agent(
                 {
@@ -876,7 +876,7 @@ class TestCLIConfiguration(unittest.TestCase):
         with (
             patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
             patch(
-                "agentica.agent.deep.DeepAgent",
+                "agentica.presets.deep_agent",
                 FakeDeepAgent,
             ),
         ):
@@ -909,7 +909,7 @@ class TestCLIConfiguration(unittest.TestCase):
 
         with (
             patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
-            patch("agentica.agent.deep.DeepAgent", FakeDeepAgent),
+            patch("agentica.presets.deep_agent", FakeDeepAgent),
         ):
             create_agent(
                 {

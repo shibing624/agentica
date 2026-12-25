@@ -29,7 +29,7 @@ from agentica import (
 | L0 LLM | `agentica.llm` | create_model, OpenAIModel, OpenAIResponsesModel, AnthropicModel, OllamaModel, LiteLLMModel, KimiModel, complete, stream_llm, complete_sync, register_llm_provider, list_llm_providers, Model, Message, Usage, CostTracker |
 | L1 Loop | `agentica.run` | run, stream, run_sync, stream_sync, agent_loop, iter_run, TurnStep, Event, `*Event`, RunResult, RunOptions, RunMetadata, RunBreakReason, RunConfig, RunState |
 | L2 Middleware | `agentica.middleware` | Middleware, MiddlewareChain, ModelCallRequest, ToolCallRequest, ToolCallOutcome, PermissionMiddleware, PermissionPolicy, ApprovalHandler, CompactionMiddleware, MemoryMiddleware, GuardrailMiddleware, SkillMiddleware, EvolutionMiddleware, GitSnapshotMiddleware, ShellHookMiddleware |
-| L2 Toolsets | `agentica.toolsets` | Toolset, FileToolset, ShellToolset, WebToolset, TodoToolset, MemoryToolset, VisionToolset, SubagentToolset, SkillToolset, MCPToolset, MultiMCPToolset, BrowserToolset, WorktreeToolset, AskUserToolset, CronToolset, SupervisionToolset, GoalToolset |
+| L2 Toolsets | `agentica.toolsets` | Toolset, FileToolset, ShellToolset, WebToolset, register_web_search_backend, TodoToolset, MemoryToolset, VisionToolset, SubagentToolset, SkillToolset, MCPToolset, MultiMCPToolset, BrowserToolset, WorktreeToolset, AskUserToolset, CronToolset, SupervisionToolset, GoalToolset |
 | L2 Sessions | `agentica.sessions` | Session, SessionStore, InMemorySessionStore, JsonlSessionStore |
 | L2 Sandbox | `agentica.sandbox` | SandboxPolicy, SandboxConfig, OSSandboxPolicy, check_command_safety, is_read_only_command, is_catastrophic, redact_sensitive_text, sandbox_command, is_os_sandbox_available |
 | L3 Presets | `agentica.presets` | coding_agent, workspace_agent, deep_agent |
@@ -44,6 +44,7 @@ async def run(agent, message=None, *, messages=None, session=None, deps=None, op
 async def stream(agent, message=None, *, messages=None, session=None, deps=None, options=None) -> AsyncIterator[Event]
 def run_sync(agent, message=None, **kw) -> RunResult
 def stream_sync(agent, message=None, **kw) -> Iterator[Event]
+# Equivalent method-style entrypoints on Agent: agent.run / agent.stream / agent.run_sync / agent.stream_sync
 async def agent_loop(model, messages, tools=None, *, system=None, transform_messages=None,
                      max_turns=20, max_cost_usd=None, deps=None, middleware=None) -> AsyncIterator[Event]
 # @asynccontextmanager: async with iter_run(agent, msg, session=None, deps=None, options=None) as steps:

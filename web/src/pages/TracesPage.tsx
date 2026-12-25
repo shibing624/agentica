@@ -331,7 +331,9 @@ export function TracesPage() {
 function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
   const S = useStrings();
   const t = a.totals;
-  const accountId = useAppState().accountId || "default";
+  const appState = useAppState();
+  const accountId = appState.accountId || "default";
+  const showCost = appState.showCost;
   // Web and the CLI read the same session log, so this command continues it.
   const resumeCmd = `agentica resume ${a.session_id}`;
   // An explicit call from the chat wins; otherwise the call the user had
@@ -456,7 +458,7 @@ function TraceDetail({ a, focusCall }: { a: Analysis; focusCall: string }) {
         <Stat label={S.traces.statInput} value={fmtN(t.tokens.prompt)}
               hint={t.tokens.cacheHitPercent != null ? `cache ${t.tokens.cacheHitPercent.toFixed(1)}%` : undefined} />
         <Stat label={S.traces.statOutput} value={fmtN(t.tokens.output)} hint={fmtTps(t.tps)} />
-        <Stat label={S.traces.statCost} value={money(t.costUsd)} />
+        {showCost && <Stat label={S.traces.statCost} value={money(t.costUsd)} />}
       </div>
 
       <div className="tr-tabs" role="tablist">

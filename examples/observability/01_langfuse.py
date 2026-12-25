@@ -22,10 +22,9 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai import OpenAIChat
-from agentica.tools.baidu_search_tool import BaiduSearchTool
+from agentica import Agent, create_model, run
 from agentica.agent.config import PromptConfig
+from agentica.tools.baidu_search_tool import BaiduSearchTool
 
 
 async def main():
@@ -38,15 +37,12 @@ async def main():
         name="Langfuse Demo Agent",
         user_id="demo-user",
         session_id="demo-session",
-        model=OpenAIChat(
-            id="gpt-4o-mini",
-            langfuse_tags=["demo", "basic"],
-        ),
+        model=create_model("openai:gpt-4o-mini", langfuse_tags=["demo", "basic"]),
         prompt_config=PromptConfig(system_prompt="You are a helpful assistant."),
         debug=True,
     )
 
-    response = await agent.run("讲个笑话")
+    response = await run(agent, "讲个笑话")
     print(f"Response: {response.content}")
     print()
 
@@ -55,10 +51,10 @@ async def main():
     print("Example 2: Multi-turn Conversation (Same Session)")
     print("=" * 50)
 
-    response1 = await agent.run("What is Python?")
+    response1 = await run(agent, "What is Python?")
     print(f"Turn 1: {response1.content}")
 
-    response2 = await agent.run("What are its main features?")
+    response2 = await run(agent, "What are its main features?")
     print(f"Turn 2: {response2.content}")
     print()
 
@@ -71,16 +67,13 @@ async def main():
         name="Research Agent",
         user_id="demo-user",
         session_id="research-session",
-        model=OpenAIChat(
-            id="gpt-4o-mini",
-            langfuse_tags=["research", "tools"],
-        ),
+        model=create_model("openai:gpt-4o-mini", langfuse_tags=["research", "tools"]),
         tools=[BaiduSearchTool()],
         prompt_config=PromptConfig(system_prompt="You are a research assistant. Use search tools to find information."),
         debug=True,
     )
 
-    response = await agent_with_tools.run("What are the latest developments in AI agents in 2025? 中文回答")
+    response = await run(agent_with_tools, "What are the latest developments in AI agents in 2025? 中文回答")
     print(f"Research Response: {response.content}")
     print()
 

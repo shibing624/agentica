@@ -443,6 +443,8 @@ export type AppState = {
   chatSearchTarget: { sessionId: string; query: string; turn: number; role?: "user" | "assistant"; seq: number } | null;
   /** List CLI/SDK sessions too (account pref; off keeps web history separate). */
   showCliSessions: boolean;
+  /** Show USD cost figures in turn/session usage panels (default off). */
+  showCost: boolean;
   sessionsLoading: boolean;
   sessionsError: string;
   /** Monotonic counter incremented when remote pulse / session catalog lands. */
@@ -618,6 +620,7 @@ const state: AppState = {
   triageFilter: "active",
   chatSearchTarget: null,
   showCliSessions: true,
+  showCost: localStorage.getItem("ag_show_cost") === "1",
   sessionsLoading: false,
   sessionsError: "",
   pulseSeq: 0,
@@ -815,6 +818,7 @@ export function pushPrefs() {
     font_size: state.fontSize,
     code_font_size: state.codeFontSize,
     terminal_font_size: state.terminalFontSize,
+    show_cost: state.showCost,
   });
 }
 
@@ -884,6 +888,12 @@ export function setFoldedReplies(v: FoldedReplies) {
 export function setBusyEnter(v: BusyEnterBehavior) {
   localStorage.setItem("ag_busy_enter", v);
   setState({ busyEnter: v });
+}
+
+export function setShowCost(v: boolean) {
+  localStorage.setItem("ag_show_cost", v ? "1" : "0");
+  setState({ showCost: v });
+  pushPrefs();
 }
 
 export const UNFILED_PROJECT_ID = "unfiled";

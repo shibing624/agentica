@@ -63,19 +63,19 @@ class AgentRunner(Protocol):
 
 
 def run_usage(response: Any) -> dict[str, Any] | None:
-    """``TaskRun.usage`` from a ``RunResponse``'s cost tracker, or None.
+    """``TaskRun.usage`` from a ``RunResult``'s cost tracker, or None.
 
     Counts every main-model request of the run, tool rounds included — the
     same numbers as the CLI footer and the gateway's per-turn usage.
     Auxiliary-model calls (memory recall selection, memory extraction) are
     not in the run's cost tracker and are not counted.
     """
+    from agentica import RunResult
     from agentica.llm import CostTracker
     from agentica.model.usage_summary import subagent_usage_rows
-    from agentica.run.response import RunResponse
 
     tracker = getattr(response, "cost_tracker", None)
-    sub_tracker = response.subagent_cost_tracker if isinstance(response, RunResponse) else None
+    sub_tracker = response.subagent_cost_tracker if isinstance(response, RunResult) else None
     has_main = isinstance(tracker, CostTracker) and tracker.turns > 0
     has_sub = isinstance(sub_tracker, CostTracker) and sub_tracker.turns > 0
     if not has_main and not has_sub:

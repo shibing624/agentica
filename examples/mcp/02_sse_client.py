@@ -15,14 +15,12 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.utils.log import logger
+from agentica import Agent, run
 from agentica.agent.config import PromptConfig
-from agentica.mcp.server import MCPServerSse
-from agentica.mcp.client import MCPClient
-from agentica.tools.mcp_tool import McpTool
 from agentica.agent.printer import print_result
+from agentica.mcp.client import MCPClient
+from agentica.mcp.server import MCPServerSse
+from agentica.toolsets import MCPToolset
 
 
 async def low_level_sse_demo():
@@ -50,7 +48,7 @@ async def low_level_sse_demo():
 async def agent_with_sse_demo():
     """Demo 2: Agent with MCP tools via SSE transport."""
     print("\n=== Demo 2: Agent with MCP SSE tools ===")
-    mcp_tool = McpTool(
+    mcp_tool = MCPToolset(
         url="http://localhost:8081/sse",
         sse_timeout=5.0,
         sse_read_timeout=300.0,
@@ -58,7 +56,7 @@ async def agent_with_sse_demo():
 
     async with mcp_tool:
         agent = Agent(
-            model=OpenAIChat(id="gpt-4o-mini"),
+            model="openai:gpt-4o-mini",
             tools=[mcp_tool],
             prompt_config=PromptConfig(add_datetime_to_instructions=True),
         )
@@ -67,8 +65,8 @@ async def agent_with_sse_demo():
         for tool in agent.get_tools():
             print(f"  - {tool.name}: {list(tool.functions.keys())}")
 
-        print_result(await agent.run('计算 (123 + 456) * 789 的结果，分步使用工具完成'))
-        print_result(await agent.run("把字符串 'Agentica' 反转，并计算反转后的长度"))
+        print_result(await run(agent, "计算 (123 + 456) * 789 的结果，分步使用工具完成"))
+        print_result(await run(agent, "把字符串 'Agentica' 反转，并计算反转后的长度"))
 
 
 async def main():

@@ -149,7 +149,7 @@ def create_model(
             logger.info(f"Reasoning effort: {effort} (provider={model_provider})")
 
     # Delegate instantiation:
-    # 1. OpenAI Responses wire_api uses OpenAIResponses via agentica.llm.
+    # 1. OpenAI Responses wire_api uses OpenAIResponsesModel via agentica.llm.
     # 2. Explicit custom overrides registered via agentica.model.providers
     #    (register_provider(..., overwrite=True) or agentica.providers entry points)
     #    take precedence over built-in presets so deployments can override endpoints.

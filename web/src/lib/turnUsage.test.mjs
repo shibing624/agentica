@@ -19,8 +19,8 @@ const L = {
   turnUsageRequests: "Model calls", turnUsageSpeed: "tok/s", costUsdTip: "Cost",
   turnUsageSubagents: "Subagents", turnUsageSubagentCalls: (n) => `${n} calls`,
 };
-const view = (m) => {
-  const { total, rows, subagents } = turnUsageRows(m, L);
+const view = (m, opts) => {
+  const { total, rows, subagents } = turnUsageRows(m, L, opts);
   return { total, rows: Object.fromEntries(rows.map((r) => [r.label, r.value])), order: rows.map((r) => r.label), subagents };
 };
 
@@ -39,12 +39,17 @@ test("rows the provider never reported are left out, not shown as 0", () => {
   assert.deepEqual(v.order, ["Input (uncached)", "Output"]);
 });
 
-test("model, calls, speed and cost appear when known, in a stable order", () => {
-  const v = view({ tokIn: 1000, tokOut: 200, cacheRead: 0, cacheHitPercent: 0, model: "deepseek-v4",
-    requests: 3, llmMs: 4000, costUsd: 0.0123 });
-  assert.deepEqual(v.order, ["Model", "Cache hit", "Input (uncached)", "Cache read", "Output", "Model calls", "tok/s", "Cost"]);
-  assert.equal(v.rows["tok/s"], "50.0 tok/s");
-  assert.equal(v.rows.Cost, "$0.01");
+test("model, calls, speed and cost appear when known, with cost opt-in", () => {
+  const sample = { tokIn: 1000, tokOut: 200, cacheRead: 0, cacheHitPercent: 0, model: "deepseek-v4",
+    requests: 3, llmMs: 4000, costUsd: 0.0123 };
+  const hidden = view(sample);
+  assert.deepEqual(hidden.order, ["Model", "Cache hit", "Input (uncached)", "Cache read", "Output", "Model calls", "tok/s"]);
+  assert.equal(hidden.rows.Cost, undefined);
+
+  const shown = view(sample, { showCost: true });
+  assert.deepEqual(shown.order, ["Model", "Cache hit", "Input (uncached)", "Cache read", "Output", "Model calls", "tok/s", "Cost"]);
+  assert.equal(shown.rows["tok/s"], "50.0 tok/s");
+  assert.equal(shown.rows.Cost, "$0.01");
 });
 
 test("panel sits above the trigger and stays inside the viewport", () => {
@@ -70,17 +75,26 @@ test("subagent usage stays separated from main-model rows and normalizes SSE/tra
     cacheHitPercent: 61.5,
     costUsd: 1.25,
   });
-  const v = view({
+  const hidden = view({
     tokIn: 1000,
     tokOut: 200,
     model: "claude-opus-5-5",
     requests: 2,
     subagentUsage: normalized,
   });
-  assert.equal(v.total, "1,200");
-  assert.equal(v.rows.Model, "claude-opus-5-5");
-  assert.equal(v.rows["Model calls"], "2");
-  assert.equal(v.subagents.length, 1);
-  assert.equal(v.subagents[0].model, "gpt-4o-mini");
-  assert.equal(v.subagents[0].summary, "42 calls · 3,064,809 tok · 61.5% · $1.25");
+  assert.equal(hidden.total, "1,200");
+  assert.equal(hidden.rows.Model, "claude-opus-5-5");
+  assert.equal(hidden.rows["Model calls"], "2");
+  assert.equal(hidden.subagents.length, 1);
+  assert.equal(hidden.subagents[0].model, "gpt-4o-mini");
+  assert.equal(hidden.subagents[0].summary, "42 calls · 3,064,809 tok · 61.5%");
+
+  const shown = view({
+    tokIn: 1000,
+    tokOut: 200,
+    model: "claude-opus-5-5",
+    requests: 2,
+    subagentUsage: normalized,
+  }, { showCost: true });
+  assert.equal(shown.subagents[0].summary, "42 calls · 3,064,809 tok · 61.5% · $1.25");
 });

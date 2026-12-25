@@ -10,7 +10,7 @@ import json
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, TextIO, TypedDict, Union
+from typing import Any, Dict, List, Literal, Optional, TextIO, Union
 
 import httpx2
 from mcp import ClientSession, StdioServerParameters, Tool as MCPTool, stdio_client

@@ -701,7 +701,7 @@ def _clear_project_profile_override(ctx: CommandContext) -> Any:
         return
     clear_project_profile(work_dir)
     default_name, source = resolve_active_profile_name(work_dir=work_dir)
-    con.print(f"[green]Cleared project profile override.[/green]")
+    con.print("[green]Cleared project profile override.[/green]")
     con.print(f"[dim]Falling back to {default_name} ({source}).[/dim]")
     # Actually apply the fallback profile to the live session so the state
     # matches the message the user just saw.
@@ -1083,10 +1083,9 @@ def _cmd_usage(ctx: CommandContext, cmd_args: str = ""):
         )
     con.print(f"  {'Total tokens (billed):':<30} {usage.total_tokens:>12,}")
     con.print(f"  {'Turn cost:':<30} ~{format_cost_usd(usage.cost_usd)}")
-    from agentica.agent import Agent
-    from agentica.run.response import RunResponse
+    from agentica import Agent, RunResult
 
-    sub_turn_ct = agent.run_response.subagent_cost_tracker if isinstance(agent.run_response, RunResponse) else None
+    sub_turn_ct = agent.run_response.subagent_cost_tracker if isinstance(agent.run_response, RunResult) else None
     if sub_turn_ct is not None and sub_turn_ct.turns > 0:
         con.print(f"  {'Subagent cost (turn):':<30} ~{format_cost_usd(sub_turn_ct.total_cost_usd)}")
     sub_sess_ct = agent._subagent_cost_tracker if isinstance(agent, Agent) else None

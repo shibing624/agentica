@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent.parent))
 
 from agentica import create_model
-from agentica.agent.deep import DeepAgent
+from agentica.presets import deep_agent
 
 HERE = Path(__file__).parent
 TASK_FILE = HERE / "tasks_dag.md"
@@ -60,7 +60,7 @@ async def main() -> None:
 
     objective = TASK_FILE.read_text(encoding="utf-8")
 
-    agent = DeepAgent(
+    agent = deep_agent(
         model=create_model("deepseek:deepseek-chat", api_key=key),
         # web_search returns compact snippets — enough for a comparison
         # paragraph and bounded in tokens. We deliberately DISABLE fetch_url /

@@ -14,6 +14,7 @@ from agentica.tools.builtin.web_tools import (
     BuiltinFetchUrlTool,
     BuiltinWebSearchTool,
     SearchFn,
+    register_web_search_backend,
 )
 
 
@@ -127,4 +128,4 @@ class WebToolset(Toolset):
         return cloned
 
 
-__all__ = ["WebToolset"]
+__all__ = ["WebToolset", "register_web_search_backend"]

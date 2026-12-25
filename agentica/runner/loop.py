@@ -1373,9 +1373,9 @@ class LoopMixin:
 
                 _mw_event_unsub = agent.subscribe(_on_bus_event_for_middleware, channel="main")
             try:  # R-01 fix: ensure _running is reset on any exception
-                agent.stream = stream and agent.is_streamable
-                agent.stream_intermediate_steps = stream_intermediate_steps and agent.stream
-                run_state.stream = agent.stream
+                agent._is_streaming = stream and agent.is_streamable
+                agent.stream_intermediate_steps = stream_intermediate_steps and agent._is_streaming
+                run_state.stream = agent._is_streaming
                 run_state.stream_intermediate_steps = agent.stream_intermediate_steps
                 agent.run_response = RunResponse(
                     run_id=agent.run_id,
@@ -2320,7 +2320,7 @@ class LoopMixin:
                 if agent.model is not None and agent.model._cost_tracker is not None:
                     agent.run_response.cost_tracker = agent.model._cost_tracker
 
-                if agent.stream:
+                if run_state.stream:
                     agent.run_response.content = model_response.content
                     if model_response.reasoning_content:
                         agent.run_response.reasoning_content = model_response.reasoning_content
@@ -2420,7 +2420,7 @@ class LoopMixin:
                     _mw_run_end_called = True
                     await middleware_chain.on_run_end(run_state, agent.run_response)
 
-                if not agent.stream:
+                if not run_state.stream:
                     yield agent.run_response
 
                 # Clear query-level tool/skill filtering and per-run hooks after run

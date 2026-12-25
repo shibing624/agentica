@@ -461,12 +461,10 @@ def test_noninteractive_interrupt_prints_resume_summary():
     ):
         args = parse_args()
 
-    def interrupted_stream(_query):
+    def interrupted_stream(*_args, **_kwargs):
         raise KeyboardInterrupt
-        yield
 
     agent = SimpleNamespace(
-        run_stream_sync=interrupted_stream,
         model=SimpleNamespace(usage=Usage()),
         session_id="session-interrupted",
         _session_log=SimpleNamespace(exists=lambda: True),
@@ -483,6 +481,7 @@ def test_noninteractive_interrupt_prints_resume_summary():
         patch.object(cli_main, "refresh_model_catalog_in_background"),
         patch.object(cli_main, "resolve_model_config", return_value=resolved),
         patch.object(cli_main, "create_agent", return_value=agent),
+        patch.object(cli_main, "stream_sync", side_effect=interrupted_stream),
         patch.object(cli_main, "get_console", return_value=console),
         # An interrupted one-shot run reports 130 in its exit status, the way a
         # shell expects; the summary is printed first.

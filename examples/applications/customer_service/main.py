@@ -20,8 +20,7 @@ from pydantic import BaseModel, Field
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, run
 
 
 # Define response models for structured output
@@ -82,7 +81,7 @@ KNOWLEDGE_BASE = """
 def create_intent_classifier():
     """Create an intent classification agent."""
     return Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         name="IntentClassifier",
         instructions=[
             "You are a customer intent classifier.",
@@ -96,7 +95,7 @@ def create_intent_classifier():
 def create_service_agent():
     """Create the main customer service agent."""
     return Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model="openai:gpt-4o",
         name="CustomerServiceBot",
         description="A helpful customer service representative",
         instructions=[
@@ -123,7 +122,7 @@ async def handle_customer_message(
 ) -> ServiceResponse:
     """Handle a customer message."""
     # Step 1: Classify intent
-    intent_response = await classifier.run(message)
+    intent_response = await run(classifier, message)
     intent = intent_response.content
 
     if isinstance(intent, CustomerIntent):
@@ -145,7 +144,7 @@ Summary: {summary_text}
 
 Please provide a helpful response to this customer.
 """
-    response = await service_agent.run(prompt)
+    response = await run(service_agent, prompt)
     return response.content
 
 

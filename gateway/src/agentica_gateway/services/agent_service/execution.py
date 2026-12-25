@@ -11,6 +11,7 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
+from agentica import Event, RunResult, run, stream
 from agentica.agent.base import SteerItem
 from agentica.compression.manager import (
     apply_idle_compact,
@@ -18,8 +19,16 @@ from agentica.compression.manager import (
     working_context_window,
 )
 from agentica.run.context import RunSource
-from agentica.run.display import RunDisplayEventKind, classify_run_response
-from agentica.run.response import AgentCancelledError
+from agentica.run.events import (
+    ReasoningDeltaEvent,
+    RunCancelledEvent,
+    RunFailedEvent,
+    RunFinishedEvent,
+    TextDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+)
+from agentica.run.response import AgentCancelledError, RunEvent, ToolCallInfo
 from agentica.utils.log import logger
 from agentica.utils.string import replace_invalid_utf8
 from agentica.session.rows import audio_marker
@@ -27,7 +36,7 @@ from agentica.session.rows import audio_marker
 from .types import (
     ChatResult,
     _read_compact_notes,
-    dispatch_stream_chunk,
+    dispatch_stream_event,
     goal_event_payload,
 )
 
@@ -37,6 +46,46 @@ if TYPE_CHECKING:
 
 def _pkg():
     return sys.modules["agentica_gateway.services.agent_service"]
+
+
+def _events_from_goal_chunk(chunk: Any) -> List[Event]:
+    """Translate a legacy ``agent.run_goal`` ``RunResponse`` chunk into v2 ``Event``s."""
+    if chunk is None:
+        return []
+    ev_name = chunk.event
+    tc: Optional[ToolCallInfo] = chunk.tool_call
+    if ev_name == RunEvent.tool_call_started.value and tc is not None:
+        return [
+            ToolCallStartEvent(
+                call_id=tc.tool_call_id,
+                name=tc.tool_name or "",
+                args=dict(tc.tool_args),
+            )
+        ]
+    if ev_name in (RunEvent.tool_call_completed.value, RunEvent.tool_call_failed.value) and tc is not None:
+        return [
+            ToolCallEndEvent(
+                call_id=tc.tool_call_id,
+                name=tc.tool_name or "",
+                args=dict(tc.tool_args),
+                result=tc.content,
+                is_error=bool(tc.is_error) or (ev_name == RunEvent.tool_call_failed.value),
+                elapsed_s=float(tc.elapsed),
+                exit_code=tc.exit_code,
+                display_meta=tc.tool_display_meta,
+            )
+        ]
+    if ev_name == RunEvent.reasoning_step.value:
+        delta = chunk.reasoning_content if chunk.reasoning_content is not None else chunk.content
+        return [ReasoningDeltaEvent(delta=str(delta))] if delta else []
+    if ev_name == RunEvent.run_response.value:
+        out: List[Event] = []
+        if chunk.reasoning_content:
+            out.append(ReasoningDeltaEvent(delta=str(chunk.reasoning_content)))
+        if chunk.content is not None and chunk.content != "":
+            out.append(TextDeltaEvent(delta=str(chunk.content)))
+        return out
+    return []
 
 
 class AgentExecutionMixin:
@@ -156,9 +205,10 @@ class AgentExecutionMixin:
                         self._workspace.set_user, self._owner(owner or user_id)
                     )
 
-                response = await agent.run(
+                response = await run(
+                    agent,
                     self.expand_skill_invocation(message),
-                    config=self._run_config_for_session(session_id, source, channel=channel),
+                    options=self._run_options_for_session(session_id, source, channel=channel),
                     images=run_images,
                     audio=run_audio,
                 )
@@ -231,12 +281,13 @@ class AgentExecutionMixin:
             on_event(data)
 
         async def _on_chunk(chunk) -> None:
-            await dispatch_stream_chunk(
-                chunk, on_content, on_tool_call, on_tool_result, on_thinking,
-                on_cua_activity=on_cua_activity,
-                session_id=session_id,
-                owner=resolved_owner,
-            )
+            for ev in _events_from_goal_chunk(chunk):
+                await dispatch_stream_event(
+                    ev, on_content, on_tool_call, on_tool_result, on_thinking,
+                    on_cua_activity=on_cua_activity,
+                    session_id=session_id,
+                    owner=resolved_owner,
+                )
 
         async with self._session_lock_guard(session_id, owner):
             self.reset_report_wakes(session_id, owner)
@@ -399,18 +450,17 @@ class AgentExecutionMixin:
             reasoning_content = ""
             tools_used: List[str] = []
             tool_calls = 0
+            final_result: Optional[RunResult] = None
             publisher = self._compaction_publisher(agent, session_id, owner)
-            subscribe = getattr(agent, "subscribe", None)
-            if callable(subscribe):
-                unsub_events = subscribe(publisher, channel="main")
+            unsub_events = agent.subscribe(publisher, channel="main")
 
-            async for chunk in agent.run_stream(
+            async for ev in stream(
+                agent,
                 message if automated else self.expand_skill_invocation(message),
-                config=self._run_config_for_session(
+                options=self._run_options_for_session(
                     session_id,
                     source,
                     channel=channel,
-                    stream_intermediate_steps=True,
                     automated=automated,
                     input_meta=input_meta,
                     on_user_logged=on_user_logged,
@@ -418,23 +468,33 @@ class AgentExecutionMixin:
                 images=run_images,
                 audio=run_audio,
             ):
-                if chunk is None:
+                if isinstance(ev, RunCancelledEvent):
+                    raise AgentCancelledError("Run cancelled")
+                if isinstance(ev, RunFailedEvent):
+                    logger.error(f"AgentService.chat_stream error (session={session_id}): {ev.error}")
+                    return ChatResult(
+                        content=f"Error: {ev.error}",
+                        tool_calls=0,
+                        session_id=session_id,
+                        user_id=user_id,
+                        error=ev.error,
+                    )
+                if isinstance(ev, RunFinishedEvent):
+                    final_result = ev.result
                     continue
 
-                display_event = classify_run_response(chunk)
-                if display_event.kind == RunDisplayEventKind.TOOL_STARTED:
-                    tool_info = chunk.tool_call
-                    if tool_info:
-                        tools_used.append(tool_info.tool_name or "unknown")
-                        tool_calls += 1
-                elif display_event.kind == RunDisplayEventKind.CONTENT_DELTA:
-                    if chunk.reasoning_content:
-                        reasoning_content += chunk.reasoning_content
-                    if chunk.content:
-                        full_content += chunk.content
+                if isinstance(ev, ToolCallStartEvent):
+                    tools_used.append(ev.name or "unknown")
+                    tool_calls += 1
+                elif isinstance(ev, ReasoningDeltaEvent):
+                    if ev.delta:
+                        reasoning_content += ev.delta
+                elif isinstance(ev, TextDeltaEvent):
+                    if ev.delta:
+                        full_content += ev.delta
 
-                await dispatch_stream_chunk(
-                    chunk, on_content, on_tool_call, on_tool_result, on_thinking,
+                await dispatch_stream_event(
+                    ev, on_content, on_tool_call, on_tool_result, on_thinking,
                     on_cua_activity=on_cua_activity,
                     session_id=session_id,
                     owner=resolved_owner,
@@ -449,8 +509,8 @@ class AgentExecutionMixin:
                 else None
             )
             content = full_content.strip()
-            break_reason = agent.run_response.break_reason or ""
-            break_message = agent.run_response.break_message or ""
+            break_reason = (final_result.break_reason or "") if final_result is not None else ""
+            break_message = (final_result.break_message or "") if final_result is not None else ""
             err_msg = break_message or break_reason if (not content and break_reason) else ""
             return ChatResult(
                 content=content,

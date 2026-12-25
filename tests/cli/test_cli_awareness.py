@@ -84,7 +84,7 @@ class TestCLIAwareness(unittest.TestCase):
                 captured.update(kwargs)
                 super().__init__(**kwargs)
 
-        with patch("agentica.agent.deep.DeepAgent", Capture):
+        with patch("agentica.presets.deep_agent", Capture):
             agent = create_agent(
                 {
                     "model_provider": "openai", "model_name": "gpt-4o",

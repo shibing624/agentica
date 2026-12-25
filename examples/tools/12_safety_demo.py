@@ -10,7 +10,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agentica.tools.safety import check_command_safety, redact_sensitive_text, DANGEROUS_PATTERNS
+from agentica.sandbox import check_command_safety, redact_sensitive_text
+from agentica.tools.safety import DANGEROUS_PATTERNS
 from agentica.tools.interrupt import set_interrupt, is_interrupted
 from agentica.tools.helpers import tool_error, tool_result
 

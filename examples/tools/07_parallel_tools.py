@@ -20,6 +20,8 @@ import time
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from agentica import Agent, run
+
 
 # ============================================================================
 # Three async I/O-bound tools — each simulates 1.5s network latency
@@ -124,16 +126,13 @@ async def demo_tool_parallelism():
 
 async def demo_agent_parallel():
     """Show Agent parallel tool execution with tool_calls convenience API."""
-    from agentica import Agent
-    from agentica.model.openai.chat import OpenAIChat
-
     print("=" * 60)
     print("Demo 2: Agent Parallel Tool Calling")
     print("=" * 60)
-    print("Agent → LLM returns 3 tool_calls → framework runs in parallel\n")
+    print("Agent -> LLM returns 3 tool_calls -> framework runs in parallel\n")
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         tools=[search_weather, search_stock, search_news],
         instructions=[
             "你是一个信息聚合助手。",
@@ -143,7 +142,7 @@ async def demo_agent_parallel():
 
     query = "帮我同时查：北京天气、AAPL股价、AI最新新闻"
 
-    response = await agent.run(query)
+    response = await run(agent, query)
     print(response.content)
 
     # ---- Flat attribute access via response.tool_calls ----

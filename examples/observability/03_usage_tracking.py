@@ -17,24 +17,23 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.model.usage import Usage, RequestUsage, TokenDetails
+from agentica import Agent, run
+from agentica.llm import RequestUsage, TokenDetails, Usage
 
 
 async def single_request_usage():
-    """Demo 1: Single request - inspect Usage on RunResponse."""
+    """Demo 1: Single request - inspect Usage on RunResult."""
     print("=" * 60)
     print("Demo 1: Single Request Usage")
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         name="UsageDemo",
         debug=True,
     )
 
-    response = await agent.run("What is 2+2? Answer in one word.")
+    response = await run(agent, "What is 2+2? Answer in one word.")
 
     print(f"Response: {response.content}")
 
@@ -77,7 +76,7 @@ async def multi_turn_usage():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         name="MultiTurnUsage",
         add_history_to_context=True,
         debug=True,
@@ -91,7 +90,7 @@ async def multi_turn_usage():
 
     for i, q in enumerate(questions, 1):
         print(f"\n--- Turn {i}: {q} ---")
-        response = await agent.run(q)
+        response = await run(agent, q)
         print(f"Response: {response.content[:120]}...")
 
         if response.usage:

@@ -71,7 +71,7 @@ def ctx(tmp_path, session):
 def _fork(ctx, args):
     with (
         patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
-        patch("agentica.agent.deep.DeepAgent", FakeDeepAgent),
+        patch("agentica.presets.deep_agent", FakeDeepAgent),
         patch("agentica.cli.commands.runtime.hydrate_resumed_session", return_value=([], 1)),
         patch("agentica.cli.commands.runtime.display_resumed_transcript", return_value=MagicMock(tool_result_count=0)),
     ):

@@ -31,8 +31,8 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent.parent))
 
-from agentica import create_model
-from agentica.agent.deep import DeepAgent
+from agentica import Agent, create_model
+from agentica.presets import deep_agent
 
 HERE = Path(__file__).parent
 TASKS_FILE = HERE / "tasks.jsonl"
@@ -68,7 +68,7 @@ def make_callback(index: int):
     return on_event
 
 
-async def process_task(agent: DeepAgent, spec: dict, index: int) -> tuple[int, str, str]:
+async def process_task(agent: Agent, spec: dict, index: int) -> tuple[int, str, str]:
     task = spec["task"]
     # Per-task budgets: take from the JSONL line, else fall back to defaults.
     budgets = {k: spec.get(k, v) for k, v in DEFAULT_BUDGETS.items()}
@@ -98,7 +98,7 @@ async def main() -> None:
         return
     print(f"Found {len(tasks)} task(s) in {TASKS_FILE}\n")
 
-    agent = DeepAgent(
+    agent = deep_agent(
         model=create_model("deepseek:deepseek-chat", api_key=key),
         instructions=(
             "Answer concisely. When done, call update_goal(status='complete', "

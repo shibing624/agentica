@@ -228,7 +228,7 @@ goal 会报 5 次「跑完了」。这条规则与 notify sink 共用（同一�
 |---|---|---|
 | `agentica` CLI（交互、`--query`/`--print`、cron daemon、ACP） | 开（只看 `enabled`） | — |
 | `agentica-gateway`（Web UI、IM 渠道、Desktop App 共用这一个进程） | 关 | 单条 consumer 写 `gateway: true`，或顶层 `settings.hooks.gateway: true` |
-| SDK（`Agent` / `DeepAgent`） | 关 | 代码里调用 `install_hook_egress()` |
+| SDK（`Agent` / `agentica.presets`） | 关 | 代码里调用 `install_hook_egress()` 或挂载 `agentica.middleware.ShellHookMiddleware` |
 
 Gateway 顶层默认关闭，这样只面向终端的消费者（如桌宠通知、终端审批）不会在 Web / IM / 定时任务上误触发，也避免多人共享网关时把别人的 IM 消息当成你的存下来。全端个人记忆等需要跨 CLI / Web / Desktop / IM 生效的消费者，只在自己的条目上写 `gateway: true` 即可（不影响其他 consumer）：
 

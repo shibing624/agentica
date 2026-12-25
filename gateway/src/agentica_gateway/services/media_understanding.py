@@ -33,10 +33,9 @@ import wave
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from agentica import Message, Model
 from agentica.model.cost import get_model_supports_modality
 from agentica.config.profiles import get_setting
-from agentica.model.base import Model
-from agentica.model.message import Message
 from agentica.utils.log import logger
 
 from ..channels.base import InboundMedia

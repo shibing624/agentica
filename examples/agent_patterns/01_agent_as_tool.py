@@ -21,49 +21,48 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import asyncio
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, run
 from agentica.agent.printer import print_result
 
 
 async def main():
     """Main function demonstrating Agent as Tool pattern."""
-    
+
     # ============================================================================
     # Define specialist agents
     # ============================================================================
-    
+
     # Chinese translator agent
     chinese_translator = Agent(
         name="Chinese Translator",
-        model=OpenAIChat(id='gpt-4o-mini'),
+        model="openai:gpt-4o-mini",
         instructions="你是一个专业的中文翻译。请将输入的文本准确翻译成中文。",
         description="将文本翻译成中文",
     )
-    
+
     # French translator agent
     french_translator = Agent(
-        name="French Translator", 
-        model=OpenAIChat(id='gpt-4o-mini'),
+        name="French Translator",
+        model="openai:gpt-4o-mini",
         instructions="You are a professional French translator. Translate the input text to French accurately.",
         description="Translate text to French",
     )
-    
+
     # Text summarizer agent
     summarizer = Agent(
         name="Text Summarizer",
-        model=OpenAIChat(id='gpt-4o-mini'),
+        model="openai:gpt-4o-mini",
         instructions="你是一个专业的文本摘要专家。请用1-2句话简洁地总结输入的文本。",
         description="简洁地总结文本",
     )
-    
+
     # ============================================================================
     # Create orchestrator agent with sub-agents as tools
     # ============================================================================
-    
+
     orchestrator = Agent(
         name="Orchestrator",
-        model=OpenAIChat(id='gpt-4o'),
+        model="openai:gpt-4o",
         instructions="""\
 你是一个协调器Agent，可以将任务委派给专家Agent。
 你可以使用以下工具：
@@ -90,37 +89,37 @@ async def main():
             ),
         ],
     )
-    
+
     # ============================================================================
     # Test the orchestrator
     # ============================================================================
-    
+
     print("=" * 60)
     print("示例1: 简单翻译成中文")
     print("=" * 60)
-    print_result(await orchestrator.run("请将 'Hello, how are you today?' 翻译成中文"))
-    
+    print_result(await run(orchestrator, "请将 'Hello, how are you today?' 翻译成中文"))
+
     print("\n" + "=" * 60)
     print("示例2: 翻译成法语")
     print("=" * 60)
-    print_result(await orchestrator.run("请将 'The weather is beautiful today' 翻译成法语"))
-    
+    print_result(await run(orchestrator, "请将 'The weather is beautiful today' 翻译成法语"))
+
     print("\n" + "=" * 60)
     print("示例3: 文本摘要")
     print("=" * 60)
     long_text = """
-    Artificial intelligence (AI) is intelligence demonstrated by machines, 
-    as opposed to natural intelligence displayed by animals including humans. 
-    AI research has been defined as the field of study of intelligent agents, 
-    which refers to any system that perceives its environment and takes actions 
+    Artificial intelligence (AI) is intelligence demonstrated by machines,
+    as opposed to natural intelligence displayed by animals including humans.
+    AI research has been defined as the field of study of intelligent agents,
+    which refers to any system that perceives its environment and takes actions
     that maximize its chance of achieving its goals.
     """
-    print_result(await orchestrator.run(f'请总结以下文本：\n{long_text}'))
-    
+    print_result(await run(orchestrator, f'请总结以下文本：\n{long_text}'))
+
     print("\n" + "=" * 60)
     print("示例4: 链式操作 - 先摘要再翻译成中文")
     print("=" * 60)
-    print_result(await orchestrator.run(f'请先总结这段文本，然后将摘要翻译成中文：\n{long_text}'))
+    print_result(await run(orchestrator, f'请先总结这段文本，然后将摘要翻译成中文：\n{long_text}'))
 
 
 if __name__ == "__main__":

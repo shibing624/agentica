@@ -6,7 +6,7 @@
 No external API needed. Uses calc_server.py as the MCP server.
 
 This example shows how to:
-1. Load MCP server configurations from a JSON/YAML file using McpTool.from_config
+1. Load MCP server configurations from a JSON/YAML file using MCPToolset.from_config
 2. Initialize MCP servers from config
 3. Use configured servers with agents
 
@@ -31,11 +31,10 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.tools.mcp_tool import McpTool
-from agentica.mcp.config import MCPConfig
+from agentica import Agent, run
 from agentica.agent.printer import print_result
+from agentica.mcp.config import MCPConfig
+from agentica.toolsets import MCPToolset
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _DATA_DIR = os.path.join(_SCRIPT_DIR, "..", "data")
@@ -76,7 +75,7 @@ async def demo_from_config():
     config_path = os.path.join(_DATA_DIR, "mcp_config.json")
 
     try:
-        mcp_tool = McpTool.from_config(server_names="calc", config_path=config_path)
+        mcp_tool = MCPToolset.from_config(server_names="calc", config_path=config_path)
         print(f"\nLoaded MCP tool for 'calc' server")
         print(f"Transport type: {mcp_tool._transport_type}")
 
@@ -84,11 +83,11 @@ async def demo_from_config():
             print(f"Available functions: {list(mcp_tool.functions.keys())}")
 
             agent = Agent(
-                model=OpenAIChat(id="gpt-4o-mini"),
+                model="openai:gpt-4o-mini",
                 tools=[mcp_tool],
             )
 
-            print_result(await agent.run('用工具计算 sqrt(144) + power(2, 10) 的结果'))
+            print_result(await run(agent, "用工具计算 sqrt(144) + power(2, 10) 的结果"))
 
     except ValueError as e:
         print(f"Config error: {e}")
@@ -105,7 +104,7 @@ async def demo_all_servers():
     config_path = os.path.join(_DATA_DIR, "mcp_config.json")
 
     try:
-        mcp_tool = McpTool.from_config(config_path=config_path)
+        mcp_tool = MCPToolset.from_config(config_path=config_path)
         print(f"\nLoaded MCP tool type: {type(mcp_tool).__name__}")
 
         async with mcp_tool:

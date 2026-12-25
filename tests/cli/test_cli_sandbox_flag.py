@@ -40,7 +40,7 @@ def test_create_agent_forwards_the_mode_to_deep_agent(monkeypatch):
 
     with (
         patch("agentica.cli.runtime.get_model", return_value=MagicMock()),
-        patch("agentica.agent.deep.DeepAgent", FakeDeepAgent),
+        patch("agentica.presets.deep_agent", FakeDeepAgent),
     ):
         runtime.create_agent(
             {"model_provider": "openai", "model_name": "m", "debug": False, "work_dir": None,

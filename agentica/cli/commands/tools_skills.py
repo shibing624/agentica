@@ -347,7 +347,7 @@ def _cmd_tools(ctx: CommandContext, cmd_args: str = ""):
         f"  [green]● = active ({active_count})[/green]  [dim]○ = available ({len(listed) - active_count})[/dim]"
     )
     con.print(
-        f"  [dim]Commands: /tools add <name> | add-from <name> | remove <name> | info <name> | search <keyword>[/dim]"
+        "  [dim]Commands: /tools add <name> | add-from <name> | remove <name> | info <name> | search <keyword>[/dim]"
     )
     con.print()
 
@@ -682,9 +682,10 @@ def _cmd_skills(ctx: CommandContext, cmd_args: str = ""):
 
     if ctx.current_agent and ctx.current_agent.tools:
         from agentica.tools.skill_tool import SkillTool
+        from agentica.toolsets import SkillToolset
 
         for tool in ctx.current_agent.tools:
-            if isinstance(tool, SkillTool):
+            if isinstance(tool, (SkillToolset, SkillTool)):
                 for skill in tool._get_enabled_skills():
                     all_skills.append(("agent", skill))
                 break

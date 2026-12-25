@@ -28,12 +28,10 @@ from agentica.cli.runtime import (
     create_agent,
     get_console,
 )
+from agentica import Message, RunMetadata, RunOptions, RunResult, run_sync
 from agentica.agent.goals import GoalManager
 from agentica.memory.models import AgentRun
 from agentica.session.log import local_turn_stamp
-from agentica.model.message import Message
-from agentica.run.config import RunConfig
-from agentica.run.response import RunResponse
 from agentica.subagents import SubagentRegistry
 from agentica.ticket import current_ticket_id
 
@@ -877,15 +875,16 @@ def _cmd_background(ctx: CommandContext, cmd_args: str = ""):
         # picks it up via get_messages_from_last_n_runs().
         if context_snapshot:
             synthetic_run = AgentRun(
-                response=RunResponse(messages=context_snapshot),
+                response=RunResult(messages=context_snapshot),
             )
             bg_agent.working_memory.runs.append(synthetic_run)
 
         result_text = ""
         try:
-            response = bg_agent.run_sync(
+            response = run_sync(
+                bg_agent,
                 prompt,
-                config=RunConfig(ticket_id=dispatch_ticket),
+                options=RunOptions(metadata=RunMetadata(ticket_id=dispatch_ticket)),
             )
             result_text = response.content if response else ""
         except Exception as e:

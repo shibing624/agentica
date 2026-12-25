@@ -131,7 +131,7 @@ export function ContextUsageTip({ sessionId, fallback }: {
   fallback: Session | null;
 }) {
   const S = useStrings();
-  useAppState();
+  const { showCost } = useAppState();
   const usage = cachedSessionUsage(sessionId) ?? null;
   const [loading, setLoading] = useState(!!sessionId && !usage);
 
@@ -235,7 +235,7 @@ export function ContextUsageTip({ sessionId, fallback }: {
               <><dt>{S.chat.ctxCacheWrite}</dt><dd>{tok(stats.cache_write_tokens)}</dd></>
             )}
             <dt>{S.chat.ctxOutput}</dt><dd>{tok(stats.output_tokens)}</dd>
-            {typeof stats.cost_usd === "number" && Number.isFinite(stats.cost_usd) && (
+            {showCost && typeof stats.cost_usd === "number" && Number.isFinite(stats.cost_usd) && (
               <><dt>{S.chat.ctxCost}</dt><dd>~{fmtCost(stats.cost_usd)}</dd></>
             )}
           </dl>
@@ -248,7 +248,7 @@ export function ContextUsageTip({ sessionId, fallback }: {
             <dt>{S.chat.ctxApiCalls}</dt><dd>{apiCalls}</dd>
             <dt>{S.chat.ctxInput}</dt><dd>{fmtN(inputTokens)}</dd>
             <dt>{S.chat.ctxOutput}</dt><dd>{fmtN(outputTokens)}</dd>
-            <dt>{S.chat.ctxCost}</dt><dd>~{fmtCost(cost)}</dd>
+            {showCost && <><dt>{S.chat.ctxCost}</dt><dd>~{fmtCost(cost)}</dd></>}
           </dl>
         </>
       )}
@@ -264,13 +264,13 @@ export function ContextUsageTip({ sessionId, fallback }: {
               <span>{S.chat.turnUsageSubagents}</span>
               <span className="ctx-tip-sub">
                 {S.chat.turnUsageSubagentCalls(subCalls)}
-                {subCost > 0 ? ` · ~${fmtCost(subCost)}` : ""}
+                {showCost && subCost > 0 ? ` · ~${fmtCost(subCost)}` : ""}
               </span>
             </div>
             <div className="ctx-subagents">
               {subagents.map((sub) => {
                 const totalTokens = sub.inputTokens + sub.outputTokens;
-                const hasCost = (sub.costUsd || 0) > 0;
+                const hasCost = showCost && (sub.costUsd || 0) > 0;
                 return (
                   <div className="ctx-subagent" key={sub.model}>
                     <div className="ctx-subagent-head">

@@ -1,23 +1,22 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: Agent Code Assistant Demo
+@description: Agent Code Assistant Demo using ``FileToolset`` + ``ShellToolset``.
 
 This example demonstrates Agent as a coding assistant:
-- Code execution with the 'execute' tool
+- Code execution with ``ShellToolset`` (``execute``)
 - Code analysis and debugging
 - Code generation and refactoring
 - Self-verification with lint/test commands
 """
-import sys
-import os
 import asyncio
+import os
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.tools.builtin import get_builtin_tools
+from agentica import Agent, run
+from agentica.toolsets import FileToolset, ShellToolset
 
 
 async def code_execution_demo():
@@ -26,21 +25,23 @@ async def code_execution_demo():
     print("Demo 1: Code Execution")
     print("=" * 60)
 
-    work_dir = './tmp/'
+    work_dir = "./tmp/"
+    os.makedirs(work_dir, exist_ok=True)
     agent = Agent(
-        model=OpenAIChat(),
+        model="openai:gpt-4o",
         work_dir=work_dir,
         name="CodeRunner",
         description="A code execution assistant",
-        tools=get_builtin_tools(work_dir=work_dir),
+        tools=[FileToolset(work_dir=work_dir), ShellToolset(work_dir=work_dir)],
         debug=True,
     )
 
-    response = await agent.run(
+    response = await run(
+        agent,
         "Write and execute Python code to calculate the first 10 Fibonacci numbers, "
-        "and judge each num is even or odd. give me the result after execution."
+        "and judge each num is even or odd. give me the result after execution.",
     )
-    print(f"\nResponse:\n{response}")
+    print(f"\nResponse:\n{response.content}")
 
 
 async def code_analysis_demo():
@@ -50,14 +51,14 @@ async def code_analysis_demo():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(),
+        model="openai:gpt-4o",
         name="CodeAnalyzer",
         description="A code analysis assistant",
         instructions=[
             "You are an expert code reviewer.",
-            "Analyze code for bugs, performance issues, and best practices. last run it and fix the bug.",
+            "Analyze code for bugs, performance issues, and best practices. Run it and fix the bug.",
         ],
-        tools=get_builtin_tools(),
+        tools=[FileToolset(), ShellToolset()],
         debug=True,
     )
 
@@ -73,10 +74,11 @@ def find_max(numbers):
 print(find_max([-5, -2, -10]))  # Expected: -2, but returns 0
 '''
 
-    response = await agent.run(
-        f"Analyze this code and find the bug:\n```python\n{buggy_code}\n``` --- last run it and verify the result."
+    response = await run(
+        agent,
+        f"Analyze this code and find the bug:\n```python\n{buggy_code}\n``` --- run it and verify the result.",
     )
-    print(f"\nResponse:\n{response}")
+    print(f"\nResponse:\n{response.content}")
 
 
 async def code_generation_demo():
@@ -85,9 +87,10 @@ async def code_generation_demo():
     print("Demo 3: Code Generation")
     print("=" * 60)
 
-    work_dir = './tmp/'
+    work_dir = "./tmp/"
+    os.makedirs(work_dir, exist_ok=True)
     agent = Agent(
-        model=OpenAIChat(),
+        model="openai:gpt-4o",
         work_dir=work_dir,
         name="CodeGenerator",
         description="A code generation assistant",
@@ -95,18 +98,18 @@ async def code_generation_demo():
             "You are an expert Python programmer.",
             "Generate clean, well-documented code.",
             "Include type hints and docstrings.",
-            "IMPORTANT: Use Python syntax correctly - use `None` (not `null`), `True`/`False` (not `true`/`false`).",
-            "Before executing code, verify the syntax is correct Python.",
+            "Before executing code, verify the syntax is valid Python.",
         ],
-        tools=get_builtin_tools(work_dir=work_dir),
+        tools=[FileToolset(work_dir=work_dir), ShellToolset(work_dir=work_dir)],
         debug=True,
     )
 
-    response = await agent.run(
-        "Write a Python function that implements binary search, file under ./tmp/ directory. "
-        "Include type hints, docstring, and test cases. Then execute the tests. output the test results."
+    response = await run(
+        agent,
+        "Write a Python function that implements binary search under ./tmp/. "
+        "Include type hints, docstring, and test cases. Then execute the tests and output the results.",
     )
-    print(f"\nResponse:\n{response}")
+    print(f"\nResponse:\n{response.content}")
 
 
 async def lint_fix_demo():
@@ -116,8 +119,8 @@ async def lint_fix_demo():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(),
-        tools=get_builtin_tools(),
+        model="openai:gpt-4o",
+        tools=[FileToolset(), ShellToolset()],
         debug=True,
     )
 
@@ -148,10 +151,11 @@ z=3
     with open(bad_code_path, "w") as f:
         f.write(bad_code)
 
-    response = await agent.run(
-        f"I have a Python file at {bad_code_path} . fix, do Verification."
+    response = await run(
+        agent,
+        f"I have a Python file at {bad_code_path}. Fix it and verify it runs cleanly.",
     )
-    print(f"\nResponse:\n{response}")
+    print(f"\nResponse:\n{response.content}")
 
 
 if __name__ == "__main__":

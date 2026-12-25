@@ -206,7 +206,7 @@ class TestGenericExceptionFlushesLive(unittest.TestCase):
         buf = StringIO()
         con = Console(file=buf, width=120, force_terminal=False, no_color=True)
 
-        def _stream(*_a, **_k):
+        async def _stream(*_a, **_k):
             yield RunResponse(
                 event=RunEvent.tool_call_started.value,
                 tools=[{
@@ -231,7 +231,7 @@ class TestGenericExceptionFlushesLive(unittest.TestCase):
             _event_callback=None,
             name="Agent",
             run_response=SimpleNamespace(break_reason=None, break_message=None),
-            run_stream_sync=_stream,
+            run_stream=_stream,
         )
         cp = MagicMock()
         tui_state = {
@@ -279,7 +279,7 @@ class TestRunBreakNotice(unittest.TestCase):
             def finalize(self, **kwargs):
                 return None
 
-        def _stream(*_args, **_kwargs):
+        async def _stream(*_args, **_kwargs):
             if False:
                 yield None
 
@@ -302,7 +302,7 @@ class TestRunBreakNotice(unittest.TestCase):
                 break_message="No reply 3 times. Type continue or 继续.",
                 cost_tracker=None,
             ),
-            run_stream_sync=_stream,
+            run_stream=_stream,
         )
         tui_state = {
             "cost_usd": 0.0,
@@ -341,7 +341,7 @@ class TestInterruptedSyscallIsCancel(unittest.TestCase):
         buf = StringIO()
         con = Console(file=buf, width=120, force_terminal=False, no_color=True)
 
-        def _stream(*_a, **_k):
+        def _interrupted_stream(*_a, **_k):
             raise InterruptedError(4, "Interrupted system call")
 
         agent = SimpleNamespace(
@@ -360,7 +360,6 @@ class TestInterruptedSyscallIsCancel(unittest.TestCase):
             name="Agent",
             cancel=MagicMock(),
             run_response=SimpleNamespace(break_reason=None, break_message=None),
-            run_stream_sync=_stream,
         )
         cp = MagicMock()
         tui_state = {
@@ -377,6 +376,8 @@ class TestInterruptedSyscallIsCancel(unittest.TestCase):
         ), patch(
             "agentica.cli.interactive.stream_loop.get_turn_checkpointer", return_value=cp,
         ), patch(
+            "agentica.cli.interactive.stream_loop.stream_sync", side_effect=_interrupted_stream,
+        ), patch(
             "agentica.cli.interactive.stream_loop.display_agent_execution_error",
         ) as err:
             _process_stream_response(agent, "?", tui_state)
@@ -384,3 +385,106 @@ class TestInterruptedSyscallIsCancel(unittest.TestCase):
         err.assert_not_called()
         agent.cancel.assert_called()
         self.assertIn("Agent cancelled", buf.getvalue())
+
+
+class TestStreamLoopTypedEvents(unittest.TestCase):
+    def test_stream_loop_consumes_typed_events_and_passes_run_options(self):
+        from io import StringIO
+        from rich.console import Console
+        from agentica import RunOptions, RunResult
+        from agentica.cli.interactive.stream_loop import _process_stream_response
+        from agentica.run.context import RunSource
+        from agentica.run.events import (
+            ReasoningDeltaEvent,
+            RunFinishedEvent,
+            RunStartedEvent,
+            TextDeltaEvent,
+            ToolCallEndEvent,
+            ToolCallStartEvent,
+        )
+
+        buf = StringIO()
+        con = Console(file=buf, width=120, force_terminal=False, no_color=True)
+        captured = {}
+
+        def _fake_stream_sync(agent_arg, message_arg, *, images=None, options=None, **_kwargs):
+            captured["agent"] = agent_arg
+            captured["message"] = message_arg
+            captured["images"] = images
+            captured["options"] = options
+            yield RunStartedEvent(run_id="r1")
+            yield ReasoningDeltaEvent(delta="plan step")
+            yield ToolCallStartEvent(
+                call_id="w1",
+                name="write_file",
+                args={"file_path": "/tmp/demo_v2.py", "content": "x = 1\n"},
+            )
+            yield ToolCallEndEvent(
+                call_id="w1",
+                name="write_file",
+                args={"file_path": "/tmp/demo_v2.py", "content": "x = 1\n"},
+                result="Updated /tmp/demo_v2.py",
+                elapsed_s=0.12,
+                display_meta={"files": [{"path": "/tmp/demo_v2.py", "before": "", "after": "x = 1\n"}]},
+            )
+            yield TextDeltaEvent(delta="Wrote demo_v2.py.")
+            yield RunFinishedEvent(
+                result=RunResult(content="Wrote demo_v2.py.", cost_tracker=None),
+                run_id="r1",
+            )
+
+        agent = SimpleNamespace(
+            model=SimpleNamespace(
+                usage=SimpleNamespace(request_usage_entries=[], request_summary=lambda: None),
+                supports_images=False,
+                id="fake",
+                context_window=128000,
+            ),
+            session_id="s-typed",
+            working_memory=SimpleNamespace(messages=[Message(role="user", content="write file")]),
+            _cancelled=False,
+            _running=False,
+            name="Agent",
+            run_response=RunResult(),
+        )
+        cp = MagicMock()
+        tui_state = {
+            "cost_usd": 0.0,
+            "active_seconds": 0.0,
+            "total_api_calls": 0,
+            "goal_tokens_used": 0,
+            "debug": False,
+            "session_started_at": time.monotonic(),
+            "work_dir": "/tmp",
+        }
+        with patch(
+            "agentica.cli.interactive.stream_loop.get_console", return_value=con,
+        ), patch(
+            "agentica.cli.interactive.stream_loop.get_turn_checkpointer", return_value=cp,
+        ), patch(
+            "agentica.cli.interactive.stream_loop.stream_sync", side_effect=_fake_stream_sync,
+        ), patch(
+            "agentica.cli.interactive.stream_loop._seed_context_tokens",
+        ), patch(
+            "agentica.cli.interactive.stream_loop._read_git_branch", return_value="main",
+        ):
+            _process_stream_response(
+                agent,
+                "write demo",
+                tui_state,
+                work_dir="/tmp",
+                automated_input=True,
+                ticket_id="tk-99",
+            )
+
+        opts = captured["options"]
+        self.assertIsInstance(opts, RunOptions)
+        self.assertIsNotNone(opts.metadata)
+        self.assertEqual(opts.metadata.source, RunSource.cli)
+        self.assertTrue(opts.metadata.automated_input)
+        self.assertEqual(opts.metadata.ticket_id, "tk-99")
+        from pathlib import Path
+        cp.snapshot.assert_called_with(str(Path("/tmp/demo_v2.py").resolve()))
+        output = buf.getvalue()
+        self.assertIn("Wrote demo_v2.py.", output)
+        self.assertEqual(tui_state["last_turn_tool_count"], 1)

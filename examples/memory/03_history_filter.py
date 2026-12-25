@@ -6,26 +6,24 @@
 Two layers, both opt-in:
 
 1. HistoryConfig (declarative, covers ~80% of cases):
-   - excluded_tools=["search_*"]      → drop noisy tool results
-   - assistant_max_chars=200          → truncate long AI replies
+   - excluded_tools=["search_*"]      -> drop noisy tool results
+   - assistant_max_chars=200          -> truncate long AI replies
 
 2. history_filter callable (escape hatch, anything Python can express):
-   - strip user-prompt prefixes ("用纯文本回复 ...")
+   - strip user-prompt prefixes
    - drop messages by metadata
    - reformat reasoning content
    - whatever else
 
-Both run sync — uses run_sync for simplicity (no asyncio needed).
+Both run sync — uses ``run_sync`` for simplicity (no asyncio needed).
 """
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
+from agentica import Agent, run_sync
 from agentica.agent.config import HistoryConfig
-from agentica.model.openai.chat import OpenAIChat
-from agentica.model.message import Message
 
 
 def demo_excluded_tools():
@@ -35,16 +33,16 @@ def demo_excluded_tools():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
         num_history_turns=5,
         history_config=HistoryConfig(
             excluded_tools=["search_*", "web_search"],
         ),
     )
-    agent.run_sync("Hi, just remember the number 42.")
-    agent.run_sync("What number did I tell you?")
-    print("→ History is intact, but any search_* tool results would have been stripped.\n")
+    run_sync(agent, "Hi, just remember the number 42.")
+    run_sync(agent, "What number did I tell you?")
+    print("-> History is intact, but any search_* tool results would have been stripped.\n")
 
 
 def demo_truncate_assistant():
@@ -54,18 +52,18 @@ def demo_truncate_assistant():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
         num_history_turns=10,
         history_config=HistoryConfig(assistant_max_chars=200),
     )
-    agent.run_sync("Write a one-sentence summary of Python.")
-    agent.run_sync("Now in two sentences.")
-    print("→ Earlier assistant replies are truncated to 200 chars + '...' in the history window.\n")
+    run_sync(agent, "Write a one-sentence summary of Python.")
+    run_sync(agent, "Now in two sentences.")
+    print("-> Earlier assistant replies are truncated to 200 chars + '...' in the history window.\n")
 
 
 def demo_user_filter_callable():
-    """Custom filter: strip a user-prompt prefix and lowercase user messages."""
+    """Custom filter: strip a user-prompt prefix."""
     print("=" * 60)
     print("Demo 3: history_filter callable — strip prefix from user messages")
     print("=" * 60)
@@ -81,14 +79,14 @@ def demo_user_filter_callable():
         return out
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
         num_history_turns=5,
         history_filter=strip_prefix,
     )
-    agent.run_sync(f"{PREFIX}北京天气如何？")
-    agent.run_sync(f"{PREFIX}那上海呢？")
-    print("→ The prefix '用纯文本回复 ' was stripped before history reached the model.\n")
+    run_sync(agent, f"{PREFIX}北京天气如何？")
+    run_sync(agent, f"{PREFIX}那上海呢？")
+    print("-> The prefix '用纯文本回复 ' was stripped before history reached the model.\n")
 
 
 def demo_combined():
@@ -106,7 +104,7 @@ def demo_combined():
         return out
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         add_history_to_context=True,
         num_history_turns=5,
         history_config=HistoryConfig(
@@ -115,9 +113,9 @@ def demo_combined():
         ),
         history_filter=drop_old_user_prefixes,
     )
-    agent.run_sync("Q: Remember the city Tokyo.")
-    agent.run_sync("Q: What city?")
-    print("→ Pipeline: drop search_* → truncate assistant → strip 'Q: ' prefix → consistency fix.\n")
+    run_sync(agent, "Q: Remember the city Tokyo.")
+    run_sync(agent, "Q: What city?")
+    print("-> Pipeline: drop search_* -> truncate assistant -> strip 'Q: ' prefix -> consistency fix.\n")
 
 
 if __name__ == "__main__":

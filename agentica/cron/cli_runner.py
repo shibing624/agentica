@@ -21,9 +21,9 @@ from typing import Any, Callable, Dict, Optional
 
 from agentica.utils.log import logger
 
+from agentica import RunMetadata, RunOptions, run
 from agentica.cron.scheduler import run_usage, tick
 from agentica.cron.types import CronRunOutput
-from agentica.run.config import RunConfig
 from agentica.run.context import RunSource
 
 
@@ -154,11 +154,19 @@ class CliAgentRunner:
             session_log = getattr(agent, "_session_log", None)
         if fresh and job_name and session_log is not None and not session_log.get_name():
             session_log.set_name(job_name[:60])
-        response = await agent.run(message=prompt, config=RunConfig(
-            source=RunSource.cron, automated_input=True, input_meta=job_turn_meta(context),
-            ticket_id=context.get("ticket_id") or None,
-        ))
-        # RunResponse.content is the final text; fall back to "" for safety.
+        response = await run(
+            agent,
+            prompt,
+            options=RunOptions(
+                metadata=RunMetadata(
+                    source=RunSource.cron,
+                    automated_input=True,
+                    input_meta=job_turn_meta(context),
+                    ticket_id=context.get("ticket_id") or None,
+                )
+            ),
+        )
+        # RunResult.content is the final text; fall back to "" for safety.
         return CronRunOutput(
             content=getattr(response, "content", None) or "", usage=run_usage(response), session_id=session_id,
         )

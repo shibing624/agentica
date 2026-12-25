@@ -137,7 +137,10 @@ def test_a_pick_rebuilds_only_that_chats_agent(svc, monkeypatch):
     built = []
     def build(sid, owner=None, under_own_lock=False):
         built.append(sid)
-        agent = SimpleNamespace(user_id=svc._owner(owner))
+        agent = SimpleNamespace(
+            user_id=svc._owner(owner),
+            subscribe=lambda *a, **k: (lambda: None),
+        )
         agent.set_permission_mode = lambda mode: None
         return agent
 
@@ -235,7 +238,7 @@ def test_build_agent_creates_the_main_model_from_the_session_profile(svc, monkey
         built.update(kw)
         return SimpleNamespace(**{**kw, "tools": [], "_session_log": None})
 
-    monkeypatch.setattr(svc_mod, "DeepAgent", fake_deep_agent)
+    monkeypatch.setattr(svc_mod, "deep_agent", fake_deep_agent)
     svc._workspace = None
     svc._build_agent("a")
     provider, name, kw = calls[0]
@@ -253,7 +256,10 @@ def test_a_pick_mid_run_waits_for_the_run(svc, monkeypatch):
     built = []
     def build(sid, owner=None, under_own_lock=False):
         built.append(sid)
-        agent = SimpleNamespace(user_id=svc._owner(owner))
+        agent = SimpleNamespace(
+            user_id=svc._owner(owner),
+            subscribe=lambda *a, **k: (lambda: None),
+        )
         agent.set_permission_mode = lambda mode: None
         return agent
 
@@ -344,7 +350,9 @@ def test_effort_and_cached_agent_are_isolated_by_owner_for_the_same_session_id(s
         svc.set_session_work_dir(sid, work_dir, owner=owner)
 
     monkeypatch.setattr(svc, "_build_agent", lambda sid, owner, under_own_lock=False: SimpleNamespace(
-        user_id=svc._owner(owner), set_permission_mode=lambda mode: None,
+        user_id=svc._owner(owner),
+        set_permission_mode=lambda mode: None,
+        subscribe=lambda *a, **k: (lambda: None),
         effort=svc.session_model_config(sid, owner)["reasoning_effort"],
     ))
 
@@ -378,7 +386,9 @@ def test_claude_off_uses_same_mode_as_the_cli(svc):
 
 def test_effort_written_by_cli_rebuilds_cached_agent(svc, monkeypatch):
     monkeypatch.setattr(svc, "_build_agent", lambda sid, owner, under_own_lock=False: SimpleNamespace(
-        user_id=svc._owner(owner), set_permission_mode=lambda mode: None,
+        user_id=svc._owner(owner),
+        set_permission_mode=lambda mode: None,
+        subscribe=lambda *a, **k: (lambda: None),
         effort=svc.session_model_config(sid, owner)["reasoning_effort"],
     ))
 
@@ -402,7 +412,12 @@ def test_new_run_waits_for_latest_effort_if_old_agent_is_building(svc, monkeypat
         effort = svc.session_model_config(sid, owner)["reasoning_effort"]
         started.set()
         assert finish.wait(5)
-        return SimpleNamespace(user_id=svc._owner(owner), set_permission_mode=lambda mode: None, effort=effort)
+        return SimpleNamespace(
+            user_id=svc._owner(owner),
+            set_permission_mode=lambda mode: None,
+            subscribe=lambda *a, **k: (lambda: None),
+            effort=effort,
+        )
 
     monkeypatch.setattr(svc, "_build_agent", build)
 
@@ -430,7 +445,12 @@ def test_new_run_stops_rebuilding_when_effort_keeps_changing(svc, monkeypatch):
         # The old unbounded loop returns a third agent instead of asking to retry.
         if len(built) <= 2:
             svc.session_log_for(sid, owner).set_profile_effort("fast", "max" if effort == "high" else "high")
-        return SimpleNamespace(user_id=svc._owner(owner), set_permission_mode=lambda mode: None, effort=effort)
+        return SimpleNamespace(
+            user_id=svc._owner(owner),
+            set_permission_mode=lambda mode: None,
+            subscribe=lambda *a, **k: (lambda: None),
+            effort=effort,
+        )
 
     monkeypatch.setattr(svc, "_build_agent", build)
 
@@ -509,7 +529,7 @@ def test_sdk_gateway_and_self_manage_inherit_cli_cache_and_resilience_fields(svc
     captured = {}
     monkeypatch.setattr(
         svc_mod,
-        "DeepAgent",
+        "deep_agent",
         lambda **kw: captured.update(kw) or SimpleNamespace(**{**kw, "tools": [], "_session_log": None}),
     )
     svc._workspace = None
@@ -530,7 +550,7 @@ def test_a_rebuilt_agent_keeps_the_chats_background_commands(svc, monkeypatch):
     listable and stoppable, so the registry belongs to the chat, not the agent."""
     _built(svc, monkeypatch)
     monkeypatch.setattr(
-        svc_mod, "DeepAgent",
+        svc_mod, "deep_agent",
         lambda **kw: SimpleNamespace(**{**kw, "tools": [], "_session_log": None}),
     )
     svc._workspace = None

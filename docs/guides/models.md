@@ -1,25 +1,27 @@
-# 模型提供商
+# 模型提供商（`agentica.llm`）
 
-Agentica 支持多家模型提供商，所有模型类遵循统一接口，可即插即用。
+Agentica SDK v2 统一通过 `"provider:model_id"` 字符串、`create_model()` 或 `agentica.llm` 下的具名模型类接入各家模型提供商，所有模型遵循统一协议，可随时无缝切换。
 
-## 支持的模型
+## 支持的模型提供商
 
-| 类名 | 提供商 | 默认模型 | 环境变量 |
-|------|--------|---------|----------|
-| `OpenAIChat` | OpenAI | gpt-4o-mini | `OPENAI_API_KEY` |
-| `OpenAIResponses` | OpenAI Responses API | gpt-5.6-sol | `OPENAI_API_KEY` |
-| `DeepSeek` | DeepSeek | deepseek-chat | `DEEPSEEK_API_KEY` |
-| `ZhipuAI` | 智谱 AI | glm-4.7-flash | `ZAI_API_KEY` (or `ZHIPUAI_API_KEY`) |
-| `Claude` | Anthropic | claude-sonnet-4-20250514 | `ANTHROPIC_API_KEY` |
-| `Qwen` | 阿里通义 | qwen-plus | `DASHSCOPE_API_KEY` |
-| `Moonshot` | Moonshot | moonshot-v1-128k | `MOONSHOT_API_KEY` |
-| `Ark` | 火山引擎（豆包系列） | doubao-pro-32k / doubao-1.5-pro-32k | `ARK_API_KEY` |
-| `KimiChat` | Kimi Coding | k2p5 | `KIMI_API_KEY` |
-| `Yi` | 零一万物 | yi-lightning | `YI_API_KEY` |
-| `XAI` | xAI | grok-3 | `XAI_API_KEY` |
-| `Ollama` | Ollama (本地) | llama3.1 | — |
-| `Together` | Together AI | — | `TOGETHER_API_KEY` |
-| `LitellmChat` | LiteLLM | — | 按模型而定 |
+| Provider Slug | 具名模型类（`agentica.llm`） | 典型模型 ID | API Key 环境变量 |
+|---------------|------------------------------|-------------|------------------|
+| `openai` | `OpenAIModel` | `gpt-4o`, `gpt-4o-mini` | `OPENAI_API_KEY` |
+| `openai-responses` | `OpenAIResponsesModel` | `gpt-5.6-sol` | `OPENAI_API_KEY` |
+| `anthropic` | `AnthropicModel` | `claude-sonnet-4-6` | `ANTHROPIC_API_KEY` |
+| `deepseek` | `create_model("deepseek:...")` | `deepseek-chat`, `deepseek-reasoner` | `DEEPSEEK_API_KEY` |
+| `zhipuai` / `zai` | `create_model("zhipuai:...")` | `glm-4.7-flash` | `ZAI_API_KEY` / `ZHIPUAI_API_KEY` |
+| `qwen` | `create_model("qwen:...")` | `qwen-plus`, `qwen-max` | `DASHSCOPE_API_KEY` |
+| `moonshot` / `kimi` | `KimiModel` | `moonshot-v1-128k`, `k2p5` | `MOONSHOT_API_KEY` / `KIMI_API_KEY` |
+| `ark` | `create_model("ark:...")` | `doubao-pro-32k`, `doubao-1.5-pro-32k` | `ARK_API_KEY` |
+| `xai` / `grok` | `create_model("xai:...")` | `grok-3` | `XAI_API_KEY` |
+| `yi` | `create_model("yi:...")` | `yi-lightning` | `YI_API_KEY` |
+| `openrouter` | `create_model("openrouter:...")` | `openai/gpt-4o` 等 | `OPENROUTER_API_KEY` |
+| `together` | `create_model("together:...")` | 开源模型 | `TOGETHER_API_KEY` |
+| `ollama` | `OllamaModel` | `llama3.1`, `qwen2.5` | 无需 Key（本地） |
+| `litellm` | `LiteLLMModel` | `provider/model-id` | 按路由模型而定 |
+
+> 可用 `from agentica.llm import list_llm_providers` 列出全部内置与已注册提供商，或用 `register_llm_provider()` 注册自有网关。
 
 ## 基本用法
 
@@ -31,38 +33,41 @@ export ZAI_API_KEY="your-key"
 ```
 
 ```python
-from agentica import Agent, OpenAIChat
+from agentica import Agent, run_sync
 
-agent = Agent(model=OpenAIChat(id="gpt-4o-mini"))
+agent = Agent(model="openai:gpt-4o-mini")
+print(run_sync(agent, "Hello!").content)
 ```
 
-### 直接传入 API Key
+### 显式传入 API Key / 自定义参数
 
 ```python
-from agentica import Agent, DeepSeek
+from agentica import Agent, create_model
 
-agent = Agent(model=DeepSeek(id="deepseek-chat", api_key="your-key"))
+model = create_model(
+    "deepseek:deepseek-chat",
+    api_key="your-key",
+    temperature=0.2,
+    max_tokens=4096,
+)
+agent = Agent(model=model)
 ```
 
-## 模型示例
+## 各提供商示例
 
-### OpenAI
-
-```python
-from agentica import Agent, OpenAIChat
-
-agent = Agent(model=OpenAIChat(id="gpt-4o"))
-result = agent.run_sync("Hello!")
-print(result.content)
-```
-
-OpenAI 提供两种 wire API：`OpenAIChat` 使用 Chat Completions，`OpenAIResponses` 使用 Responses API。需要 reasoning 状态回放、Responses 原生工具协议或新模型能力时，可使用：
+### OpenAI（Chat Completions & Responses API）
 
 ```python
-from agentica import Agent, OpenAIResponses
+from agentica import Agent, run_sync
+from agentica.llm import OpenAIModel, OpenAIResponsesModel
 
-agent = Agent(
-    model=OpenAIResponses(
+# Chat Completions
+agent = Agent(model=OpenAIModel(id="gpt-4o"))
+print(run_sync(agent, "Hello!").content)
+
+# Responses API（支持原生 reasoning 状态回放）
+responses_agent = Agent(
+    model=OpenAIResponsesModel(
         id="gpt-5.6-sol",
         reasoning="high",
         max_output_tokens=4096,
@@ -70,86 +75,93 @@ agent = Agent(
 )
 ```
 
-参数差异、CLI/Gateway 配置和辅助模型示例见 [OpenAI Responses API](openai-responses.md)。
+参数差异与 CLI/Gateway 配置详见 [OpenAI Responses API](openai-responses.md)。
 
 ### DeepSeek
 
 ```python
-from agentica import Agent, DeepSeek
+from agentica import Agent, run_sync
 
-agent = Agent(model=DeepSeek(id="deepseek-chat"))
-result = agent.run_sync("写一个快速排序")
-print(result.content)
+agent = Agent(model="deepseek:deepseek-chat")
+print(run_sync(agent, "写一个快速排序").content)
 ```
 
 ### 智谱 AI（免费模型）
 
 ```python
-from agentica import Agent, ZhipuAI
+from agentica import Agent, run_sync
 
 # glm-4.7-flash 免费，支持工具调用，128k 上下文
-agent = Agent(model=ZhipuAI(id="glm-4.7-flash"))
-result = agent.run_sync("一句话介绍北京")
-print(result.content)
+agent = Agent(model="zhipuai:glm-4.7-flash")
+print(run_sync(agent, "一句话介绍北京").content)
 ```
 
 ### Claude (Anthropic)
 
 ```python
-from agentica import Agent, Claude
+from agentica import Agent, run_sync
+from agentica.llm import AnthropicModel
 
-agent = Agent(model=Claude(id="claude-sonnet-4-20250514"))
-result = agent.run_sync("Explain quantum computing")
-print(result.content)
+agent = Agent(model=AnthropicModel(id="claude-sonnet-4-6"))
+print(run_sync(agent, "Explain quantum computing").content)
 ```
 
 ### Kimi Coding
 
 ```python
-from agentica import Agent, KimiChat
+from agentica import Agent, run_sync
+from agentica.llm import KimiModel
 
-agent = Agent(model=KimiChat(id="k2p5"))
-result = agent.run_sync("写一个二分查找")
-print(result.content)
+agent = Agent(model=KimiModel(id="k2p5"))
+print(run_sync(agent, "写一个二分查找").content)
 ```
 
 ### Ollama（本地模型）
 
 ```python
-from agentica import Agent, Ollama
+from agentica import Agent, run_sync
+from agentica.llm import OllamaModel
 
-agent = Agent(model=Ollama(id="llama3.1"))
-result = agent.run_sync("What is Python?")
-print(result.content)
+agent = Agent(model=OllamaModel(id="llama3.1"))
+print(run_sync(agent, "What is Python?").content)
 ```
 
 ### LiteLLM（统一接口）
 
-通过 LiteLLM 可以用统一接口调用 100+ 模型：
+```python
+from agentica import Agent
+from agentica.llm import LiteLLMModel
+
+agent = Agent(model=LiteLLMModel(id="provider/your-model-id"))
+agent = Agent(model=LiteLLMModel(id="azure/gpt-4"))
+```
+
+### 自定义 OpenAI 兼容端点
 
 ```python
-from agentica import Agent, LitellmChat
+from agentica import Agent, create_model
 
-# 使用兼容 LiteLLM 的模型标识
-agent = Agent(model=LitellmChat(id="provider/your-model-id"))
-
-# 使用 Azure OpenAI
-agent = Agent(model=LitellmChat(id="azure/gpt-4"))
+model = create_model(
+    "openai:my-internal-model",
+    base_url="https://llm-proxy.internal/v1",
+    api_key="sk-internal",
+)
+agent = Agent(model=model)
 ```
 
 ## 切换模型
 
-所有模型类遵循统一接口，切换模型只需更改一行：
+切换提供商只需修改 `"provider:model_id"` 字符串：
 
 ```python
-from agentica import Agent, OpenAIChat, DeepSeek, ZhipuAI
+from agentica import Agent
 
 # 开发阶段用免费模型
-agent = Agent(model=ZhipuAI())
+agent = Agent(model="zhipuai:glm-4.7-flash")
 
 # 生产环境切换为更强模型
-agent = Agent(model=OpenAIChat(id="gpt-4o"))
+agent = Agent(model="openai:gpt-4o")
 
 # 或使用 DeepSeek
-agent = Agent(model=DeepSeek())
+agent = Agent(model="deepseek:deepseek-chat")
 ```

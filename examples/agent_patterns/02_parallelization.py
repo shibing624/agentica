@@ -17,15 +17,14 @@ import time
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, run
 
 
 def create_translator(name: str = "translator") -> Agent:
     """Create a Chinese translator agent instance."""
     return Agent(
         name=name,
-        model=OpenAIChat(id='gpt-4o-mini'),
+        model="openai:gpt-4o-mini",
         instructions="You translate the user's message to Chinese. Only output the translation, nothing else.",
     )
 
@@ -33,7 +32,7 @@ def create_translator(name: str = "translator") -> Agent:
 # Create a translation picker agent
 translation_picker = Agent(
     name="translation_picker",
-    model=OpenAIChat(id='gpt-4o-mini'),
+    model="openai:gpt-4o-mini",
     instructions="""You are a translation expert. Pick the best Chinese translation from the given options.
 Consider accuracy, fluency, and naturalness. Only output the best translation, nothing else.""",
 )
@@ -59,9 +58,9 @@ async def main():
 
     parallel_start = time.time()
     res_1, res_2, res_3 = await asyncio.gather(
-        agent_1.run(msg),
-        agent_2.run(msg),
-        agent_3.run(msg),
+        run(agent_1, msg),
+        run(agent_2, msg),
+        run(agent_3, msg),
     )
     parallel_time = time.time() - parallel_start
 
@@ -78,9 +77,9 @@ async def main():
     # Sequential: reusing a single agent is fine (no concurrency)
     seq_agent = create_translator("seq_translator")
     sequential_start = time.time()
-    seq_res_1 = await seq_agent.run(msg)
-    seq_res_2 = await seq_agent.run(msg)
-    seq_res_3 = await seq_agent.run(msg)
+    seq_res_1 = await run(seq_agent, msg)
+    seq_res_2 = await run(seq_agent, msg)
+    seq_res_3 = await run(seq_agent, msg)
     sequential_time = time.time() - sequential_start
 
     seq_outputs = [seq_res_1.content, seq_res_2.content, seq_res_3.content]
@@ -102,8 +101,9 @@ async def main():
     print("Picking the best translation...")
     print("=" * 50)
 
-    best_translation = await translation_picker.run(
-        f"Input: {msg}\n\nTranslations:\n{translations}"
+    best_translation = await run(
+        translation_picker,
+        f"Input: {msg}\n\nTranslations:\n{translations}",
     )
 
     print(f"\nBest translation: {best_translation.content}")

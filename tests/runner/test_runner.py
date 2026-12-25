@@ -1596,7 +1596,6 @@ class TestMidStreamTransientRetry(unittest.TestCase):
                 return ModelResponse(content="done 2")
 
             model.response = fake_response
-            agent.stream = False
             asyncio.run(agent.run("turn 2"))
 
             asst_tool_ids = [

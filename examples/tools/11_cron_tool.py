@@ -126,19 +126,20 @@ def demo_cron_tool():
 
 
 def demo_cron_tool_with_agent():
-    """Show how CronTool integrates with Agent (no real API call)."""
+    """Show how CronToolset integrates with Agent (no real API call)."""
     print("\n" + "=" * 60)
-    print("  CronTool + Agent Integration (code example)")
+    print("  CronToolset + Agent Integration (code example)")
     print("=" * 60)
     print("""
-    from agentica import Agent, OpenAIChat
-    from agentica.tools.cron_tool import CronTool
+    from agentica import Agent, run
+    from agentica.toolsets import CronToolset
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini", api_key="your-key"),
-        tools=[CronTool()],
+        model="openai:gpt-4o-mini",
+        tools=[CronToolset()],
         instructions="You can manage scheduled tasks for the user.",
     )
+    result = await run(agent, "Create a daily 9am standup reminder.")
 
     # The agent can now use the 'cronjob' tool to:
     # - Create scheduled tasks from natural language

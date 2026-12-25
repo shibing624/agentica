@@ -73,11 +73,12 @@ for clock-based recurrence or low-frequency safety review.
 
 ## Python SDK
 
-`Agent()` / `DeepAgent()` are also a supported way to build agents. They are
-not product outlets: SDK callers own the process, conversation store, working
-directory and tool list. Bundled product skills and `build_product_tools()` are
-not injected automatically, so concepts such as `/worktree`, `session_id`,
-`owner` and cached-agent invalidation do not apply.
+`Agent()` and `agentica.presets` (`coding_agent()` / `workspace_agent()` /
+`deep_agent()`) are also supported ways to build agents. They are not product
+outlets: SDK callers own the process, conversation store, working directory and
+tool list. Bundled product skills and `build_product_tools()` are not injected
+automatically, so concepts such as `/worktree`, `session_id`, `owner` and
+cached-agent invalidation do not apply.
 
 For an SDK escape hatch, use the core worktree API directly:
 
@@ -88,17 +89,17 @@ wt = worktree.ensure("/path/to/repo", "gateway-peers", base="main")
 work_dir = wt.path
 ```
 
-Or explicitly mount the same model tool on an SDK agent:
+Or explicitly mount `WorktreeToolset` (`agentica.toolsets`) on an SDK agent:
 
 ```python
 from agentica import Agent
 from agentica.git.binding import WorktreeBinder
-from agentica.tools.worktree_tool import WorktreeTool
+from agentica.toolsets import WorktreeToolset
 
 agent = Agent(
-    model=...,
+    model="openai:gpt-4o",
     work_dir="/path/to/repo",
-    tools=[WorktreeTool(WorktreeBinder(agent_config={"work_dir": "/path/to/repo"}))],
+    tools=[WorktreeToolset(WorktreeBinder(agent_config={"work_dir": "/path/to/repo"}))],
 )
 ```
 

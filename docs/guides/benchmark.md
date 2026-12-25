@@ -35,7 +35,7 @@ Agentica 与 Codex CLI 在同一套题目、同一套 pytest 上的对照。底�
 - 模型：`deepseek-v4-flash-official`（思考开：Agentica `reasoning.effort=high`，Codex `model_reasoning_effort=high`）
 - 题集：`--bench polyglot --language python --max-samples 0`（34 题）
 - 裁判：题目目录里的 pytest（`--rootdir=. --noconftest`），两边同一条命令
-- Agentica：`run.py --agent agentica`（默认 `--wire-api responses`；`DeepAgent` 文件读写 + `execute`）
+- Agentica：`run.py --agent agentica`（默认 `--wire-api responses`；`agentica.presets.deep_agent()` 文件读写 + `execute`）
 - Codex：`--agent codex --agent-timeout 600`（`codex exec --json`，隔离 `CODEX_HOME`）
 - 串行、同一兼容端点；评测把 `AGENTICA_HOME` 指到输出目录，不写 `~/.agentica`
 
@@ -94,7 +94,7 @@ python evaluation/code_benchmark/run.py \
 
 | Harness | 来源 | AgentIF-OneDay (↑) | 平均 Token / 题 (K) | 单题费用 (↓) |
 |---|---|---|---|---|
-| **Agentica (`DeepAgent`, n=104)** | 本机全量实测 | **67.1** | **1124.3**（中位数 498.3） | **$0.033** |
+| **Agentica (`deep_agent()`, n=104)** | 本机全量实测 | **67.1** | **1124.3**（中位数 498.3） | **$0.033** |
 | Claude Code | JIT-Agent Table 3 | 66.9 | 808 | $0.114 |
 | JIT-Agent | JIT-Agent Table 3 | 63.8 | 476 | $0.097 |
 | Hermes | JIT-Agent Table 3 | 60.3 | 1000 | $0.142 |

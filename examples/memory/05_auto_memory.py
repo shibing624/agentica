@@ -27,25 +27,24 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, create_model
-from agentica.model.openai.chat import OpenAIChat
+from agentica import Agent, create_model, run
 from agentica.agent.config import WorkspaceMemoryConfig
+from agentica.agent.printer import print_result
 from agentica.memory import WorkingMemory
 from agentica.workspace import Workspace
-from agentica.agent.printer import print_result
 
 
 def _create_agent(workspace: Workspace, **kwargs) -> Agent:
     """Helper: create an Agent with long-term memory for auto-memory.
 
     When workspace is set:
-    - BuiltinMemoryTool (save_memory, search_memory) is auto-registered
+    - MemoryToolset (save_memory, search_memory) is auto-registered
     - auto_archive: saves raw conversation (zero cost)
     - auto_extract_memory: LLM-based memory extraction fallback (one LLM call)
     - Long-term memory is auto-injected into system prompt
     """
     return Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         workspace=workspace,
         enable_long_term_memory=True,
         long_term_memory_config=WorkspaceMemoryConfig(
@@ -76,9 +75,9 @@ async def demo_auto_memory():
     agent1 = _create_agent(ws1)
 
     # The LLM will detect personal info and call save_memory automatically
-    print_result(await agent1.run("Hi! I'm Alice, a machine learning researcher at Stanford. I prefer Python and PyTorch. Please remember my info."))
+    print_result(await run(agent1, "Hi! I'm Alice, a machine learning researcher at Stanford. I prefer Python and PyTorch. Please remember my info."))
 
-    print_result(await agent1.run("I'm working on a multimodal LLM project using Vision Transformers. Please note this for our future conversations."))
+    print_result(await run(agent1, "I'm working on a multimodal LLM project using Vision Transformers. Please note this for our future conversations."))
 
     # Show what the LLM saved (without manual intervention)
     print("\n--- What LLM auto-saved to workspace ---")
@@ -96,7 +95,7 @@ async def demo_auto_memory():
     agent2 = _create_agent(ws2)
 
     # This agent has NEVER seen Session 1 messages, but knows about Alice
-    print_result(await agent2.run('What do you know about me? What am I working on?'))
+    print_result(await run(agent2, "What do you know about me? What am I working on?"))
 
 
 async def demo_multi_user():
@@ -114,20 +113,20 @@ async def demo_multi_user():
     ws_alice = Workspace(str(workspace_path), user_id="alice@example.com")
     ws_alice.initialize()
     agent_alice = _create_agent(ws_alice)
-    print_result(await agent_alice.run("I'm Alice, a Python developer. I love FastAPI and async programming. Remember this."))
+    print_result(await run(agent_alice, "I'm Alice, a Python developer. I love FastAPI and async programming. Remember this."))
 
     # User 2: Bob
     print("\n--- User: Bob ---")
     ws_bob = Workspace(str(workspace_path), user_id="bob@test.com")
     ws_bob.initialize()
     agent_bob = _create_agent(ws_bob)
-    print_result(await agent_bob.run("I'm Bob, a frontend engineer using React and TypeScript. Remember my info."))
+    print_result(await run(agent_bob, "I'm Bob, a frontend engineer using React and TypeScript. Remember my info."))
 
     # Verify isolation: Alice's agent should NOT know about Bob
     print("\n--- Verify isolation: Alice's agent ---")
     ws_alice2 = Workspace(str(workspace_path), user_id="alice@example.com")
     agent_alice2 = _create_agent(ws_alice2)
-    print_result(await agent_alice2.run('What do you know about me?'))
+    print_result(await run(agent_alice2, "What do you know about me?"))
 
     # List all users
     print("\n--- All registered users ---")
@@ -144,14 +143,14 @@ async def demo_session_summary():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         working_memory=WorkingMemory.with_summary(),
         add_history_to_context=True,
     )
 
-    print_result(await agent.run('Hi, I need help with Python decorators'))
-    print_result(await agent.run('Can you show me a decorator with arguments?'))
-    print_result(await agent.run('How do I stack multiple decorators?'))
+    print_result(await run(agent, "Hi, I need help with Python decorators"))
+    print_result(await run(agent, "Can you show me a decorator with arguments?"))
+    print_result(await run(agent, "How do I stack multiple decorators?"))
 
     print("\n--- Auto-generated session summary ---")
     summary = agent.working_memory.summary
@@ -196,7 +195,7 @@ async def demo_combined():
     )
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini"),
+        model="openai:gpt-4o-mini",
         auxiliary_model=auxiliary_model,
         workspace=workspace,
         enable_long_term_memory=True,
@@ -217,9 +216,9 @@ async def demo_combined():
         "extract_every_n_turns=2)"
     )
 
-    print_result(await agent.run("I'm a senior engineer building a RAG system with LangChain and Qdrant. I prefer type-annotated Python code with detailed docstrings. Please remember."))
+    print_result(await run(agent, "I'm a senior engineer building a RAG system with LangChain and Qdrant. I prefer type-annotated Python code with detailed docstrings. Please remember."))
 
-    print_result(await agent.run('What are the best practices for chunking strategies?'))
+    print_result(await run(agent, "What are the best practices for chunking strategies?"))
 
     # Turn 3: drop a side-note that does NOT say "remember" but contains a
     # reference-type fact (external tool URL). The LLM will not call
@@ -228,7 +227,7 @@ async def demo_combined():
     # the conversation and emits a reference memory, which gets written to
     # workspace via write_memory_entry. This is the path you should see in
     # the logs (Auto-extracted memory + write_memory_entry).
-    print_result(await agent.run('By the way, my team tracks everything in Notion at notion.so/our-team. Anyway, back to chunking — does fixed-size or recursive splitter work better for code?'))
+    print_result(await run(agent, "By the way, my team tracks everything in Notion at notion.so/our-team. Anyway, back to chunking — does fixed-size or recursive splitter work better for code?"))
 
     # With extract_every_n_turns=2 the second turn above already flushed the
     # buffer synchronously, so the extracted memory is on disk by now. If the

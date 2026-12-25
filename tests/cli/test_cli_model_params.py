@@ -511,7 +511,7 @@ if __name__ == "__main__":
 
 class TestClaudeThinkingDisplay(unittest.TestCase):
     def test_thinking_display_none_leaves_it_to_the_model(self):
-        from agentica.model.anthropic.claude import Claude
+        from agentica.llm import AnthropicModel
 
-        model = Claude(id="claude-opus-4-8", api_key="k", reasoning_effort="high", thinking_display=None)
+        model = AnthropicModel("claude-opus-4-8", api_key="k", reasoning_effort="high", thinking_display=None)
         self.assertEqual(model.request_kwargs.get("thinking"), {"type": "adaptive"})

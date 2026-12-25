@@ -11,7 +11,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from agentica.agent.deep import DeepAgent
+from agentica import Agent
 from agentica.agent.approvals import SessionGrants
 from agentica.agent.base import SteerItem
 from agentica.tools.background_processes import BackgroundProcessRegistry
@@ -47,7 +47,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
         # loop (see AgentBuilderMixin._drain_released_agents).
         self._browser_tools: Dict[str, BrowserTool] = {}
         self._released_agent_keys: List[str] = []
-        self._disposed_agents: List[tuple[str, DeepAgent]] = []
+        self._disposed_agents: List[tuple[str, Agent]] = []
         self._cache = LRUAgentCache(
             max_size=settings.agent_max_sessions,
             on_evict=self._released_agent_keys.append,
@@ -234,8 +234,8 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
         return self._workspace
 
     @property
-    def agent(self) -> Optional[DeepAgent]:
-        """Deprecated: returns an arbitrary cached DeepAgent."""
+    def agent(self) -> Optional[Agent]:
+        """Deprecated: returns an arbitrary cached Agent."""
         sessions = self._cache.keys()
         if sessions:
             return self._cache.get(sessions[0])

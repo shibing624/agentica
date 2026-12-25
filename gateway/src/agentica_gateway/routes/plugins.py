@@ -7,10 +7,10 @@ Plugins routes: /api/tools (read-only introspection of built-in code tools),
 /api/mcp/servers (CRUD over MCP tool servers), and /api/skills (full CRUD
 over markdown SKILL.md files).
 
-Built-in tools are Python-code tools wired up in agentica.tools.builtin —
+Built-in tools are Python-code toolsets wired up in agentica.toolsets —
 they cannot be created or edited from the web UI, only listed for visibility.
 MCP servers are stored in ~/.agentica/mcp.json (or legacy mcp_config.json, the same file/schema
-DeepAgent auto-loads on construction — see agentica.mcp.config.MCPConfig), so
+``deep_agent()`` auto-loads on construction — see agentica.mcp.config.MCPConfig), so
 adding/removing one here just rewrites that file and invalidates the agent
 cache; the next request rebuilds the agent and it picks up the new tools.
 Skills are plain SKILL.md files: the ones the user owns (project
@@ -45,7 +45,14 @@ from agentica.mcp.importer import (
 )
 from agentica.skills.skill import Skill
 from agentica.skills.skill_loader import SkillLoader
-from agentica.tools.builtin import get_builtin_tools
+from agentica.toolsets import (
+    FileToolset,
+    ShellToolset,
+    SubagentToolset,
+    TodoToolset,
+    VisionToolset,
+    WebToolset,
+)
 
 from .. import deps
 from ..models import (
@@ -65,10 +72,22 @@ router = APIRouter(prefix="/api")
 
 # ============== Tools (read-only) ==============
 
+def _builtin_toolsets():
+    """Return the canonical SDK v2 built-in toolsets exposed by Agentica."""
+    return [
+        FileToolset(),
+        ShellToolset(),
+        WebToolset(),
+        TodoToolset(),
+        SubagentToolset(),
+        VisionToolset(),
+    ]
+
+
 @router.get("/tools")
 async def list_builtin_tools():
-    """Flatten the built-in Tool groups into individual callable functions."""
-    tools = get_builtin_tools(include_skills=False, include_ask_user_question=False)
+    """Flatten the built-in Toolset groups into individual callable functions."""
+    tools = _builtin_toolsets()
     out = []
     for t in tools:
         for fname, func in t.functions.items():
@@ -208,7 +227,7 @@ async def create_mcp_server(
     servers[name] = entry
     _save_mcp_servers(servers)
     # New tool must be visible to the agent(s) already backing this web session,
-    # so force every cached DeepAgent to rebuild (re-running auto MCP load) on
+    # so force every cached Agent to rebuild (re-running auto MCP load) on
     # its next turn instead of only affecting brand-new sessions.
     await svc._invalidate_cache()
     return {"status": "created", "name": name}
@@ -829,7 +848,7 @@ async def create_cli_tool(
     name = body.name.strip()
     if not _CLI_TOOL_NAME_RE.match(name):
         raise HTTPException(status_code=400, detail="Name must match [A-Za-z0-9_-]{1,64}")
-    reserved = {fn for t in get_builtin_tools() for fn in t.functions}
+    reserved = {fn for t in _builtin_toolsets() for fn in t.functions}
     if name in reserved:
         raise HTTPException(status_code=400, detail=f"'{name}' is already a built-in tool name")
     command = body.command.strip()

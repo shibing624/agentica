@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 | **⌨️ CLI 终端** | 在终端里写代码、查 Bug、开多个窗口并行干活 | [CLI 安装与终端指南](https://shibing624.github.io/agentica/getting-started/terminal) |
 | **🌐 本地 Web** | 浏览器里管多工作区、多账号 | [Web 与桌面端](https://shibing624.github.io/agentica/advanced/gateway) |
 | **📱 手机微信 / IM** | 用微信、飞书、企微、Telegram 远程指挥本机 | [微信与 IM](https://shibing624.github.io/agentica/advanced/im) |
-| **🐍 Python SDK & 📦 npm SDK** | 把 Agent 嵌入你自己的 Python 服务或 Node / TypeScript 应用 | [Python 5 分钟上手](https://shibing624.github.io/agentica/getting-started/quickstart) · [TypeScript SDK (`@agentica-ai/sdk`)](https://shibing624.github.io/agentica/advanced/gateway) |
+| **🐍 Python SDK v2 & 📦 npm SDK** | 四层正交 Python SDK（`create_model`、`run`/`stream`/`Event`、`Middleware`、`Toolsets`、`Presets`、`agentica-contrib-tools`）或 TypeScript 客户端 | [Python SDK 快速上手](https://shibing624.github.io/agentica/getting-started/quickstart) · [SDK v2 规范](https://github.com/shibing624/agentica/blob/main/docs/SDK_V2_SPEC.md) · [TypeScript SDK (`@agentica-ai/sdk`)](https://shibing624.github.io/agentica/advanced/gateway) |
 
 <p align="center">
   <a href="https://shibing624.github.io/agentica/desktop/">
@@ -92,12 +92,47 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 
 ---
 
+## Python SDK v2 速览
+
+核心包极简零重依赖，四层正交（`agentica.llm` → `agentica.run` → `middleware`/`toolsets`/`sessions`/`sandbox` → `presets`），第三方集成工具独立为可选包 `agentica-contrib-tools`：
+
+```python
+import asyncio
+from agentica import Agent, run, stream, RunOptions
+from agentica.presets import coding_agent
+from agentica.run.events import TextDeltaEvent, ToolCallStartEvent
+
+async def main():
+    # 1) 轻量 Agent + run()
+    res = await run(
+        Agent(model="openai:gpt-4o-mini", instructions="Be concise."),
+        "用一句话解释 Prompt Caching",
+        options=RunOptions(max_turns=5),
+    )
+    print(res.content)
+
+    # 2) 开箱即用的 Preset + 强类型 Event 流
+    coder = coding_agent(model="deepseek:deepseek-chat", work_dir=".", permission="auto")
+    async for ev in stream(coder, "总结当前仓库的目录结构"):
+        match ev:
+            case TextDeltaEvent(delta=t):
+                print(t, end="", flush=True)
+            case ToolCallStartEvent(name=n):
+                print(f"\n[tool] {n}")
+
+asyncio.run(main())
+```
+
+完整单页契约见 [`docs/SDK_V2_SPEC.md`](https://github.com/shibing624/agentica/blob/main/docs/SDK_V2_SPEC.md)，第三方工具见 [`contrib-tools/README.md`](https://github.com/shibing624/agentica/blob/main/contrib-tools/README.md)。
+
+---
+
 ## 文档与示例
 
 - **完整文档站**：**https://shibing624.github.io/agentica**
-- **快速入口**：[下载桌面版](https://shibing624.github.io/agentica/desktop/) · [安装与配置](https://shibing624.github.io/agentica/getting-started/installation) · [Web 与桌面端](https://shibing624.github.io/agentica/advanced/gateway) · [微信与 IM](https://shibing624.github.io/agentica/advanced/im) · [CLI 终端](https://shibing624.github.io/agentica/getting-started/terminal) · [长程任务监控](https://shibing624.github.io/agentica/guides/long_running_tasks) · [Python SDK 快速上手](https://shibing624.github.io/agentica/getting-started/quickstart)
-- **代码示例库**：[examples/](https://github.com/shibing624/agentica/tree/main/examples)（基础用法、多智能体编排、MCP 与完整行业应用）
-- **开发者选读**：[架构设计与内部实现](https://shibing624.github.io/agentica/introduction/architecture)
+- **快速入口**：[下载桌面版](https://shibing624.github.io/agentica/desktop/) · [安装与配置](https://shibing624.github.io/agentica/getting-started/installation) · [Web 与桌面端](https://shibing624.github.io/agentica/advanced/gateway) · [微信与 IM](https://shibing624.github.io/agentica/advanced/im) · [CLI 终端](https://shibing624.github.io/agentica/getting-started/terminal) · [长程任务监控](https://shibing624.github.io/agentica/guides/long_running_tasks) · [Python SDK v2 快速上手](https://shibing624.github.io/agentica/getting-started/quickstart) · [SDK v2 速查规范](https://github.com/shibing624/agentica/blob/main/docs/SDK_V2_SPEC.md)
+- **代码示例库**：[examples/](https://github.com/shibing624/agentica/tree/main/examples)（基础用法、Middleware/Toolsets、多智能体编排、MCP 与完整行业应用）
+- **开发者选读**：[架构设计与内部实现](https://shibing624.github.io/agentica/introduction/architecture) · [Public API 合约](https://github.com/shibing624/agentica/blob/main/docs/API.md)
 
 ---
 

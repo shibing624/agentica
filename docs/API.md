@@ -57,14 +57,14 @@ from agentica import (
 )
 ```
 
-核心语义约定（v2.0 破坏性收敛）：
+核心语义约定（v2.0 契约）：
 - **`Tool`** = 单个可调用工具（`agentica.tools.base.Function`，与 `@tool` 一致）。
 - **`Toolset`** = 工具集合基类（`agentica.tools.base.Toolset`）；**`HostedTool`** = 厂商托管工具（`agentica.tools.base.HostedTool`）。
 - **`ToolContext[DepsT]`** = 泛型依赖注入上下文（`agentica.tools.context.ToolContext`，包含 `deps`/`session_id`/`run_id`/`tool_call_id`/`agent`，注入工具时自动从 LLM JSON Schema 隐藏）；Guardrail 专用 `ToolContext` 请从 `agentica.guardrails` 导入。
-- **`run()` / `stream()` / `run_sync()` / `stream_sync()`** = 一等公民的异步/同步执行入口；`stream()` 产出 15 种强类型判别联合 `Event`（`ev.type` 字面量），与终态 `RunResult` 彻底分离。
-  - **导入约定**：顶层 `agentica.run` 始终解析为异步协程函数 `agentica.run.streaming.run`（不会被 `agentica.run` 子包遮蔽）；导入子包符号请一律使用 `from agentica.run import ...` 或 `from agentica.run.response import ...`，不要写 `import agentica.run.streaming as s`。
+- **`run()` / `stream()` / `run_sync()` / `stream_sync()`** = 一等公民的异步/同步执行入口（`Agent` 实例亦提供对称的 `agent.run()` / `agent.stream()` / `agent.run_sync()` / `agent.stream_sync()` 方法）；`stream()` 产出 15 种强类型判别联合 `Event`（`ev.type` 字面量），与终态 `RunResult` 彻底分离。
+  - **导入约定**：顶层 `agentica.run` 始终解析为异步协程函数 `agentica.run.streaming.run`（不会被 `agentica.run` 子包遮蔽）；导入子包符号请一律使用 `from agentica.run import ...` 或 `from agentica.run.events import ...`，不要写 `import agentica.run.streaming as s`。
 - **`agent_loop()` / `iter_run()` / `TurnStep`** = 无状态底层循环与单步控制原语。
-- **`create_model("provider:model_id", **kwargs)`** = 统一模型构造入口（取代 v1 的 `DeepSeekChat`/`QwenChat`/`PROVIDER_FACTORIES` 别名）。
+- **`create_model("provider:model_id", **kwargs)`** = 统一模型构造入口。
 
 ---
 
@@ -84,7 +84,7 @@ from agentica.llm import (
 )
 ```
 
-底层厂商类也可从 `agentica.model.openai.chat.OpenAIChat`、`agentica.model.anthropic.claude.Claude` 等规范路径导入；`agentica.model.providers` 提供插件注册与 entry-point 发现。
+`agentica.model.providers` 另提供插件注册与 entry-point 发现能力。
 
 ### Layer 1：运行控制与强类型事件（`agentica.run`）
 
@@ -92,7 +92,7 @@ from agentica.llm import (
 from agentica.run import (
     run, stream, run_sync, stream_sync,
     agent_loop, iter_run, TurnStep,
-    RunResult, RunResponse, RunBreakReason, RunOptions, RunMetadata, RunConfig, RunState,
+    RunResult, RunBreakReason, RunOptions, RunMetadata, RunConfig, RunState,
     Event, RunStartedEvent, TextDeltaEvent, ReasoningDeltaEvent,
     ToolCallStartEvent, ToolCallEndEvent, CompactionStartEvent, CompactionEndEvent,
     ApprovalRequestedEvent, SteerInjectedEvent, SubagentEvent, GoalEvent,
@@ -108,6 +108,7 @@ from agentica.middleware import (
     ModelCallRequest, ToolCallRequest, ToolCallOutcome,
     PermissionMiddleware, PermissionPolicy, ApprovalHandler,
     CompactionMiddleware, MemoryMiddleware, GuardrailMiddleware,
+    InputGuardrail, OutputGuardrail, ToolGuardrail, GuardrailViolation,
     SkillMiddleware, EvolutionMiddleware, GitSnapshotMiddleware, ShellHookMiddleware,
 )
 ```
@@ -157,24 +158,20 @@ agent = coding_agent(model="openai:gpt-4o", work_dir=".", permission="auto", os_
 
 - `coding_agent()`：代码开发 preset（文件、Shell、Web、Vision、Subagent、Skills + `PermissionMiddleware` + 可选 OS Sandbox）。
 - `workspace_agent()`：工作区持久记忆 preset（Workspace + `MemoryMiddleware` + 自动归档/抽取）。
-- `deep_agent()`：完整 batteries-included preset（CLI / Gateway 默认底座；底层类 `DeepAgent` 仍在 `agentica.agent.deep`）。
+- `deep_agent()`：完整 batteries-included preset（CLI / Gateway / ACP 默认底座）。
 
 ### 终端渲染（独立函数，`agentica.agent.printer`）
 
-v2.0 已从 `Agent` 继承链中移除 `PrinterMixin`（不再提供 `agent.print_response*()` / `agent.cli_app()`）。终端输出请使用模块级独立函数：
+终端输出请使用模块级独立函数（不再挂载在 `Agent` 实例上）：
 
 ```python
+from agentica import Agent, run
 from agentica.agent.printer import print_result, print_stream, print_stream_sync
-from agentica.run.config import RunConfig
 
-print_result(await agent.run("总结 README.md"), work_dir=agent.work_dir)
-await print_stream(
-    agent.run_stream("重构 parser.py", config=RunConfig(stream_intermediate_steps=True)),
-    work_dir=agent.work_dir,
-)
-print_stream_sync(
-    agent.run_stream_sync("...", config=RunConfig(stream_intermediate_steps=True)),
-)
+agent = Agent(model="openai:gpt-4o-mini")
+print_result(await run(agent, "总结 README.md"), work_dir=agent.work_dir)
+await print_stream(agent.run_stream("重构 parser.py"), work_dir=agent.work_dir)
+print_stream_sync(agent.run_stream_sync("总结 README.md"))
 ```
 
 ### Guardrails / Workspace / MCP / ACP

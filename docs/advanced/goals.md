@@ -1,6 +1,6 @@
 # 长任务自主循环 (`/goal`)
 
-当你有一项需要多轮探索、修改、跑测试、修报错才能完成的较长任务时，在 CLI 或网页里用 **`/goal`**。在 Python 里用 `run_goal`，见 [Agent 与 DeepAgent](../concepts/agent.md#长任务)。
+当你有一项需要多轮探索、修改、跑测试、修报错才能完成的较长任务时，在 CLI 或网页里用 **`/goal`**。在 Python 里用 `run_goal`（或 `agentica.toolsets.GoalToolset`），见 [Agent 与 Presets](../concepts/agent.md#长任务goal-loop)。
 
 开启后，Agent 每跑完一轮都会自动核对目标是否真正完成：没完成就继续下一轮，直到任务达标、达到你设定的预算上限，或者被你手动暂停。
 
@@ -81,4 +81,4 @@
 ## 下一步
 
 - [CLI 终端指南](../getting-started/terminal.md) — 更多交互终端命令
-- [运行预算与控制 (RunConfig)](run-config.md) — 单次 `agent.run()` 的超时与费用控制
+- [RunOptions 与运行预算](run-config.md) — 单次 `run()` 的超时与费用控制

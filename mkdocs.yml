@@ -63,14 +63,14 @@ nav:
   - 开发:
       - SDK:
           - 5 分钟上手: getting-started/quickstart.md
-          - Agent 与 DeepAgent: concepts/agent.md
+          - Agent 与 Presets: concepts/agent.md
           - 模型与提供商: concepts/model.md
-          - 工具与自定义工具: concepts/tools.md
+          - Tools 与 Toolsets: concepts/tools.md
           - 最佳实践: guides/best_practices.md
       - 集成:
           - MCP: advanced/mcp.md
           - ACP: advanced/acp.md
-          - 生命周期钩子: advanced/hooks.md
+          - Middleware 与 Hooks: advanced/hooks.md
           - Shell Hooks: getting-started/shell-hooks.md
           - Notify Sink: getting-started/notify-sink.md
           - Attach Socket: getting-started/attach.md
@@ -79,18 +79,19 @@ nav:
           - Worktree: multi-agent/worktrees.md
       - 运行时:
           - 上下文压缩: advanced/compression.md
-          - 运行预算: advanced/run-config.md
+          - RunOptions 与预算: advanced/run-config.md
           - 安全护栏: advanced/guardrails.md
           - Daily Tasks: advanced/daily-tasks.md
           - 多端能力对齐: advanced/surface-parity.md
   - 参考:
+      - SDK v2 速查规范: SDK_V2_SPEC.md
+      - Public API: API.md
+      - SDK API: api/agent.md
       - 配置文件: guides/config.md
       - 模型速查: guides/models.md
       - OpenAI Responses: guides/openai-responses.md
-      - Agent API: api/agent.md
       - 架构: introduction/architecture.md
       - 内置工具判据: concepts/builtin-tool-bar.md
-      - Public API: API.md
       - 评测对比: guides/benchmark.md
       - 协议:
           - 依赖分层: rfcs/dependency-layering.md

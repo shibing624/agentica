@@ -32,6 +32,7 @@ from typing import (
     Callable,
     cast,
     Dict,
+    get_args,
     List,
     Optional,
     Union,
@@ -41,8 +42,17 @@ from agentica.utils.log import logger
 from agentica.utils.async_utils import run_sync
 from agentica.model.message import Message
 from agentica.run.display import RunDisplayEventKind, classify_run_response
+from agentica.run.events import (
+    Event,
+    ReasoningDeltaEvent,
+    TextDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+)
 from agentica.run.response import ToolCallInfo
 from agentica.utils.message import get_text_from_message
+
+_EVENT_TYPES = get_args(Event)
 
 # Same set as the web row: the call line is enough. CLI still prints a
 # one-liner count at completion; SDK stdout matches the web body policy.
@@ -193,27 +203,30 @@ async def print_stream(
     work_dir: Optional[str] = None,
     model_resolver: ModelResolver = None,
 ) -> None:
-    """Consume a ``RunResponse`` stream and print it incrementally.
+    """Consume an ``Event`` stream or legacy ``RunResponse`` stream and print incrementally.
 
     The standalone counterpart of ``Agent.print_response_stream()``: it is
     keyed on the *iterator*, so ``agent`` is not part of the signature.
 
-    Chunks are **deltas**: ``content`` / ``reasoning_content`` carry only the
+    Chunks are **deltas**: ``content`` / ``reasoning_content`` (or
+    ``TextDeltaEvent.delta`` / ``ReasoningDeltaEvent.delta``) carry only the
     text produced since the previous chunk, and two consecutive identical
     deltas are legitimate (``"\\n"`` then ``"\\n"``). Deltas are printed
     verbatim and never deduped.
 
     Usage::
 
+        from agentica import stream
         from agentica.agent.printer import print_stream
 
-        await print_stream(agent.run_stream("Refactor parser.py"),
+        await print_stream(stream(agent, "Refactor parser.py"),
                            work_dir=agent.work_dir)
 
     Args:
-        stream_iter: An async iterator of ``RunResponse`` chunks, i.e. what
-            ``Agent.run_stream(...)`` yields.
-        show_reasoning: Stream ``reasoning_content`` deltas as ``THINKING``.
+        stream_iter: An async iterator of SDK v2 typed ``Event`` instances
+            (from ``stream(agent, ...)`` / ``agent.stream(...)``) or legacy
+            ``RunResponse`` chunks (from ``agent.run_stream(...)``).
+        show_reasoning: Stream reasoning deltas as ``THINKING``.
         show_tool_calls: Print tool call lines and results.
         work_dir: Root used to shorten tool display paths.
         model_resolver: Optional ``task`` model label resolver, see
@@ -226,7 +239,68 @@ async def print_stream(
     _in_thinking = False
     _need_answer_header = False
 
-    async for run_response in stream_iter:
+    async for item in stream_iter:
+        if isinstance(item, _EVENT_TYPES):
+            if isinstance(item, ToolCallStartEvent):
+                _in_thinking = False
+                if not show_tool_calls:
+                    continue
+                tool_info = ToolCallInfo(
+                    tool_call_id=item.call_id,
+                    tool_name=item.name,
+                    tool_args=dict(item.args),
+                )
+                call_line = _tool_call_line(tool_info, work_dir, model_resolver=model_resolver)
+                print(f"\n{call_line}", flush=True)
+                _need_answer_header = True
+                continue
+
+            if isinstance(item, ToolCallEndEvent):
+                _in_thinking = False
+                if not show_tool_calls:
+                    continue
+                tool_info = ToolCallInfo(
+                    tool_call_id=item.call_id,
+                    tool_name=item.name,
+                    tool_args=dict(item.args),
+                    content=item.result,
+                    is_error=item.is_error,
+                    elapsed=item.elapsed_s,
+                    exit_code=item.exit_code,
+                    tool_display_meta=item.display_meta,
+                )
+                result_line = _tool_result_line(tool_info)
+                if result_line:
+                    print(result_line, flush=True)
+                _need_answer_header = True
+                continue
+
+            if isinstance(item, ReasoningDeltaEvent):
+                if show_reasoning and item.delta:
+                    if not _in_thinking:
+                        print("💭 THINKING")
+                        print("-" * 40)
+                        _in_thinking = True
+                    print(item.delta, end="", flush=True)
+                    _need_answer_header = True
+                continue
+
+            if isinstance(item, TextDeltaEvent):
+                if item.delta:
+                    if _need_answer_header:
+                        print()
+                        print("-" * 40)
+                        print("💬 ANSWER")
+                        print("-" * 40)
+                        _need_answer_header = False
+                        _in_thinking = False
+                    print(item.delta, end="", flush=True)
+                continue
+
+            # Lifecycle / metadata / terminal events are non-rendering.
+            continue
+
+        run_response = item
         display_event = classify_run_response(run_response)
         kind = display_event.kind
 
@@ -290,8 +364,10 @@ def print_stream_sync(
 ) -> None:
     """Synchronous adapter for :func:`print_stream`.
 
-    Accepts either an async iterator (``agent.run_stream(...)``) or an already
-    synchronous iterator (``agent.run_stream_sync(...)``).
+    Accepts either an async iterator (``stream(agent, ...)`` / ``agent.stream(...)``
+    / ``agent.run_stream(...)``) or an already synchronous iterator
+    (``stream_sync(agent, ...)`` / ``agent.stream_sync(...)`` /
+    ``agent.run_stream_sync(...)``).
 
     A coroutine object is rejected: ``agent.run()`` / a bare ``await``-able is
     not a stream, and silently iterating it would hang.
@@ -300,10 +376,10 @@ def print_stream_sync(
         # Close it first so Python does not emit "coroutine was never awaited".
         stream_iter.close()
         raise TypeError(
-            "print_stream_sync() expects an iterator of RunResponse chunks, "
-            "got a coroutine object. Pass agent.run_stream(...) / "
-            "agent.run_stream_sync(...) (or any async/sync iterator), "
-            "and use print_result(await agent.run(...)) for a single result."
+            "print_stream_sync() expects an iterator of Event or RunResponse chunks, "
+            "got a coroutine object. Pass stream(agent, ...) / stream_sync(agent, ...) "
+            "or agent.stream(...) / agent.run_stream(...) (or any async/sync iterator), "
+            "and use print_result(await run(agent, ...)) for a single result."
         )
 
     async def _drain() -> None:

@@ -227,32 +227,33 @@ class TestCLIToolRender(unittest.TestCase):
         self.assertEqual(str(syntax.code).count("pkg/created.py"), 1)
 
 
-    def test_completed_tool_payload_keeps_display_meta_from_event_subject(self):
-        """chunk.tools strips snapshots; the CLI must read chunk.tool_call."""
-        from agentica.run.response import RunEvent, RunResponse, ToolCallInfo
-        from agentica.cli.interactive.stream_loop import _completed_tool_payload
+    def test_completed_tool_event_keeps_display_meta(self):
+        """ToolCallEndEvent carries display_meta straight to display_tool_result."""
+        from agentica.run.events import ToolCallEndEvent
+        from agentica.cli.interactive.stream_loop import _show_completed_tool_event
 
         meta = {"files": [{"path": "a.py", "before": "old\n", "after": "new\n"}]}
-        chunk = RunResponse(
-            event=RunEvent.tool_call_completed.value,
-            tools=[{
-                "tool_call_id": "write-1",
-                "tool_name": "write_file",
-                "content": "Updated file",
-            }],
-            tool_call=ToolCallInfo(
-                tool_call_id="write-1",
-                tool_name="write_file",
-                content="Updated file",
-                elapsed=0.1,
-                tool_display_meta=meta,
-            ),
+        ev = ToolCallEndEvent(
+            call_id="write-1",
+            name="write_file",
+            args={"file_path": "a.py"},
+            result="Updated file",
+            is_error=False,
+            elapsed_s=0.1,
+            display_meta=meta,
         )
+        display = MagicMock()
+        _show_completed_tool_event(display, ev)
 
-        payload = _completed_tool_payload(chunk)
-        self.assertEqual(payload["tool_call_id"], "write-1")
-        self.assertEqual(payload["tool_display_meta"], meta)
-        self.assertEqual(payload["metrics"]["time"], 0.1)
+        display.display_tool_result.assert_called_once_with(
+            "write_file",
+            "Updated file",
+            is_error=False,
+            tool_args={"file_path": "a.py"},
+            tool_call_id="write-1",
+            tool_display_meta=meta,
+            elapsed=0.1,
+        )
 
 
     def test_display_tool_result_suppresses_write_todos_footer(self):

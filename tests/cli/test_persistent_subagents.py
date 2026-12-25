@@ -19,16 +19,16 @@ from agentica.cli.interactive.app import _bind_subagent_callbacks, _drain_subage
 from agentica.cli.interactive.attachments import unpack_queue_payload
 from agentica.cli.interactive.btw import promote_late_steer
 from agentica.cli.interactive.session_state import SessionState
+from agentica import Message
 from agentica.cli.runtime import BUILTIN_TOOLS
-from agentica.model.message import Message
-from agentica.model.openai import OpenAIChat
+from agentica.llm import OpenAIModel
 from agentica.model.response import ModelResponse
-from agentica.tools.builtin_task_tool import BuiltinTaskTool
+from agentica.toolsets import SubagentToolset
 
 
 @pytest.fixture
 def host():
-    parent = Agent(model=OpenAIChat(api_key="fake"), session_id="original", enable_session_log=False)
+    parent = Agent(model=OpenAIModel("gpt-4o", api_key="fake"), session_id="original", enable_session_log=False)
     state = SessionState(current_agent=parent)
     state.background_processes.delivers_results = True
     pending = PendingQueue()
@@ -132,9 +132,10 @@ def test_cli_background_job_after_run_sync(tmp_path, monkeypatch, stop):
         messages.append(Message(role="assistant", content="Ranking checked."))
         yield ModelResponse(content="Ranking checked.", finish_reason="stop")
 
-    monkeypatch.setattr(OpenAIChat, "response", respond)
-    monkeypatch.setattr(OpenAIChat, "response_stream", child)
-    parent = Agent(model=OpenAIChat(api_key="fake"), tools=[BuiltinTaskTool()], session_id="ranking",
+    model = OpenAIModel("gpt-4o", api_key="fake")
+    monkeypatch.setattr(type(model), "response", respond)
+    monkeypatch.setattr(type(model), "response_stream", child)
+    parent = Agent(model=model, tools=[SubagentToolset()], session_id="ranking",
                    work_dir=str(tmp_path), session_base_dir=str(tmp_path / "sessions"))
     pending, state = PendingQueue(), SessionState(current_agent=parent, agent_running=True)
     state.background_processes.delivers_results = True

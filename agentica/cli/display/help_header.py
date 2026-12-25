@@ -11,7 +11,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from agentica.cli.runtime import BUILTIN_TOOLS, get_console
-from agentica.model.usage import Usage
+from agentica.llm import Usage
 from agentica.version import __version__
 
 def print_header(

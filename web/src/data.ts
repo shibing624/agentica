@@ -143,6 +143,10 @@ export async function loadPrefs() {
   }
   applyFontSizes();
   setState({ showCliSessions: data.show_cli_sessions !== false });
+  if (typeof data.show_cost === "boolean") {
+    localStorage.setItem("ag_show_cost", data.show_cost ? "1" : "0");
+    setState({ showCost: data.show_cost });
+  }
   setState({ workspaces: Array.isArray(data.workspaces) ? data.workspaces : [] });
 }
 

@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: Agent Web Search Demo
+@description: Agent Web Search Demo using ``WebToolset``.
 
 This example demonstrates Agent's web capabilities:
-- Web search for information gathering
-- URL fetching for detailed content
+- Web search for information gathering (``WebToolset(include_search=True, include_fetch=True)``)
+- URL fetching for detailed content (``WebToolset(include_search=False, include_fetch=True)``)
 """
-import sys
 import os
+import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.tools.builtin import get_builtin_tools
+from agentica import Agent, run_sync
+from agentica.toolsets import WebToolset
 
 
 def web_search_demo():
@@ -24,7 +23,7 @@ def web_search_demo():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model="openai:gpt-4o",
         name="WebSearcher",
         description="An assistant with web search capabilities",
         instructions=[
@@ -32,13 +31,14 @@ def web_search_demo():
             "Search the web for accurate, up-to-date information.",
             "Always cite your sources.",
         ],
-        tools=get_builtin_tools(include_web_search=True, include_fetch_url=True),
+        tools=[WebToolset(include_search=True, include_fetch=True)],
         debug=True,
     )
 
-    response = agent.run_sync(
+    response = run_sync(
+        agent,
         "Search for the latest news about large language models. "
-        "Provide a brief summary with sources."
+        "Provide a brief summary with sources.",
     )
     print(f"\nResponse:\n{response.content}")
 
@@ -50,15 +50,16 @@ def url_fetch_demo():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model="openai:gpt-4o",
         name="ContentFetcher",
         description="An assistant that can fetch and analyze web content",
-        tools=get_builtin_tools(include_fetch_url=True),
+        tools=[WebToolset(include_search=False, include_fetch=True)],
     )
 
-    response = agent.run_sync(
+    response = run_sync(
+        agent,
         "Fetch the content from https://en.wikipedia.org/wiki/Artificial_intelligence "
-        "and provide a brief summary of the main topics covered."
+        "and provide a brief summary of the main topics covered.",
     )
     print(f"\nResponse:\n{response.content}")
 

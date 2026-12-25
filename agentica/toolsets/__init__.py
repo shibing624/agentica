@@ -18,6 +18,7 @@ _LAZY_ATTRS = {
     "FileToolset": ("agentica.toolsets.file", "FileToolset"),
     "ShellToolset": ("agentica.toolsets.shell", "ShellToolset"),
     "WebToolset": ("agentica.toolsets.web", "WebToolset"),
+    "register_web_search_backend": ("agentica.toolsets.web", "register_web_search_backend"),
     "TodoToolset": ("agentica.toolsets.task_state", "TodoToolset"),
     "MemoryToolset": ("agentica.toolsets.task_state", "MemoryToolset"),
     "VisionToolset": ("agentica.toolsets.vision", "VisionToolset"),
@@ -47,7 +48,7 @@ if TYPE_CHECKING:
     from agentica.toolsets.supervision import SupervisionToolset  # noqa: F401
     from agentica.toolsets.task_state import MemoryToolset, TodoToolset  # noqa: F401
     from agentica.toolsets.vision import VisionToolset  # noqa: F401
-    from agentica.toolsets.web import WebToolset  # noqa: F401
+    from agentica.toolsets.web import WebToolset, register_web_search_backend  # noqa: F401
     from agentica.toolsets.worktree import WorktreeToolset  # noqa: F401
 
 
@@ -71,6 +72,7 @@ __all__ = [
     "FileToolset",
     "ShellToolset",
     "WebToolset",
+    "register_web_search_backend",
     "TodoToolset",
     "MemoryToolset",
     "VisionToolset",

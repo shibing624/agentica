@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import { loadPlugins } from "../data";
 import { getStrings, useStrings, type Strings } from "../i18n";
-import { IconClose, IconPlug } from "../icons";
+import { IconClose, IconPencil, IconPlug, IconTrash } from "../icons";
 import { shortenPath } from "../lib/format";
 import {
   askConfirm, emptyMcpForm, emptySkillForm, getState, setState, showToast,
@@ -521,8 +521,8 @@ export function PluginsPanel() {
                       </div>
                       {t.editable && (
                         <div className="plugin-row-actions">
-                          <button className="cron-act" onClick={() => void editSkill(t.name)}>{S.common.edit}</button>
-                          <button className="cron-act danger" onClick={() => removeSkill(t)}>{S.common.delete}</button>
+                          <button type="button" className="cron-act icon-btn" title={S.common.edit} aria-label={S.common.edit} onClick={() => void editSkill(t.name)}><IconPencil /></button>
+                          <button type="button" className="cron-act icon-btn danger" title={S.common.delete} aria-label={S.common.delete} onClick={() => removeSkill(t)}><IconTrash /></button>
                         </div>
                       )}
                     </div>
@@ -658,11 +658,11 @@ export function PluginsPanel() {
                       )}
                     </div>
                     <div className="plugin-row-actions">
-                      <button className="cron-act" onClick={() => openEditMcp(t)}>{S.common.edit}</button>
+                      <button type="button" className="cron-act icon-btn" title={S.common.edit} aria-label={S.common.edit} onClick={() => openEditMcp(t)}><IconPencil /></button>
                       <button className="cron-act" onClick={() => void toggleMcpDefer(t.name, !t.defer_loading)}>
                         {t.defer_loading ? S.plugins.mcpSetEager : S.plugins.mcpSetDefer}
                       </button>
-                      <button className="cron-act danger" onClick={() => removeMcp(t.name)}>{S.common.remove}</button>
+                      <button type="button" className="cron-act icon-btn danger" title={S.common.remove} aria-label={S.common.remove} onClick={() => removeMcp(t.name)}><IconTrash /></button>
                     </div>
                   </div>
                 ))}
@@ -831,8 +831,8 @@ function CliToolsSection({ cliTools }: { cliTools: any[] }) {
               </div>
             </div>
             <div className="plugin-row-actions">
-              <button className="cron-act" onClick={() => openEdit(t)}>{S.common.edit}</button>
-              <button className="cron-act danger" onClick={() => remove(t.name)}>{S.common.remove}</button>
+              <button type="button" className="cron-act icon-btn" title={S.common.edit} aria-label={S.common.edit} onClick={() => openEdit(t)}><IconPencil /></button>
+              <button type="button" className="cron-act icon-btn danger" title={S.common.remove} aria-label={S.common.remove} onClick={() => remove(t.name)}><IconTrash /></button>
             </div>
           </div>
         ))}

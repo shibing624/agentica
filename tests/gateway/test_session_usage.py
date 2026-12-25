@@ -9,15 +9,15 @@ import pytest
 
 pytest.importorskip("agentica_gateway", reason="requires agentica-gateway")
 
-from agentica.agent import Agent
+from agentica import Agent, RunResult
+from agentica.llm import AnthropicModel, OpenAIModel
 from agentica.model.cost import CostTracker
 from agentica_gateway.services.session_usage import turn_usage_payload, usage_payload
-from agentica.model.openai import OpenAIChat
 from agentica.model.usage import RequestUsage, TokenDetails
 
 
 def _agent(**kwargs) -> Agent:
-    return Agent(model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"), **kwargs)
+    return Agent(model=OpenAIModel(model="gpt-4o-mini", api_key="fake_openai_key"), **kwargs)
 
 
 def test_fresh_session_has_prompt_breakdown_and_no_api_calls():
@@ -100,7 +100,7 @@ def test_payload_window_is_the_budget_the_policy_compacts_against():
     from agentica.agent.config import ToolConfig
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+        model=OpenAIModel(model="gpt-4o-mini", api_key="fake_openai_key"),
         tool_config=ToolConfig(compact_token_limit=32_000),
     )
     agent.model.context_window = 128_000
@@ -128,12 +128,11 @@ def test_payload_message_count_matches_the_measured_conversation():
     conversation.
     """
     from agentica.memory.models import AgentRun
-    from agentica.model.message import Message
-    from agentica.run.response import RunResponse
+    from agentica import Message
 
     agent = _agent(add_history_to_context=True)
     agent.model.context_window = 128_000
-    agent.working_memory.add_run(AgentRun(response=RunResponse(messages=[
+    agent.working_memory.add_run(AgentRun(response=RunResult(messages=[
         Message(role="user", content="q " * 100),
         Message(role="assistant", content="a " * 100),
     ])))
@@ -146,12 +145,11 @@ def test_payload_message_count_matches_the_measured_conversation():
 def test_payload_message_count_is_zero_when_history_is_not_replayed():
     """Nothing in the prompt means nothing to count, whatever is stored."""
     from agentica.memory.models import AgentRun
-    from agentica.model.message import Message
-    from agentica.run.response import RunResponse
+    from agentica import Message
 
     agent = _agent(add_history_to_context=False)
     agent.model.context_window = 128_000
-    agent.working_memory.add_run(AgentRun(response=RunResponse(
+    agent.working_memory.add_run(AgentRun(response=RunResult(
         messages=[Message(role="user", content="ignored " * 100)]
     )))
 
@@ -196,13 +194,12 @@ def test_session_stats_come_from_the_log_and_survive_a_gateway_restart(tmp_path,
 
 def test_usage_payload_includes_inflight_messages_while_agent_is_running():
     """Refreshing mid-turn must measure ``run_response.messages``, not an empty ``working_memory.runs``."""
-    from agentica.model.message import Message
-    from agentica.run.response import RunResponse
+    from agentica import Message
 
     agent = _agent(add_history_to_context=True)
     agent.model.context_window = 128_000
     agent._running = True
-    agent.run_response = RunResponse(messages=[
+    agent.run_response = RunResult(messages=[
         Message(role="system", content="sys"),
         Message(role="user", content="question " * 80),
         Message(role="assistant", content="thinking " * 80),
@@ -330,11 +327,10 @@ def test_turn_and_session_usage_separate_subagent_models_and_price_entries_by_mo
 def test_claude_and_ollama_record_model_id_on_request_usage():
     """Provider overrides populate RequestUsage.model_id for mixed-model pricing."""
     from types import SimpleNamespace
-    from agentica.model.anthropic import Claude
+    from agentica import Message
     from agentica.model.metrics import Metrics
-    from agentica.model.message import Message
 
-    claude = Claude(id="claude-sonnet-4-5", api_key="fake_key")
+    claude = AnthropicModel(model="claude-sonnet-4-5", api_key="fake_key")
     msg = Message(role="assistant", content="ok")
     metrics = Metrics()
     metrics.input_tokens = 100

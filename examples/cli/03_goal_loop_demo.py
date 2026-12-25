@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent, create_model
+from agentica import Agent, create_model, run
 from agentica.run.events import RunEventType
 
 
@@ -190,7 +190,7 @@ async def example_4_manual_control() -> None:
     prompt = mgr.load().objective
 
     while True:
-        resp = await agent.run(prompt)
+        resp = await run(agent, prompt)
         print(f"[turn {mgr.load().turns_used + 1}] agent> {(resp.content or '').strip()[:100]}")
 
         ct = resp.cost_tracker

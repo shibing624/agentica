@@ -14,11 +14,9 @@ import asyncio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.tools.base import Tool
-from agentica.tools.builtin.execute_tool import BuiltinExecuteTool
+from agentica import Agent, Toolset, run
 from agentica.agent.printer import print_result
+from agentica.toolsets import ShellToolset
 
 try:
     from agentica_contrib_tools import WeatherTool
@@ -69,20 +67,20 @@ def get_text_length(text: str) -> str:
     return str(len(text))
 
 
-class AddTool(Tool):
-    """A custom tool for adding two numbers."""
-    
+class AddTool(Toolset):
+    """A custom toolset for adding two numbers."""
+
     def __init__(self):
         super().__init__(name="add_tool")
         self.register(self.run_add)
 
     def run_add(self, first_num: float, second_num: float) -> str:
         """Add two numbers together.
-        
+
         Args:
             first_num: The first number to add
             second_num: The second number to add
-            
+
         Returns:
             A string representation of the sum
         """
@@ -91,7 +89,7 @@ class AddTool(Tool):
 
 async def main():
     agent = Agent(
-        model=OpenAIChat(id='gpt-4o-mini'),
+        model="openai:gpt-4o-mini",
         # debug=True,
         tools=[
             multiply,
@@ -99,29 +97,29 @@ async def main():
             exponentiate,
             get_text_length,
             WeatherTool(),
-            BuiltinExecuteTool(),
+            ShellToolset(),
         ],
     )
-    
+
     print("=" * 60)
     print("Example 1: Multiplication")
     print("=" * 60)
-    print_result(await agent.run('3乘以10000005是啥?'))
-    
+    print_result(await run(agent, "3乘以10000005是啥?"))
+
     print("\n" + "=" * 60)
     print("Example 2: Complex calculation")
     print("=" * 60)
-    print_result(await agent.run('将3的五次方乘以(12和3的和). step by step to show the result. 最后统计一下结果的字符长度。'))
-    
+    print_result(await run(agent, "将3的五次方乘以(12和3的和). step by step to show the result. 最后统计一下结果的字符长度。"))
+
     print("\n" + "=" * 60)
     print("Example 3: Weather + calculation")
     print("=" * 60)
-    print_result(await agent.run('明天北京天气多少度？温度 乘以 2333 = ？'))
-    
+    print_result(await run(agent, "明天北京天气多少度？温度 乘以 2333 = ？"))
+
     print("\n" + "=" * 60)
     print("Example 4: File operations")
     print("=" * 60)
-    print_result(await agent.run('查询当前目录最大的py文件'))
+    print_result(await run(agent, "查询当前目录最大的py文件"))
 
 
 if __name__ == "__main__":

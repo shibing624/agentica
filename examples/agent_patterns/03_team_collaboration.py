@@ -21,13 +21,12 @@ from pydantic import BaseModel, Field
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import asyncio
+from pathlib import Path
 
-from agentica import Agent
-from agentica.agent.printer import print_stream
-from agentica.model.openai.chat import OpenAIChat
-from agentica.run.config import RunConfig
-from agentica.tools.baidu_search_tool import BaiduSearchTool
+from agentica import Agent, stream
 from agentica.agent.config import PromptConfig
+from agentica.run.events import RunFinishedEvent, TextDeltaEvent
+from agentica.tools.baidu_search_tool import BaiduSearchTool
 
 
 class NewsArticle(BaseModel):
@@ -38,7 +37,7 @@ class NewsArticle(BaseModel):
 
 # Create researcher agent
 researcher = Agent(
-    model=OpenAIChat(id="gpt-4o"),
+    model="openai:gpt-4o",
     name="Article Researcher",
     tools=[BaiduSearchTool()],
     description="Given a topic, search for 10 articles and return the 5 most relevant articles.",
@@ -47,7 +46,7 @@ researcher = Agent(
 
 # Create writer agent
 writer = Agent(
-    model=OpenAIChat(id="gpt-4o"),
+    model="openai:gpt-4o",
     name="Article Writer",
     description="You are a Senior NYT Editor and your task is to write a NYT cover story worthy article.",
     instructions=[
@@ -92,7 +91,7 @@ writer = Agent(
 # Create coordinator that calls researcher/writer as tools
 coordinator = Agent(
     name="News Article Coordinator",
-    model=OpenAIChat(id="gpt-4o"),
+    model="openai:gpt-4o",
     instructions=[
         "First call the article_researcher tool with the user's topic.",
         "Then call the article_writer tool with the researcher output to produce the final article.",
@@ -117,15 +116,24 @@ async def main():
     print("Multi-agent collaboration demo (as_tool composition)")
     print("=" * 60)
 
-    await print_stream(
-        coordinator.run_stream(
-            """
+    chunks = []
+    async for ev in stream(
+        coordinator,
+        """
         Find the 5 most relevant articles on a topic: 人工智能最新发展,
         Read each article and write a NYT worthy news article. 用中文写。
         """,
-            config=RunConfig(save_response_to_file="outputs/team_article.md"),
-        )
-    )
+    ):
+        match ev:
+            case TextDeltaEvent(delta=text):
+                print(text, end="", flush=True)
+                chunks.append(text)
+            case RunFinishedEvent():
+                print()
+
+    out_path = Path("outputs/team_article.md")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("".join(chunks), encoding="utf-8")
 
 
 if __name__ == "__main__":

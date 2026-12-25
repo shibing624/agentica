@@ -1,38 +1,38 @@
 # -*- coding: utf-8 -*-
 """
 @author:XuMing(xuming624@qq.com)
-@description: Agent File Operations Demo
+@description: Agent File Operations Demo using ``FileToolset``.
 
-This example demonstrates Agent's built-in file system capabilities:
+This example demonstrates ``FileToolset`` capabilities:
 - read_file: Read file contents
 - write_file: Write to files
 - apply_patch: Edit existing files
 - glob: Find files by pattern
 - grep: Search file contents
 """
-import sys
-import os
 import asyncio
+import os
+import sys
+
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from agentica import Agent
-from agentica.model.openai.chat import OpenAIChat
-from agentica.tools.builtin import get_builtin_tools
+from agentica import Agent, run
+from agentica.toolsets import FileToolset
 
 
 async def file_listing_demo():
     """Demo: List files and directories."""
     print("=" * 60)
-    print("Demo 1: File Listing (ls)")
+    print("Demo 1: File Listing (glob)")
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model="openai:gpt-4o",
         name="FileExplorer",
-        tools=get_builtin_tools(include_file_tools=True),
+        tools=[FileToolset()],
     )
 
-    response = await agent.run("List all Python files in the current directory")
+    response = await run(agent, "List all Python files in the current directory")
     print(f"\nResponse:\n{response.content}")
 
 
@@ -43,20 +43,22 @@ async def file_read_write_demo():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model="openai:gpt-4o",
         name="FileManager",
-        tools=get_builtin_tools(include_file_tools=True),
+        tools=[FileToolset()],
     )
 
-    tmpdir = './tmp/'
+    tmpdir = "./tmp/"
+    os.makedirs(tmpdir, exist_ok=True)
     test_file = os.path.join(tmpdir, "test.txt")
 
-    response = await agent.run(
-        f"Create a file at {test_file} with the content: 'Hello, Agent!'"
+    response = await run(
+        agent,
+        f"Create a file at {test_file} with the content: 'Hello, Agent!'",
     )
     print(f"\nWrite Response:\n{response.content}")
 
-    response = await agent.run(f"Read the contents of {test_file}")
+    response = await run(agent, f"Read the contents of {test_file}")
     print(f"\nRead Response:\n{response.content}")
 
 
@@ -67,13 +69,14 @@ async def file_search_demo():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o"),
+        model="openai:gpt-4o",
         name="FileSearcher",
-        tools=get_builtin_tools(include_file_tools=True),
+        tools=[FileToolset()],
     )
 
-    response = await agent.run(
-        "Find all Python files in the current directory that contain the word 'import'"
+    response = await run(
+        agent,
+        "Find all Python files in the current directory that contain the word 'import'",
     )
     print(f"\nSearch Response:\n{response.content}")
 
@@ -85,11 +88,12 @@ async def file_edit_demo():
     print("=" * 60)
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-4o"),
-        tools=get_builtin_tools(include_file_tools=True),
+        model="openai:gpt-4o",
+        tools=[FileToolset()],
     )
 
-    tmpdir = './tmp/'
+    tmpdir = "./tmp/"
+    os.makedirs(tmpdir, exist_ok=True)
     test_file = os.path.join(tmpdir, "config.py")
 
     with open(test_file, "w") as f:
@@ -101,8 +105,9 @@ MAX_RETRIES = 3
 
     print(f"Created test file: {test_file}")
 
-    response = await agent.run(
-        f"Edit the file {test_file} to change DEBUG from False to True"
+    response = await run(
+        agent,
+        f"Edit the file {test_file} to change DEBUG from False to True",
     )
     print(f"\nEdit Response:\n{response.content}")
 

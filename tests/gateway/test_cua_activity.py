@@ -17,11 +17,10 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from agentica.model.media import multimodal_tool_result  # noqa: E402
-from agentica.run.display import RunDisplayEventKind  # noqa: E402
-from agentica.run.response import RunEvent, RunResponse, ToolCallInfo  # noqa: E402
+from agentica.run.events import ToolCallEndEvent, ToolCallStartEvent  # noqa: E402
 from agentica_gateway.routes import settings as settings_routes  # noqa: E402
 from agentica_gateway.routes.chat import _cua_activity_hook, _sse_stream_hooks  # noqa: E402
-from agentica_gateway.services.agent_service.types import dispatch_stream_chunk  # noqa: E402
+from agentica_gateway.services.agent_service.types import dispatch_stream_event  # noqa: E402
 from agentica_gateway.services.cua_activity import (  # noqa: E402
     CuaSessionStore,
     cua_store,
@@ -115,39 +114,33 @@ def test_cua_session_store_bounded_frames_and_owner_isolation():
     assert store.get_activity("alice", "sess-1")["count"] == 0
 
 
-def test_dispatch_stream_chunk_emits_cua_activity_without_leaking_base64_to_tool_result():
+def test_dispatch_stream_event_emits_cua_activity_without_leaking_base64_to_tool_result():
     sid = "sess-stream-cua"
     cua_store.clear_session("default", sid)
     published = []
     on_content, on_tool_call, on_tool_result, on_thinking = _sse_stream_hooks(published.append)
     on_cua = _cua_activity_hook(published.append)
 
-    start_chunk = RunResponse(
-        event=RunEvent.tool_call_started.value,
-        tool_call=ToolCallInfo(
-            tool_call_id="call-cua-1",
-            tool_name="cua_run_code",
-            tool_args={"description": "Inspect window", "code": 'cua.getApp("Safari")'},
-        ),
+    start_event = ToolCallStartEvent(
+        call_id="call-cua-1",
+        name="cua_run_code",
+        args={"description": "Inspect window", "code": 'cua.getApp("Safari")'},
     )
-    done_chunk = RunResponse(
-        event=RunEvent.tool_call_completed.value,
-        tool_call=ToolCallInfo(
-            tool_call_id="call-cua-1",
-            tool_name="cua_run_code",
-            tool_args={"description": "Inspect window", "code": 'cua.getApp("Safari")'},
-            content="[Image(s) attached for direct viewing]",
-            tool_display_meta={"images": [{"url": _TINY_DATA_URL}]},
-        ),
+    done_event = ToolCallEndEvent(
+        call_id="call-cua-1",
+        name="cua_run_code",
+        args={"description": "Inspect window", "code": 'cua.getApp("Safari")'},
+        result="[Image(s) attached for direct viewing]",
+        display_meta={"images": [{"url": _TINY_DATA_URL}]},
     )
 
     async def scenario():
-        await dispatch_stream_chunk(
-            start_chunk, on_content, on_tool_call, on_tool_result, on_thinking,
+        await dispatch_stream_event(
+            start_event, on_content, on_tool_call, on_tool_result, on_thinking,
             on_cua_activity=on_cua, session_id=sid, owner="default",
         )
-        await dispatch_stream_chunk(
-            done_chunk, on_content, on_tool_call, on_tool_result, on_thinking,
+        await dispatch_stream_event(
+            done_event, on_content, on_tool_call, on_tool_result, on_thinking,
             on_cua_activity=on_cua, session_id=sid, owner="default",
         )
 

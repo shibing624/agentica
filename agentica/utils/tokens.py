@@ -203,8 +203,6 @@ def _decode_data_url_bytes(url: str) -> Optional[bytes]:
     if not url.startswith("data:") or ";base64," not in url:
         return None
 
-    import base64
-
     _, encoded = url.split(";base64,", 1)
     try:
         return base64.b64decode(encoded)
