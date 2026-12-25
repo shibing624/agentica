@@ -35,7 +35,7 @@ import {
 } from "../lib/format";
 import { primeSettings } from "../lib/settingsModal";
 import { applyPendingModel, cachedSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
-import { awaitSessionHydration, chatApprovalMode, createSession, forkAt, hydrateSession, jumpToLatest, jumpToTurn, loadNewerMessages, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats } from "../sessions";
+import { awaitSessionHydration, chatApprovalMode, createSession, forkAt, hydrateSession, jumpToLatest, jumpToTurn, loadNewerMessages, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats, unarchiveSession } from "../sessions";
 import { titleForFirstMessage } from "../lib/sessionTitle";
 import { loadCronJobs } from "../data";
 import {
@@ -3217,6 +3217,7 @@ async function sendMessage(sessId: string, text: string, files: File[]) {
     sess = getState().sessions[sessId];
     if (!sess) return;
   }
+  if (sess.archived) unarchiveSession(sessId);
   const S = getStrings();
   clearInterruptedState(sessId);
 

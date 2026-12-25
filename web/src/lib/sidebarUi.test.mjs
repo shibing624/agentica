@@ -216,7 +216,7 @@ test("sidebar uses compact borderless new-chat button, per-project pinned orderi
   assert.match(css, /\.side-new\{[^}]*border:none[^}]*background:transparent[^}]*justify-content:flex-start/);
   // Pinned sessions stay inside their own workspace group, sorted first; no separate top Pinned section.
   assert.doesNotMatch(tree, /p-group-pinned|pinnedRows|PINNED_GROUP_ID/);
-  assert.match(tree, /Number\(!!b\.session\.pinned\) - Number\(!!a\.session\.pinned\)/);
+  assert.match(tree, /Number\(!!\(b\.session\.pinned && !b\.session\.archived\)\) - Number\(!!\(a\.session\.pinned && !a\.session\.archived\)\)/);
   // Pin icon renders inline at the start of the session title, not in the caret-aligned left gutter.
   assert.match(tree, /pinned: false/);
   assert.match(tree, /session\.pinned && !isArchived \? \(\["pinned"\] as const\) : \[\]/);

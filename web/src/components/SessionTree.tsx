@@ -185,7 +185,7 @@ export function SessionTree() {
       }
     }
     const sortRows = (list: EnrichedRow[]) => {
-      list.sort((a, b) => (Number(!!b.session.pinned) - Number(!!a.session.pinned))
+      list.sort((a, b) => (Number(!!(b.session.pinned && !b.session.archived)) - Number(!!(a.session.pinned && !a.session.archived)))
         || (lastQueryTs(b.session) - lastQueryTs(a.session)));
     };
     const grouped = Object.values(by);
@@ -361,23 +361,28 @@ export function SessionTree() {
 
   useEffect(() => () => clearHoverTimers(), []);
 
-  const activeFilterMeta = triageFilter === "needs_you"
-    ? { label: S.chat.triageNeedsYou, count: triageCounts.needs_you, icon: <span className="needs-you-dot" aria-hidden="true" />, cls: " alert", clear: () => setTriageFilter("active") }
-    : triageFilter === "working"
-      ? { label: S.chat.triageWorking, count: triageCounts.working, icon: <IconSpinner />, cls: "", clear: () => setTriageFilter("active") }
-      : triageFilter === "snoozed"
-        ? { label: S.chat.triageSnoozed, count: triageCounts.snoozed, icon: <IconSnooze />, cls: "", clear: () => setTriageFilter("active") }
-        : triageFilter === "settled"
-          ? { label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck />, cls: "", clear: () => setTriageFilter("active") }
-          : archiveFilter === "only"
-            ? { label: S.chat.archiveOnly, count: archivedCount, icon: <IconArchive />, cls: "", clear: () => setArchiveFilter("hide") }
-            : archiveFilter === "all"
-              ? { label: S.chat.archiveAll, count: null, icon: <IconChat />, cls: "", clear: () => setArchiveFilter("hide") }
-              : null;
+  const archiveFilterMeta = archiveFilter === "only"
+    ? { label: S.chat.archiveOnly, count: archivedCount, icon: <IconArchive />, cls: "", clear: () => setArchiveFilter("hide") }
+    : archiveFilter === "all"
+      ? { label: S.chat.archiveAll, count: null, icon: <IconChat />, cls: "", clear: () => setArchiveFilter("hide") }
+      : null;
+
+  const activeFilterMeta = q
+    ? archiveFilterMeta
+    : triageFilter === "needs_you"
+      ? { label: S.chat.triageNeedsYou, count: triageCounts.needs_you, icon: <span className="needs-you-dot" aria-hidden="true" />, cls: " alert", clear: () => setTriageFilter("active") }
+      : triageFilter === "working"
+        ? { label: S.chat.triageWorking, count: triageCounts.working, icon: <IconSpinner />, cls: "", clear: () => setTriageFilter("active") }
+        : triageFilter === "snoozed"
+          ? { label: S.chat.triageSnoozed, count: triageCounts.snoozed, icon: <IconSnooze />, cls: "", clear: () => setTriageFilter("active") }
+          : triageFilter === "settled"
+            ? { label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck />, cls: "", clear: () => setTriageFilter("active") }
+            : archiveFilterMeta;
 
   const renderSessionRow = ({ id, session, state, workspaceName }: EnrichedRow) => {
+    const isArchived = !!session.archived;
     const side = sessionSideStatus({
-      id, curSess: s.curSess, unread: session.unread, running: session.running,
+      id, curSess: s.curSess, unread: !isArchived && session.unread, running: session.running,
       busy: !!session.cliBusy || (session.subagentsRunning || 0) > 0 || (session.activeSupervision || 0) > 0,
     });
     const sourceBadge = sessionSourceBadge(session.source, S.chat.sourceLabels);
@@ -386,7 +391,6 @@ export function SessionTree() {
     // click away; the others show a few and expand on request.
     const showAll = !!allHits[id] || id === s.curSess;
     const shown = hits ? (showAll ? hits : hits.slice(0, HITS_PREVIEW)) : [];
-    const isArchived = !!session.archived;
     const isSettled = !isArchived && state === "settled";
     const isSnoozed = !isArchived && state === "snoozed";
     const hasDraft = shouldShowDraftIndicator(id, s.curSess, sessionHasComposerDraft(id));
@@ -640,7 +644,7 @@ export function SessionTree() {
           <button type="button" onClick={() => void loadSessions()}>{S.common.refresh}</button>
         </div>
       )}
-      {!q && activeFilterMeta && (
+      {activeFilterMeta && (
         <div className={"triage-active-bar" + activeFilterMeta.cls} role="status">
           <span className="triage-active-icon">{activeFilterMeta.icon}</span>
           <span className="triage-active-label">{activeFilterMeta.label}</span>
@@ -790,7 +794,7 @@ export function SessionTree() {
             </div>
             {!shut && !allInGroup.length && <div className="s-hint">{S.workspace.emptyHint}</div>}
             {!shut && rows.visible.map(renderSessionRow)}
-            {!shut && !q && triageFilter === "active" && (rows.hiddenCount > 0 || isExpanded) && (
+            {!shut && !q && triageFilter === "active" && archiveFilter !== "only" && (rows.hiddenCount > 0 || isExpanded) && (
               <button type="button" className="s-more"
                       onClick={() => setExpanded((value) => ({ ...value, [g.id]: !value[g.id] }))}>
                 {isExpanded ? S.chat.showLessSessions : S.chat.showMore(rows.hiddenCount)}

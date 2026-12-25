@@ -1256,17 +1256,23 @@ export async function searchAllSessionsContent(
   if (!q) return {};
   const out: Record<string, SessionContentHit[]> = {};
 
+  const focusedSess = focusSessionId ? getState().sessions[focusSessionId] : undefined;
+  const effectiveFocusId = focusSessionId && (
+    archiveFilter === "all"
+    || (archiveFilter === "only" ? !!focusedSess?.archived : !focusedSess?.archived)
+  ) ? focusSessionId : null;
+
   const [{ ok, data }, focused] = await Promise.all([
     api.searchSessionsApi(q, signal, undefined, archiveFilter),
-    focusSessionId
-      ? api.searchSessionsApi(q, signal, { sessionId: focusSessionId, perSession: FOCUS_SESSION_HITS }, archiveFilter)
+    effectiveFocusId
+      ? api.searchSessionsApi(q, signal, { sessionId: effectiveFocusId, perSession: FOCUS_SESSION_HITS }, archiveFilter)
       : Promise.resolve(null),
   ]);
   if (signal?.aborted) return {};
   if (ok && data?.results && typeof data.results === "object") {
     Object.assign(out, data.results);
-    const full = focused?.ok ? focused.data?.results?.[focusSessionId!] : undefined;
-    if (full?.length) out[focusSessionId!] = full;
+    const full = focused?.ok ? focused.data?.results?.[effectiveFocusId!] : undefined;
+    if (full?.length) out[effectiveFocusId!] = full;
   }
   // Merge any in-memory live messages that haven't been flushed or hydrated yet.
   for (const [id, sess] of Object.entries(getState().sessions)) {

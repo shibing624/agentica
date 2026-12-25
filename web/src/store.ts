@@ -901,11 +901,11 @@ export function setShowCost(v: boolean) {
 
 export function setArchiveFilter(v: ArchiveFilter) {
   localStorage.setItem("ag_archive_filter", v);
-  setState(v === "only" ? { archiveFilter: v, triageFilter: "active" } : { archiveFilter: v });
+  setState(v === "hide" ? { archiveFilter: v } : { archiveFilter: v, triageFilter: "active" });
 }
 
 export function setTriageFilter(v: TriageFilter) {
-  if (v !== "active" && state.archiveFilter === "only") {
+  if (v !== "active" && state.archiveFilter !== "hide") {
     localStorage.setItem("ag_archive_filter", "hide");
     setState({ triageFilter: v, archiveFilter: "hide" });
     return;

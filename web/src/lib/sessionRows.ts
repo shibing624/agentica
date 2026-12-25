@@ -17,6 +17,7 @@ export type SessionRow = {
     cliBusy?: boolean;
     subagentsRunning?: number;
     pinned?: boolean;
+    archived?: boolean;
     source?: string;
     origin?: string;
   };
@@ -169,7 +170,8 @@ export function collapseSessionRows<T extends SessionRow>(
   let idleCount = 0;
   const visible = rows.filter((row) => {
     if (row.id === currentId || row.session.running || (row.session.backgroundJobs || 0) > 0
-        || row.session.cliBusy || (row.session.subagentsRunning || 0) > 0 || row.session.pinned) {
+        || row.session.cliBusy || (row.session.subagentsRunning || 0) > 0
+        || (row.session.pinned && !row.session.archived)) {
       return true;
     }
     idleCount += 1;

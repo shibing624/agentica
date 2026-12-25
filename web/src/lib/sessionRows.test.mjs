@@ -122,3 +122,17 @@ test("sessionSourceTitle names the latest entry point and, when different, where
   assert.equal(sessionSourceTitle("wechat", "wechat", labels, S), "最近一轮来自 微信");
   assert.equal(sessionSourceTitle("gateway", "", labels, S), "最近一轮来自 Web");
 });
+
+test("archived sessions with stale pinned flag are not exempt from collapsing", () => {
+  const mixed = [
+    ...rows.slice(0, 5),
+    { id: "pinned-active", session: { title: "Pinned active", pinned: true, archived: false } },
+    { id: "pinned-archived", session: { title: "Pinned archived", pinned: true, archived: true } },
+  ];
+  const result = collapseSessionRows(mixed, null, false);
+  assert.deepEqual(
+    result.visible.map((row) => row.id),
+    ["s0", "s1", "s2", "s3", "s4", "pinned-active"],
+  );
+  assert.equal(result.hiddenCount, 1);
+});
