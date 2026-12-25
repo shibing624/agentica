@@ -12,7 +12,7 @@ import {
   collapseSidebarAuto, initialSidebarAutoState, onNarrowChange, SIDEBAR_AUTO_COLLAPSE_PX,
   sidebarCollapsed as resolveSidebarCollapsed, toggleSidebarAuto,
 } from "../lib/sidebarAutoCollapse";
-import { computeTriageCounts, type TriageFilter } from "../lib/sessionTriage";
+import { computeTriageCounts, countArchivedSessions, type ArchiveFilter, type TriageFilter } from "../lib/sessionTriage";
 import { primeSettings } from "../lib/settingsModal";
 const SettingsModal = lazy(() => import("../panels/SettingsModal").then((m) => ({ default: m.SettingsModal })));
 import {
@@ -21,10 +21,13 @@ import {
 } from "../sessions";
 import {
   Logo, IconNewChat, IconSearch, IconClose, IconClock, IconPlug, IconFilter, IconSnooze, IconCheck, IconTick,
-  IconSidebar, IconArchive, IconGear, IconProfiles, IconLogout,
+  IconSidebar, IconArchive, IconArchiveOff, IconGear, IconProfiles, IconLogout,
   IconChat, IconDatabase, IconFolderPlus, IconDownload, IconSpinner, DefaultAvatar,
 } from "../icons";
-import { clampSidebarWidth, getState, readLastSessionId, resolveSidebarDrag, sessionViews, setState, useAppState, type Session } from "../store";
+import {
+  clampSidebarWidth, getState, readLastSessionId, resolveSidebarDrag, sessionViews,
+  setArchiveFilter, setState, setTriageFilter, useAppState, type Session,
+} from "../store";
 import { pickWorkspace } from "../workspaces";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog";
 import { ChangePasswordDialog } from "./ChangePasswordDialog";
@@ -214,6 +217,11 @@ export function AppShell({
     () => computeTriageCounts(s.sessions, s.streams),
     [s.rev, filterOpen],
   );
+  const archivedCount = useMemo(
+    () => countArchivedSessions(s.sessions),
+    [s.rev, filterOpen],
+  );
+  const filterActive = s.triageFilter !== "active" || s.archiveFilter !== "hide";
 
   useEffect(() => {
     if (!filterOpen) return;
@@ -239,6 +247,17 @@ export function AppShell({
     { key: "working", label: S.chat.triageWorking, count: triageCounts.working, icon: triageCounts.working > 0 ? <IconSpinner /> : <span className="triage-idle-ring" aria-hidden="true" /> },
     { key: "snoozed", label: S.chat.triageSnoozed, count: triageCounts.snoozed, icon: <IconSnooze /> },
     { key: "settled", label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck /> },
+  ];
+
+  const archiveOptions: Array<{
+    key: ArchiveFilter;
+    label: string;
+    count?: number;
+    icon: React.ReactNode;
+  }> = [
+    { key: "hide", label: S.chat.archiveHide, icon: <IconArchiveOff /> },
+    { key: "all", label: S.chat.archiveAll, icon: <IconChat /> },
+    { key: "only", label: S.chat.archiveOnly, count: archivedCount, icon: <IconArchive /> },
   ];
 
   // On <html> so every page (chat topbar, trace page, automations) can clear the
@@ -358,7 +377,7 @@ export function AppShell({
             <div className="side-filter-wrap" ref={filterRef}>
               <button
                 type="button"
-                className={"ib sm side-filter-btn" + (s.triageFilter !== "active" || filterOpen ? " on" : "")}
+                className={"ib sm side-filter-btn" + (filterActive || filterOpen ? " on" : "")}
                 title={S.chat.triageFilter}
                 aria-label={S.chat.triageFilter}
                 aria-haspopup="menu"
@@ -366,10 +385,11 @@ export function AppShell({
                 onClick={() => setFilterOpen((v) => !v)}
               >
                 <IconFilter />
-                {s.triageFilter !== "active" && <span className="side-filter-dot" aria-hidden="true" />}
+                {filterActive && <span className="side-filter-dot" aria-hidden="true" />}
               </button>
               {filterOpen && (
                 <div className="p-menu triage-menu" role="menu" aria-label={S.chat.triageFilter}>
+                  <div className="triage-menu-section">{S.chat.triageStatusSection}</div>
                   {triageOptions.map((opt) => {
                     const selected = s.triageFilter === opt.key;
                     return (
@@ -380,7 +400,7 @@ export function AppShell({
                         aria-checked={selected}
                         className={"p-menu-item triage-menu-item" + (selected ? " on" : "")}
                         onClick={() => {
-                          setState({ triageFilter: selected ? "active" : opt.key });
+                          setTriageFilter(selected ? "active" : opt.key);
                           setFilterOpen(false);
                         }}
                       >
@@ -391,7 +411,30 @@ export function AppShell({
                       </button>
                     );
                   })}
-                  {s.triageFilter !== "active" && (
+                  <div className="p-menu-sep" role="separator" />
+                  <div className="triage-menu-section">{S.chat.archiveFilterSection}</div>
+                  {archiveOptions.map((opt) => {
+                    const selected = s.archiveFilter === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        className={"p-menu-item triage-menu-item" + (selected ? " on" : "")}
+                        onClick={() => {
+                          setArchiveFilter(opt.key);
+                          setFilterOpen(false);
+                        }}
+                      >
+                        <span className="triage-menu-icon">{opt.icon}</span>
+                        <span className="triage-menu-label">{opt.label}</span>
+                        {opt.count != null && <span className="triage-menu-count">{opt.count}</span>}
+                        <span className="triage-menu-check">{selected ? <IconTick /> : null}</span>
+                      </button>
+                    );
+                  })}
+                  {filterActive && (
                     <>
                       <div className="p-menu-sep" role="separator" />
                       <button
@@ -399,7 +442,8 @@ export function AppShell({
                         role="menuitem"
                         className="p-menu-item triage-menu-clear"
                         onClick={() => {
-                          setState({ triageFilter: "active" });
+                          setTriageFilter("active");
+                          setArchiveFilter("hide");
                           setFilterOpen(false);
                         }}
                       >
@@ -453,8 +497,7 @@ export function AppShell({
                ["profiles", S.nav.profile, <IconProfiles key="p" />, "profiles"],
                ["memory", S.nav.memory, <IconDatabase key="m" />, "memory"],
                ["plugins", S.nav.plugins, <IconPlug key="pl" />, "plugins"],
-               ["assistant", S.nav.assistant, <IconChat key="asst" />, "assistant"],
-               ["archived", S.nav.archivedSessions, <IconArchive key="a" />, "archived"]] as const)
+               ["assistant", S.nav.assistant, <IconChat key="asst" />, "assistant"]] as const)
               .map(([key, label, icon, tab]) => (
                 <button key={key} className="account-action"
                         onClick={() => {

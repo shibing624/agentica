@@ -11,7 +11,7 @@ import {
 import { normalizeApprovalMode } from "./lib/approvalMode";
 import type { QuestionRequest } from "./lib/questionComposer";
 import type { SubagentNoticeReport } from "./lib/automatedReport";
-import { hasDraftContent, type TriageFilter } from "./lib/sessionTriage";
+import { hasDraftContent, readArchiveFilter, type ArchiveFilter, type TriageFilter } from "./lib/sessionTriage";
 
 /** Ordered stream of one assistant turn (text interleaves with tool groups). */
 export type MsgPart =
@@ -439,6 +439,8 @@ export type AppState = {
   sidebarSearch: string;
   /** Sidebar triage filter; `"active"` is the default unfiltered view. */
   triageFilter: TriageFilter;
+  /** Sidebar archive visibility (`"hide"` | `"all"` | `"only"`). */
+  archiveFilter: ArchiveFilter;
   /** Jump target inside the open chat when the user clicks a search match or steps prev/next. */
   chatSearchTarget: { sessionId: string; query: string; turn: number; role?: "user" | "assistant"; seq: number } | null;
   /** List CLI/SDK sessions too (account pref; off keeps web history separate). */
@@ -618,6 +620,7 @@ const state: AppState = {
   cronJobs: [],
   sidebarSearch: "",
   triageFilter: "active",
+  archiveFilter: readArchiveFilter(localStorage.getItem("ag_archive_filter")),
   chatSearchTarget: null,
   showCliSessions: true,
   showCost: localStorage.getItem("ag_show_cost") === "1",
@@ -894,6 +897,20 @@ export function setShowCost(v: boolean) {
   localStorage.setItem("ag_show_cost", v ? "1" : "0");
   setState({ showCost: v });
   pushPrefs();
+}
+
+export function setArchiveFilter(v: ArchiveFilter) {
+  localStorage.setItem("ag_archive_filter", v);
+  setState(v === "only" ? { archiveFilter: v, triageFilter: "active" } : { archiveFilter: v });
+}
+
+export function setTriageFilter(v: TriageFilter) {
+  if (v !== "active" && state.archiveFilter === "only") {
+    localStorage.setItem("ag_archive_filter", "hide");
+    setState({ triageFilter: v, archiveFilter: "hide" });
+    return;
+  }
+  setState({ triageFilter: v });
 }
 
 export const UNFILED_PROJECT_ID = "unfiled";

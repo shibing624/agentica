@@ -5,20 +5,21 @@ import { agoStr, lastQueryTs, sessionSideStatus } from "../lib/format";
 import { collectNeedsYou } from "../lib/needsYou";
 import { collapseSessionRows, sessionMatches, sessionSourceBadge, sessionSourceTitle, type SessionContentHit } from "../lib/sessionRows";
 import {
-  computeTriageCounts, formatSnoozeRemaining, matchesTriageFilter, resolveRowLeadingMarks, resolveTriageState,
-  shouldShowDraftIndicator, type InlineLeadingMark, type TriageState,
+  computeTriageCounts, countArchivedSessions, formatSnoozeRemaining, matchesArchiveFilter, matchesTriageFilter,
+  resolveRowLeadingMarks, resolveTriageState, shouldShowDraftIndicator, type InlineLeadingMark, type TriageState,
 } from "../lib/sessionTriage";
 import {
-  loadSessions, newChatInDir, openSessionAtTurn,
-  pinSession, renameSession, searchAllSessionsContent, sessionPath, switchTo, syncSessionStatus,
+  deleteSession, loadSessions, newChatInDir, openSessionAtTurn,
+  pinSession, renameSession, searchAllSessionsContent, sessionPath, switchTo, syncSessionStatus, unarchiveSession,
 } from "../sessions";
 import {
-  IconArchive, IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
-  IconPencil, IconFinder, IconFolderOpen, IconPin, IconPinOff, IconPlus, IconSnooze, IconSpinner, IconTrash,
+  IconArchive, IconChat, IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
+  IconPencil, IconFinder, IconFolderOpen, IconPin, IconPinOff, IconPlus, IconRestore, IconSnooze, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
 import {
-  getState, normDir, projectIdForDir, projectNameForDir, sessionHasComposerDraft, setState, showToast, useAppState, type Session,
+  getState, normDir, projectIdForDir, projectNameForDir, sessionHasComposerDraft,
+  setArchiveFilter, setState, setTriageFilter, showToast, useAppState, type Session,
 } from "../store";
 import { archiveWorkspaceSessions, pinWorkspace, removeWorkspace, renameWorkspace } from "../workspaces";
 import { isImeKey } from "../lib/ime";
@@ -57,6 +58,7 @@ export function SessionTree() {
   const { pathname, search } = useLocation();
   const q = s.sidebarSearch.trim();
   const triageFilter = s.triageFilter;
+  const archiveFilter = s.archiveFilter;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -102,7 +104,7 @@ export function SessionTree() {
     setSearchingContent(true);
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => {
-      void searchAllSessionsContent(q, ctrl.signal, focusSessRef.current).then((res) => {
+      void searchAllSessionsContent(q, ctrl.signal, focusSessRef.current, archiveFilter).then((res) => {
         if (ctrl.signal.aborted) return;
         setContentHits(res);
         setSearchingContent(false);
@@ -112,7 +114,7 @@ export function SessionTree() {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [q]);
+  }, [q, archiveFilter]);
 
   const { labels, pinnedPids } = useMemo(() => {
     const labelMap: Record<string, string> = {};
@@ -134,6 +136,10 @@ export function SessionTree() {
     () => computeTriageCounts(s.sessions, s.streams, liveNowMs),
     [s.rev, nowMs],
   );
+  const archivedCount = useMemo(
+    () => countArchivedSessions(s.sessions),
+    [s.rev],
+  );
 
   const groups = useMemo(() => {
     const by: Record<string, Group> = {};
@@ -144,7 +150,8 @@ export function SessionTree() {
       return by[pid];
     };
     for (const [id, sess] of Object.entries(s.sessions)) {
-      if (sess.archived) continue;
+      if (!matchesArchiveFilter(sess.archived, archiveFilter)) continue;
+      if (sess.archived && triageFilter !== "active" && !q) continue;
       const pid = sess.projectId || projectIdForDir(sess.dir);
       const projectDir = sess.projectDir || sess.dir;
       const name = labels[pid] || projectNameForDir(projectDir);
@@ -154,7 +161,7 @@ export function SessionTree() {
       const state = resolveTriageState(enrichedSess, s.streams[id], liveNowMs);
       const row: EnrichedRow = { id, session: enrichedSess, state, workspaceName: name };
 
-      if (q) {
+      if (q || sess.archived) {
         ensureGroup(pid, name, projectDir).sessions.push(row);
         continue;
       }
@@ -168,7 +175,7 @@ export function SessionTree() {
       }
     }
     // A workspace the user added is listed even before its first chat (in Active view).
-    if (triageFilter === "active") {
+    if (triageFilter === "active" && archiveFilter !== "only") {
       for (const w of s.workspaces) {
         const pid = projectIdForDir(w.dir);
         if (by[pid]) continue;
@@ -192,7 +199,7 @@ export function SessionTree() {
       return all.length ? Math.min(...all.map((x) => x.session.ts)) : Date.now();
     };
     return sortWorkspaceGroups(grouped, first);
-  }, [s.rev, s.sidebarSearch, contentHits, triageFilter, nowMs, labels, pinnedPids]);
+  }, [s.rev, s.sidebarSearch, contentHits, triageFilter, archiveFilter, nowMs, labels, pinnedPids]);
 
   const needsYou = useMemo(
     () => collectNeedsYou(s.sessions, s.streams),
@@ -355,14 +362,18 @@ export function SessionTree() {
   useEffect(() => () => clearHoverTimers(), []);
 
   const activeFilterMeta = triageFilter === "needs_you"
-    ? { label: S.chat.triageNeedsYou, count: triageCounts.needs_you, icon: <span className="needs-you-dot" aria-hidden="true" />, cls: " alert" }
+    ? { label: S.chat.triageNeedsYou, count: triageCounts.needs_you, icon: <span className="needs-you-dot" aria-hidden="true" />, cls: " alert", clear: () => setTriageFilter("active") }
     : triageFilter === "working"
-      ? { label: S.chat.triageWorking, count: triageCounts.working, icon: <IconSpinner />, cls: "" }
+      ? { label: S.chat.triageWorking, count: triageCounts.working, icon: <IconSpinner />, cls: "", clear: () => setTriageFilter("active") }
       : triageFilter === "snoozed"
-        ? { label: S.chat.triageSnoozed, count: triageCounts.snoozed, icon: <IconSnooze />, cls: "" }
+        ? { label: S.chat.triageSnoozed, count: triageCounts.snoozed, icon: <IconSnooze />, cls: "", clear: () => setTriageFilter("active") }
         : triageFilter === "settled"
-          ? { label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck />, cls: "" }
-          : null;
+          ? { label: S.chat.triageSettled, count: triageCounts.settled, icon: <IconCheck />, cls: "", clear: () => setTriageFilter("active") }
+          : archiveFilter === "only"
+            ? { label: S.chat.archiveOnly, count: archivedCount, icon: <IconArchive />, cls: "", clear: () => setArchiveFilter("hide") }
+            : archiveFilter === "all"
+              ? { label: S.chat.archiveAll, count: null, icon: <IconChat />, cls: "", clear: () => setArchiveFilter("hide") }
+              : null;
 
   const renderSessionRow = ({ id, session, state, workspaceName }: EnrichedRow) => {
     const side = sessionSideStatus({
@@ -375,8 +386,9 @@ export function SessionTree() {
     // click away; the others show a few and expand on request.
     const showAll = !!allHits[id] || id === s.curSess;
     const shown = hits ? (showAll ? hits : hits.slice(0, HITS_PREVIEW)) : [];
-    const isSettled = state === "settled";
-    const isSnoozed = state === "snoozed";
+    const isArchived = !!session.archived;
+    const isSettled = !isArchived && state === "settled";
+    const isSnoozed = !isArchived && state === "snoozed";
     const hasDraft = shouldShowDraftIndicator(id, s.curSess, sessionHasComposerDraft(id));
     const leading = resolveRowLeadingMarks({
       side,
@@ -386,7 +398,7 @@ export function SessionTree() {
     // Pin mark sits at the first slot of the session title (inline before the
     // title text), never in the far-left gutter aligned with the project caret.
     const inlineMarks: InlineLeadingMark[] = [
-      ...(session.pinned ? (["pinned"] as const) : []),
+      ...(session.pinned && !isArchived ? (["pinned"] as const) : []),
       ...leading.inlineMarks,
     ];
     return (
@@ -395,7 +407,8 @@ export function SessionTree() {
           className={"s-item"
             + (id === s.curSess ? " active" : "")
             + (hasDraft ? " has-draft" : "")
-            + (session.pinned ? " pinned" : "")
+            + (session.pinned && !isArchived ? " pinned" : "")
+            + (isArchived ? " archived" : "")
             + (isSettled ? " settled" : "")
             + (isSnoozed ? " snoozed" : "")
             + (rowMenu?.id === id ? " menu-open" : "")
@@ -441,8 +454,13 @@ export function SessionTree() {
               {leading.gutter === "automated" && <IconClock />}
             </span>
           )}
-          {editingSession !== id && inlineMarks.length > 0 && (
+          {editingSession !== id && (isArchived || inlineMarks.length > 0) && (
             <span className="s-prefix">
+              {isArchived && (
+                <span className="s-prefix-mark archived" title={S.chat.archivedTip}>
+                  <IconArchive />
+                </span>
+              )}
               {inlineMarks.map((mark) => (
                 <span
                   key={mark}
@@ -511,12 +529,27 @@ export function SessionTree() {
           )}
           {editingSession !== id && (
             <div className="s-actions">
-              <button type="button" className={"db" + (session.pinned ? " on" : "")}
-                      title={session.pinned ? S.chat.unpinSession : S.chat.pinSession}
-                      aria-label={session.pinned ? S.chat.unpinSession : S.chat.pinSession} aria-pressed={!!session.pinned}
-                      onClick={(e) => { e.stopPropagation(); hideHoverCard(); pinSession(id, !session.pinned); }}>
-                {session.pinned ? <IconPinOff /> : <IconPin />}
-              </button>
+              {isArchived ? (
+                <>
+                  <button type="button" className="db"
+                          title={S.common.restore} aria-label={S.common.restore}
+                          onClick={(e) => { e.stopPropagation(); hideHoverCard(); unarchiveSession(id); }}>
+                    <IconRestore />
+                  </button>
+                  <button type="button" className="db danger"
+                          title={S.common.delete} aria-label={S.common.delete}
+                          onClick={(e) => { e.stopPropagation(); hideHoverCard(); deleteSession(id); }}>
+                    <IconTrash />
+                  </button>
+                </>
+              ) : (
+                <button type="button" className={"db" + (session.pinned ? " on" : "")}
+                        title={session.pinned ? S.chat.unpinSession : S.chat.pinSession}
+                        aria-label={session.pinned ? S.chat.unpinSession : S.chat.pinSession} aria-pressed={!!session.pinned}
+                        onClick={(e) => { e.stopPropagation(); hideHoverCard(); pinSession(id, !session.pinned); }}>
+                  {session.pinned ? <IconPinOff /> : <IconPin />}
+                </button>
+              )}
               <button type="button" className="db" title={S.chat.sessionMore} aria-label={S.chat.sessionMore}
                       aria-haspopup="menu" aria-expanded={rowMenu?.id === id}
                       onClick={(e) => {
@@ -611,19 +644,19 @@ export function SessionTree() {
         <div className={"triage-active-bar" + activeFilterMeta.cls} role="status">
           <span className="triage-active-icon">{activeFilterMeta.icon}</span>
           <span className="triage-active-label">{activeFilterMeta.label}</span>
-          <span className="triage-active-count">{activeFilterMeta.count}</span>
+          {activeFilterMeta.count != null && <span className="triage-active-count">{activeFilterMeta.count}</span>}
           <button
             type="button"
             className="triage-active-clear"
             title={S.chat.triageClear}
             aria-label={S.chat.triageClear}
-            onClick={() => setState({ triageFilter: "active" })}
+            onClick={activeFilterMeta.clear}
           >
             <IconClose />
           </button>
         </div>
       )}
-      {!q && triageFilter === "active" && needsYou.length > 0 && (
+      {!q && triageFilter === "active" && archiveFilter !== "only" && needsYou.length > 0 && (
         <section className="needs-you" aria-label={S.chat.needsYouTitle}>
           <div className="needs-you-head">
             <span className="needs-you-dot" aria-hidden="true" />
@@ -655,9 +688,11 @@ export function SessionTree() {
             ? S.common.loading
             : q
               ? S.chat.noMatch
-              : triageFilter !== "active"
-                ? S.chat.triageEmpty
-                : S.chat.noSessions}
+              : archiveFilter === "only"
+                ? S.settings.noArchived
+                : triageFilter !== "active"
+                  ? S.chat.triageEmpty
+                  : S.chat.noSessions}
         </div>
       )}
       {groups.map((g) => {
@@ -666,7 +701,11 @@ export function SessionTree() {
         const active = allInGroup.some(({ id }) => id === s.curSess);
         const busyWhileShut = shut && allInGroup.some(({ session }) => session.running);
         const isExpanded = !!expanded[g.id];
-        const rows = collapseSessionRows(g.sessions, s.curSess, isExpanded || !!q || triageFilter !== "active");
+        const rows = collapseSessionRows(
+          g.sessions,
+          s.curSess,
+          isExpanded || !!q || triageFilter !== "active" || archiveFilter === "only",
+        );
         const snoozeFoldKey = `${g.id}:snoozed`;
         const settledFoldKey = `${g.id}:settled`;
         const showSnoozedFold = !shut && !q && triageFilter === "active" && g.snoozed.length > 0;

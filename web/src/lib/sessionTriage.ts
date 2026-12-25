@@ -7,7 +7,27 @@ import type { Session } from "../store";
 
 export type TriageState = "needs_you" | "working" | "active" | "snoozed" | "settled";
 export type TriageFilter = "active" | "needs_you" | "working" | "snoozed" | "settled";
+export type ArchiveFilter = "hide" | "all" | "only";
 export type SnoozePreset = "1h" | "tonight" | "tomorrow" | "next_week";
+
+export function readArchiveFilter(raw: string | null | undefined): ArchiveFilter {
+  if (raw === "all" || raw === "only") return raw;
+  return "hide";
+}
+
+export function matchesArchiveFilter(archived: boolean | undefined, filter: ArchiveFilter): boolean {
+  if (filter === "only") return Boolean(archived);
+  if (filter === "all") return true;
+  return !archived;
+}
+
+export function countArchivedSessions(sessions: Record<string, Pick<Session, "archived">>): number {
+  let count = 0;
+  for (const sess of Object.values(sessions)) {
+    if (sess?.archived) count += 1;
+  }
+  return count;
+}
 
 type StreamLike = {
   pendingApprovals?: Array<{ name?: string }>;

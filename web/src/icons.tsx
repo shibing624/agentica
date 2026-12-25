@@ -155,6 +155,14 @@ export const IconArchive = () => (
     <line x1="6.5" y1="8.3" x2="9.5" y2="8.3" strokeLinecap="round" />
   </S>
 );
+export const IconArchiveOff = () => (
+  <S strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.2 2.5h7.5a.8.8 0 01.8.8v1.4a.8.8 0 01-.8.8H9.2" />
+    <path d="M2.5 5.5H2.3a.8.8 0 01-.8-.8V3.3c0-.32.19-.6.46-.73" />
+    <path d="M13.5 5.7v4.4M12.5 14h-9a1 1 0 01-1-1V5.7" />
+    <path d="M1.8 1.8l12.4 12.4" />
+  </S>
+);
 export const IconGear = () => (
   <S strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round">
     <path d="M6.6 1.75h2.8l.45 1.85c.5.16.96.4 1.38.68l1.8-.62 1.4 2.42-1.4 1.28c.05.26.07.53.07.8s-.02.54-.07.8l1.4 1.28-1.4 2.42-1.8-.62c-.42.28-.88.52-1.38.68l-.45 1.85H6.6l-.45-1.85a5.6 5.6 0 01-1.38-.68l-1.8.62-1.4-2.42 1.4-1.28A5.3 5.3 0 012.9 8c0-.27.02-.54.07-.8L1.57 5.92l1.4-2.42 1.8.62c.42-.28.88-.52 1.38-.68z" />

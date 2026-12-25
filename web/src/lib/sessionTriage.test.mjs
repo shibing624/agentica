@@ -116,3 +116,24 @@ test("shouldShowDraftIndicator only highlights inactive sessions with a parked d
   assert.equal(mod.shouldShowDraftIndicator("s1", "s2", false), false);
   assert.equal(mod.shouldShowDraftIndicator("", "s2", true), false);
 });
+
+test("archive filter helpers handle hide / all / only modes and archived counting", () => {
+  assert.equal(mod.readArchiveFilter(null), "hide");
+  assert.equal(mod.readArchiveFilter("invalid"), "hide");
+  assert.equal(mod.readArchiveFilter("all"), "all");
+  assert.equal(mod.readArchiveFilter("only"), "only");
+
+  assert.equal(mod.matchesArchiveFilter(false, "hide"), true);
+  assert.equal(mod.matchesArchiveFilter(true, "hide"), false);
+  assert.equal(mod.matchesArchiveFilter(false, "all"), true);
+  assert.equal(mod.matchesArchiveFilter(true, "all"), true);
+  assert.equal(mod.matchesArchiveFilter(false, "only"), false);
+  assert.equal(mod.matchesArchiveFilter(true, "only"), true);
+
+  assert.equal(mod.countArchivedSessions({
+    a: { archived: false },
+    b: { archived: true },
+    c: {},
+    d: { archived: true },
+  }), 2);
+});
