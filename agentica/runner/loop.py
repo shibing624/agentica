@@ -86,7 +86,12 @@ from agentica.runner.multimodal_fallback import (
     is_multimodal_unsupported_error,
     messages_carry_images,
 )
-from agentica.runner.retry_fallback import RetryMixin, _is_request_rejected, _retry_wait_seconds
+from agentica.runner.retry_fallback import (
+    RetryMixin,
+    _http_status,
+    _is_request_rejected,
+    _retry_wait_seconds,
+)
 from agentica.runner.types import LoopBreak, ModelCallResult, ToolHandlingResult
 
 
@@ -1931,7 +1936,7 @@ class LoopMixin:
                                         loop_state.FALLBACK_ONLY_SUBSTRINGS,
                                     )
                                     if (
-                                        (_retryable or _outage)
+                                        (_retryable or (_outage and _http_status(exc) != 404))
                                         and _ms_attempt < loop_state.max_api_retry - 1
                                     ):
                                         _ms_attempt += 1

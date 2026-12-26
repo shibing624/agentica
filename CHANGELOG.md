@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `default_frames_root()`（`agentica/model/media.py`）与 `CuaSessionStore` 从 `$AGENTICA_CACHE_DIR/cua/` 统一迁移至 `$AGENTICA_CACHE_DIR/images/<owner>/<session>/`（与剪贴板图片根目录对齐，按子目录独立淘汰，不影响根目录 `clip_*.png`）。
   - `tool_executor.py` 为 `analyze_image` 的全部三条路径（主模型直看、`vision_model`、OCR）将本地输入图片按内容寻址缓存到 `$AGENTICA_CACHE_DIR/images/<owner>/<session>/`，并将 `source -> /api/sessions/{sid}/cua/frames/{fid}` 映射写入 `tool_display_meta["cached_images"]` 及会话日志；Web `PreviewableImage` 在原临时文件路径失效时自动回退加载缓存副本。
 
+#### fixes
+
+- **HTTP 404 触发 `fallback_models` 立即切换（不浪费同模型重试）**：`RetryMixin._classify_api_error()`（`agentica/runner/retry_fallback.py`）此前将所有 4xx 一律归为不可重试且不回退，导致中转网关有状态混池漂移返回 `404`（如工具调用会话句柄丢失）或主模型部署 404 时直接中止会话；现将 HTTP `404` 归为 `fallback_only`（有备用模型时立即切到 `fallback_models`，无备用模型时立即原样抛出 404，不在同模型上盲目重试）。
+
 ## [1.7.0] - 2026-12-25
 
 #### features

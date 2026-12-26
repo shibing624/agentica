@@ -390,6 +390,15 @@ class TestMidStreamErrorsUseTheSameClassifier(unittest.TestCase):
         with self.assertRaises(openai.BadRequestError):
             self._run_with_midstream_error(error)
 
+    def test_midstream_not_found_is_not_reissued(self):
+        error = openai.NotFoundError(
+            "missing tool call handle",
+            response=httpx.Response(404, request=_request()),
+            body={"message": "missing tool call handle"},
+        )
+        with self.assertRaises(openai.NotFoundError):
+            self._run_with_midstream_error(error)
+
 
 if __name__ == "__main__":
     unittest.main()

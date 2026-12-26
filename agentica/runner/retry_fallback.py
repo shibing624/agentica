@@ -408,7 +408,7 @@ class RetryMixin:
         if status is not None:
             if status in (408, 409, 429, 504):
                 return True, False
-            if 500 <= status < 600:
+            if status == 404 or 500 <= status < 600:
                 return False, True
             if 400 <= status < 500:
                 return False, False
@@ -754,8 +754,12 @@ class RetryMixin:
 
                     # An outage on the last candidate is retried like a
                     # transient error: there is nothing left to switch to, and
-                    # giving up ends the run on a connection blip.
-                    is_retryable = is_retryable or is_fallback_only
+                    # giving up ends the run on a connection blip. HTTP 404 is
+                    # excluded because re-sending to the same missing model or
+                    # lost stateful proxy handle will not self-heal.
+                    is_retryable = is_retryable or (
+                        is_fallback_only and _http_status(last_exc) != 404
+                    )
                     park_err = decide_quota_park(
                         last_exc, quota_policy, model_id=current.id,
                     )

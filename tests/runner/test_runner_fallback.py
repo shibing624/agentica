@@ -400,6 +400,7 @@ class TestTypedApiErrors(unittest.TestCase):
         state = LoopState()
         for status, expected in (
             (400, (False, False)), (401, (False, False)), (403, (False, False)),
+            (404, (False, True)),
             (408, (True, False)), (409, (True, False)), (429, (True, False)),
             (500, (False, True)), (502, (False, True)), (503, (False, True)),
             (504, (True, False)),
@@ -437,6 +438,40 @@ class TestTypedApiErrors(unittest.TestCase):
         with self.assertRaises(openai.AuthenticationError):
             asyncio.run(Runner._call_with_retry(primary, [], LoopState(), agent))
         fallback.response.assert_not_awaited()
+
+    def test_http_404_switches_to_fallback_without_same_model_retry(self):
+        request = httpx.Request("POST", "http://test")
+        exc = openai.NotFoundError(
+            "missing tool call handle",
+            response=httpx.Response(404, request=request),
+            body={},
+        )
+        primary = _fake_model("primary")
+        primary.response = AsyncMock(side_effect=exc)
+        fallback = _fake_model("fallback")
+        agent = _make_agent()
+        agent._run_fallback_models = [fallback]
+
+        result = asyncio.run(Runner._call_with_retry(primary, [], LoopState(max_api_retry=3), agent))
+        self.assertEqual(primary.response.await_count, 1)
+        self.assertEqual(result.used_model.id, "fallback")
+        self.assertTrue(result.used_fallback)
+
+    def test_http_404_without_fallback_raises_immediately_without_retry(self):
+        request = httpx.Request("POST", "http://test")
+        exc = openai.NotFoundError(
+            "missing model deployment",
+            response=httpx.Response(404, request=request),
+            body={},
+        )
+        primary = _fake_model("primary")
+        primary.response = AsyncMock(side_effect=exc)
+        agent = _make_agent()
+        agent._run_fallback_models = []
+
+        with self.assertRaises(openai.NotFoundError):
+            asyncio.run(Runner._call_with_retry(primary, [], LoopState(max_api_retry=3), agent))
+        self.assertEqual(primary.response.await_count, 1)
 
 
 class TestFallbackNonRetryableImmediateRaise(unittest.TestCase):
