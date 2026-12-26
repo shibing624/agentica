@@ -13,7 +13,7 @@ import {
   pinSession, renameSession, searchAllSessionsContent, sessionPath, switchTo, syncSessionStatus, unarchiveSession,
 } from "../sessions";
 import {
-  IconArchive, IconChat, IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
+  IconArchive, IconChat, IconCheck, IconChevronRight, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
   IconPencil, IconFinder, IconFolderOpen, IconPin, IconPinOff, IconPlus, IconRestore, IconSnooze, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
@@ -48,11 +48,17 @@ const HITS_PREVIEW = 3;
 
 export function SessionTree() {
   const s = useAppState();
-  // Conversations an automation delivers into (not ended), for the row mark.
-  const automatedSessions = useMemo(
-    () => new Set(s.cronJobs.filter((j) => j.session_id && j.status !== "completed").map((j) => j.session_id)),
-    [s.cronJobs],
-  );
+  // Conversations an automation delivers into (not ended), surfaced in the hover card.
+  const automatedBySession = useMemo(() => {
+    const map = new Map<string, { count: number; name: string }>();
+    for (const j of s.cronJobs) {
+      if (!j.session_id || j.status === "completed") continue;
+      const prev = map.get(j.session_id);
+      if (prev) prev.count += 1;
+      else map.set(j.session_id, { count: 1, name: (j.name || "").trim() });
+    }
+    return map;
+  }, [s.cronJobs]);
   const S = useStrings();
   const nav = useNavigate();
   const { pathname, search } = useLocation();
@@ -397,7 +403,6 @@ export function SessionTree() {
     const leading = resolveRowLeadingMarks({
       side,
       pinned: false,
-      automated: automatedSessions.has(id),
     });
     // Pin mark sits at the first slot of the session title (inline before the
     // title text), never in the far-left gutter aligned with the project caret.
@@ -440,22 +445,19 @@ export function SessionTree() {
             }
           }}
         >
-          {/* Left gutter: live status (busy / unread) takes priority; when idle,
-              pinned or automation identity marks occupy this slot so titles stay
-              vertically aligned and right-side hover actions never collide. */}
+          {/* Left gutter: reserved for live status (busy / unread) so titles
+              stay cleanly aligned; automation status lives in the hover card. */}
           {editingSession !== id && leading.gutter && (
             <span
               className={"s-lead " + leading.gutter}
               title={
                 leading.gutter === "busy" ? S.chat.sessionBusy
                   : leading.gutter === "unread" ? S.chat.sessionUnread
-                    : leading.gutter === "pinned" ? S.chat.pinnedTip
-                      : S.automation.sessionMark
+                    : S.chat.pinnedTip
               }
             >
               {leading.gutter === "busy" && <IconSpinner />}
               {leading.gutter === "pinned" && <IconPin filled />}
-              {leading.gutter === "automated" && <IconClock />}
             </span>
           )}
           {editingSession !== id && (isArchived || inlineMarks.length > 0) && (
@@ -469,9 +471,9 @@ export function SessionTree() {
                 <span
                   key={mark}
                   className={"s-prefix-mark " + mark}
-                  title={mark === "pinned" ? S.chat.pinnedTip : S.automation.sessionMark}
+                  title={S.chat.pinnedTip}
                 >
-                  {mark === "pinned" ? <IconPin filled /> : <IconClock />}
+                  <IconPin filled />
                 </span>
               ))}
             </span>
@@ -630,6 +632,13 @@ export function SessionTree() {
     ? (() => {
       const badge = sessionSourceBadge(hoverSession.source, S.chat.sourceLabels);
       return badge ? sessionSourceTitle(hoverSession.source, hoverSession.origin, S.chat.sourceLabels, S.chat) : null;
+    })()
+    : null;
+  const hoverAutomationLabel = hoverCard
+    ? (() => {
+      const info = automatedBySession.get(hoverCard.id);
+      if (!info) return null;
+      return info.count === 1 && info.name ? S.automation.scheduledRunOf(info.name) : S.automation.scheduledRun;
     })()
     : null;
 
@@ -929,6 +938,7 @@ export function SessionTree() {
           anchor={hoverCard.anchor}
           status={hoverStatus}
           sourceLabel={hoverSourceLabel}
+          automationLabel={hoverAutomationLabel}
           lang={s.lang}
           nowMs={liveNowMs}
         />

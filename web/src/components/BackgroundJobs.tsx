@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import type { BackgroundJob, SubagentDetail, SupervisionTask } from "../api";
 import { useStrings } from "../i18n";
-import { IconChevronDown, IconClock, IconClose, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconSubagent } from "../icons";
+import { IconChevronDown, IconClose, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconTime, IconSubagent } from "../icons";
 import { CopyResultButton } from "./ToolResultCardView";
 import { SupervisionCard } from "./SupervisionCard";
 import { TaskCard } from "./TaskCard";
@@ -194,7 +194,7 @@ export function BackgroundJobItem({
                   title={supervisionTask ? `${S.chat.bgSupervision} · ${supervisionTask.name}` : S.chat.bgSupervision}
                   onClick={() => onInspectSupervision(supervisionTask?.id || job.supervision_task_id!)}
                 >
-                  <IconClock />
+                  <IconTime />
                   <span>{supervisionTask?.name || job.supervision_task_id}</span>
                 </button>
               )}
@@ -780,7 +780,7 @@ export function BackgroundJobs({
                 <span>{S.chat.bgSupervision}</span>
                 <button type="button" className="bg-panel-btn"
                   onClick={() => { setMenuMode("pinned"); setPane("supervision"); setExpandedSv(svTask.id); }}>
-                  <IconClock /><span>{svTask.name}</span>
+                  <IconTime /><span>{svTask.name}</span>
                 </button>
               </div>
             )}
@@ -808,7 +808,7 @@ export function BackgroundJobs({
         onClick={() => setMenuMode(!open || mode !== "pinned" ? "pinned" : "closed")}
       >
         {svCount > 0 && <span className={"bg-counter" + (active.some(t => t.status === "blocked") ? " alert" : running ? " live" : "")}>
-          <IconClock />{activeTabCount === 1 && <span>{S.chat.bgSupervision}</span>}{svCount}
+          <IconTime />{activeTabCount === 1 && <span>{S.chat.bgSupervision}</span>}{svCount}
         </span>}
         {subCount > 0 && <span className={"bg-counter" + (liveSubs.length > 0 ? " live" : "")}>
           <IconSubagent />{activeTabCount === 1 && <span>{S.chat.bgSubagents}</span>}{subCount}

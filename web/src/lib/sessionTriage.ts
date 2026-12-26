@@ -161,24 +161,21 @@ export function formatSnoozeRemaining(
   return lang === "zh" ? `${diffDay}天` : `${diffDay}d`;
 }
 
-export type LeadingGutterKind = "busy" | "unread" | "pinned" | "automated" | null;
-export type InlineLeadingMark = "pinned" | "automated";
+export type LeadingGutterKind = "busy" | "unread" | "pinned" | null;
+export type InlineLeadingMark = "pinned";
 
 /**
- * Places session identity marks (`pinned`, `automated`) on the left side of a
- * sidebar row without colliding with the live status slot (`busy` / `unread`).
- * When the row is idle, the primary mark occupies the left gutter so titles
- * remain vertically aligned; when busy or unread occupies the gutter, identity
- * marks sit inline immediately before the title.
+ * Places the session pin mark on the left side of a sidebar row without
+ * colliding with the live status slot (`busy` / `unread`).
+ * When the row is idle, the pin occupies the left gutter so titles remain
+ * vertically aligned; when busy or unread occupies the gutter, the pin sits
+ * inline immediately before the title.
  */
 export function resolveRowLeadingMarks(opts: {
   side: "busy" | "unread" | "idle";
   pinned: boolean;
-  automated: boolean;
 }): { gutter: LeadingGutterKind; inlineMarks: InlineLeadingMark[] } {
-  const marks: InlineLeadingMark[] = [];
-  if (opts.pinned) marks.push("pinned");
-  if (opts.automated) marks.push("automated");
+  const marks: InlineLeadingMark[] = opts.pinned ? ["pinned"] : [];
   if (opts.side !== "idle") {
     return { gutter: opts.side, inlineMarks: marks };
   }

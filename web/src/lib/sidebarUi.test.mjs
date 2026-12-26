@@ -30,16 +30,28 @@ const {
 } = await vite.ssrLoadModule("/src/lib/workspaceUi.ts");
 after(() => vite.close());
 
-test("sidebar session rows omit inline relative timestamps and automations nav omits count badge", async () => {
-  const [shell, tree, css] = await Promise.all([
+test("sidebar session rows omit inline relative timestamps, automations count badge, and leading automation clock icon", async () => {
+  const [shell, tree, card, css, workGroup, bgJobs] = await Promise.all([
     read("web/src/components/AppShell.tsx"),
     read("web/src/components/SessionTree.tsx"),
+    read("web/src/components/SessionHoverCard.tsx"),
     read("web/src/style.css"),
+    read("web/src/components/WorkGroup.tsx"),
+    read("web/src/components/BackgroundJobs.tsx"),
   ]);
   assert.doesNotMatch(tree, /className="mt"/);
   assert.doesNotMatch(css, /\.s-item \.mt\b/);
   assert.doesNotMatch(shell, /nav-badge|activeAutomations/);
   assert.doesNotMatch(css, /\.nav-badge\b/);
+  assert.doesNotMatch(tree, /IconClock/);
+  assert.doesNotMatch(css, /\.s-lead\.automated\b/);
+  assert.match(tree, /automationLabel=\{hoverAutomationLabel\}/);
+  assert.match(card, /className="s-hover-head"/);
+  assert.match(card, /className="s-hover-time"[\s\S]*updatedText/);
+  assert.equal((card.match(/<IconClock \/>/g) || []).length, 1);
+  assert.match(card, /automationLabel &&[\s\S]*?<IconClock \/>/);
+  assert.doesNotMatch(workGroup, /IconClock/);
+  assert.doesNotMatch(bgJobs, /IconClock/);
 });
 
 test("selected session has a stronger fill than an unselected hover", async () => {

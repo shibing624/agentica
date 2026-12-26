@@ -76,11 +76,19 @@ export const IconExpand = () => (
     <path d="M9.5 3.5L12.5 6.5M12.5 3.5v3h-3" />
   </S>
 );
+/** Alarm clock: reserved exclusively for Automations / scheduled tasks. */
 export const IconClock = () => (
   <S strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
     <circle cx="8" cy="9" r="5.5" />
     <path d="M8 6.2V9l2 1.2" />
     <path d="M2.7 3.2l1.9 1.7M13.3 3.2l-1.9 1.7M6.2 1.5h3.6" />
+  </S>
+);
+/** Plain clock face: timestamps, waiting, and supervision (distinct from alarm / Automations). */
+export const IconTime = () => (
+  <S strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="5.75" />
+    <path d="M8 4.8V8l2.2 1.3" />
   </S>
 );
 export const IconSnooze = () => (

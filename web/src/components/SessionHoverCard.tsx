@@ -22,6 +22,7 @@ export function SessionHoverCard({
   anchor,
   status,
   sourceLabel,
+  automationLabel,
   lang,
   nowMs,
 }: {
@@ -30,6 +31,7 @@ export function SessionHoverCard({
   anchor: DOMRect;
   status: HoverStatusInfo | null;
   sourceLabel: string | null;
+  automationLabel?: string | null;
   lang: "zh" | "en";
   nowMs: number;
 }) {
@@ -51,7 +53,7 @@ export function SessionHoverCard({
         window.innerHeight,
       ),
     );
-  }, [anchor, session.title, session.dir, session.gitBranch, status?.text, sourceLabel]);
+  }, [anchor, session.title, session.dir, session.gitBranch, status?.text, sourceLabel, automationLabel]);
 
   const rawDir = (session.dir || session.projectDir || "").trim();
   const displayDir = rawDir ? middleTruncate(abbreviateHomePath(rawDir), 36) : "";
@@ -59,7 +61,7 @@ export function SessionHoverCard({
   const displayBranch = branch ? middleTruncate(branch, 34) : "";
   const updatedTs = lastQueryTs(session);
   const updatedText = updatedTs ? formatHoverTimestamp(updatedTs, lang, nowMs) : "";
-  const hasFooter = !!(status || sourceLabel || session.archived);
+  const hasFooter = !!(status || sourceLabel || automationLabel || session.archived);
 
   return createPortal(
     <div
@@ -68,34 +70,33 @@ export function SessionHoverCard({
       role="tooltip"
       style={{ left: pos.left, top: pos.top }}
     >
-      <div className="s-hover-title">{session.title}</div>
-
-      <div className="s-hover-meta">
-        {workspaceName && (
-          <div className="s-hover-row">
-            <span className="s-hover-ico" aria-hidden="true"><IconFolder /></span>
-            <span className="s-hover-val strong">{workspaceName}</span>
-          </div>
-        )}
-        {displayDir && (
-          <div className="s-hover-row" title={rawDir}>
-            <span className="s-hover-ico" aria-hidden="true"><IconFolderOpen /></span>
-            <span className="s-hover-val mono">{displayDir}</span>
-          </div>
-        )}
-        {displayBranch && (
-          <div className="s-hover-row" title={branch}>
-            <span className="s-hover-ico" aria-hidden="true"><IconGitBranch /></span>
-            <span className="s-hover-val mono">{displayBranch}</span>
-          </div>
-        )}
-        {updatedText && (
-          <div className="s-hover-row">
-            <span className="s-hover-ico" aria-hidden="true"><IconClock /></span>
-            <span className="s-hover-val">{updatedText}</span>
-          </div>
-        )}
+      <div className="s-hover-head">
+        <div className="s-hover-title">{session.title}</div>
+        {updatedText && <span className="s-hover-time">{updatedText}</span>}
       </div>
+
+      {(workspaceName || displayDir || displayBranch) && (
+        <div className="s-hover-meta">
+          {workspaceName && (
+            <div className="s-hover-row">
+              <span className="s-hover-ico" aria-hidden="true"><IconFolder /></span>
+              <span className="s-hover-val strong">{workspaceName}</span>
+            </div>
+          )}
+          {displayDir && (
+            <div className="s-hover-row" title={rawDir}>
+              <span className="s-hover-ico" aria-hidden="true"><IconFolderOpen /></span>
+              <span className="s-hover-val mono">{displayDir}</span>
+            </div>
+          )}
+          {displayBranch && (
+            <div className="s-hover-row" title={branch}>
+              <span className="s-hover-ico" aria-hidden="true"><IconGitBranch /></span>
+              <span className="s-hover-val mono">{displayBranch}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {hasFooter && (
         <div className="s-hover-foot">
@@ -106,6 +107,12 @@ export function SessionHoverCard({
             </span>
           )}
           {sourceLabel && <span className="s-hover-tag">{sourceLabel}</span>}
+          {automationLabel && (
+            <span className="s-hover-tag" title={S.automation.sessionMark}>
+              <IconClock />
+              <span>{automationLabel}</span>
+            </span>
+          )}
           {session.archived && (
             <span className="s-hover-tag">
               <IconArchive />

@@ -12,7 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### features
 
-- **Web 侧边栏时间显示精简**：移除侧边栏会话行标题右侧的距今时间标签（为标题留出更完整宽度），隐藏左侧导航「定时任务」右侧的开启数量角标，并将悬浮卡片时间改为粗粒度大概时间（`刚刚`、`5分钟前`、`2小时前`、`1天前` 等），不再展示精确的 `HH:MM` 时刻。
+- **Web 侧边栏精简与图标语义分离**：
+  - 移除侧边栏会话行标题右侧的距今时间标签（为标题留出更完整宽度），隐藏左侧导航「定时任务」右侧的开启数量角标，移除会话行最左侧/标题前的定时任务小闹钟图标并将定时任务状态（含单任务名称）移至悬浮卡片底部标签（`.s-hover-tag`）。
+  - 悬浮卡片时间（粗粒度大概时间，如 `刚刚`、`5分钟前`、`2小时前`、`1天前`）移至标题右侧（`.s-hover-head` / `.s-hover-time`），不再占一行并移除小闹钟图标；同时全局新增普通时钟图标 `IconTime`（无闹铃），`IconClock`（双铃小闹钟）仅用于「定时任务 / Automations」（`AppShell`、`AutomationsPage`、`AutomatedNotice`、`SessionHoverCard` 定时任务标签），`WorkGroup` 与 `BackgroundJobs` 的后台监看/等待图标切换为 `IconTime`。
 - **`analyze_image` 升级为原生多图分析，Web 过程区折叠态实时外显缩略图条**：
   - `BuiltinVisionTool.analyze_image` 参数从单图 `image_path_or_url: str` 升级为多图 `images: List[str]`（单次上限 `MAX_IMAGES_PER_CALL = 8`），并标记 `is_read_only=True, concurrency_safe=True`；主模型原生识图、辅助 `vision_model` 联合对比、运行时多模态降级与本地 OCR 均支持单次多图分析。
   - Web `WorkGroup` 折叠态下方新增只读多图缩略图条（`.wg-thumbs`），运行中无需展开思考过程即可实时看到分析的图片并点击放大，回答结束后随 `TurnProcess` 正常收起，不改动原有折叠状态机。

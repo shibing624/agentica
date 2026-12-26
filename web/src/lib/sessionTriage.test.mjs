@@ -76,30 +76,22 @@ test("formatSnoozeRemaining formats compact zh and en spans without seconds", ()
   assert.equal(mod.formatSnoozeRemaining(new Date(now + 72 * 3600_000).toISOString(), now, "zh"), "3天");
 });
 
-test("resolveRowLeadingMarks places pin and automation icons on the left without colliding with busy/unread", () => {
-  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: false, automated: false }), {
+test("resolveRowLeadingMarks places pin icon on the left without colliding with busy/unread", () => {
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: false }), {
     gutter: null,
     inlineMarks: [],
   });
-  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: true, automated: false }), {
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: true }), {
     gutter: "pinned",
     inlineMarks: [],
   });
-  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: false, automated: true }), {
-    gutter: "automated",
-    inlineMarks: [],
-  });
-  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "idle", pinned: true, automated: true }), {
-    gutter: "pinned",
-    inlineMarks: ["automated"],
-  });
-  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "busy", pinned: true, automated: true }), {
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "busy", pinned: true }), {
     gutter: "busy",
-    inlineMarks: ["pinned", "automated"],
+    inlineMarks: ["pinned"],
   });
-  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "unread", pinned: false, automated: true }), {
+  assert.deepEqual(mod.resolveRowLeadingMarks({ side: "unread", pinned: false }), {
     gutter: "unread",
-    inlineMarks: ["automated"],
+    inlineMarks: [],
   });
 });
 

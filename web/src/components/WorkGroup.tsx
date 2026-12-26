@@ -17,8 +17,8 @@ import { cardCounts, parseToolResultCard, type ToolResultCard } from "../lib/too
 import { CopyResultButton, TerminalCard, ToolDiff, ToolResultBox, ToolResultCardView } from "./ToolResultCardView";
 import { CopyIconButton } from "./CopyButton";
 import {
-  IconBook, IconBrain, IconChevronDown, IconClock, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
-  IconExternal, IconSpinner, IconTerminal, IconUser, IconSubagent,
+  IconBook, IconBrain, IconChevronDown, IconFile, IconGlobe, IconListCheck, IconPencil, IconSearch,
+  IconExternal, IconSpinner, IconTerminal, IconTime, IconUser, IconSubagent,
 } from "../icons";
 import { getState, setState, type ApprovalDecision, type ApprovalRequest } from "../store";
 import { useStrings } from "../i18n";
@@ -196,7 +196,7 @@ export function WorkGroup({
       const cat = toolCategory(tool.name);
       title = tool.name === "supervise" ? S.chat.bgSupervision : S.chat.actRunning[cat];
       summary = toolSummary(tool, S);
-      icon = tool.name === "supervise" ? <IconClock /> : <CategoryIcon cat={cat} />;
+      icon = tool.name === "supervise" ? <IconTime /> : <CategoryIcon cat={cat} />;
     } else {
       title = thinkLabel(true, S, S.chat.analyzingNow);
       summary = analyzingDetail(items, (t) => toolSummary(t, S));
@@ -205,7 +205,7 @@ export function WorkGroup({
   } else if (items.length === 1 && items[0].kind === "tool" && items[0].name === "supervise") {
     title = S.chat.bgSupervision;
     summary = toolSummary(items[0], S);
-    icon = <IconClock />;
+    icon = <IconTime />;
   } else {
     title = doneTitle(items, S.chat);
     icon = <CategoryIcon cat={groupCategories(items)[0] || "thinking"} />;
@@ -413,7 +413,7 @@ function ToolRow({
         <button type="button" className="wr-head" aria-expanded={open}
                 onClick={() => { userToggled.current = true; setOpen((v) => !v); }}>
           <span className="wr-icon">
-            {childWaiting ? <IconClock /> : (running || bgRunning || childLive) ? <IconSpinner /> : part.name === "supervise" ? <IconClock /> : <CategoryIcon cat={cat} />}
+            {childWaiting ? <IconTime /> : (running || bgRunning || childLive) ? <IconSpinner /> : part.name === "supervise" ? <IconTime /> : <CategoryIcon cat={cat} />}
             <span className="wr-chev"><IconChevronDown /></span>
           </span>
           <span className={"wr-title" + (running ? " shimmer" : "")} title={part.name}>{title}</span>
@@ -570,7 +570,7 @@ function ToolDetail({
               title={`${S.chat.bgSupervision} · ${svId}`}
               onClick={() => setState({ inspectBackground: { sessionId, pane: "supervision", taskId: svId } })}
             >
-              <IconClock /><code>{svId}</code><IconExternal />
+              <IconTime /><code>{svId}</code><IconExternal />
             </button>
           </div>
         )}
