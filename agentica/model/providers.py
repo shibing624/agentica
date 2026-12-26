@@ -134,11 +134,17 @@ def _ensure_seeded() -> None:
             from agentica.model.azure import AzureOpenAIChat
             return AzureOpenAIChat(**kw)
 
+        def _gemini(**kw):
+            from agentica.model.google.gemini import Gemini
+            return Gemini(**kw)
+
         builtins: Dict[str, Callable] = {
             "openai": _openai,
             "kimi": _kimi,
             "anthropic": _claude,
             "claude": _claude,
+            "gemini": _gemini,
+            "google": _gemini,
             "azure": _azure,
         }
         try:

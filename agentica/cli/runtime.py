@@ -152,6 +152,7 @@ _DIRECT_MODEL_IMPORTS = {
     "openai": ("agentica.llm", "OpenAIModel"),
     "azure": ("agentica.model.azure.openai_chat", "AzureOpenAIChat"),
     "anthropic": ("agentica.llm", "AnthropicModel"),
+    "gemini": ("agentica.llm", "GeminiModel"),
 }
 
 _CLI_MODEL_PROVIDERS = (
@@ -163,6 +164,7 @@ _CLI_MODEL_PROVIDERS = (
     "yi",
     "ark",
     "anthropic",
+    "gemini",
 )
 
 _MODEL_REGISTRY_CACHE: Optional[Dict[str, Callable]] = None
@@ -177,6 +179,7 @@ EXAMPLE_MODELS = {
     "yi": ["yi-lightning", "yi-large"],
     "ark": ["doubao-1.5-pro-32k", "doubao-1.5-lite-32k", "doubao-1.5-vision-pro-32k"],
     "anthropic": ["claude-opus-4.8", "claude-sonnet-4.5", "claude-3-5-sonnet-20241022"],
+    "gemini": ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-helium"],
 }
 
 
@@ -301,6 +304,8 @@ def get_model(
     normalized_provider = (model_provider or "").strip().lower()
     if normalized_provider == "claude":
         normalized_provider = "anthropic"
+    elif normalized_provider == "google":
+        normalized_provider = "gemini"
     supported_providers = list_llm_providers()
     if normalized_provider not in supported_providers:
         raise ValueError(
@@ -356,6 +361,8 @@ def get_model(
             params["extra_body"] = extra_body
         if extra_headers is not None:
             params["extra_headers"] = extra_headers
+        if normalized_provider == "gemini" and default_headers is not None:
+            params["default_headers"] = default_headers
 
     if reasoning is not None:
         params["reasoning"] = reasoning

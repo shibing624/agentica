@@ -20,6 +20,7 @@ CLI_MODEL_PROVIDERS = (
     "yi",
     "ark",
     "anthropic",
+    "gemini",
 )
 
 

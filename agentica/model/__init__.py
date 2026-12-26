@@ -7,6 +7,7 @@ Core providers:
     - OpenAIChat: OpenAI Chat Completions API
     - OpenAIResponses: OpenAI Responses API
     - Claude: Anthropic Claude
+    - Gemini: Google Gemini native REST API
     - AzureOpenAIChat: Azure OpenAI
     - OllamaChat: Ollama local models
     - LiteLLMChat: Universal gateway (100+ providers)

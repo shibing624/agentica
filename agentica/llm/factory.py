@@ -174,10 +174,18 @@ def _make_kimi(model_id: str, **kwargs: Any) -> Model:
     return KimiChat(id=model_id, **kwargs)
 
 
+def _make_gemini(model_id: str, **kwargs: Any) -> Model:
+    from agentica.model.google.gemini import Gemini
+
+    return Gemini(id=model_id, **kwargs)
+
+
 _BUILTIN_PROVIDERS: Dict[str, Callable[..., Model]] = {
     "openai": _make_openai,
     "openai-responses": _make_openai_responses,
     "anthropic": _make_anthropic,
+    "gemini": _make_gemini,
+    "google": _make_gemini,
     "ollama": _make_ollama,
     "litellm": _make_litellm,
     "azure": _make_azure,
@@ -442,6 +450,14 @@ def KimiModel(model: Any = _UNSET, **kwargs: Any) -> Model:
     return _make_kimi(model_id, **kwargs)
 
 
+def GeminiModel(model: Any = _UNSET, **kwargs: Any) -> Model:
+    """Create a native Google Gemini model (defaults to ``'gemini-2.5-flash'``)."""
+    model_id = _resolve_model_arg(
+        model, kwargs, default="gemini-2.5-flash", cls_name="GeminiModel"
+    )
+    return _make_gemini(model_id, **kwargs)
+
+
 __all__ = [
     "create_model",
     "register_llm_provider",
@@ -450,6 +466,7 @@ __all__ = [
     "OpenAIModel",
     "OpenAIResponsesModel",
     "AnthropicModel",
+    "GeminiModel",
     "OllamaModel",
     "LiteLLMModel",
     "KimiModel",

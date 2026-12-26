@@ -12,6 +12,7 @@ from agentica.model.base import Model
 _PROVIDER_ENV_VARS: dict[str, Tuple[str, Optional[str]]] = {
     "openai": ("OPENAI_API_KEY", None),
     "anthropic": ("ANTHROPIC_API_KEY", None),
+    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "deepseek": ("DEEPSEEK_API_KEY", None),
     "ark": ("ARK_API_KEY", None),
     "zhipuai": ("ZAI_API_KEY", "ZHIPUAI_API_KEY"),
@@ -57,6 +58,7 @@ _MODEL_CLASS_PROVIDERS = {
     "OpenAIChat": "openai",
     "AzureOpenAIChat": "azure",
     "Claude": "anthropic",
+    "Gemini": "gemini",
 }
 
 
@@ -128,6 +130,9 @@ def _create_model(provider_key: str) -> Model:
     if provider_key == "anthropic":
         from agentica.model.anthropic.claude import Claude
         return Claude(api_key=getenv("ANTHROPIC_API_KEY"))
+    if provider_key == "gemini":
+        from agentica.model.google.gemini import Gemini
+        return Gemini(api_key=getenv("GEMINI_API_KEY") or getenv("GOOGLE_API_KEY"))
     from agentica.llm.factory import create_model
     return create_model(f"{provider_key}:{default_model_id_for_provider(provider_key)}")
 
