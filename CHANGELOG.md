@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`analyze_image` 升级为原生多图分析，Web 过程区折叠态实时外显缩略图条**：
   - `BuiltinVisionTool.analyze_image` 参数从单图 `image_path_or_url: str` 升级为多图 `images: List[str]`（单次上限 `MAX_IMAGES_PER_CALL = 8`），并标记 `is_read_only=True, concurrency_safe=True`；主模型原生识图、辅助 `vision_model` 联合对比、运行时多模态降级与本地 OCR 均支持单次多图分析。
   - Web `WorkGroup` 折叠态下方新增只读多图缩略图条（`.wg-thumbs`），运行中无需展开思考过程即可实时看到分析的图片并点击放大，回答结束后随 `TurnProcess` 正常收起，不改动原有折叠状态机。
+- **会话图片缓存统一迁至 `$AGENTICA_CACHE_DIR/images/` 并支持 Web 回退预览**：
+  - `default_frames_root()`（`agentica/model/media.py`）与 `CuaSessionStore` 从 `$AGENTICA_CACHE_DIR/cua/` 统一迁移至 `$AGENTICA_CACHE_DIR/images/<owner>/<session>/`（与剪贴板图片根目录对齐，按子目录独立淘汰，不影响根目录 `clip_*.png`）。
+  - `tool_executor.py` 为 `analyze_image` 的全部三条路径（主模型直看、`vision_model`、OCR）将本地输入图片按内容寻址缓存到 `$AGENTICA_CACHE_DIR/images/<owner>/<session>/`，并将 `source -> /api/sessions/{sid}/cua/frames/{fid}` 映射写入 `tool_display_meta["cached_images"]` 及会话日志；Web `PreviewableImage` 在原临时文件路径失效时自动回退加载缓存副本。
 
 ## [1.7.0] - 2026-12-25
 

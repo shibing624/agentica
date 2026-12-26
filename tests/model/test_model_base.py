@@ -303,7 +303,7 @@ class TestRunFunctionCalls:
         from agentica.model import media
         from agentica.model.media import frame_id_for_bytes, multimodal_tool_result
 
-        monkeypatch.setattr(media, "default_frames_root", lambda: tmp_path / "cua")
+        monkeypatch.setattr(media, "default_frames_root", lambda: tmp_path / "images")
         raw = b"\x89PNG\r\n\x1a\nfake-shot-bytes"
         data_url = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
 
@@ -338,9 +338,77 @@ class TestRunFunctionCalls:
 
         expected_fid = frame_id_for_bytes(raw)
         expected_url = f"/api/sessions/sess-vis/cua/frames/{expected_fid}"
-        assert (tmp_path / "cua" / "alice" / "sess-vis" / f"{expected_fid}.png").read_bytes() == raw
+        assert (tmp_path / "images" / "alice" / "sess-vis" / f"{expected_fid}.png").read_bytes() == raw
         assert expected_url in results[1].content
         assert results[0].content == "[image attached]"
+
+    @pytest.mark.asyncio
+    async def test_analyze_image_tier2_caches_local_file_and_records_cached_images(
+        self, tmp_path, monkeypatch
+    ):
+        import weakref
+        from types import SimpleNamespace
+        from agentica.model import media
+        from agentica.model.media import frame_id_for_bytes
+        from agentica.model.response import ModelResponseEvent
+
+        monkeypatch.setattr(media, "default_frames_root", lambda: tmp_path / "images")
+        raw = b"\x89PNG\r\n\x1a\n" + b"tier2-fake-png-bytes"
+        img_path = tmp_path / "page-6.png"
+        img_path.write_bytes(raw)
+
+        class _Agent:
+            session_id = "sess-ocr"
+            work_dir = str(tmp_path)
+            workspace = SimpleNamespace(user_id="carol")
+            tool_input_guardrails = []
+            tool_output_guardrails = []
+            _cancelled = False
+            approve = None
+            _session_log = None
+            _run_hooks = None
+            tool_config = None
+
+        agent = _Agent()
+        model = self._make_model_instance()
+        model._agent_ref = weakref.ref(agent)
+
+        def analyze_image(images: list[str], question: str = "") -> str:
+            """Mock analyze_image returning plain text (vision_model / OCR path)."""
+            return "OCR result text"
+
+        fc = self._make_fc(analyze_image, call_id="img-1")
+        fc.arguments = {"images": [str(img_path)], "question": "read"}
+        events = []
+        results = []
+        async for ev in model.run_function_calls([fc], results):
+            events.append(ev)
+
+        completed = next(e for e in events if e.event == ModelResponseEvent.tool_call_completed.value)
+        expected_fid = frame_id_for_bytes(raw)
+        expected_url = f"/api/sessions/sess-ocr/cua/frames/{expected_fid}"
+        assert (tmp_path / "images" / "carol" / "sess-ocr" / f"{expected_fid}.png").read_bytes() == raw
+        assert completed.tool_call["cached_images"] == {str(img_path): expected_url}
+        assert results[0].content == "OCR result text"
+
+    def test_cache_analyze_image_files_skips_oversized_and_duplicate_sources(self, tmp_path, monkeypatch):
+        from agentica.model import media
+        from agentica.runner import tool_executor
+
+        monkeypatch.setattr(media, "default_frames_root", lambda: tmp_path / "images")
+        monkeypatch.setattr(tool_executor, "MAX_FRAME_BYTES", 20)
+        small = tmp_path / "small.png"
+        small.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0123456789")
+        big = tmp_path / "big.png"
+        big.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0123456789" * 2)
+
+        cached = tool_executor._cache_analyze_image_files(
+            [str(small), str(small), str(big), "https://example.com/a.png"],
+            "default",
+            "sess-cache",
+        )
+        assert list(cached) == [str(small)]
+        assert cached[str(small)].startswith("/api/sessions/sess-cache/cua/frames/")
 
     @pytest.mark.asyncio
     async def test_multimodal_tool_result_prefers_model_user_id_over_shared_workspace(
@@ -352,7 +420,7 @@ class TestRunFunctionCalls:
         from agentica.model import media
         from agentica.model.media import frame_id_for_bytes, multimodal_tool_result
 
-        monkeypatch.setattr(media, "default_frames_root", lambda: tmp_path / "cua")
+        monkeypatch.setattr(media, "default_frames_root", lambda: tmp_path / "images")
         raw = b"\x89PNG\r\n\x1a\nowner-check"
         data_url = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
 
@@ -386,8 +454,8 @@ class TestRunFunctionCalls:
             pass
 
         expected_fid = frame_id_for_bytes(raw)
-        assert (tmp_path / "cua" / "bob" / "sess-owner" / f"{expected_fid}.png").read_bytes() == raw
-        assert not (tmp_path / "cua" / "stale-other-user" / "sess-owner").exists()
+        assert (tmp_path / "images" / "bob" / "sess-owner" / f"{expected_fid}.png").read_bytes() == raw
+        assert not (tmp_path / "images" / "stale-other-user" / "sess-owner").exists()
 
     @pytest.mark.asyncio
     async def test_parallel_execution_faster_than_serial(self):

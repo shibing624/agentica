@@ -379,6 +379,9 @@ class PersistMixin:
             _diff_meta: Dict[str, Any] = {}
             if "exit_code" in _tc or _tc.get("tool_name") == "execute":
                 _diff_meta["exit_code"] = _tc.get("exit_code")
+            _cached_images = _tc.get("cached_images")
+            if isinstance(_cached_images, dict) and _cached_images:
+                _diff_meta["cached_images"] = _cached_images
             _diff = _tc.get("diff")
             if _diff:
                 if len(_diff) > DEFAULT_MAX_RESULT_SIZE_CHARS:

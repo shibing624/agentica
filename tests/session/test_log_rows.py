@@ -228,6 +228,11 @@ class TestImagesAndTools:
         payload = row_payload({"type": "tool", "content": "Error: lint", "is_error": False, "exit_code": 1})
         assert payload == {"error": False, "text": "Error: lint", "steers": [], "exit_code": 1}
 
+    def test_tool_payload_keeps_cached_images_separate_from_output(self):
+        cached = {"/tmp/page-6.png": "/api/sessions/s1/cua/frames/abcdef0123456789"}
+        payload = row_payload({"type": "tool", "content": "looked", "cached_images": cached})
+        assert payload == {"error": False, "text": "looked", "steers": [], "cached_images": cached}
+
     def test_chat_page_serves_row_on_every_user_event(self):
         entries = [
             _row("old", uuid="a"),

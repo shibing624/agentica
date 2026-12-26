@@ -13,6 +13,7 @@ import collections.abc
 import inspect
 import json
 import re
+from pathlib import Path
 from types import GeneratorType
 from typing import (
     TYPE_CHECKING,
@@ -32,7 +33,16 @@ from agentica.middleware.base import (
     ToolCallRequest,
 )
 from agentica.middleware.guardrail import GuardrailViolation
-from agentica.model.media import is_multimodal_tool_result, multimodal_text_summary
+from agentica.model.media import (
+    MAX_FRAME_BYTES,
+    MIME_BY_EXT,
+    decode_image_item,
+    get_image_type,
+    is_multimodal_tool_result,
+    multimodal_text_summary,
+    save_session_frame,
+    session_frame_url,
+)
 from agentica.model.message import Message
 from agentica.model.response import ModelResponse, ModelResponseEvent
 from agentica.run.response import AgentCancelledError
@@ -61,6 +71,53 @@ _STREAM_REDACTION_MAX_BUFFER_CHARS = 4096
 _STREAM_REDACTION_TAIL_CHARS = 512
 _STREAM_PRIVATE_KEY_BEGIN_RE = re.compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----")
 _STREAM_PRIVATE_KEY_END_RE = re.compile(r"-----END[A-Z ]*PRIVATE KEY-----")
+
+
+def _extract_analyze_image_sources(function_call: FunctionCall) -> List[str]:
+    args = function_call.arguments
+    if not isinstance(args, dict):
+        return []
+    raw = args.get("images")
+    items = [raw] if isinstance(raw, str) else list(raw) if isinstance(raw, list) else []
+    return [str(item).strip() for item in items if str(item or "").strip()]
+
+
+def _cache_analyze_image_files(
+    sources: List[str],
+    owner: str,
+    session_id: str,
+    *,
+    work_dir: Optional[str] = None,
+) -> Dict[str, str]:
+    """Persist local ``analyze_image`` inputs so previews survive temp-dir cleanup."""
+    cached: Dict[str, str] = {}
+    for source in sources:
+        if source in cached or source.startswith(("http://", "https://")):
+            continue
+        path = Path(source).expanduser()
+        if not path.is_absolute() and work_dir:
+            path = Path(work_dir) / path
+        try:
+            if not path.is_file():
+                continue
+            size = path.stat().st_size
+            if size == 0 or size > MAX_FRAME_BYTES:
+                continue
+            raw_bytes = path.read_bytes()
+        except OSError:
+            continue
+        img_type = get_image_type(raw_bytes)
+        if not img_type:
+            continue
+        mime = MIME_BY_EXT.get("jpg" if img_type == "jpeg" else img_type)
+        if not mime:
+            continue
+        try:
+            fid, _ = save_session_frame(owner, session_id, raw_bytes, mime)
+        except OSError:
+            continue
+        cached[source] = session_frame_url(session_id, fid)
+    return cached
 
 _SHELL_TOOL_NAMES = frozenset({"execute", "bash", "shell", "run_command"})
 _DEFAULT_TOOL_TIMEOUT = 120.0
@@ -1100,6 +1157,12 @@ class ToolExecutor:
                 envelope: Dict[str, Any] = function_call_output  # type: ignore[assignment]
                 envelope_images = envelope.get("images") or []
                 preview_urls: List[str] = []
+                cached_images: Dict[str, str] = {}
+                analyze_sources = (
+                    _extract_analyze_image_sources(function_call)
+                    if function_call.function.name == "analyze_image"
+                    else []
+                )
                 if envelope_images:
                     tool_display_meta = {
                         **(tool_display_meta or {}),
@@ -1112,18 +1175,12 @@ class ToolExecutor:
                         else self.session_id
                     )
                     if frame_sid:
-                        from agentica.model.media import (
-                            decode_image_item,
-                            save_session_frame,
-                            session_frame_url,
-                        )
-
                         frame_owner = (
                             self.user_id
                             or _spill_user_id(frame_agent, self.user_id)
                             or "default"
                         )
-                        for img in envelope_images:
+                        for img_idx, img in enumerate(envelope_images):
                             decoded = decode_image_item(img)
                             if decoded is None:
                                 continue
@@ -1137,6 +1194,10 @@ class ToolExecutor:
                             url = session_frame_url(frame_sid, fid)
                             if url not in preview_urls:
                                 preview_urls.append(url)
+                            if img_idx < len(analyze_sources):
+                                cached_images[analyze_sources[img_idx]] = url
+                    if cached_images:
+                        tool_display_meta["cached_images"] = cached_images
                 preview_hint = (
                     "\nPreview URL (use ![caption](url) in final answer only when showing a key frame): "
                     + ", ".join(preview_urls)
@@ -1156,6 +1217,34 @@ class ToolExecutor:
                 function_call_output = multimodal_text_summary(envelope)
                 if preview_hint and not self.supports_images:
                     function_call_output = f"{function_call_output}{preview_hint}"
+            elif (
+                function_call.function.name == "analyze_image"
+                and function_call_success
+            ):
+                frame_agent = self._resolve_agent()
+                frame_sid = (
+                    frame_agent.session_id
+                    if frame_agent is not None
+                    else self.session_id
+                )
+                if frame_sid:
+                    frame_owner = (
+                        self.user_id
+                        or _spill_user_id(frame_agent, self.user_id)
+                        or "default"
+                    )
+                    work_dir = frame_agent.work_dir if frame_agent is not None else None
+                    cached_images = _cache_analyze_image_files(
+                        _extract_analyze_image_sources(function_call),
+                        frame_owner,
+                        frame_sid,
+                        work_dir=work_dir,
+                    )
+                    if cached_images:
+                        tool_display_meta = {
+                            **(tool_display_meta or {}),
+                            "cached_images": cached_images,
+                        }
             elif function_call_output is not None and not isinstance(function_call_output, str):
                 function_call_output = str(function_call_output)
 
@@ -1246,6 +1335,8 @@ class ToolExecutor:
             completed_tool_call["tool_display_meta"] = tool_display_meta
             if "exit_code" in tool_display_meta:
                 completed_tool_call["exit_code"] = tool_display_meta["exit_code"]
+            if "cached_images" in tool_display_meta:
+                completed_tool_call["cached_images"] = tool_display_meta["cached_images"]
         yield ModelResponse(
             content=f"{function_call.get_call_str()} completed in {elapsed:.4f}s.",
             tool_call=completed_tool_call,

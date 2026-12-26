@@ -145,12 +145,19 @@ test("a tool row's error flag and folded steers come from the server row", () =>
     },
     {
       type: "tool", tool_call_id: "x", tool_name: "execute", content: "raw",
-      row: { error: true, exit_code: 127, text: "command not found", steers: ["also check logs"] },
+      row: {
+        error: true,
+        exit_code: 127,
+        text: "command not found",
+        steers: ["also check logs"],
+        cached_images: { "/tmp/page-6.png": "/api/sessions/s1/cua/frames/abcdef0123456789" },
+      },
     },
   ]);
   const ps = parts(msgs[1]);
   const tool = ps.find((p) => p.kind === "tool");
   assert.deepEqual([tool.result, tool.isError, tool.exitCode], ["Error: command not found", true, 127]);
+  assert.deepEqual(tool.cachedImages, { "/tmp/page-6.png": "/api/sessions/s1/cua/frames/abcdef0123456789" });
   assert.deepEqual(ps.filter((p) => p.kind === "steer").map((p) => p.text), ["also check logs"]);
 });
 

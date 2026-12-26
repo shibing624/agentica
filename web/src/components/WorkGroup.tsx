@@ -232,8 +232,8 @@ export function WorkGroup({
       </button>
       {!open && groupImages.length > 0 && (
         <div className="wg-thumbs">
-          {groupImages.map(({ source, url }) => (
-            <PreviewableImage key={url} className="wg-thumb" src={url} alt={source} loading="lazy" />
+          {groupImages.map(({ source, url, fallbackUrl }) => (
+            <PreviewableImage key={url} className="wg-thumb" src={url} fallbackSrc={fallbackUrl} alt={source} loading="lazy" />
           ))}
         </div>
       )}
@@ -626,14 +626,18 @@ function ToolDetail({
   // The call itself: full command / every argument, since the row only had room for one line.
   const call = layout.body.trim() ? layout.body : (layout.header.length > 60 || part.name === "execute" ? display : "");
   const imageItems = toolImageSources(part.name, args)
-    .map((source) => ({ source, url: toolImageUrl(source) }))
-    .filter((item): item is { source: string; url: string } => Boolean(item.url));
+    .map((source) => ({
+      source,
+      url: toolImageUrl(source),
+      fallbackUrl: part.cachedImages?.[source],
+    }))
+    .filter((item): item is { source: string; url: string | null; fallbackUrl: string | undefined } => Boolean(item.url || item.fallbackUrl));
   return (
     <div className="wr-body">
       {imageItems.length > 0 && (
         <div className="tool-thumbs">
-          {imageItems.map(({ source, url }) => (
-            <PreviewableImage key={url} className="tool-thumb" src={url} alt={source} loading="lazy" />
+          {imageItems.map(({ source, url, fallbackUrl }) => (
+            <PreviewableImage key={`${source}:${url || fallbackUrl}`} className="tool-thumb" src={url || fallbackUrl} fallbackSrc={url ? fallbackUrl : undefined} alt={source} loading="lazy" />
           ))}
         </div>
       )}
@@ -651,17 +655,26 @@ function ToolDetail({
 }
 
 /** Collect deduped image thumbnails across all vision tool calls in one WorkGroup. */
-function collectGroupImages(items: MsgPart[]): Array<{ source: string; url: string }> {
+function collectGroupImages(items: MsgPart[]): Array<{ source: string; url: string; fallbackUrl?: string }> {
   const seen = new Set<string>();
-  const out: Array<{ source: string; url: string }> = [];
+  const out: Array<{ source: string; url: string; fallbackUrl?: string }> = [];
   for (const p of items) {
     if (p.kind !== "tool") continue;
     const args = parseToolArgs(p.argsStr);
     for (const source of toolImageSources(p.name, args)) {
-      const url = toolImageUrl(source);
-      if (!url || seen.has(url)) continue;
+      const primary = toolImageUrl(source);
+      const fallbackUrl = p.cachedImages?.[source];
+      const url = primary || fallbackUrl;
+      if (!url) continue;
+      if (seen.has(url)) {
+        const existing = out.find((item) => item.url === url);
+        if (existing && !existing.fallbackUrl && fallbackUrl && primary) {
+          existing.fallbackUrl = fallbackUrl;
+        }
+        continue;
+      }
       seen.add(url);
-      out.push({ source, url });
+      out.push({ source, url, fallbackUrl: primary ? fallbackUrl : undefined });
     }
   }
   return out;

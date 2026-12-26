@@ -1493,6 +1493,19 @@ class TestResponseFormatter:
         )
         assert extra["tool_call_id"] == "c9"
 
+    def test_format_tool_result_includes_cached_images(self):
+        from agentica_gateway.services.response_formatter import format_tool_result
+        from agentica.run.response import ToolCallInfo
+        cached = {"/tmp/page-6.png": "/api/sessions/s1/cua/frames/abcdef0123456789"}
+        _, _, extra = format_tool_result(
+            ToolCallInfo(
+                tool_name="analyze_image",
+                content="looked",
+                tool_display_meta={"cached_images": {**cached, "": "/ignored", "/x.png": ""}},
+            )
+        )
+        assert extra["cachedImages"] == cached
+
     def test_format_tool_result_keeps_write_and_search(self):
         from agentica_gateway.services.response_formatter import format_tool_result
         from agentica.run.response import ToolCallInfo

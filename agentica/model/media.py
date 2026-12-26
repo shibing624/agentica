@@ -36,10 +36,10 @@ from pydantic import BaseModel, model_validator
 MULTIMODAL_KEY = "_multimodal"
 
 # Shared bounded disk store for session preview frames (CUA screenshots and
-# multimodal tool images). Both core tool execution and the gateway's
-# ``cua_activity`` side-channel write here using content-addressed frame ids
-# so the URL the model sees in a tool result matches the exact file the
-# gateway serves at ``/api/sessions/{session_id}/cua/frames/{frame_id}``.
+# multimodal / analyze_image tool images). Both core tool execution and the
+# gateway's ``cua_activity`` side-channel write here using content-addressed
+# frame ids so the URL the model sees in a tool result matches the exact file
+# the gateway serves at ``/api/sessions/{session_id}/cua/frames/{frame_id}``.
 MAX_FRAME_BYTES = 12 * 1024 * 1024
 MAX_DISK_FRAMES_PER_SESSION = 16
 MAX_DISK_BYTES_PER_SESSION = 32 * 1024 * 1024
@@ -68,7 +68,7 @@ def safe_frame_component(value: str) -> str:
 def default_frames_root() -> Path:
     from agentica.config import AGENTICA_CACHE_DIR
 
-    return Path(AGENTICA_CACHE_DIR) / "cua"
+    return Path(AGENTICA_CACHE_DIR) / "images"
 
 
 def decode_image_item(img: Any) -> Optional[Tuple[bytes, str]]:
@@ -240,7 +240,7 @@ def save_session_frame(
     frames_root: Optional[Path] = None,
     now: Optional[float] = None,
 ) -> Tuple[str, Path]:
-    """Persist one frame content-addressed under ``$AGENTICA_CACHE_DIR/cua/``."""
+    """Persist one frame content-addressed under ``$AGENTICA_CACHE_DIR/images/``."""
     root = Path(frames_root) if frames_root is not None else default_frames_root()
     fid = frame_id_for_bytes(raw)
     ext = EXT_BY_MIME.get((mime or "").lower(), "png")

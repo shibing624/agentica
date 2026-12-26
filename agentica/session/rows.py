@@ -567,6 +567,9 @@ def row_payload(entry: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         payload = {"error": tool_error_of(entry), "text": text, "steers": steers}
         if "exit_code" in entry:
             payload["exit_code"] = entry["exit_code"]
+        cached_images = entry.get("cached_images")
+        if isinstance(cached_images, dict) and cached_images:
+            payload["cached_images"] = cached_images
         return payload
     if kind != "user":
         return None

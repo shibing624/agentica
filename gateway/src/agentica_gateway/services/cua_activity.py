@@ -8,7 +8,7 @@ Preview screenshots returned by ``cua_run_code`` are captured from
 exposed over HTTP + SSE ``cua_activity`` events so preview frames never enter
 the LLM context or session JSONL.
 
-Frames are also written under ``$AGENTICA_CACHE_DIR/cua/<owner>/<session>/`` so
+Frames are also written under ``$AGENTICA_CACHE_DIR/images/<owner>/<session>/`` so
 they outlive the provider's own temp files (a CUA screenshot lands in the OS
 temp dir, which the OS prunes) and a gateway restart: memory is a bounded cache
 in front of the files, and the last activity snapshot is restored from disk when
@@ -26,7 +26,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from agentica.config import AGENTICA_CACHE_DIR
 from agentica.model.media import (
     EXT_BY_MIME as _EXT_BY_MIME,
     MAX_DISK_AGE_SECONDS,
@@ -37,6 +36,7 @@ from agentica.model.media import (
     MIME_BY_EXT as _MIME_BY_EXT,
     atomic_write_bytes,
     decode_image_item,
+    default_frames_root,
     frame_id_for_bytes,
     prune_frames_root,
     prune_session_frames_dir,
@@ -252,7 +252,7 @@ class CuaSessionStore:
         self._max_total_bytes = max(1024, int(max_total_bytes))
         self._max_sessions = max(1, int(max_sessions))
         self._frames_root = (
-            Path(frames_root) if frames_root is not None else Path(AGENTICA_CACHE_DIR) / "cua"
+            Path(frames_root) if frames_root is not None else default_frames_root()
         )
         self._total_bytes = 0
         self._lock = threading.Lock()

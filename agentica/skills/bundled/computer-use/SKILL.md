@@ -166,11 +166,11 @@ fewer platforms.
      (`pbpaste` / `pbcopy`), always pass `env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" }`
      because CUA starts with an empty `process.env` and non-UTF-8 locales
      corrupt non-ASCII text.
-   - **One-shot debugging screenshots may go to `/tmp`.** Only screenshots you
-     intend to keep or show to the user belong under
-     `$AGENTICA_CACHE_DIR/cua/<session>/` (default `~/.agentica/cache/cua/`)
-     or kept via `inspect(...)`, which feeds the preview panel (bounded per
-     session and pruned automatically).
+  - **One-shot debugging screenshots may go to `/tmp`.** Only screenshots you
+    intend to keep or show to the user belong under
+    `$AGENTICA_CACHE_DIR/images/<owner>/<session>/` (default `~/.agentica/cache/images/`)
+    or kept via `inspect(...)`, which feeds the preview panel (bounded per
+    session and pruned automatically).
    - **Show key screenshots inline only in the final summary.** When a tool
      result includes a preview URL (`/api/sessions/.../cua/frames/...`), embed
      `![caption](url)` in your final answer if showing the image helps the user

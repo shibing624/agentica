@@ -64,12 +64,14 @@ test("backfilled progress remains ordered and cannot replace the final result", 
   assert.deepEqual(m.parts[0].updates.map(u => u.ts), [1000, 2000]);
 });
 
-test("live tool result keeps the process exit code and error flag separate", () => {
+test("live tool result keeps the process exit code, error flag, and cached images", () => {
   const m = msg([]);
   appendTool(m, "execute", "{}", "x");
-  finishTool(m, "Error: diagnostics", undefined, "x", { isError: false, exitCode: 1 });
+  const cachedImages = { "/tmp/page-6.png": "/api/sessions/s1/cua/frames/abcdef0123456789" };
+  finishTool(m, "Error: diagnostics", undefined, "x", { isError: false, exitCode: 1, cachedImages });
   for (const row of [m.parts[0], m.steps[0]]) {
     assert.deepEqual([row.result, row.isError, row.exitCode], ["Error: diagnostics", false, 1]);
+    assert.deepEqual(row.cachedImages, cachedImages);
   }
 });
 

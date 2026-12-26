@@ -14,7 +14,7 @@ export function partsOf(m: ChatMsg): MsgPart[] {
   const out: MsgPart[] = [];
   for (const st of m.steps || []) {
     if (st.type === "thinking") out.push({ kind: "think", text: st.text || "", t0: st.t0, ms: st.ms });
-    else out.push({ kind: "tool", name: st.name || "", argsStr: st.argsStr || "", result: st.result, t0: st.t0, ms: st.ms, toolCallId: st.toolCallId, isError: st.isError, exitCode: st.exitCode });
+    else out.push({ kind: "tool", name: st.name || "", argsStr: st.argsStr || "", result: st.result, t0: st.t0, ms: st.ms, toolCallId: st.toolCallId, isError: st.isError, exitCode: st.exitCode, cachedImages: st.cachedImages });
   }
   if (m.content) out.push({ kind: "text", text: m.content });
   return out;
@@ -279,7 +279,7 @@ export function appendTool(m: ChatMsg, name: string, argsStr: string, toolCallId
   m.steps!.push({ type: "tool", name, argsStr, t0, toolCallId });
 }
 
-export function finishTool(m: ChatMsg, result: string, diff?: string, toolCallId?: string, status?: { isError?: boolean; exitCode?: number | null }) {
+export function finishTool(m: ChatMsg, result: string, diff?: string, toolCallId?: string, status?: { isError?: boolean; exitCode?: number | null; cachedImages?: Record<string, string> }) {
   const now = Date.now();
   const parts = m.parts || [];
   let partHit: Extract<MsgPart, { kind: "tool" }> | undefined;
@@ -300,6 +300,7 @@ export function finishTool(m: ChatMsg, result: string, diff?: string, toolCallId
     partHit.result = result;
     if (status?.isError !== undefined) partHit.isError = status.isError;
     if (status?.exitCode !== undefined) partHit.exitCode = status.exitCode;
+    if (status?.cachedImages) partHit.cachedImages = status.cachedImages;
     if (diff) partHit.diff = diff;
     if (partHit.t0) partHit.ms = now - partHit.t0;
   }
@@ -320,6 +321,7 @@ export function finishTool(m: ChatMsg, result: string, diff?: string, toolCallId
     steps[stepHit].result = result;
     if (status?.isError !== undefined) steps[stepHit].isError = status.isError;
     if (status?.exitCode !== undefined) steps[stepHit].exitCode = status.exitCode;
+    if (status?.cachedImages) steps[stepHit].cachedImages = status.cachedImages;
     if (diff) steps[stepHit].diff = diff;
     if (steps[stepHit].t0) steps[stepHit].ms = now - steps[stepHit].t0;
   }

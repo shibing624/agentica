@@ -287,6 +287,15 @@ def test_cua_frames_outlive_memory_and_a_restart(tmp_path):
     assert restarted.get_frame("u", "s1", first["frame_id"]) is None
 
 
+def test_cua_default_root_shares_cache_images_dir():
+    from agentica.model.media import default_frames_root
+    from agentica_gateway.services.cua_activity import CuaSessionStore
+
+    root = default_frames_root()
+    assert root.name == "images"
+    assert CuaSessionStore()._frames_root == root
+
+
 def test_cua_disk_pruning_keeps_activity_and_enforces_ttl_and_cap(tmp_path):
     import os
     import time
@@ -366,3 +375,23 @@ def test_prune_frames_root_throttles_per_root_and_atomic_writes_have_no_tmp_race
             fut.result()
     assert target.read_bytes() == payload
     assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_prune_frames_root_leaves_clipboard_images_at_images_root(tmp_path):
+    import os
+    import time
+    from agentica.model.media import prune_frames_root, save_session_frame
+
+    root = tmp_path / "images"
+    root.mkdir()
+    clip = root / "clip_20260101_120000_1.png"
+    clip.write_bytes(b"\x89PNG\r\n\x1a\nclipboard")
+    _, frame = save_session_frame("u", "s1", b"old-frame", "image/png", frames_root=root)
+    now_ts = time.time() + 1000.0
+    old_ts = now_ts - 10 * 24 * 3600
+    os.utime(clip, (old_ts, old_ts))
+    os.utime(frame, (old_ts, old_ts))
+
+    prune_frames_root(root, max_age_seconds=7 * 24 * 3600, now=now_ts, force=True)
+    assert clip.is_file()
+    assert not frame.exists()

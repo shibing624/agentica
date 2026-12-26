@@ -241,7 +241,13 @@ export type RowView = {
 };
 
 /** A tool result row: the output, whether it failed, and steers folded behind it. */
-export type ToolRowView = { error: boolean; text: string; steers: string[]; exit_code?: number | null };
+export type ToolRowView = {
+  error: boolean;
+  text: string;
+  steers: string[];
+  exit_code?: number | null;
+  cached_images?: Record<string, string>;
+};
 
 export const imageUrl = (name: string) => `/api/chat-images/${name}`;
 export const audioUrl = (name: string) => `/api/chat-audio/${name}`;
@@ -393,6 +399,7 @@ function applyToolResult(m: ChatMsg, e: Record<string, unknown>) {
   hit.result = result;
   hit.isError = view.error;
   if (view.exit_code !== undefined) hit.exitCode = view.exit_code;
+  if (view.cached_images) hit.cachedImages = view.cached_images;
   const diff = typeof e.diff === "string" && e.diff ? e.diff : undefined;
   if (diff) hit.diff = diff;
   if (hit.t0 != null) hit.ms = Math.max(0, ts - hit.t0);
@@ -402,6 +409,7 @@ function applyToolResult(m: ChatMsg, e: Record<string, unknown>) {
     step.result = result;
     step.isError = view.error;
     if (view.exit_code !== undefined) step.exitCode = view.exit_code;
+    if (view.cached_images) step.cachedImages = view.cached_images;
     if (diff) step.diff = diff;
     if (step.t0 != null) step.ms = Math.max(0, ts - step.t0);
   }

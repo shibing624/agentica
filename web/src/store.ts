@@ -16,7 +16,7 @@ import { hasDraftContent, readArchiveFilter, type ArchiveFilter, type TriageFilt
 /** Ordered stream of one assistant turn (text interleaves with tool groups). */
 export type MsgPart =
   | { kind: "think"; text: string; t0?: number; ms?: number }
-  | { kind: "tool"; name: string; argsStr: string; result?: string; diff?: string; t0?: number; ms?: number; toolCallId?: string; isError?: boolean; exitCode?: number | null }
+  | { kind: "tool"; name: string; argsStr: string; result?: string; diff?: string; t0?: number; ms?: number; toolCallId?: string; isError?: boolean; exitCode?: number | null; cachedImages?: Record<string, string> }
   | { kind: "text"; text: string }
   | { kind: "subagentReport"; report: SubagentNoticeReport; ts: number; updates: { body: string; ts: number }[];
       input?: string; label?: string }

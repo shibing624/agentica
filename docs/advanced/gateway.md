@@ -78,7 +78,7 @@ brew upgrade --cask shibing624/tap/agentica
 ### 近期新增能力
 
 - **会话分享（Share Dock）**：支持单轮与多轮/整会话分享，导出 PNG 图片（长图预警）、离线 HTML（自动内联 KaTeX 样式与 woff2 字体）、Markdown，或上传 COS 生成在线链接；开启隐私脱敏，基于消息身份锚定轮次。
-- **Computer Use 悬浮预览与独立窗口（`/cua-pip`）**：CUA 工具截图经有界帧缓存（持久化到 `$AGENTICA_CACHE_DIR/cua/`）通过 HTTP/SSE 旁路推送，不进入 LLM 上下文或 JSONL；支持页面内悬浮窗、记忆尺寸位置，以及独立 `/cua-pip` 画中画窗口。
+- **Computer Use 悬浮预览与独立窗口（`/cua-pip`）**：CUA 工具截图经有界帧缓存（持久化到 `$AGENTICA_CACHE_DIR/images/`）通过 HTTP/SSE 旁路推送，不进入 LLM 上下文或 JSONL；支持页面内悬浮窗、记忆尺寸位置，以及独立 `/cua-pip` 画中画窗口。
 - **插件、MCP、Skills 与 CLI 工具管理**：插件页统一提供内置工具浏览、MCP 服务增删改与外部导入（Claude Code / Codex，支持切换 `defer_loading`）、用户自有 Skills 增删改与上传（打包内置技能只读），以及本地 CLI 工具管理（`$AGENTICA_HOME/cli_tools.json`）；编辑器以对话框打开并附完整字段标签。
 - **中断一键续跑与轨迹联动**：因重启/中断停下的会话展示一键续跑横幅；Trace 页面提供精简的 CLI 恢复命令 `agentica resume <id>`。
 

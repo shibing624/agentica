@@ -169,6 +169,11 @@ def format_tool_result(tool_call: ToolCallInfo) -> tuple[str, str, dict]:
     meta = tool_call.tool_display_meta or {}
     if not is_error and (browser_url := _browser_preview_url(meta.get("browser_url"))):
         extra["browser_url"] = browser_url
+    cached_images = meta.get("cached_images") if isinstance(meta, dict) else None
+    if isinstance(cached_images, dict) and cached_images:
+        extra["cachedImages"] = {
+            str(k): str(v) for k, v in cached_images.items() if k and v
+        }
     files = meta.get("files") if isinstance(meta, dict) else None
     if files:
         diff = files_unified_diff(files)
