@@ -241,6 +241,9 @@ class SessionIndex:
         }
 
     def close(self) -> None:
+        # Wait for the daemon backfill before closing the connection: it uses
+        # its own connection to walk projects_dir and can outlive temp dirs.
+        self.wait_backfill()
         with self._lock:
             self._conn.close()
         with self._instances_lock:
