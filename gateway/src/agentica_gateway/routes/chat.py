@@ -1043,6 +1043,52 @@ async def subagent_thread(
     return result
 
 
+class SubagentInputRequest(BaseModel):
+    message: str
+
+
+class SubagentStopRequest(BaseModel):
+    run_id: Optional[str] = None
+
+
+@router.post("/api/sessions/{session_id}/subagents/{agent_id}/input")
+async def send_subagent_input(
+    session_id: str,
+    agent_id: str,
+    body: SubagentInputRequest,
+    request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    text = (body.message or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message must be non-empty.")
+    owner = _account(request)
+    result = await svc.send_subagent_input(session_id, owner, agent_id, text)
+    if result.get("found") is False:
+        raise HTTPException(status_code=404, detail=result.get("error") or "Subagent not found.")
+    if result.get("status") == "busy":
+        raise HTTPException(status_code=409, detail=result.get("error") or "Subagent is busy.")
+    if result.get("status") == "error":
+        raise HTTPException(status_code=400, detail=result.get("error") or "Failed to send message to subagent.")
+    return result
+
+
+@router.post("/api/sessions/{session_id}/subagents/{agent_id}/stop")
+async def stop_subagent(
+    session_id: str,
+    agent_id: str,
+    request: Request,
+    body: Optional[SubagentStopRequest] = None,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    owner = _account(request)
+    run_id = body.run_id if body else None
+    result = await svc.stop_subagent(session_id, owner, agent_id, run_id=run_id)
+    if result.get("found") is False:
+        raise HTTPException(status_code=404, detail="Subagent run not found.")
+    return result
+
+
 @router.get("/api/sessions/{session_id}/subagents/{agent_id}/runs/{run_id}")
 async def subagent_history(
     session_id: str, agent_id: str, run_id: str, request: Request,

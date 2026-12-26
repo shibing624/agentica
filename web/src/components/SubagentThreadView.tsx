@@ -6,11 +6,13 @@ import {
   useMemo,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import {
   fetchSubagentThread,
   fetchSubagentThreads,
+  sendSubagentInput,
+  stopSubagent,
   type SubagentThread,
   type SubagentThreadSummary,
   type SubagentThreadTurn,
@@ -22,30 +24,25 @@ import {
   IconArrowDown,
   IconChevronDown,
   IconChevronRight,
-  IconClose,
   IconCopy,
-  IconExpand,
   IconFoldVertical,
-  IconPanelBottom,
   IconRefresh,
+  IconSend,
+  IconSidebarRight,
   IconSpinner,
-  IconSubagent,
+  IconStop,
   IconTick,
   IconUnfoldVertical,
 } from "../icons";
 import { fmtDurationMs, fmtN } from "../lib/format";
 import { formatSubagentToolSummary, parseToolArgs } from "../lib/toolDisplay";
 import { taskModelLabel } from "../lib/workActivity";
-import { closeSubagentView, openSubagentView, showToast } from "../store";
+import { showToast } from "../store";
 import { CopyResultButton, SubagentToolDetailView } from "./ToolResultCardView";
 
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
 
 const POLL_MS = 2000;
-const DRAWER_HEIGHT_KEY = "ag_sa_drawer_h";
-const DRAWER_MIN_H = 180;
-const DRAWER_MAX_H = 620;
-const DRAWER_DEFAULT_H = 300;
 const AUTO_EXPAND_TOOL_LIMIT = 4;
 
 type ToolItem = Extract<SubagentTraceItem, { kind: "tool" }>;
@@ -55,12 +52,6 @@ function statusTone(status: string): string {
   if (status === "completed") return "ok";
   if (status === "error") return "err";
   return "warn";
-}
-
-function readDrawerHeight(): number {
-  const raw = Number(localStorage.getItem(DRAWER_HEIGHT_KEY));
-  if (Number.isFinite(raw) && raw >= DRAWER_MIN_H && raw <= DRAWER_MAX_H) return raw;
-  return DRAWER_DEFAULT_H;
 }
 
 function sameThreadsSignature(prev: SubagentThreadSummary[], next: SubagentThreadSummary[]): boolean {
@@ -164,11 +155,7 @@ export function useSubagentThread(
   }, [sessionId, agentId]);
 
   useEffect(() => {
-    if (!sessionId || !agentId || !enabled) {
-      setThread(null);
-      setLoading(false);
-      return;
-    }
+    if (!sessionId || !agentId || !enabled) return;
     setThread((prev) => (prev?.agent_id === agentId ? prev : null));
     void refresh(true);
     return () => {
@@ -187,6 +174,107 @@ export function useSubagentThread(
   }, [sessionId, agentId, enabled, isLive, refresh]);
 
   return { thread, loading, refresh };
+}
+
+/**
+ * Top-left breadcrumb trailing segment for an active subagent in the main
+ * workspace (modeled after DSH `SubagentHeaderLineage`): shows the current
+ * subagent title and opens a dropdown of sibling subagents in the same parent
+ * session.
+ */
+export function SubagentBreadcrumbTitle({
+  sessionId,
+  agentId,
+  label,
+  onSelectMain,
+  onOpenAside,
+}: {
+  sessionId: string;
+  agentId: string;
+  label?: string;
+  onSelectMain: (agentId: string, label?: string) => void;
+  onOpenAside: (agentId: string, label?: string) => void;
+}) {
+  const S = useStrings();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { threads, refresh } = useSubagentThreads(sessionId, { enabled: true });
+
+  useEffect(() => {
+    if (!open) return;
+    void refresh(false);
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, refresh]);
+
+  const current = threads.find((t) => t.agent_id === agentId);
+  const title = label || current?.label || agentId;
+
+  return (
+    <div className="tb-crumb-sa" ref={rootRef}>
+      <button
+        type="button"
+        className={"tb-chat-title-btn tb-crumb-sa-btn" + (open ? " open" : "")}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={S.chat.subagentThreadSwitch}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {current?.live && <span className="sa-th-dot run"><IconSpinner /></span>}
+        <span className="tb-chat-title">{title}</span>
+        {threads.length > 1 && <span className="tb-title-chev" aria-hidden="true"><IconChevronDown /></span>}
+      </button>
+      {open && threads.length > 0 && (
+        <div className="sa-th-switch-menu tb-crumb-sa-menu" role="menu">
+          {threads.map((sib) => {
+            const active = sib.agent_id === agentId;
+            const sibLabel = sib.label || sib.agent_id;
+            const tone = statusTone(sib.status);
+            return (
+              <div key={sib.agent_id} className="sa-th-switch-row">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  className={"sa-th-switch-item" + (active ? " active" : "")}
+                  onClick={() => {
+                    setOpen(false);
+                    if (!active) onSelectMain(sib.agent_id, sibLabel);
+                  }}
+                >
+                  <span className={"sa-th-dot " + tone}>{sib.live && <IconSpinner />}</span>
+                  <span className="sa-th-switch-label">{sibLabel}</span>
+                  {sib.run_count > 1 && <span className="sa-th-turns-badge">{sib.run_count}</span>}
+                </button>
+                <button
+                  type="button"
+                  className="bg-open-aside"
+                  title={S.chat.subagentThreadOpen}
+                  aria-label={`${S.chat.subagentThreadOpen}: ${sibLabel}`}
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenAside(sib.agent_id, sibLabel);
+                  }}
+                >
+                  <IconChevronRight />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function SubagentToolCard({
@@ -363,49 +451,93 @@ function TurnBlock({
   );
 }
 
-export function SubagentThreadPanel({
+/**
+ * Interactive multi-turn subagent conversation pane used in both:
+ * - the right sidebar tab (`mode="sidebar"`, DSH `sidebar-chat`), and
+ * - the main conversation area (`mode="main"`, with top-left lineage breadcrumb).
+ * Supports direct user follow-up prompts and live run cancellation.
+ */
+export function SubagentThreadPane({
   sessionId,
-  mode,
-  selectedAgentId,
+  agentId,
   targetRunId,
-  threads,
-  threadsLoading,
-  onRefreshThreads,
-  onSelectAgent,
-  onClose,
+  visible,
+  mode = "sidebar",
+  onLabel,
+  onOpenSubagent,
+  onOpenInSidebar,
 }: {
   sessionId: string;
-  mode: "tab" | "drawer";
-  selectedAgentId: string | null;
+  agentId: string;
   targetRunId?: string | null;
-  threads: SubagentThreadSummary[];
-  threadsLoading: boolean;
-  onRefreshThreads: () => void;
-  onSelectAgent: (agentId: string) => void;
-  onClose: () => void;
+  visible: boolean;
+  mode?: "sidebar" | "main";
+  onLabel?: (label: string) => void;
+  onOpenSubagent?: (agentId: string, label?: string) => void;
+  onOpenInSidebar?: (agentId: string, label?: string) => void;
 }) {
   const S = useStrings();
-  const activeAgentId = useMemo(() => {
-    if (selectedAgentId && threads.some((t) => t.agent_id === selectedAgentId)) return selectedAgentId;
-    if (selectedAgentId && threads.length === 0) return selectedAgentId;
-    return threads[0]?.agent_id ?? null;
-  }, [selectedAgentId, threads]);
-
-  const activeSummary = threads.find((t) => t.agent_id === activeAgentId) ?? null;
-  const { thread, loading, refresh } = useSubagentThread(sessionId, activeAgentId, {
-    enabled: Boolean(activeAgentId),
-    liveHint: Boolean(activeSummary?.live),
+  const [optimisticLive, setOptimisticLive] = useState(false);
+  const { thread, loading, refresh } = useSubagentThread(sessionId, agentId, {
+    enabled: visible,
+    liveHint: optimisticLive,
+  });
+  const { threads: siblings, refresh: refreshSiblings } = useSubagentThreads(sessionId, {
+    enabled: visible,
+    liveHint: optimisticLive || Boolean(thread?.live),
   });
 
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherRef = useRef<HTMLDivElement>(null);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const turnRefs = useRef<Map<string, HTMLElement>>(new Map());
   const scrolledRunRef = useRef<string | null>(null);
+  const onLabelRef = useRef(onLabel);
+  onLabelRef.current = onLabel;
 
   useEffect(() => {
     setExpandedTools({});
     scrolledRunRef.current = null;
-  }, [activeAgentId]);
+    setSwitcherOpen(false);
+    setOptimisticLive(false);
+    setDraft("");
+  }, [agentId]);
+
+  useEffect(() => {
+    if (!optimisticLive) return;
+    if (thread?.live) {
+      setOptimisticLive(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setOptimisticLive(false), 15000);
+    return () => window.clearTimeout(timer);
+  }, [optimisticLive, thread?.live]);
+
+  useEffect(() => {
+    if (thread?.label) onLabelRef.current?.(thread.label);
+  }, [thread?.label]);
+
+  useEffect(() => {
+    if (!switcherOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
+        setSwitcherOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSwitcherOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [switcherOpen]);
 
   const allToolKeys = useMemo(() => {
     const keys: string[] = [];
@@ -449,14 +581,19 @@ export function SubagentThreadPanel({
     if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
   }, []);
 
+  const scrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, []);
+
   useEffect(() => {
-    if (!targetRunId || !thread) return;
+    if (!visible || !targetRunId || !thread) return;
     if (scrolledRunRef.current === `${thread.agent_id}:${targetRunId}`) return;
     const el = turnRefs.current.get(targetRunId);
     if (!el) return;
     scrolledRunRef.current = `${thread.agent_id}:${targetRunId}`;
     requestAnimationFrame(() => el.scrollIntoView({ behavior: "auto", block: "start" }));
-  }, [targetRunId, thread]);
+  }, [visible, targetRunId, thread]);
 
   const copyId = async (text: string) => {
     try {
@@ -467,302 +604,263 @@ export function SubagentThreadPanel({
     }
   };
 
+  const summary = siblings.find((t) => t.agent_id === agentId) ?? null;
+  const title = thread?.label || summary?.label || agentId;
+  const status = thread?.status || summary?.status || "";
+  const isLive = Boolean(thread?.live || summary?.live || optimisticLive);
+  const subagentType = thread?.subagent_type || summary?.subagent_type || "";
   const modelLabel = taskModelLabel(
-    thread?.model_id ?? activeSummary?.model_id,
-    thread?.model_tier ?? activeSummary?.model_tier,
-    thread?.profile ?? activeSummary?.profile ?? undefined,
+    thread?.model_id ?? summary?.model_id,
+    thread?.model_tier ?? summary?.model_tier,
+    thread?.profile ?? summary?.profile ?? undefined,
   );
-  const status = thread?.status ?? activeSummary?.status ?? "";
   const durationMs = thread?.started_ms && thread?.ended_ms ? thread.ended_ms - thread.started_ms : null;
+  const hasSiblings = mode === "sidebar" && siblings.length > 1 && Boolean(onOpenSubagent);
 
-  const renderThreadList = () => (
-    <div className={"sa-th-list" + (mode === "drawer" ? " is-compact" : "")} role="listbox" aria-label={S.chat.subagentsTab}>
-      {threadsLoading && threads.length === 0 && (
-        <div className="sa-th-list-empty"><IconSpinner /><span>{S.common.loading}</span></div>
-      )}
-      {!threadsLoading && threads.length === 0 && (
-        <div className="sa-th-list-empty">{S.chat.subagentThreadEmpty}</div>
-      )}
-      {threads.map((t) => {
-        const selected = t.agent_id === activeAgentId;
-        const tone = statusTone(t.status);
-        const mLabel = taskModelLabel(t.model_id, t.model_tier, t.profile ?? undefined);
-        return (
-          <button
-            key={t.agent_id}
-            type="button"
-            role="option"
-            aria-selected={selected}
-            className={"sa-th-item" + (selected ? " active" : "") + (t.live ? " live" : "")}
-            onClick={() => onSelectAgent(t.agent_id)}
-          >
-            <div className="sa-th-item-top">
-              <span className={"sa-th-dot " + tone}>{t.live && <IconSpinner />}</span>
-              <span className="sa-th-item-title" title={t.label}>{t.label || t.agent_id}</span>
-              <span className="sa-th-turns-badge">{S.chat.subagentThreadTurns(t.run_count)}</span>
-            </div>
-            {mode === "tab" && (
-              <>
-                <div className="sa-th-item-meta">
-                  {t.subagent_type && <span className="task-agent">{t.subagent_type}</span>}
-                  {mLabel && <span className="sa-th-model" title={mLabel}>{mLabel}</span>}
-                  {t.tool_count > 0 && <span className="task-num">{S.chat.taskMeta(t.tool_count)}</span>}
-                  {t.total_tokens != null && t.total_tokens > 0 && <span className="task-num">{fmtN(t.total_tokens)} tok</span>}
-                </div>
-                {t.latest_message && (
-                  <div className="sa-th-item-preview">{t.latest_message}</div>
-                )}
-              </>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-
-  return (
-    <div className={"sa-th-shell mode-" + mode}>
-      {mode === "tab" && (
-        <aside className="sa-th-sidebar">
-          <div className="sa-th-side-head">
-            <span className="sa-th-side-title">
-              <IconSubagent />
-              <span>{S.chat.subagentsTab}</span>
-              {threads.length > 0 && <span className="sa-th-count">{threads.length}</span>}
-            </span>
-            <button
-              type="button"
-              className="ib"
-              title={S.common.refresh}
-              aria-label={S.common.refresh}
-              onClick={onRefreshThreads}
-            >
-              <IconRefresh />
-            </button>
-          </div>
-          {renderThreadList()}
-        </aside>
-      )}
-
-      <div className="sa-th-main">
-        <div className="sa-th-head">
-          <div className="sa-th-head-left">
-            {mode === "drawer" && (
-              <span className="sa-th-drawer-badge">
-                <IconSubagent />
-                <span>{S.chat.subagentsTab}</span>
-              </span>
-            )}
-            {status && <span className={"task-status " + statusTone(status)}>{S.chat.taskStatus(status)}</span>}
-            {(thread?.subagent_type || activeSummary?.subagent_type) && (
-              <span className="task-agent">{thread?.subagent_type || activeSummary?.subagent_type}</span>
-            )}
-            {modelLabel && <span className="task-model">{modelLabel}</span>}
-            <span className="sa-th-head-title" title={thread?.label || activeSummary?.label || ""}>
-              {thread?.label || activeSummary?.label || S.chat.subagentsTab}
-            </span>
-          </div>
-
-          <div className="sa-th-head-acts">
-            {activeAgentId && allToolKeys.length > 0 && (
-              <button type="button" className="sa-trace-act-btn" onClick={toggleAllTools}>
-                {allExpanded ? <IconFoldVertical /> : <IconUnfoldVertical />}
-                <span>{allExpanded ? S.chat.taskCollapseAll : S.chat.taskExpandAll}</span>
-              </button>
-            )}
-            {thread && thread.turns.length > 1 && (
-              <button
-                type="button"
-                className="sa-trace-act-btn"
-                title={S.chat.subagentThreadLatest}
-                onClick={() => scrollToRun(thread.turns[thread.turns.length - 1].run_id)}
-              >
-                <IconArrowDown />
-                {mode === "tab" && <span>{S.chat.subagentThreadLatest}</span>}
-              </button>
-            )}
-            <button
-              type="button"
-              className="ib"
-              title={S.common.refresh}
-              aria-label={S.common.refresh}
-              onClick={() => {
-                onRefreshThreads();
-                if (activeAgentId) void refresh(false);
-              }}
-            >
-              <IconRefresh />
-            </button>
-            {mode === "drawer" ? (
-              <button
-                type="button"
-                className="ib"
-                title={S.chat.subagentThreadExpand}
-                aria-label={S.chat.subagentThreadExpand}
-                onClick={() => openSubagentView(sessionId, "tab", activeAgentId, targetRunId ?? null)}
-              >
-                <IconExpand />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="ib"
-                title={S.chat.subagentThreadDrawer}
-                aria-label={S.chat.subagentThreadDrawer}
-                onClick={() => openSubagentView(sessionId, "drawer", activeAgentId, targetRunId ?? null)}
-              >
-                <IconPanelBottom />
-              </button>
-            )}
-            <button
-              type="button"
-              className="ib"
-              title={mode === "drawer" ? S.chat.subagentDrawerDismiss : S.common.close}
-              aria-label={mode === "drawer" ? S.chat.subagentDrawerDismiss : S.common.close}
-              onClick={onClose}
-            >
-              <IconClose />
-            </button>
-          </div>
-        </div>
-
-        {mode === "drawer" && threads.length > 1 && renderThreadList()}
-
-        {activeAgentId && (
-          <div className="sa-th-subhead">
-            <div className="sa-th-ids">
-              <button type="button" className="task-tag mono sa-th-copy-tag" onClick={() => void copyId(activeAgentId)}>
-                <span>{activeAgentId}</span>
-                <IconCopy />
-              </button>
-              {thread && (
-                <span className="task-num">
-                  {S.chat.subagentThreadTurns(thread.run_count)}
-                  {thread.tool_count > 0 ? ` · ${S.chat.taskMeta(thread.tool_count)}` : ""}
-                  {thread.total_tokens != null && thread.total_tokens > 0 ? ` · ${fmtN(thread.total_tokens)} tok` : ""}
-                  {durationMs != null && durationMs > 0 ? ` · ${fmtDurationMs(durationMs)}` : ""}
-                </span>
-              )}
-            </div>
-            {thread && thread.turns.length > 1 && (
-              <div className="sa-th-turn-nav" role="navigation" aria-label={S.chat.subagentsTab}>
-                {thread.turns.map((turn, idx) => (
-                  <button
-                    key={turn.run_id}
-                    type="button"
-                    className={"sa-th-nav-pill " + statusTone(turn.status) + (targetRunId === turn.run_id ? " active" : "")}
-                    title={turn.task || turn.run_id}
-                    onClick={() => scrollToRun(turn.run_id)}
-                  >
-                    #{idx + 1}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="sa-th-body" ref={scrollRef}>
-          {!activeAgentId && (
-            <div className="sa-trace-empty">
-              {threadsLoading ? S.common.loading : (threads.length === 0 ? S.chat.subagentThreadEmpty : S.chat.subagentThreadSelect)}
-            </div>
-          )}
-          {activeAgentId && loading && !thread && (
-            <div className="sa-trace-empty"><IconSpinner /> <span>{S.common.loading}</span></div>
-          )}
-          {activeAgentId && !loading && !thread && (
-            <div className="sa-trace-empty">{S.chat.taskTraceEmpty}</div>
-          )}
-          {thread && thread.turns.map((turn, idx) => (
-            <TurnBlock
-              key={turn.run_id}
-              turn={turn}
-              index={idx}
-              highlighted={targetRunId === turn.run_id}
-              expandedTools={expandedTools}
-              defaultToolOpen={defaultToolOpen(turn)}
-              onToggleTool={(key, next) => setExpandedTools((prev) => ({ ...prev, [key]: next }))}
-              registerRef={registerTurnRef}
-            />
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/**
- * Bottom-docked, drag-resizable Subagent drawer (DSH style).
- */
-export function SubagentDrawer({
-  sessionId,
-  agentId,
-  runId,
-  threads,
-  threadsLoading,
-  onRefreshThreads,
-}: {
-  sessionId: string;
-  agentId: string | null;
-  runId?: string | null;
-  threads: SubagentThreadSummary[];
-  threadsLoading: boolean;
-  onRefreshThreads: () => void;
-}) {
-  const [height, setHeight] = useState(readDrawerHeight);
-  const [dragHeight, setDragHeight] = useState<number | null>(null);
-  const resizeRef = useRef<{ y: number; h: number; final: number } | null>(null);
-
-  const endResize = useCallback((commit: boolean) => {
-    const active = resizeRef.current;
-    if (!active) return;
-    resizeRef.current = null;
-    delete document.documentElement.dataset.resizing;
-    setDragHeight(null);
-    if (commit) {
-      setHeight(active.final);
-      localStorage.setItem(DRAWER_HEIGHT_KEY, String(active.final));
+  const handleSend = async () => {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    const { ok, data } = await sendSubagentInput(sessionId, agentId, text);
+    setSending(false);
+    if (!ok) {
+      const detail = (data as { detail?: string; error?: string } | null)?.detail
+        || (data as { error?: string } | null)?.error
+        || S.chat.subagentSendFailed;
+      showToast(detail, 3500);
+      return;
     }
-  }, []);
+    setDraft("");
+    setOptimisticLive(true);
+    void refresh(false);
+    void refreshSiblings(false);
+    requestAnimationFrame(scrollToBottom);
+  };
 
-  useEffect(() => () => { delete document.documentElement.dataset.resizing; }, []);
+  const handleStop = async () => {
+    if (stopping) return;
+    setStopping(true);
+    const { ok } = await stopSubagent(sessionId, agentId);
+    setStopping(false);
+    if (!ok) showToast(S.chat.bgStopFailed, 2500);
+    void refresh(false);
+    void refreshSiblings(false);
+  };
 
-  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!e.isPrimary || e.button !== 0) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    document.documentElement.dataset.resizing = "y";
-    resizeRef.current = { y: e.clientY, h: height, final: height };
-    setDragHeight(height);
+  const onComposerKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void handleSend();
+    }
   };
 
   return (
-    <div className="sa-drawer" style={{ height: dragHeight ?? height }}>
-      <div
-        className={"term-drawer-resize" + (dragHeight != null ? " dragging" : "")}
-        onPointerDown={startResize}
-        onPointerMove={(e) => {
-          const active = resizeRef.current;
-          if (!active) return;
-          const next = Math.max(DRAWER_MIN_H, Math.min(DRAWER_MAX_H, Math.round(active.h + (active.y - e.clientY))));
-          active.final = next;
-          setDragHeight(next);
-        }}
-        onPointerUp={() => endResize(true)}
-        onPointerCancel={() => endResize(false)}
-      />
-      <SubagentThreadPanel
-        sessionId={sessionId}
-        mode="drawer"
-        selectedAgentId={agentId}
-        targetRunId={runId}
-        threads={threads}
-        threadsLoading={threadsLoading}
-        onRefreshThreads={onRefreshThreads}
-        onSelectAgent={(aid) => openSubagentView(sessionId, "drawer", aid, null)}
-        onClose={() => closeSubagentView(sessionId, { dismissAuto: true })}
-      />
+    <div className={"sa-th-pane" + (mode === "main" ? " is-main" : "")}>
+      <div className="sa-th-head">
+        <div className="sa-th-head-left">
+          {status && (
+            <span className={"task-status " + statusTone(status)}>
+              {S.chat.taskStatus(status)}
+            </span>
+          )}
+          {hasSiblings ? (
+            <div className="sa-th-switch-wrap" ref={switcherRef}>
+              <button
+                type="button"
+                className={"sa-th-switch-btn" + (switcherOpen ? " open" : "")}
+                aria-expanded={switcherOpen}
+                title={S.chat.subagentThreadSwitch}
+                onClick={() => setSwitcherOpen((v) => !v)}
+              >
+                <span className="sa-th-head-title">{title}</span>
+                <IconChevronDown />
+              </button>
+              {switcherOpen && (
+                <div className="sa-th-switch-menu" role="menu">
+                  {siblings.map((sib) => {
+                    const current = sib.agent_id === agentId;
+                    const tone = statusTone(sib.status);
+                    return (
+                      <button
+                        key={sib.agent_id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={current}
+                        className={"sa-th-switch-item" + (current ? " active" : "")}
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          if (!current) onOpenSubagent?.(sib.agent_id, sib.label || sib.agent_id);
+                        }}
+                      >
+                        <span className={"sa-th-dot " + tone}>{sib.live && <IconSpinner />}</span>
+                        <span className="sa-th-switch-label">{sib.label || sib.agent_id}</span>
+                        {sib.run_count > 1 && (
+                          <span className="sa-th-turns-badge">{sib.run_count}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="sa-th-head-title" title={title}>{title}</span>
+          )}
+          {subagentType && <span className="task-agent">{subagentType}</span>}
+          {modelLabel && <span className="task-model">{modelLabel}</span>}
+        </div>
+        <div className="sa-th-head-acts">
+          {mode === "main" && onOpenInSidebar && (
+            <button
+              type="button"
+              className="ib"
+              title={S.chat.subagentThreadOpen}
+              aria-label={S.chat.subagentThreadOpen}
+              onClick={() => onOpenInSidebar(agentId, title)}
+            >
+              <IconSidebarRight />
+            </button>
+          )}
+          {allToolKeys.length > 0 && (
+            <button
+              type="button"
+              className="ib"
+              title={allExpanded ? S.chat.taskCollapseAll : S.chat.taskExpandAll}
+              aria-label={allExpanded ? S.chat.taskCollapseAll : S.chat.taskExpandAll}
+              onClick={toggleAllTools}
+            >
+              {allExpanded ? <IconFoldVertical /> : <IconUnfoldVertical />}
+            </button>
+          )}
+          {thread && thread.turns.length > 0 && (
+            <button
+              type="button"
+              className="ib"
+              title={S.chat.subagentThreadLatest}
+              aria-label={S.chat.subagentThreadLatest}
+              onClick={() => {
+                const last = thread.turns[thread.turns.length - 1];
+                if (last) scrollToRun(last.run_id);
+              }}
+            >
+              <IconArrowDown />
+            </button>
+          )}
+          <button
+            type="button"
+            className="ib"
+            title={S.common.refresh}
+            aria-label={S.common.refresh}
+            onClick={() => {
+              void refresh(false);
+              void refreshSiblings(false);
+            }}
+          >
+            <IconRefresh />
+          </button>
+        </div>
+      </div>
+
+      {thread && (
+        <div className="sa-th-subhead">
+          <div className="sa-th-ids">
+            <button
+              type="button"
+              className="task-tag mono sa-th-copy-tag"
+              title={S.common.copy}
+              onClick={() => void copyId(thread.agent_id)}
+            >
+              <span>{thread.agent_id}</span>
+              <IconCopy />
+            </button>
+            <span className="task-num">{S.chat.subagentThreadTurns(thread.run_count)}</span>
+            {thread.tool_count > 0 && <span className="task-num">{S.chat.taskMeta(thread.tool_count)}</span>}
+            {thread.total_tokens != null && thread.total_tokens > 0 && <span className="task-num">{fmtN(thread.total_tokens)} tok</span>}
+            {durationMs != null && durationMs > 0 && <span className="task-num">{fmtDurationMs(durationMs)}</span>}
+          </div>
+          {thread.turns.length > 1 && (
+            <div className="sa-th-turn-nav">
+              {thread.turns.map((turn, idx) => (
+                <button
+                  key={turn.run_id}
+                  type="button"
+                  className={
+                    "sa-th-nav-pill"
+                    + (targetRunId === turn.run_id ? " active" : "")
+                    + (turn.status === "error" ? " err" : "")
+                  }
+                  onClick={() => scrollToRun(turn.run_id)}
+                >
+                  #{idx + 1}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="sa-th-body" ref={scrollRef}>
+        {loading && !thread && (
+          <div className="sa-trace-empty"><IconSpinner /><span>{S.common.loading}</span></div>
+        )}
+        {!loading && !thread && (
+          <div className="sa-trace-empty">{S.chat.subagentThreadEmpty}</div>
+        )}
+        {thread && thread.turns.length === 0 && (
+          <div className="sa-trace-empty">{S.chat.taskTraceEmpty}</div>
+        )}
+        {thread && thread.turns.map((turn, idx) => (
+          <TurnBlock
+            key={turn.run_id}
+            turn={turn}
+            index={idx}
+            highlighted={Boolean(targetRunId && turn.run_id === targetRunId)}
+            expandedTools={expandedTools}
+            defaultToolOpen={defaultToolOpen(turn)}
+            onToggleTool={(k, next) => setExpandedTools((prev) => ({ ...prev, [k]: next }))}
+            registerRef={registerTurnRef}
+          />
+        ))}
+      </div>
+
+      <div className="sa-th-composer">
+        <div className="sa-th-composer-box">
+          <textarea
+            className="sa-th-composer-input"
+            rows={1}
+            value={draft}
+            disabled={sending}
+            placeholder={isLive ? S.chat.subagentSteerPlaceholder : S.chat.subagentAskPlaceholder}
+            aria-label={isLive ? S.chat.subagentSteerPlaceholder : S.chat.subagentAskPlaceholder}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onComposerKeyDown}
+          />
+          <div className="sa-th-composer-acts">
+            {isLive && (
+              <button
+                type="button"
+                className="sa-th-stop-btn"
+                disabled={stopping}
+                title={S.chat.subagentStop}
+                aria-label={S.chat.subagentStop}
+                onClick={() => void handleStop()}
+              >
+                <IconStop />
+              </button>
+            )}
+            <button
+              type="button"
+              className="sa-th-send-btn"
+              disabled={sending || !draft.trim()}
+              title={S.chat.send}
+              aria-label={S.chat.send}
+              onClick={() => void handleSend()}
+            >
+              {sending ? <IconSpinner /> : <IconSend />}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

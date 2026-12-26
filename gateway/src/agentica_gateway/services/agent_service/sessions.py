@@ -1060,6 +1060,23 @@ class AgentSessionsMixin:
             "turns": turns,
         }
 
+    async def send_subagent_input(
+        self, session_id: str, owner: str, agent_id: str, message: str,
+    ) -> dict[str, Any]:
+        """Send a user follow-up message directly to a subagent session."""
+        agent = await self._get_agent(session_id, owner=owner, for_run=False)
+        return await SubagentRegistry().send_input(agent, agent_id, message, from_user=True)
+
+    async def stop_subagent(
+        self, session_id: str, owner: str, agent_id: str, run_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Stop an active subagent run for this session."""
+        key = self._sk(session_id, owner)
+        agent = self._cache.peek(key)
+        if agent is None:
+            return {"found": False, "agent_id": agent_id, "run_id": run_id}
+        return SubagentRegistry().stop_task(agent, agent_id, run_id=run_id)
+
     def subagent_trace(self, session_id: str, owner: str, agent_id: str, run_id: str) -> dict | None:
         """Read the full redacted execution trace (tool args, outputs, thoughts) for one subagent run."""
         session = self._load_subagent_session(session_id, owner, agent_id)

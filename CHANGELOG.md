@@ -12,12 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### features
 
-- **Web 子智能体多轮独立对话视图（顶部 `Subagents` 标签页 + 底部可拖拽 `SubagentDrawer`）**：
-  - 后端新增 `GET /api/sessions/{session_id}/subagents` 与 `GET /api/sessions/{session_id}/subagents/{agent_id}`（`AgentSessionsMixin.list_subagent_threads` / `subagent_thread`），直接合并磁盘持久化的 `subagents/*.jsonl` 多轮记录（`child_meta_index` + `_parse_subagent_turns`）与内存实时 `SubagentFeed` 活动，跨重启保留完整历史且仅对实时运行中的线程置 `live: true`（避免对异常未写 `subagent.end` 的陈旧日志无限轮询）。
-  - 顶部标签栏新增 `Subagents` / `子智能体` 标签（带线程数量与实时指示点），采用左线程列表 + 右连续多轮对话的 Master-Detail 工作区，展示每轮 `task_input`、轮间追加 `input`、可折叠 `thinking`、Markdown 正文、可扩展工具调用（复用 `SubagentToolDetailView`）、轮次跳转胶囊 `#1 / #2`、一键展开/收起全部工具及去重后的最终输出。
-  - 新增借鉴 DSH 的底部可拖拽停靠窗口 `SubagentDrawer`（与 `TerminalDrawer` 交互一致，新实时子智能体启动时自动弹出一次，关闭后按会话记住免打扰），支持「放大为标签页」/「停靠底部」双向切换；并在 `TaskCard`、`SubagentTraceModal` 与 `BackgroundJobs` 中保留原 `SubagentRunLink` 契约不变，新增并列的「对话视图」入口按钮。
-  - 打开 `Subagents` 标签页时只替换消息列表，审批卡片、提问框和停止按钮仍留在输入区，避免子智能体等批准时被挡住。
-  - 列表/详情接口在事件循环上先快照 `SubagentFeed` 再进线程读盘，避免直播轮询与 `feed.runs` 增删并发时偶发 500；磁盘上未写 `subagent.end` 的孤儿 run 在非 live 时显示为 `interrupted`，不再标成执行中。
+- **Web 子智能体多轮独立对话视图（右侧边栏 `FilesPanel` 标签页 + 主区面包屑切换 + 直接追问）**：
+  - 后端新增 `GET /api/sessions/{session_id}/subagents`、`GET /api/sessions/{session_id}/subagents/{agent_id}`、`POST /api/sessions/{session_id}/subagents/{agent_id}/input` 与 `POST /api/sessions/{session_id}/subagents/{agent_id}/stop`（`AgentSessionsMixin.list_subagent_threads` / `subagent_thread` / `send_subagent_input` / `stop_subagent`）：列表/详情合并磁盘 `subagents/*.jsonl` 与实时 `SubagentFeed` 快照（孤儿未完结 run 在非 live 时标为 `interrupted`）；`SubagentRegistry.send_input(..., from_user=True)` 支持用户直接向运行中或已结束的子智能体连续多轮提问（`source="user"`、`Execution.notify_parent=False` 不打扰主会话，而主 Agent 调 `task` / `send_input` 仍保持 `notify_parent=True` 自动回报主 Agent 二次加工后再回答用户）。
+  - 对齐 DeepSeek Harness 的层级与交互，**移除**此前错误放在 `.topbar-tabs` 的顶级 `Subagents` 标签与底部可拖拽 `SubagentDrawer`：子智能体只在右上角 `BackgroundJobs` 与「长程监控 / 后台任务」平级展示（运行中显示，跑完后可单条 `×` 叉掉或一键清空，清完即隐藏），并在顶部会话详情面板 `SessionDetailsPopover` 同步展示未清除的子智能体行（与 `BackgroundJobs` 共用 `sessionViews.clearedSubagents`）。
+  - 双入口打开且均可连续多轮发问与停止：点击子智能体行进入主工作区，左上角标题变为 **`主页标题 / 子Agent标题 ⌄`** 面包屑（点击主页标题一键跳回主会话，点击子标题下拉切换同会话兄弟子智能体）；点击行尾 `>` 则通过 `requestOpenSubagentTab` 在右侧边栏 `FilesPanel`（`PanelTab` 新增 `kind: "subagent"`）独立 Tab 展开，与主会话并排对照并支持多轮连续追问。
 - **原生 Gemini 协议 API 支持（`agentica.model.google.Gemini` / `model_provider: gemini`）**：
   - 新增基于核心 `httpx.AsyncClient` 的原生 Gemini REST 适配器 `Gemini`（`agentica/model/google/gemini.py`），直接调用 `/v1beta/models/{model}:generateContent` 与 `/v1beta/models/{model}:streamGenerateContent?alt=sse`，零额外 SDK 依赖即可同时对接 Google AI Studio 与 NewAPI / XHub 等 Gemini 协议中转网关。
   - 认证头默认携带 `x-goog-api-key`，并对非 `googleapis.com` 自定义 `base_url` 自动补齐 `Authorization: Bearer <token>`（支持 `default_headers` / `extra_headers` / `cache_control_session_header` 覆盖与透传）。

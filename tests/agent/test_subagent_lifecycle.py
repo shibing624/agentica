@@ -526,6 +526,52 @@ async def test_late_steers_cross_one_boundary_and_old_stop_cannot_cancel_success
 
 
 @pytest.mark.asyncio
+async def test_late_user_steer_crosses_boundary_into_next_run(monkeypatch):
+    registry, parent = SubagentRegistry(), _parent()
+    ready, finish, resumed, release = (Event() for _ in range(4))
+    prompts = []
+    notices = []
+    parent._subagent_report_callback = notices.append
+
+    async def stream(child, prompt, config=None):
+        prompts.append(prompt)
+        child._begin_steer_window()
+        try:
+            if len(prompts) == 1:
+                child.steer("internal deadline", automated=True, source="wrap_up")
+                ready.set()
+                await _wait(finish)
+            else:
+                resumed.set()
+                await _wait(release)
+            yield RunResponse(content="done")
+        finally:
+            child._end_steer_window()
+
+    monkeypatch.setattr(Agent, "run_stream", stream)
+    first = await registry.spawn(parent, "original", background=True)
+    agent_id = first["agent_id"]
+    try:
+        await _wait(ready)
+        sent = await registry.send_input(parent, agent_id, "user follow-up", from_user=True)
+        assert sent["delivery"] == "steered"
+        finish.set()
+        await _wait(resumed)
+        release.set()
+        result = await registry.get_task_result(parent, agent_id, wait=True, timeout=5)
+        assert result["status"] == "completed"
+        assert len(prompts) == 2
+        assert "internal deadline" not in prompts[1]
+        assert prompts[1].count("user follow-up") == 1
+        # A purely user-driven continuation must not wake the parent.
+        assert not notices
+    finally:
+        finish.set()
+        release.set()
+        await parent.close()
+
+
+@pytest.mark.asyncio
 async def test_wait_receives_each_report_once_and_suppresses_wake(monkeypatch):
     registry, parent = SubagentRegistry(), _parent()
     ready, report, finish = Event(), Event(), Event()

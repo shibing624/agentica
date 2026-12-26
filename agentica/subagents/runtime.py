@@ -1132,7 +1132,7 @@ class SubagentRegistry:
         session.state = "idle"
 
     async def _start(self, session, parent, config, model, depth, task, background, item=None, prompt="",
-                     parent_call_id=None, label=""):
+                     parent_call_id=None, label="", *, notify_parent: bool = True):
         with self._lock:
             if session.active:
                 return self._enqueue(session, item)
@@ -1160,7 +1160,8 @@ class SubagentRegistry:
         )
         execution = Execution(run, parent, config, self._clone_parent_model(model), tools,
                               depth, background, prompt, parent._run_max_api_retry,
-                              enabled_skills=copy.copy(parent._enabled_skills))
+                              enabled_skills=copy.copy(parent._enabled_skills),
+                              notify_parent=notify_parent)
         with session.admission:
             receipt = self._admit(session, execution, item)
         if receipt is not None:
@@ -1439,7 +1440,7 @@ class SubagentRegistry:
                 if session.state == "stopping":
                     status, error = "cancelled", "cancelled by user"
                 if child is not None:
-                    late = [i for i in child.pop_undelivered_steer() if i.source == "parent"]
+                    late = [i for i in child.pop_undelivered_steer() if i.source in ("parent", "user")]
                     session.pending[:0] = late
                 if status == "cancelled":
                     session.pending.clear()
@@ -1502,6 +1503,7 @@ class SubagentRegistry:
                     next_run, parent, execution.config, self._clone_parent_model(execution.model),
                     execution.tools, execution.depth, True, "", execution.max_api_retry,
                     parent_loop=execution.parent_loop, enabled_skills=execution.enabled_skills,
+                    notify_parent=any(item.source != "user" for item in session.pending),
                     lease=execution.lease.pop_all(),
                 )
                 self._reserve(session, successor)
@@ -1511,7 +1513,7 @@ class SubagentRegistry:
                 for old in sorted(idle, key=lambda s: s.accessed)[:-16]:
                     old.memory = old.model_override = None
                     old.prelude.clear()
-            notify = (execution.background and run.status != "cancelled"
+            notify = (execution.notify_parent and execution.background and run.status != "cancelled"
                       and not execution.waiters and not successor)
             execution.lease.close()
             execution.changed.set_result(None)
@@ -1758,7 +1760,9 @@ class SubagentRegistry:
                 return
             session.state = "running"
             for item in session.pending:
-                execution.child.steer(item.text, automated=True, source="parent", message_id=item.message_id)
+                execution.child.steer(
+                    item.text, automated=item.automated, source=item.source, message_id=item.message_id,
+                )
             session.pending.clear()
 
     def _enqueue(self, session, item):
@@ -1766,14 +1770,22 @@ class SubagentRegistry:
         if session.state == "stopping":
             return {"status": "stopping", "error": "Subagent is stopping."}
         accepted = session.state == "running" and execution.child.steer(
-            item.text, automated=True, source="parent", message_id=item.message_id,
+            item.text, automated=item.automated, source=item.source, message_id=item.message_id,
         )
         if not accepted:
             session.pending.append(item)
         return dict(agent_id=session.agent_id, run_id=execution.run.run_id, message_id=item.message_id,
                     delivery="steered" if accepted else "queued")
 
-    async def send_input(self, parent_agent, agent_id: str, message: str, *, parent_call_id: str | None = None) -> dict:
+    async def send_input(
+        self,
+        parent_agent,
+        agent_id: str,
+        message: str,
+        *,
+        parent_call_id: str | None = None,
+        from_user: bool = False,
+    ) -> dict:
         """Deliver to the current run or reserve a new one on the same transcript."""
         from agentica.agent.base import SteerItem
 
@@ -1782,8 +1794,12 @@ class SubagentRegistry:
             return {"found": False, "error": "Subagent not found."}
         if not message.strip():
             return {"status": "error", "error": "Message must be non-empty."}
-        item = SteerItem(f"[Parent agent input, not user approval]\n{message.strip()}",
-                         relayed=True, automated=True, source="parent", message_id=uuid.uuid4().hex)
+        clean = message.strip()
+        if from_user:
+            item = SteerItem(clean, relayed=False, automated=False, source="user", message_id=uuid.uuid4().hex)
+        else:
+            item = SteerItem(f"[Parent agent input, not user approval]\n{clean}",
+                             relayed=True, automated=True, source="parent", message_id=uuid.uuid4().hex)
         with self._lock:
             execution = session.active
             if execution:
@@ -1814,8 +1830,10 @@ class SubagentRegistry:
         depth = int(context.get("_subagent_depth", 0)) + 1
         if depth > self.MAX_DEPTH or (depth > 1 and not context.get("_can_spawn_subagents")):
             return {"status": "error", "error": "Nested subagent not allowed."}
-        return await self._start(session, parent_agent, config, model, depth, message, True, item,
-                                 parent_call_id=parent_call_id)
+        return await self._start(
+            session, parent_agent, config, model, depth, clean, True, item,
+            parent_call_id=parent_call_id, notify_parent=not from_user,
+        )
 
     def _snapshot(self, session, run):
         active = session.active

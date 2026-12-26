@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
-import { getState, sessionViews, setState, useAppState, showToast } from "../store";
+import { clearPendingSubagentOpen, getState, sessionViews, setState, useAppState, showToast } from "../store";
 import { uid } from "../lib/format";
 import { isDirectoryLinkPath, resolveHostPath, splitFilePathPosition, toWorkspaceRelative } from "../lib/filePath";
 import { useStrings } from "../i18n";
@@ -8,7 +8,7 @@ import { browserNavigationUrl } from "../lib/browserUrl";
 import {
   activateTab, adoptTerminals, closeTab, browserKey, closeTabs, confirmBrowserNavigation, dismissBrowserNavigation,
   fileKey, requestBrowserNavigation, reviewKey, FILES_TAB, GUIDE_TAB, initialSessionPanel,
-  nextTerminalOrdinal, openTab, readSessionPanel, replaceTab, skillKey, tabsToClose, terminalKey, upsertTab, writeSessionPanel,
+  nextTerminalOrdinal, openTab, readSessionPanel, replaceTab, skillKey, subagentKey, tabsToClose, terminalKey, upsertTab, writeSessionPanel,
   type PanelTab, type SessionPanelRecord, type TabsState,
 } from "../lib/panelTabs";
 import type { FileEdits } from "../lib/fileDiff";
@@ -52,6 +52,9 @@ export type FilesPanelState = {
   /** Review round `turn`'s edits with `path` on screen (one tab per round). */
   openReview: (turn: number, files: FileEdits[], path: string) => void;
   selectReviewFile: (key: string, path: string) => void;
+  /** Open a subagent's persistent multi-turn thread in its own sidebar tab. */
+  openSubagent: (agentId: string, label?: string, runId?: string | null) => void;
+  updateSubagentTab: (key: string, patch: { label?: string }) => void;
   /** "+": open the start page (or focus it), where the user picks what to open. */
   openGuide: () => void;
   /** Start-page cards: the start page turns into the picked page. */
@@ -318,6 +321,36 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
     update((st) => ({ ...st, tabs: st.tabs.map((t) => (t.key === key && t.kind === "review" ? { ...t, path } : t)) }));
   }, [update]);
 
+  const openSubagent = useCallback((agentId: string, label?: string, runId?: string | null) => {
+    updateRecord((rec) => {
+      const next = openTab(
+        { tabs: rec.tabs, active: rec.active },
+        { key: subagentKey(agentId), kind: "subagent", agentId, ...(label ? { label } : {}), ...(runId !== undefined ? { runId } : {}) },
+      );
+      return { ...rec, open: true, tabs: next.tabs, active: next.active, preferredActive: undefined };
+    });
+  }, [updateRecord]);
+
+  const updateSubagentTab = useCallback((key: string, patch: { label?: string }) => {
+    updateRecord((rec) => {
+      const target = rec.tabs.find((t) => t.key === key && t.kind === "subagent");
+      if (!target || target.kind !== "subagent") return rec;
+      const nextLabel = patch.label ?? target.label;
+      if (nextLabel === target.label) return rec;
+      return {
+        ...rec,
+        tabs: rec.tabs.map((t) => (t === target ? { ...target, label: nextLabel } : t)),
+      };
+    });
+  }, [updateRecord]);
+
+  const pendingSubagentOpen = s.pendingSubagentOpen;
+  useEffect(() => {
+    if (!pendingSubagentOpen || pendingSubagentOpen.sessionId !== sessionKey) return;
+    openSubagent(pendingSubagentOpen.agentId, pendingSubagentOpen.label, pendingSubagentOpen.runId);
+    clearPendingSubagentOpen(pendingSubagentOpen.nonce);
+  }, [pendingSubagentOpen, sessionKey, openSubagent]);
+
   const activate = useCallback((key: string) => update((st) => activateTab(st, key)), [update]);
 
   const close = useCallback((key: string) => {
@@ -396,6 +429,7 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
     tabs: state.tabs, active: state.active, activate, close, closeMany,
     projectDir,
     browsePath, replacePreview, openSkill, openReview, selectReviewFile,
+    openSubagent, updateSubagentTab,
     focusFolder, focusTreeFolder,
     openGuide, pickFiles, canTerminal, pickTerminal, pickBrowser,
     updateBrowser, confirmBrowser, dismissBrowser, terminalGone,

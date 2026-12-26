@@ -17,114 +17,133 @@ const vite = await createServer({
   ssr: { noExternal: ["react-router"] },
   server: { middlewareMode: true },
 });
-const { SubagentThreadPanel } = await vite.ssrLoadModule("/src/components/SubagentThreadView.tsx");
+const { SubagentBreadcrumbTitle, SubagentThreadPane } = await vite.ssrLoadModule("/src/components/SubagentThreadView.tsx");
 const {
-  closeSubagentView,
+  closeTab,
+  initialTabs,
+  openTab,
+  restoreSessionPanel,
+  serializeSessionPanel,
+  subagentKey,
+} = await vite.ssrLoadModule("/src/lib/panelTabs.ts");
+const {
+  clearPendingSubagentOpen,
+  closeSubagentMain,
   getState,
-  isSubagentDrawerDismissed,
-  openSubagentView,
+  openSubagentMain,
+  requestOpenSubagentTab,
   setState,
 } = await vite.ssrLoadModule("/src/store.ts");
 after(() => vite.close());
 
-test("openSubagentView / closeSubagentView manage tab, drawer, and per-session dismiss", () => {
-  setState({ lang: "zh", subagentView: null });
-  openSubagentView("s_1", "drawer", "sa_aaa", "r_1");
-  assert.deepEqual(getState().subagentView, {
-    sessionId: "s_1",
-    mode: "drawer",
-    agentId: "sa_aaa",
-    runId: "r_1",
+test("panelTabs supports opening, updating, serializing, restoring, and closing subagent tabs", () => {
+  const agentId = "sa_07dd9422878b4baa";
+  const key = subagentKey(agentId);
+  assert.equal(key, `subagent:${agentId}`);
+
+  let state = initialTabs();
+  state = openTab(state, { kind: "subagent", key, agentId, label: "天气查询", runId: "r_1" });
+  assert.equal(state.active, key);
+  assert.equal(state.tabs.length, 2);
+
+  // Re-opening the same subagent updates label/runId in place without duplicating tabs.
+  state = openTab(state, { kind: "subagent", key, agentId, label: "北京未来一周天气查询", runId: "r_2" });
+  assert.equal(state.tabs.length, 2);
+  const tab = state.tabs[1];
+  assert.equal(tab.kind, "subagent");
+  assert.equal(tab.label, "北京未来一周天气查询");
+  assert.equal(tab.runId, "r_2");
+
+  // Round-trip serialization preserves valid subagent tabs and rejects invalid ids.
+  const serialized = serializeSessionPanel({ ...state, open: true });
+  const restored = restoreSessionPanel(serialized);
+  assert.equal(restored?.open, true);
+  assert.equal(restored?.active, key);
+  assert.equal(restored?.tabs.length, 2);
+  assert.deepEqual(restored?.tabs[1], {
+    key,
+    kind: "subagent",
+    agentId,
+    label: "北京未来一周天气查询",
   });
-  assert.equal(isSubagentDrawerDismissed("s_1"), false);
 
-  closeSubagentView("s_1", { dismissAuto: true });
-  assert.equal(getState().subagentView, null);
-  assert.equal(isSubagentDrawerDismissed("s_1"), true);
+  const invalid = restoreSessionPanel(JSON.stringify({
+    open: true,
+    active: "subagent:bad",
+    tabs: [{ kind: "subagent", agentId: "bad" }],
+  }));
+  assert.equal(invalid?.tabs.length, 1);
 
-  // Explicit reopen clears auto-open dismissal.
-  openSubagentView("s_1", "drawer", "sa_bbb", null);
-  assert.equal(isSubagentDrawerDismissed("s_1"), false);
-  assert.equal(getState().subagentView?.agentId, "sa_bbb");
-
-  // Promoting drawer to tab preserves target agent/run.
-  openSubagentView("s_1", "tab", null, null);
-  assert.deepEqual(getState().subagentView, {
-    sessionId: "s_1",
-    mode: "tab",
-    agentId: "sa_bbb",
-    runId: null,
-  });
-  closeSubagentView("s_1");
-  assert.equal(getState().subagentView, null);
+  const closed = closeTab(state, key);
+  assert.equal(closed.tabs.length, 1);
+  assert.equal(closed.active, "files");
 });
 
-test("SubagentThreadPanel renders multi-turn thread list and handles empty state", () => {
+test("requestOpenSubagentTab and clearPendingSubagentOpen hand off pending sidebar opens", () => {
+  setState({ pendingSubagentOpen: null });
+  requestOpenSubagentTab("s_1", "sa_07dd9422878b4baa", { label: "分析代码", runId: "r_1" });
+  const pending = getState().pendingSubagentOpen;
+  assert.equal(pending?.sessionId, "s_1");
+  assert.equal(pending?.agentId, "sa_07dd9422878b4baa");
+  assert.equal(pending?.label, "分析代码");
+  assert.equal(pending?.runId, "r_1");
+
+  // Stale nonce must not clear a newer request.
+  clearPendingSubagentOpen((pending?.nonce ?? 0) + 99);
+  assert.equal(getState().pendingSubagentOpen?.agentId, "sa_07dd9422878b4baa");
+
+  clearPendingSubagentOpen(pending.nonce);
+  assert.equal(getState().pendingSubagentOpen, null);
+});
+
+test("openSubagentMain and closeSubagentMain control main-area subagent focus", () => {
+  setState({ activeSubagent: null });
+  openSubagentMain("s_1", "sa_07dd9422878b4baa", { label: "北京天气查询", runId: "r_1" });
+  assert.deepEqual(getState().activeSubagent, {
+    sessionId: "s_1",
+    agentId: "sa_07dd9422878b4baa",
+    label: "北京天气查询",
+    runId: "r_1",
+  });
+  closeSubagentMain();
+  assert.equal(getState().activeSubagent, null);
+});
+
+test("SubagentThreadPane and SubagentBreadcrumbTitle render composer and lineage breadcrumb", () => {
   setState({ lang: "zh" });
-  const threads = [
-    {
-      agent_id: "sa_07dd9422878b4baa",
-      child_session_id: "s_1.subagent.sa_07dd9422878b4baa",
-      subagent_type: "worker",
-      model_id: "gemini-4-neon",
-      status: "completed",
-      live: false,
-      label: "重构子智能体视图",
-      run_count: 2,
-      tool_count: 14,
-      total_tokens: 12000,
-      latest_message: "已验证完成",
-      runs: [
-        { run_id: "r_1", status: "completed", task: "第一步", tool_count: 10 },
-        { run_id: "r_2", status: "completed", task: "继续修", tool_count: 4 },
-      ],
-    },
-  ];
-  const tabHtml = renderToStaticMarkup(
-    React.createElement(SubagentThreadPanel, {
+  const sidebarHtml = renderToStaticMarkup(
+    React.createElement(SubagentThreadPane, {
       sessionId: "s_1",
-      mode: "tab",
-      selectedAgentId: "sa_07dd9422878b4baa",
-      threads,
-      threadsLoading: false,
-      onRefreshThreads() {},
-      onSelectAgent() {},
-      onClose() {},
+      agentId: "sa_07dd9422878b4baa",
+      visible: true,
     }),
   );
-  assert.match(tabHtml, /重构子智能体视图/);
-  assert.match(tabHtml, /2 轮/);
-  assert.match(tabHtml, /worker/);
-  assert.match(tabHtml, /gemini-4-neon/);
-  assert.match(tabHtml, /sa_07dd9422878b4baa/);
-  assert.match(tabHtml, /停靠底部/);
+  assert.match(sidebarHtml, /sa-th-pane/);
+  assert.match(sidebarHtml, /sa_07dd9422878b4baa/);
+  assert.match(sidebarHtml, /当前会话暂无子智能体对话/);
+  assert.match(sidebarHtml, /sa-th-composer/);
+  assert.match(sidebarHtml, /向该子智能体继续提问/);
 
-  const drawerHtml = renderToStaticMarkup(
-    React.createElement(SubagentThreadPanel, {
+  const mainHtml = renderToStaticMarkup(
+    React.createElement(SubagentThreadPane, {
       sessionId: "s_1",
-      mode: "drawer",
-      selectedAgentId: "sa_07dd9422878b4baa",
-      threads,
-      threadsLoading: false,
-      onRefreshThreads() {},
-      onSelectAgent() {},
-      onClose() {},
+      agentId: "sa_07dd9422878b4baa",
+      visible: true,
+      mode: "main",
+      onOpenInSidebar() {},
     }),
   );
-  assert.match(drawerHtml, /mode-drawer/);
-  assert.match(drawerHtml, /放大为标签页/);
+  assert.match(mainHtml, /is-main/);
+  assert.match(mainHtml, /在侧边栏打开/);
 
-  const emptyHtml = renderToStaticMarkup(
-    React.createElement(SubagentThreadPanel, {
-      sessionId: "s_empty",
-      mode: "tab",
-      selectedAgentId: null,
-      threads: [],
-      threadsLoading: false,
-      onRefreshThreads() {},
-      onSelectAgent() {},
-      onClose() {},
+  const crumbHtml = renderToStaticMarkup(
+    React.createElement(SubagentBreadcrumbTitle, {
+      sessionId: "s_1",
+      agentId: "sa_07dd9422878b4baa",
+      label: "北京未来一周天气查询",
+      onSelectMain() {},
+      onOpenAside() {},
     }),
   );
-  assert.match(emptyHtml, /当前会话暂无子智能体对话/);
+  assert.match(crumbHtml, /北京未来一周天气查询/);
 });

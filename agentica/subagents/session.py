@@ -195,6 +195,7 @@ class Execution:
     max_api_retry: int
     parent_loop: asyncio.AbstractEventLoop = field(default_factory=asyncio.get_running_loop)
     enabled_skills: list[str] | None = None
+    notify_parent: bool = True
     lease: ExitStack = field(default_factory=ExitStack)
     slot: Future = field(default_factory=Future)
     changed: Future = field(default_factory=Future)

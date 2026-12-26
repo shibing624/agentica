@@ -346,6 +346,35 @@ export const fetchSubagentThread = (id: string, agent: string, signal?: AbortSig
     signal ? { signal } : undefined,
   );
 
+export type SubagentInputReceipt = {
+  agent_id: string;
+  run_id?: string;
+  message_id?: string;
+  delivery?: string;
+  status?: string;
+  error?: string;
+};
+
+export const sendSubagentInput = (id: string, agent: string, message: string) =>
+  request<SubagentInputReceipt>(
+    `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/input`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    },
+  );
+
+export const stopSubagent = (id: string, agent: string, runId?: string | null) =>
+  request<{ found: boolean; agent_id: string; run_id?: string; status?: string }>(
+    `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/stop`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(runId ? { run_id: runId } : {}),
+    },
+  );
+
 export const saveDownloadApi = (blob: Blob, filename: string) =>
   request<{ path: string; filename: string }>(
     `/api/downloads/save?filename=${encodeURIComponent(filename)}`,

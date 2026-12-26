@@ -18,7 +18,9 @@ export type PanelTab =
   /** A web page. `url` is where the tab was last left (empty for a new tab);
    *  `title` is whatever the page called itself. `pendingUrl` is a URL an agent
    *  proposed: it is shown, never loaded, until the user confirms it. */
-  | { key: string; kind: "browser"; id: string; url: string; title: string; pendingUrl?: string };
+  | { key: string; kind: "browser"; id: string; url: string; title: string; pendingUrl?: string }
+  /** Persistent multi-turn subagent conversation (dsh's sidebar-right SidebarChatTab). */
+  | { key: string; kind: "subagent"; agentId: string; label?: string; runId?: string | null };
 
 export type TabsState = { tabs: PanelTab[]; active: string };
 
@@ -65,6 +67,7 @@ export const skillKey = (name: string) => `skill:${name}`;
 export const reviewKey = (turn: number) => `review:${turn}`;
 export const terminalKey = (id: string) => `term:${id}`;
 export const browserKey = (id: string) => `browser:${id}`;
+export const subagentKey = (agentId: string) => `subagent:${agentId}`;
 const AGENT_BROWSER_ID = "agent";
 
 /** Open a tab, or focus it if one with the same key is already open. New tabs
@@ -75,6 +78,14 @@ export function openTab(state: TabsState, tab: PanelTab): TabsState {
     if (tab.kind === "file" && existing.kind === "file" && tab.line !== undefined) {
       const tabs = state.tabs.map((t) => (t === existing ? { ...existing, line: tab.line, endLine: tab.endLine, revealNonce: tab.revealNonce } : t));
       return { tabs, active: tab.key };
+    }
+    if (tab.kind === "subagent" && existing.kind === "subagent") {
+      const nextLabel = tab.label || existing.label;
+      const nextRunId = tab.runId !== undefined ? tab.runId : existing.runId;
+      if (nextLabel !== existing.label || nextRunId !== existing.runId) {
+        const tabs = state.tabs.map((t) => (t === existing ? { ...existing, label: nextLabel, runId: nextRunId } : t));
+        return { tabs, active: tab.key };
+      }
     }
     return { ...state, active: tab.key };
   }
@@ -211,6 +222,9 @@ export function serializeSessionPanel(record: SessionPanelRecord): string {
         if (t.endLine !== undefined) cleanFile.endLine = t.endLine;
         return cleanFile;
       }
+      if (t.kind === "subagent") {
+        return { key: t.key, kind: "subagent", agentId: t.agentId, ...(t.label ? { label: t.label } : {}) };
+      }
       if (t.kind !== "browser") return t;
       // A proposal is transient; a tampered localStorage entry must not be
       // able to plant a URL that would load after a reload.
@@ -279,6 +293,17 @@ export function restoreSessionPanel(raw: string | null | undefined): SessionPane
           if (!seen.has(key)) {
             seen.add(key);
             tabs.push({ key, kind: "review", turn: item.turn, files: item.files, path: item.path });
+          }
+        } else if (item.kind === "subagent" && typeof item.agentId === "string" && /^sa_[0-9a-f]{16}$/.test(item.agentId)) {
+          const key = subagentKey(item.agentId);
+          if (!seen.has(key)) {
+            seen.add(key);
+            tabs.push({
+              key,
+              kind: "subagent",
+              agentId: item.agentId,
+              ...(typeof item.label === "string" && item.label ? { label: item.label } : {}),
+            });
           }
         }
       }

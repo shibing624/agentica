@@ -2,16 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import {
-  IconCheck, IconChevronDown, IconCopy, IconCornerUpLeft, IconDiff, IconFinder,
-  IconFolder, IconFork, IconGitBranch, IconLaptop, IconTerminal, IconTick,
+  IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconCornerUpLeft, IconDiff, IconFinder,
+  IconFolder, IconFork, IconGitBranch, IconLaptop, IconSpinner, IconTerminal, IconTick,
 } from "../icons";
+import { groupSubagents, isLiveSubagent } from "../lib/backgroundJobs";
 import { parseFileDiffs, type FileEdits } from "../lib/fileDiff";
 import { isAbsOrHomePath, toWorkspaceRelative } from "../lib/filePath";
+import { fmtDurationMs } from "../lib/format";
 import { formatCuaRelativeTime } from "../lib/cuaFloat";
 import { dockTodos } from "../lib/workActivity";
 import { switchTo } from "../sessions";
 import {
-  applyCuaActivity, getState, openCuaFloat, projectNameForDir, setState, showToast, useAppState,
+  applyCuaActivity, bump, getState, openCuaFloat, openSubagentMain, projectNameForDir, requestOpenSubagentTab, sessionViews, setState, showToast, useAppState,
 } from "../store";
 import { CommitBar } from "../workspace/CommitBar";
 
@@ -276,6 +278,30 @@ export function SessionDetailsPopover({
       .sort((a, b) => (b[1].lastTs || b[1].ts) - (a[1].lastTs || a[1].ts));
   }, [sessionId, s.rev]);
   const hasRelationships = !!(visibleParent || childSessions.length > 0);
+
+  const dismissedSubs = useMemo(
+    () => new Set(sessionId ? sessionViews.get(sessionId)?.clearedSubagents : undefined),
+    [sessionId, s.rev],
+  );
+  const { live: liveSubs, settled: settledSubs } = useMemo(
+    () => groupSubagents(cur?.subagents ?? [], dismissedSubs, null),
+    [cur?.subagents, dismissedSubs],
+  );
+  const visibleSubs = useMemo(() => [...liveSubs, ...settledSubs], [liveSubs, settledSubs]);
+  const [subNow, setSubNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!liveSubs.length) return;
+    setSubNow(Date.now());
+    const id = window.setInterval(() => setSubNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [liveSubs.length]);
+  const dismissSubagent = (runId: string) => {
+    if (!sessionId) return;
+    const ids = new Set([...dismissedSubs, runId]);
+    sessionViews.update(sessionId, { clearedSubagents: [...ids] });
+    sessionViews.flush();
+    bump();
+  };
 
   const todos = cur ? dockTodos(cur.msgs, !!cur.running) : [];
   const todoDone = todos.filter((t) => t.status === "completed").length;
@@ -607,6 +633,88 @@ export function SessionDetailsPopover({
                 )}
               </button>
             ))}
+          </section>
+        )}
+
+        {/* Block 3.5: Subagents (DSH SessionPanel style — only when live or un-dismissed) */}
+        {sessionId && visibleSubs.length > 0 && (
+          <section className="sd-sec">
+            <div className="sd-sec-label sd-sec-label-split">
+              <span className="sd-sa-head">
+                <span>{S.chat.bgSubagents}</span>
+                <span className="sd-sa-count">{visibleSubs.length}</span>
+              </span>
+              {settledSubs.length > 0 && (
+                <button
+                  type="button"
+                  className="bg-clear"
+                  onClick={() => {
+                    const ids = new Set([...dismissedSubs, ...settledSubs.map((r) => r.run_id)]);
+                    sessionViews.update(sessionId, { clearedSubagents: [...ids] });
+                    sessionViews.flush();
+                    bump();
+                  }}
+                >
+                  {S.chat.bgClear}
+                </button>
+              )}
+            </div>
+            <div className="sd-sa-list">
+              {visibleSubs.map((r) => {
+                const liveRow = isLiveSubagent(r);
+                const name = r.label || r.task?.split("\n", 1)[0] || r.agent_name || r.agent_id;
+                const dur = r.started_ms ? fmtDurationMs((r.ended_ms ?? subNow) - r.started_ms) : "";
+                const dotTone = liveRow
+                  ? "running"
+                  : r.status === "completed"
+                    ? "completed"
+                    : r.status === "error"
+                      ? "failed"
+                      : "stalled";
+                return (
+                  <div key={r.run_id} className="sd-sa-item">
+                    <button
+                      type="button"
+                      className="sd-sa-row"
+                      title={S.chat.subagentThreadOpenMain}
+                      onClick={() => {
+                        openSubagentMain(sessionId, r.agent_id, { label: name, runId: r.run_id });
+                        onClose();
+                      }}
+                    >
+                      <span className={"bg-dot " + dotTone}>
+                        {liveRow && <IconSpinner />}
+                      </span>
+                      <span className="sd-row-label">{name}</span>
+                      {dur && <span className="sd-sa-dur">{dur}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      className="bg-open-aside"
+                      title={S.chat.subagentThreadOpen}
+                      aria-label={`${S.chat.subagentThreadOpen}: ${name}`}
+                      onClick={() => {
+                        requestOpenSubagentTab(sessionId, r.agent_id, { label: name, runId: r.run_id });
+                        onClose();
+                      }}
+                    >
+                      <IconChevronRight />
+                    </button>
+                    {!liveRow && (
+                      <button
+                        type="button"
+                        className="bg-dismiss"
+                        title={S.chat.bgDismiss}
+                        aria-label={`${S.chat.bgDismiss} ${name}`}
+                        onClick={() => dismissSubagent(r.run_id)}
+                      >
+                        <IconClose />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </section>
         )}
 

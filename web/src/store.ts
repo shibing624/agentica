@@ -303,10 +303,18 @@ export type McpForm = {
   existingEnvKeys: string[];
 };
 
-export type SubagentViewState = {
+export type PendingSubagentOpen = {
   sessionId: string;
-  mode: "tab" | "drawer";
-  agentId: string | null;
+  agentId: string;
+  label?: string;
+  runId?: string | null;
+  nonce: number;
+};
+
+export type ActiveSubagentView = {
+  sessionId: string;
+  agentId: string;
+  label?: string;
   runId?: string | null;
 };
 
@@ -359,7 +367,8 @@ export type AppState = {
     | { sessionId: string; pane: "terminals"; jobId: string }
     | { sessionId: string; pane: "supervision"; taskId: string }
     | null;
-  subagentView: SubagentViewState | null;
+  pendingSubagentOpen: PendingSubagentOpen | null;
+  activeSubagent: ActiveSubagentView | null;
   /** Composer is in /goal mode: type the objective; click the chip to set a token budget. */
   goalCompose: { budgetText: string } | null;
   serverModel: string;
@@ -559,7 +568,8 @@ const state: AppState = {
   messageQueue: [],
   pendingResume: null,
   inspectBackground: null,
-  subagentView: null,
+  pendingSubagentOpen: null,
+  activeSubagent: null,
   goalCompose: null,
   serverModel: "-",
   serverDir: "",
@@ -814,30 +824,48 @@ export function updateTerminalDrawer(id: string, update: (drawer: TerminalDrawer
   if (state.curSess === id) bump();
 }
 
-const dismissedSubagentDrawers = new Set<string>();
+let nextSubagentOpenNonce = 1;
 
-export function isSubagentDrawerDismissed(sessionId: string): boolean {
-  return dismissedSubagentDrawers.has(sessionId);
-}
-
-export function openSubagentView(
+export function requestOpenSubagentTab(
   sessionId: string,
-  mode: "tab" | "drawer",
-  agentId: string | null = null,
-  runId: string | null = null,
+  agentId: string,
+  opts?: { label?: string; runId?: string | null },
 ) {
-  if (mode === "drawer") dismissedSubagentDrawers.delete(sessionId);
-  const prev = state.subagentView;
-  const resolvedAgent = agentId !== undefined && agentId !== null
-    ? agentId
-    : (prev && prev.sessionId === sessionId ? prev.agentId : null);
-  setState({ subagentView: { sessionId, mode, agentId: resolvedAgent, runId } });
+  setState({
+    pendingSubagentOpen: {
+      sessionId,
+      agentId,
+      label: opts?.label,
+      runId: opts?.runId ?? null,
+      nonce: nextSubagentOpenNonce++,
+    },
+  });
 }
 
-export function closeSubagentView(sessionId?: string, { dismissAuto = false } = {}) {
-  if (dismissAuto && sessionId) dismissedSubagentDrawers.add(sessionId);
-  if (!sessionId || state.subagentView?.sessionId === sessionId) {
-    setState({ subagentView: null });
+export function clearPendingSubagentOpen(nonce: number) {
+  if (state.pendingSubagentOpen?.nonce === nonce) {
+    setState({ pendingSubagentOpen: null });
+  }
+}
+
+export function openSubagentMain(
+  sessionId: string,
+  agentId: string,
+  opts?: { label?: string; runId?: string | null },
+) {
+  setState({
+    activeSubagent: {
+      sessionId,
+      agentId,
+      label: opts?.label,
+      runId: opts?.runId ?? null,
+    },
+  });
+}
+
+export function closeSubagentMain() {
+  if (state.activeSubagent !== null) {
+    setState({ activeSubagent: null });
   }
 }
 

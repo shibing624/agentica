@@ -11,7 +11,7 @@ import { CuaFloatLayer } from "../components/CuaFloatLayer";
 import { interruptedMarkerFor, isInterruptedBannerVisible } from "../lib/cuaFloat";
 import { gitChangesSignature, shouldAutoOpenSessionDetails } from "../lib/sessionDetailsAutoOpen";
 import { TerminalDrawer } from "../components/TerminalDrawer";
-import { SubagentDrawer, SubagentThreadPanel, useSubagentThreads } from "../components/SubagentThreadView";
+import { SubagentBreadcrumbTitle, SubagentThreadPane } from "../components/SubagentThreadView";
 import { ForkTimelineDivider, ModelSwitchDivider, TimelineSystemDivider } from "../components/TimelineDivider";
 import { SteerChip, WorkGroup, ApprovalCard } from "../components/WorkGroup";
 import { QuestionComposer } from "../components/QuestionComposer";
@@ -27,7 +27,7 @@ import { TodoDock } from "../components/TaskCard";
 import { AutomatedNotice, ScheduledRunCard, SubagentReportCard } from "../components/AutomatedNotice";
 import { parseSubagentReport } from "../lib/automatedReport";
 import { dockTodos, updateSubagentRuns } from "../lib/workActivity";
-import { approvalRowId, isLiveSubagent } from "../lib/backgroundJobs";
+import { approvalRowId } from "../lib/backgroundJobs";
 import { findSkillTokens, parseSkillTurn } from "../lib/skillInvocation";
 import { getStrings, useStrings } from "../i18n";
 import {
@@ -46,9 +46,9 @@ import {
   IconCheck, IconTrash, IconQueue, IconSearch, IconCompact, IconSessionDetails, IconPanelBottom, IconShare,
 } from "../icons";
 import {
-  applyCuaActivity, bump, clearInterruptedState, closeSubagentView, dequeueApproval, dequeueQuestion,
+  applyCuaActivity, bump, clearInterruptedState, closeSubagentMain, dequeueApproval, dequeueQuestion,
   dismissInterruptedBanner, enqueueApproval, enqueueQuestion, getState,
-  isStreamResuming, isSubagentDrawerDismissed, markStreamResuming, normDir, openShareDialog, openSubagentView, projectNameForDir, saveSessions,
+  isStreamResuming, markStreamResuming, normDir, openShareDialog, openSubagentMain, projectNameForDir, requestOpenSubagentTab, saveSessions,
   sessionViews, setShareSelection, setState, toggleShareTurn, updateTerminalDrawer,
   showToast, useAppState, type ApprovalDecision, type ApprovalRequest, type ChatMsg, type QueuedMessage,
 } from "../store";
@@ -212,40 +212,7 @@ export function ChatPage() {
   // an idle Enter simply sends, so naming queue/steer there would be a lie.
   const sendLabel = !busy ? S.chat.send : enterMode === "steer" ? S.chat.sendSteer : S.chat.sendQueue;
   const cur = s.curSess ? s.sessions[s.curSess] : null;
-  const liveSubagents = cur?.subagents?.filter(isLiveSubagent) || [];
-  const hasLiveSubagent = liveSubagents.length > 0;
-  const liveSubagentKey = liveSubagents.map((r) => r.agent_id).filter(Boolean).sort().join(",");
-  const subagentView = s.subagentView && s.subagentView.sessionId === s.curSess ? s.subagentView : null;
-  const subagentTabActive = subagentView?.mode === "tab";
-  const subagentDrawerActive = subagentView?.mode === "drawer";
-  const { threads: saThreads, loading: saThreadsLoading, refresh: refreshSaThreads } = useSubagentThreads(
-    s.curSess,
-    { enabled: Boolean(s.curSess), liveHint: hasLiveSubagent },
-  );
-  const saLiveCount = saThreads.filter((t) => t.live).length || liveSubagents.length;
-  const prevLiveAgentIdsRef = useRef<{ sessionId: string | null; ids: Set<string> }>({ sessionId: null, ids: new Set() });
-  useEffect(() => {
-    const sid = s.curSess;
-    const liveIds = new Set(liveSubagentKey ? liveSubagentKey.split(",") : []);
-    if (prevLiveAgentIdsRef.current.sessionId !== sid) {
-      prevLiveAgentIdsRef.current = { sessionId: sid, ids: liveIds };
-      return;
-    }
-    let newlyStarted: string | null = null;
-    for (const id of liveIds) {
-      if (!prevLiveAgentIdsRef.current.ids.has(id)) {
-        newlyStarted = id;
-        break;
-      }
-    }
-    prevLiveAgentIdsRef.current = { sessionId: sid, ids: liveIds };
-    if (sid && newlyStarted && !isSubagentDrawerDismissed(sid)) {
-      const curView = getState().subagentView;
-      if (!curView || curView.sessionId !== sid) {
-        openSubagentView(sid, "drawer", newlyStarted, null);
-      }
-    }
-  }, [s.curSess, liveSubagentKey]);
+  const focusedSubagent = s.activeSubagent && s.activeSubagent.sessionId === s.curSess ? s.activeSubagent : null;
   const totalMsgs = cur ? cur.msgs.length : 0;
   useEffect(() => {
     if (totalMsgs <= visibleTail) return;
@@ -871,6 +838,28 @@ export function ChatPage() {
                                    setTitleEditing(false);
                                    if (name !== null && s.curSess) void renameSession(s.curSess, name);
                                  }} />
+                  ) : cur && s.curSess && focusedSubagent ? (
+                    <div className="tb-crumb-lineage">
+                      <button
+                        type="button"
+                        className="tb-crumb-parent"
+                        title={S.chat.subagentBackToParent}
+                        onClick={closeSubagentMain}
+                      >
+                        <span className="tb-chat-title">{cur.title}</span>
+                      </button>
+                      <span className="tb-crumb-sep" aria-hidden="true">/</span>
+                      <SubagentBreadcrumbTitle
+                        sessionId={s.curSess}
+                        agentId={focusedSubagent.agentId}
+                        label={focusedSubagent.label}
+                        onSelectMain={(aid, lbl) => openSubagentMain(s.curSess!, aid, { label: lbl })}
+                        onOpenAside={(aid, lbl) => {
+                          closeSubagentMain();
+                          requestOpenSubagentTab(s.curSess!, aid, { label: lbl });
+                        }}
+                      />
+                    </div>
                   ) : cur && s.curSess ? (
                     <button
                       type="button"
@@ -996,35 +985,7 @@ export function ChatPage() {
             </div>
           </div>
           <div className="topbar-tabs" role="tablist">
-            <button
-              type="button"
-              className={"tb-tab tb-tab-btn" + (!subagentTabActive ? " active" : "")}
-              role="tab"
-              aria-selected={!subagentTabActive}
-              onClick={() => {
-                if (subagentTabActive && s.curSess) closeSubagentView(s.curSess);
-              }}
-            >
-              {S.chat.chatTab}
-            </button>
-            {s.curSess && (saThreads.length > 0 || hasLiveSubagent || subagentTabActive || subagentDrawerActive) && (
-              <button
-                type="button"
-                className={"tb-tab tb-tab-btn" + (subagentTabActive ? " active" : "")}
-                role="tab"
-                aria-selected={subagentTabActive}
-                onClick={() => {
-                  const sid = s.curSess;
-                  if (!sid) return;
-                  if (subagentTabActive) closeSubagentView(sid);
-                  else openSubagentView(sid, "tab", subagentView?.agentId ?? null, subagentView?.runId ?? null);
-                }}
-              >
-                {saLiveCount > 0 && <span className="tb-tab-live-dot" aria-hidden />}
-                <span>{S.chat.subagentsTab}</span>
-                {saThreads.length > 0 && <span className="tb-tab-count">{saThreads.length}</span>}
-              </button>
-            )}
+            <span className="tb-tab active" role="tab" aria-selected="true">{S.chat.chatTab}</span>
             {s.curSess && (
               <Link className="tb-tab trace-link" to={`/traces?sessionId=${s.curSess}`}>
                 {S.chat.viewTrace}
@@ -1032,8 +993,8 @@ export function ChatPage() {
             )}
           </div>
         </div>
-        <div className={"chat-wrap" + (subagentTabActive ? " sa-tab-open" : "")} ref={chatWrapRef}>
-          {!subagentTabActive && (
+        <div className={"chat-wrap" + (focusedSubagent ? " sa-main-open" : "")} ref={chatWrapRef}>
+          {!focusedSubagent && (
           <SearchJump
             sessionId={s.curSess}
             msgCount={cur?.msgs.length || 0}
@@ -1041,7 +1002,7 @@ export function ChatPage() {
             onLeaveFollow={() => { restoreTargetRef.current = null; programmaticScrollRef.current = null; followRef.current.leave(); saveCurrentSessionScroll(); }}
           />
           )}
-          <div className="chat" id="chatArea" ref={msgsRef} hidden={subagentTabActive}
+          <div className="chat" id="chatArea" ref={msgsRef} hidden={Boolean(focusedSubagent)}
             onWheel={(e) => { pagingHoldRef.current = null; restoreTargetRef.current = null; programmaticScrollRef.current = null; followRef.current.wheel(e.deltaY); saveCurrentSessionScroll(); syncJump(); }}
             onTouchStart={(e) => { pagingHoldRef.current = null; restoreTargetRef.current = null; programmaticScrollRef.current = null; followRef.current.touchStart(e.touches[0]?.clientY ?? 0); }}
             onMouseDown={() => { restoreTargetRef.current = null; }}
@@ -1176,7 +1137,7 @@ export function ChatPage() {
             }}
             onLoadTurn={(turn) => (s.curSess ? jumpToTurn(s.curSess, turn) : Promise.resolve(false))}
           />
-          {showJump && !subagentTabActive && (
+          {showJump && !focusedSubagent && (
             <button type="button" className="scroll-bottom-btn visible has-hint hint-end" data-hint={S.chat.jumpLatest} aria-label={S.chat.jumpLatest}
                     onClick={() => {
                       const sid = s.curSess;
@@ -1208,23 +1169,26 @@ export function ChatPage() {
               <IconChevronDown />
             </button>
           )}
-          {s.curSess && subagentTabActive && (() => {
-            const sid = s.curSess;
-            return (
-              <SubagentThreadPanel
-                sessionId={sid}
-                mode="tab"
-                selectedAgentId={subagentView?.agentId ?? null}
-                targetRunId={subagentView?.runId ?? null}
-                threads={saThreads}
-                threadsLoading={saThreadsLoading}
-                onRefreshThreads={() => void refreshSaThreads(false)}
-                onSelectAgent={(aid) => openSubagentView(sid, "tab", aid, null)}
-                onClose={() => closeSubagentView(sid)}
-              />
-            );
-          })()}
-          <div className="input-area" ref={inputAreaRef}>
+          {s.curSess && focusedSubagent && (
+            <SubagentThreadPane
+              sessionId={s.curSess}
+              agentId={focusedSubagent.agentId}
+              targetRunId={focusedSubagent.runId}
+              visible
+              mode="main"
+              onLabel={(lbl) => {
+                if (lbl && lbl !== focusedSubagent.label) {
+                  openSubagentMain(s.curSess!, focusedSubagent.agentId, { label: lbl, runId: focusedSubagent.runId });
+                }
+              }}
+              onOpenSubagent={(aid, lbl) => openSubagentMain(s.curSess!, aid, { label: lbl })}
+              onOpenInSidebar={(aid, lbl) => {
+                closeSubagentMain();
+                requestOpenSubagentTab(s.curSess!, aid, { label: lbl, runId: focusedSubagent.runId });
+              }}
+            />
+          )}
+          <div className="input-area" ref={inputAreaRef} hidden={Boolean(focusedSubagent) && !pendingReq}>
           {pendingReq && (
             <ApprovalCard
               key={pendingReq.toolCallId}
@@ -1637,16 +1601,6 @@ export function ChatPage() {
           </div>
         </div>
         </div>
-        {s.curSess && subagentDrawerActive && (
-          <SubagentDrawer
-            sessionId={s.curSess}
-            agentId={subagentView?.agentId ?? null}
-            runId={subagentView?.runId ?? null}
-            threads={saThreads}
-            threadsLoading={saThreadsLoading}
-            onRefreshThreads={() => void refreshSaThreads(false)}
-          />
-        )}
         {s.curSess && terminalDrawer && (
           <TerminalDrawer key={JSON.stringify([s.accountId, s.curSess])}
                           drawer={terminalDrawer} workspace={workspace} sessionId={s.curSess} />

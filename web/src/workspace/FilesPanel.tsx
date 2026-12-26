@@ -1,7 +1,7 @@
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
-  FileTypeIcon, IconClose, IconCompass, IconDiff, IconExitFullscreen, IconFileTree, IconFullscreen, IconGlobe, IconPlus, IconSidebarRight, IconTerminal,
+  FileTypeIcon, IconClose, IconCompass, IconDiff, IconExitFullscreen, IconFileTree, IconFullscreen, IconGlobe, IconPlus, IconSidebarRight, IconSubagent, IconTerminal,
 } from "../icons";
 import { useStrings } from "../i18n";
 import { isAbsOrHomePath, toWorkspaceRelative } from "../lib/filePath";
@@ -13,6 +13,7 @@ import { BrowserView } from "./BrowserView";
 import { DiffView } from "./DiffView";
 import { SkillPane } from "./SkillPane";
 import { TerminalView } from "./TerminalView";
+import { SubagentThreadPane } from "../components/SubagentThreadView";
 import { clampWidth, PANEL_MIN, resolveTreeLayout } from "./panelWidth";
 import type { FilesPanelState } from "./useFilesPanel";
 
@@ -30,6 +31,7 @@ function TabLabel({ tab }: { tab: PanelTab }) {
   if (tab.kind === "review") return <><IconDiff />{S.files.reviewTitle(tab.turn)}</>;
   if (tab.kind === "skill") return <><FileTypeIcon kind="markdown" size={15} />/{tab.name}</>;
   if (tab.kind === "browser") return <><IconGlobe />{tab.url || tab.title ? browserTabLabel(tab.url, tab.title) : S.browser.newTab}</>;
+  if (tab.kind === "subagent") return <><IconSubagent />{tab.label || tab.agentId}</>;
   return <><IconTerminal />{S.terminal.title(tab.ordinal)}</>;
 }
 
@@ -37,6 +39,7 @@ function tabTitle(tab: PanelTab): string | undefined {
   if (tab.kind === "file") return tab.path;
   if (tab.kind === "skill") return tab.name;
   if (tab.kind === "browser") return tab.url || undefined;
+  if (tab.kind === "subagent") return tab.label ? `${tab.label} (${tab.agentId})` : tab.agentId;
   return undefined;
 }
 
@@ -414,6 +417,18 @@ export function FilesPanel({
                 {tab.kind === "terminal" && (
                   <TerminalView id={tab.id} visible={shown && active}
                                 onGone={() => panel.terminalGone(tab.id)} />
+                )}
+                {tab.kind === "subagent" && panel.sessionKey && (
+                  <SubagentThreadPane
+                    sessionId={panel.sessionKey}
+                    agentId={tab.agentId}
+                    targetRunId={tab.runId}
+                    visible={shown && active}
+                    onLabel={(label) => {
+                      if (label && label !== tab.label) panel.updateSubagentTab(tab.key, { label });
+                    }}
+                    onOpenSubagent={(nextAgentId, nextLabel) => panel.openSubagent(nextAgentId, nextLabel)}
+                  />
                 )}
               </div>
             );

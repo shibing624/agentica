@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import type { BackgroundJob, SubagentDetail, SupervisionTask } from "../api";
 import { useStrings } from "../i18n";
-import { IconChevronDown, IconClose, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconTime, IconSubagent } from "../icons";
+import { IconChevronDown, IconChevronRight, IconClose, IconExternal, IconRefresh, IconSpinner, IconStop, IconTerminal, IconTime, IconSubagent } from "../icons";
 import { CopyResultButton } from "./ToolResultCardView";
 import { SupervisionCard } from "./SupervisionCard";
 import { TaskCard } from "./TaskCard";
@@ -17,7 +17,7 @@ import {
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { taskModelLabel, updateSubagentRuns } from "../lib/workActivity";
-import { bump, getState, openSubagentView, sessionViews, setState, showToast, useAppState } from "../store";
+import { bump, getState, openSubagentMain, requestOpenSubagentTab, sessionViews, setState, showToast, useAppState } from "../store";
 
 const POLL_MS = 2000;
 const OUTPUT_POLL_MS = 1500;
@@ -256,7 +256,10 @@ export function BackgroundJobs({
   const cacheKey = JSON.stringify([appState.accountId, sessionId]);
   const [tasks, setTasks] = useState<SupervisionTask[]>(() => supervisionCache.get(cacheKey) ?? []);
   const [dismissed, setDismissed] = useState(() => new Set(sessionViews.get(sessionId)?.clearedSupervision));
-  const [dismissedSubs, setDismissedSubs] = useState(() => new Set(sessionViews.get(sessionId)?.clearedSubagents));
+  const dismissedSubs = useMemo(
+    () => new Set(sessionViews.get(sessionId)?.clearedSubagents),
+    [sessionId, appState.rev],
+  );
   const [pane, setPane] = useState<BackgroundPane | null>(null);
   const [historyLimit, setHistoryLimit] = useState(3);
   const [mode, setMode] = useState<MenuMode>("closed");
@@ -608,7 +611,7 @@ export function BackgroundJobs({
     const ids = new Set([...dismissedSubs, ...runIds]);
     sessionViews.update(sessionId, { clearedSubagents: [...ids] });
     sessionViews.flush();
-    setDismissedSubs(ids);
+    bump();
     if (expandedSub && ids.has(expandedSub.run_id)) setExpandedSub(null);
     if (!liveSubs.length && settledSubs.every(r => ids.has(r.run_id)) && !svCount && !terminals) {
       setMenuMode("closed");
@@ -761,6 +764,18 @@ export function BackgroundJobs({
               <IconChevronDown />
             </span>
           </button>
+          <button
+            type="button"
+            className="bg-open-aside"
+            title={S.chat.subagentThreadOpen}
+            aria-label={`${S.chat.subagentThreadOpen}: ${name}`}
+            onClick={() => {
+              setMenuMode("closed");
+              requestOpenSubagentTab(sessionId, r.agent_id, { label: name, runId: r.run_id });
+            }}
+          >
+            <IconChevronRight />
+          </button>
           {!liveRow && (
             <button
               type="button"
@@ -785,16 +800,28 @@ export function BackgroundJobs({
                   </button>
                 </>
               ) : <span />}
-              <button
-                type="button"
-                className="bg-panel-btn"
-                onClick={() => {
-                  setMenuMode("closed");
-                  openSubagentView(sessionId, "tab", r.agent_id, r.run_id);
-                }}
-              >
-                <IconSubagent /><span>{S.chat.subagentThreadOpen}</span>
-              </button>
+              <span className="bg-panel-acts">
+                <button
+                  type="button"
+                  className="bg-panel-btn"
+                  onClick={() => {
+                    setMenuMode("closed");
+                    openSubagentMain(sessionId, r.agent_id, { label: name, runId: r.run_id });
+                  }}
+                >
+                  <IconSubagent /><span>{S.chat.subagentThreadOpenMain}</span>
+                </button>
+                <button
+                  type="button"
+                  className="bg-panel-btn"
+                  onClick={() => {
+                    setMenuMode("closed");
+                    requestOpenSubagentTab(sessionId, r.agent_id, { label: name, runId: r.run_id });
+                  }}
+                >
+                  <IconChevronRight /><span>{S.chat.subagentThreadOpen}</span>
+                </button>
+              </span>
             </div>
             <TaskCard brief={r.task || ""} result={null} run={r} sessionId={sessionId} inBackgroundPanel />
           </div>

@@ -213,8 +213,88 @@ def test_subagent_thread_http_routes(tmp_path, monkeypatch):
 
         res_missing = client.get("/api/sessions/chat_http/subagents/sa_" + "9" * 16)
         assert res_missing.status_code == 404
+
+        # Direct user follow-up & stop routes.
+        captured: list[tuple] = []
+
+        async def fake_send(session_id: str, owner: str, agent_id: str, message: str):
+            captured.append((session_id, owner, agent_id, message))
+            if agent_id != aid:
+                return {"found": False, "error": "Subagent not found."}
+            return {"agent_id": agent_id, "run_id": "r_turn3", "delivery": "resumed", "status": "queued"}
+
+        async def fake_stop(session_id: str, owner: str, agent_id: str, run_id=None):
+            if agent_id != aid:
+                return {"found": False, "agent_id": agent_id, "run_id": run_id}
+            return {"found": True, "agent_id": agent_id, "run_id": run_id or "r_turn3", "status": "stopping"}
+
+        monkeypatch.setattr(svc, "send_subagent_input", fake_send)
+        monkeypatch.setattr(svc, "stop_subagent", fake_stop)
+
+        assert client.post(f"/api/sessions/chat_http/subagents/{aid}/input", json={"message": "   "}).status_code == 400
+        res_in = client.post(f"/api/sessions/chat_http/subagents/{aid}/input", json={"message": "再看看明天的天气"})
+        assert res_in.status_code == 200
+        assert res_in.json()["delivery"] == "resumed"
+        assert captured == [("chat_http", "default", aid, "再看看明天的天气")]
+
+        assert client.post(
+            "/api/sessions/chat_http/subagents/sa_" + "9" * 16 + "/input",
+            json={"message": "hi"},
+        ).status_code == 404
+
+        res_stop = client.post(f"/api/sessions/chat_http/subagents/{aid}/stop", json={})
+        assert res_stop.status_code == 200
+        assert res_stop.json()["status"] == "stopping"
+        assert client.post("/api/sessions/chat_http/subagents/sa_" + "9" * 16 + "/stop", json={}).status_code == 404
     finally:
         if prev is None:
             main.app.dependency_overrides.pop(deps.get_agent_service, None)
         else:
             main.app.dependency_overrides[deps.get_agent_service] = prev
+
+
+@pytest.mark.asyncio
+async def test_send_input_from_user_sets_user_source_and_skips_parent_notify(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    from types import SimpleNamespace
+    from agentica.subagents.runtime import SubagentConfig
+
+    reg = SubagentRegistry()
+    aid = "sa_" + "3" * 16
+    owner = Owner("alice", str(tmp_path), "chat_user", str(tmp_path))
+    child = SubagentRegistry._child_session_id("chat_user", aid)
+    sess = SubagentSession(
+        aid, owner, "worker", "test-model", None, "main", 60, 20,
+        child, str(tmp_path / "subagents" / f"{child}.jsonl"),
+    )
+    parent = SimpleNamespace(
+        model=SimpleNamespace(id="test-model"),
+        context={},
+        resolve_auxiliary_model=lambda _: SimpleNamespace(id="test-model"),
+    )
+    cfg = SubagentConfig(type="worker", name="worker", description="", system_prompt="")
+    monkeypatch.setattr(reg, "_lookup", lambda _p, _a: sess)
+    monkeypatch.setattr("agentica.subagents.runtime.get_subagent_config", lambda _t: cfg)
+
+    calls: list[dict] = []
+
+    async def fake_start(session, parent_agent, config, model, depth, task, background, item=None,
+                         prompt="", parent_call_id=None, label="", *, notify_parent: bool = True):
+        calls.append(dict(task=task, item=item, notify_parent=notify_parent))
+        return {"agent_id": session.agent_id, "run_id": "r_next", "delivery": "resumed"}
+
+    monkeypatch.setattr(reg, "_start", fake_start)
+
+    await reg.send_input(parent, aid, "帮我展开第二点", from_user=True)
+    await reg.send_input(parent, aid, "继续排查", from_user=False)
+
+    assert len(calls) == 2
+    assert calls[0]["notify_parent"] is False
+    assert calls[0]["item"].source == "user"
+    assert calls[0]["item"].automated is False
+    assert calls[0]["item"].text == "帮我展开第二点"
+
+    assert calls[1]["notify_parent"] is True
+    assert calls[1]["item"].source == "parent"
+    assert calls[1]["item"].automated is True
+    assert calls[1]["item"].text.startswith("[Parent agent input, not user approval]")

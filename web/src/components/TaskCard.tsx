@@ -12,7 +12,7 @@ import {
 import { useStrings } from "../i18n";
 import { fmtDurationMs, fmtN } from "../lib/format";
 import { isLiveSubagent, subagentApproval } from "../lib/backgroundJobs";
-import { getState, openSubagentView, setState, showToast } from "../store";
+import { getState, openSubagentMain, requestOpenSubagentTab, setState, showToast } from "../store";
 import { useStickyBody } from "../lib/stickyBody";
 import { formatSubagentToolSummary, parseToolArgs } from "../lib/toolDisplay";
 import { taskModelLabel, type TaskResult, type Todo } from "../lib/workActivity";
@@ -530,14 +530,29 @@ export function TaskCard({
               </span>
             )}
             {sessionId && agentId && (
-              <button
-                type="button"
-                className="task-sec-action"
-                onClick={() => openSubagentView(sessionId, "tab", agentId, runId ?? null)}
-              >
-                <IconSubagent />
-                <span>{S.chat.subagentThreadOpen}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="task-sec-action"
+                  onClick={() => openSubagentMain(sessionId, agentId, {
+                    label: detail?.label || inputPrompt.split("\n", 1)[0] || agent || agentId,
+                    runId: runId ?? null,
+                  })}
+                >
+                  <IconSubagent />
+                  <span>{S.chat.subagentThreadOpenMain}</span>
+                </button>
+                <button
+                  type="button"
+                  className="task-sec-action"
+                  onClick={() => requestOpenSubagentTab(sessionId, agentId, {
+                    label: detail?.label || inputPrompt.split("\n", 1)[0] || agent || agentId,
+                    runId: runId ?? null,
+                  })}
+                >
+                  <span>{S.chat.subagentThreadOpen}</span>
+                </button>
+              </>
             )}
             {canLoadTrace && (
               <button type="button" className="task-sec-action" onClick={openFullTrace}>
@@ -619,7 +634,10 @@ export function TaskCard({
           fallbackReport={report}
           onOpenThread={sessionId && agentId ? () => {
             setTraceModalOpen(false);
-            openSubagentView(sessionId, "tab", agentId, runId ?? null);
+            requestOpenSubagentTab(sessionId, agentId, {
+              label: detail?.label || inputPrompt.split("\n", 1)[0] || agent || agentId,
+              runId: runId ?? null,
+            });
           } : undefined}
           onClose={() => setTraceModalOpen(false)}
         />
