@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   IconAlert, IconChevronDown, IconChevronRight, IconClose, IconCopy,
-  IconExternal, IconFoldVertical, IconListCheck, IconSpinner, IconTick, IconUnfoldVertical,
+  IconExternal, IconFoldVertical, IconListCheck, IconSpinner, IconSubagent, IconTick, IconUnfoldVertical,
 } from "../icons";
 import { CopyResultButton, SubagentToolDetailView } from "./ToolResultCardView";
 import {
@@ -12,7 +12,7 @@ import {
 import { useStrings } from "../i18n";
 import { fmtDurationMs, fmtN } from "../lib/format";
 import { isLiveSubagent, subagentApproval } from "../lib/backgroundJobs";
-import { getState, setState, showToast } from "../store";
+import { getState, openSubagentView, setState, showToast } from "../store";
 import { useStickyBody } from "../lib/stickyBody";
 import { formatSubagentToolSummary, parseToolArgs } from "../lib/toolDisplay";
 import { taskModelLabel, type TaskResult, type Todo } from "../lib/workActivity";
@@ -50,6 +50,7 @@ function SubagentTraceModal({
   loading,
   fallbackInput,
   fallbackReport,
+  onOpenThread,
   onClose,
 }: {
   title: string;
@@ -64,6 +65,7 @@ function SubagentTraceModal({
   loading: boolean;
   fallbackInput: string;
   fallbackReport: string;
+  onOpenThread?: () => void;
   onClose: () => void;
 }) {
   const S = useStrings();
@@ -117,6 +119,12 @@ function SubagentTraceModal({
             </div>
           </div>
           <div className="sa-trace-head-acts">
+            {onOpenThread && (
+              <button type="button" className="sa-trace-act-btn" onClick={onOpenThread}>
+                <IconSubagent />
+                <span>{S.chat.subagentThreadOpen}</span>
+              </button>
+            )}
             {toolIndices.length > 0 && (
               <button type="button" className="sa-trace-act-btn" onClick={toggleAll}>
                 {allExpanded ? <IconFoldVertical /> : <IconUnfoldVertical />}
@@ -146,6 +154,14 @@ function SubagentTraceModal({
                       <summary>{S.chat.thinking}</summary>
                       <pre className="sa-trace-pre">{item.text}</pre>
                     </details>
+                  );
+                }
+                if (item.kind === "input") {
+                  return (
+                    <div key={idx} className="sa-th-user-msg is-followup">
+                      <div className="sa-th-msg-label">{S.chat.subagentFollowupInput}</div>
+                      <div className="sa-th-user-bubble">{item.text}</div>
+                    </div>
                   );
                 }
                 if (item.kind === "assistant") {
@@ -513,6 +529,16 @@ export function TaskCard({
                 </button>
               </span>
             )}
+            {sessionId && agentId && (
+              <button
+                type="button"
+                className="task-sec-action"
+                onClick={() => openSubagentView(sessionId, "tab", agentId, runId ?? null)}
+              >
+                <IconSubagent />
+                <span>{S.chat.subagentThreadOpen}</span>
+              </button>
+            )}
             {canLoadTrace && (
               <button type="button" className="task-sec-action" onClick={openFullTrace}>
                 <span>{S.chat.taskFullProcess}</span>
@@ -591,6 +617,10 @@ export function TaskCard({
           loading={traceLoading}
           fallbackInput={inputPrompt}
           fallbackReport={report}
+          onOpenThread={sessionId && agentId ? () => {
+            setTraceModalOpen(false);
+            openSubagentView(sessionId, "tab", agentId, runId ?? null);
+          } : undefined}
           onClose={() => setTraceModalOpen(false)}
         />
       )}

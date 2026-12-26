@@ -17,7 +17,7 @@ import {
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { taskModelLabel, updateSubagentRuns } from "../lib/workActivity";
-import { bump, getState, sessionViews, setState, showToast, useAppState } from "../store";
+import { bump, getState, openSubagentView, sessionViews, setState, showToast, useAppState } from "../store";
 
 const POLL_MS = 2000;
 const OUTPUT_POLL_MS = 1500;
@@ -775,15 +775,27 @@ export function BackgroundJobs({
         </div>
         {isOpen && (
           <div className="bg-panel bg-child-detail">
-            {svTask && (
-              <div className="bg-panel-head">
-                <span>{S.chat.bgSupervision}</span>
-                <button type="button" className="bg-panel-btn"
-                  onClick={() => { setMenuMode("pinned"); setPane("supervision"); setExpandedSv(svTask.id); }}>
-                  <IconTime /><span>{svTask.name}</span>
-                </button>
-              </div>
-            )}
+            <div className="bg-panel-head">
+              {svTask ? (
+                <>
+                  <span>{S.chat.bgSupervision}</span>
+                  <button type="button" className="bg-panel-btn"
+                    onClick={() => { setMenuMode("pinned"); setPane("supervision"); setExpandedSv(svTask.id); }}>
+                    <IconTime /><span>{svTask.name}</span>
+                  </button>
+                </>
+              ) : <span />}
+              <button
+                type="button"
+                className="bg-panel-btn"
+                onClick={() => {
+                  setMenuMode("closed");
+                  openSubagentView(sessionId, "tab", r.agent_id, r.run_id);
+                }}
+              >
+                <IconSubagent /><span>{S.chat.subagentThreadOpen}</span>
+              </button>
+            </div>
             <TaskCard brief={r.task || ""} result={null} run={r} sessionId={sessionId} inBackgroundPanel />
           </div>
         )}

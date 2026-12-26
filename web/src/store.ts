@@ -303,6 +303,13 @@ export type McpForm = {
   existingEnvKeys: string[];
 };
 
+export type SubagentViewState = {
+  sessionId: string;
+  mode: "tab" | "drawer";
+  agentId: string | null;
+  runId?: string | null;
+};
+
 export type AppState = {
   /** Bumped on every change. This store is a mutable singleton — `state` and
    *  every object inside it keep their identity forever — so a `useMemo` over
@@ -352,6 +359,7 @@ export type AppState = {
     | { sessionId: string; pane: "terminals"; jobId: string }
     | { sessionId: string; pane: "supervision"; taskId: string }
     | null;
+  subagentView: SubagentViewState | null;
   /** Composer is in /goal mode: type the objective; click the chip to set a token budget. */
   goalCompose: { budgetText: string } | null;
   serverModel: string;
@@ -551,6 +559,7 @@ const state: AppState = {
   messageQueue: [],
   pendingResume: null,
   inspectBackground: null,
+  subagentView: null,
   goalCompose: null,
   serverModel: "-",
   serverDir: "",
@@ -803,6 +812,33 @@ export function updateTerminalDrawer(id: string, update: (drawer: TerminalDrawer
   if (prev === next) return;
   sessionViews.update(id, { terminalDrawer: next });
   if (state.curSess === id) bump();
+}
+
+const dismissedSubagentDrawers = new Set<string>();
+
+export function isSubagentDrawerDismissed(sessionId: string): boolean {
+  return dismissedSubagentDrawers.has(sessionId);
+}
+
+export function openSubagentView(
+  sessionId: string,
+  mode: "tab" | "drawer",
+  agentId: string | null = null,
+  runId: string | null = null,
+) {
+  if (mode === "drawer") dismissedSubagentDrawers.delete(sessionId);
+  const prev = state.subagentView;
+  const resolvedAgent = agentId !== undefined && agentId !== null
+    ? agentId
+    : (prev && prev.sessionId === sessionId ? prev.agentId : null);
+  setState({ subagentView: { sessionId, mode, agentId: resolvedAgent, runId } });
+}
+
+export function closeSubagentView(sessionId?: string, { dismissAuto = false } = {}) {
+  if (dismissAuto && sessionId) dismissedSubagentDrawers.add(sessionId);
+  if (!sessionId || state.subagentView?.sessionId === sessionId) {
+    setState({ subagentView: null });
+  }
 }
 
 export function writeLastSessionId(id: string | null, persist = true) {

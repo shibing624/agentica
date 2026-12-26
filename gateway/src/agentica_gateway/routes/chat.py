@@ -1019,6 +1019,30 @@ async def list_background_jobs(
     }
 
 
+@router.get("/api/sessions/{session_id}/subagents")
+async def list_subagent_threads(
+    session_id: str, request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    owner = _account(request)
+    live_rows = svc.list_subagent_runs(session_id, owner=owner)
+    threads = await asyncio.to_thread(svc.list_subagent_threads, session_id, owner, live_rows)
+    return {"subagents": threads}
+
+
+@router.get("/api/sessions/{session_id}/subagents/{agent_id}")
+async def subagent_thread(
+    session_id: str, agent_id: str, request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    owner = _account(request)
+    live_rows = svc.list_subagent_runs(session_id, owner=owner)
+    result = await asyncio.to_thread(svc.subagent_thread, session_id, owner, agent_id, live_rows)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Subagent thread not found")
+    return result
+
+
 @router.get("/api/sessions/{session_id}/subagents/{agent_id}/runs/{run_id}")
 async def subagent_history(
     session_id: str, agent_id: str, run_id: str, request: Request,

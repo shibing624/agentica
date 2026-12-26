@@ -14,6 +14,7 @@ import shutil
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -31,7 +32,7 @@ from agentica.session.log import SessionLog, iso_timestamp
 from agentica.session.rows import strip_image_markers, tool_error_of
 from agentica.run.context import RunSource
 from agentica.subagents import SubagentRegistry
-from agentica.subagents.session import Owner, SubagentSession
+from agentica.subagents.session import Owner, SubagentSession, child_meta_index
 from agentica.tools.background_processes import (
     BackgroundProcess,
     BackgroundProcessCompleted,
@@ -75,6 +76,299 @@ def _pkg():
 #: How often a deferred background report re-checks whether its session went
 #: idle. Named so tests can shorten it instead of sleeping through real seconds.
 BACKGROUND_IDLE_POLL_SECONDS = 1.0
+
+
+_SUBAGENT_LIVE_STATUSES = frozenset({"queued", "starting", "running", "stopping"})
+_SUBAGENT_ID_RE = re.compile(r"sa_[0-9a-f]{16}")
+
+
+def _iso_to_ms(raw: Any) -> Optional[int]:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return int(datetime.fromisoformat(raw).timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def _token_total(usage: Any) -> Optional[int]:
+    if not isinstance(usage, dict):
+        return None
+    inp = usage.get("input_tokens")
+    out = usage.get("output_tokens")
+    if isinstance(inp, (int, float)) or isinstance(out, (int, float)):
+        return int((inp or 0) + (out or 0))
+    return None
+
+
+def _extract_trace_text(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, list):
+        parts = []
+        for blk in raw:
+            if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
+                parts.append(blk["text"])
+            elif isinstance(blk, str):
+                parts.append(blk)
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _fmt_trace_args(raw: Any, limit: int = 16_000) -> tuple[str, bool]:
+    if raw is None:
+        return "", False
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text:
+            try:
+                text = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
+            except ValueError:
+                pass
+    else:
+        try:
+            text = json.dumps(raw, ensure_ascii=False, indent=2)
+        except TypeError:
+            text = str(raw)
+    redacted = redact_sensitive_text(text)
+    if len(redacted) > limit:
+        return redacted[:limit], True
+    return redacted, False
+
+
+def _parse_subagent_turns(
+    session: SubagentSession,
+    *,
+    only_run_id: Optional[str] = None,
+    include_items: bool = True,
+    include_inputs: bool = True,
+) -> List[Dict[str, Any]]:
+    """Parse all execution rounds of a subagent JSONL transcript in one pass."""
+    _RESULT_LIMIT = 24_000
+    _TEXT_LIMIT = 16_000
+    _INPUT_LIMIT = 8_000
+
+    turns: List[Dict[str, Any]] = []
+    by_run_id: Dict[str, Dict[str, Any]] = {}
+    current: Optional[Dict[str, Any]] = None
+    saw_initial_user = False
+    tool_by_call_id: Dict[str, Dict[str, Any]] = {}
+    unmatched_tools: List[Dict[str, Any]] = []
+
+    log = session.open_log()
+    for row in log.iter_raw_entries():
+        rtype = row.get("type")
+        if rtype == "event" and row.get("agent_id") == session.agent_id:
+            name = row.get("name")
+            rid = str(row.get("run_id") or "")
+            if name == "subagent.start" and rid:
+                continued_from = row.get("continued_from")
+                if isinstance(continued_from, str) and continued_from in by_run_id:
+                    by_run_id[continued_from]["continued_by_run_id"] = rid
+                task_label = redact_sensitive_text(str(row.get("task") or ""))
+                task_input = redact_sensitive_text(str(row.get("task_input") or row.get("task") or ""))
+                current = {
+                    "run_id": rid,
+                    "parent_run_id": str(row.get("parent_run_id") or ""),
+                    "continued_from": continued_from if isinstance(continued_from, str) else None,
+                    "continued_by_run_id": None,
+                    "status": "running",
+                    "started_ms": _iso_to_ms(row.get("started_at")),
+                    "ended_ms": None,
+                    "task": task_label,
+                    "task_input": task_input,
+                    "response": "",
+                    "error": "",
+                    "latest_report": "",
+                    "tool_count": 0,
+                    "total_tokens": None,
+                    "unavailable_tools": [],
+                    "items": [],
+                }
+                by_run_id[rid] = current
+                if only_run_id is None or rid == only_run_id:
+                    turns.append(current)
+                saw_initial_user = False
+                tool_by_call_id = {}
+                unmatched_tools = []
+                continue
+            if name == "subagent.end" and rid:
+                target_turn = by_run_id.get(rid)
+                if target_turn is not None:
+                    target_turn["status"] = str(row.get("status") or target_turn["status"])
+                    target_turn["ended_ms"] = _iso_to_ms(row.get("ended_at"))
+                    target_turn["response"] = redact_sensitive_text(str(row.get("result") or row.get("error") or ""))
+                    target_turn["error"] = redact_sensitive_text(str(row.get("error") or ""))
+                    target_turn["latest_report"] = redact_sensitive_text(str(row.get("latest_report") or ""))
+                    tools_sum = row.get("tool_calls_summary")
+                    if isinstance(tools_sum, list):
+                        target_turn["tool_count"] = len(tools_sum)
+                    target_turn["total_tokens"] = _token_total(row.get("token_usage"))
+                    target_turn["unavailable_tools"] = list(row.get("unavailable_tools") or [])
+                if current is not None and current["run_id"] == rid:
+                    current = None
+                continue
+
+        if current is None or not include_items:
+            continue
+        if only_run_id is not None and current["run_id"] != only_run_id:
+            continue
+
+        if rtype == "user":
+            text = _extract_trace_text(row.get("content"))
+            if not text:
+                continue
+            if not saw_initial_user:
+                saw_initial_user = True
+                if not current["task_input"]:
+                    current["task_input"] = redact_sensitive_text(text[:_INPUT_LIMIT])
+                continue
+            if include_inputs:
+                red = redact_sensitive_text(text)
+                current["items"].append({
+                    "kind": "input",
+                    "text": red[:_INPUT_LIMIT],
+                    "truncated": len(red) > _INPUT_LIMIT,
+                })
+        elif rtype == "assistant":
+            reasoning = _extract_trace_text(row.get("reasoning_content"))
+            if reasoning:
+                red = redact_sensitive_text(reasoning)
+                current["items"].append({
+                    "kind": "thinking",
+                    "text": red[:_TEXT_LIMIT],
+                    "truncated": len(red) > _TEXT_LIMIT,
+                })
+            text = _extract_trace_text(
+                row.get("partial_content") if row.get("partial_content") is not None else row.get("content")
+            )
+            if text:
+                red = redact_sensitive_text(text)
+                current["items"].append({
+                    "kind": "assistant",
+                    "text": red[:_TEXT_LIMIT],
+                    "truncated": len(red) > _TEXT_LIMIT,
+                })
+            tcs = row.get("tool_calls")
+            if isinstance(tcs, list):
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    tname = str(fn.get("name") or tc.get("name") or "")
+                    if not tname:
+                        continue
+                    cid = str(tc.get("id") or "")
+                    args_str, args_trunc = _fmt_trace_args(
+                        fn.get("arguments") if "arguments" in fn else tc.get("arguments")
+                    )
+                    entry: Dict[str, Any] = {
+                        "kind": "tool",
+                        "call_id": cid,
+                        "name": tname,
+                        "args": args_str,
+                        "args_truncated": args_trunc,
+                        "status": "running",
+                        "result": None,
+                        "result_truncated": False,
+                        "diff": None,
+                        "is_error": False,
+                        "exit_code": None,
+                        "elapsed_ms": None,
+                    }
+                    current["items"].append(entry)
+                    if cid:
+                        tool_by_call_id[cid] = entry
+                    unmatched_tools.append(entry)
+        elif rtype in ("tool", "tool_audit"):
+            cid = str(row.get("tool_call_id") or "")
+            tname = str(row.get("tool_name") or "")
+            target = tool_by_call_id.get(cid) if cid else None
+            if target is None and tname:
+                for cand in unmatched_tools:
+                    if cand["result"] is None and cand["name"] == tname:
+                        target = cand
+                        break
+            raw_res = row.get("content")
+            res_str = raw_res if isinstance(raw_res, str) else ("" if raw_res is None else str(raw_res))
+            red_res = redact_sensitive_text(res_str)
+            raw_diff = row.get("diff")
+            diff_str = (
+                redact_sensitive_text(raw_diff)[:_RESULT_LIMIT]
+                if isinstance(raw_diff, str) and raw_diff.strip()
+                else None
+            )
+            is_err = tool_error_of(row)
+            if target is None:
+                target = {
+                    "kind": "tool",
+                    "call_id": cid,
+                    "name": tname or "tool",
+                    "args": "",
+                    "args_truncated": False,
+                    "status": "error" if is_err else "completed",
+                    "result": red_res[:_RESULT_LIMIT],
+                    "result_truncated": len(red_res) > _RESULT_LIMIT,
+                    "diff": diff_str,
+                    "is_error": is_err,
+                    "exit_code": row.get("exit_code"),
+                    "elapsed_ms": row.get("elapsed_ms"),
+                }
+                current["items"].append(target)
+            else:
+                target["result"] = red_res[:_RESULT_LIMIT]
+                target["result_truncated"] = len(red_res) > _RESULT_LIMIT
+                if diff_str:
+                    target["diff"] = diff_str
+                target["is_error"] = is_err
+                target["status"] = "error" if is_err else "completed"
+                if "exit_code" in row:
+                    target["exit_code"] = row.get("exit_code")
+                if "elapsed_ms" in row:
+                    target["elapsed_ms"] = row.get("elapsed_ms")
+            if not current["ended_ms"]:
+                current["tool_count"] += 1
+
+    return turns
+
+
+def _settled_subagent_status(status: str, live: bool) -> str:
+    """Disk runs that never wrote subagent.end stay 'running' after a crash."""
+    if not live and status in _SUBAGENT_LIVE_STATUSES:
+        return "interrupted"
+    return status
+
+
+def _overlay_live_step_items(turn: Dict[str, Any], live_row: Dict[str, Any]) -> None:
+    """Append in-flight live steps that have not yet been flushed to JSONL."""
+    existing_calls = {
+        str(it.get("call_id") or "")
+        for it in turn["items"]
+        if it.get("kind") == "tool" and it.get("call_id")
+    }
+    for step in live_row.get("activity") or []:
+        if step.get("kind") == "tool":
+            cid = str(step.get("call_id") or "")
+            if cid and cid in existing_calls:
+                continue
+            turn["items"].append({
+                "kind": "tool",
+                "call_id": cid,
+                "name": str(step.get("name") or "tool"),
+                "args": redact_sensitive_text(str(step.get("info") or "")),
+                "args_truncated": False,
+                "status": str(step.get("status") or "running"),
+                "result": None,
+                "result_truncated": False,
+                "diff": None,
+                "is_error": step.get("status") == "error",
+                "exit_code": None,
+                "elapsed_ms": step.get("elapsed_ms"),
+            })
+        elif step.get("kind") == "input" and step.get("info"):
+            text = redact_sensitive_text(str(step["info"]))
+            if not any(it.get("kind") == "input" and it.get("text") == text for it in turn["items"]):
+                turn["items"].append({"kind": "input", "text": text, "truncated": False})
 
 
 class AgentSessionsMixin:
@@ -499,176 +793,294 @@ class AgentSessionsMixin:
             "response": redact_sensitive_text(run.result or run.error or ""),
         }
 
-    def subagent_trace(self, session_id: str, owner: str, agent_id: str, run_id: str) -> dict | None:
-        """Read the full redacted execution trace (tool args, outputs, thoughts) for one subagent run."""
-        if not re.fullmatch(r"sa_[0-9a-f]{16}", agent_id):
+    def _load_subagent_session(self, session_id: str, owner: str, agent_id: str) -> Optional[SubagentSession]:
+        if not _SUBAGENT_ID_RE.fullmatch(agent_id):
             return None
         base, project = self._locate_session(session_id, owner)
         identity = Owner(safe_user_segment(owner), str(Path(project).resolve()), session_id, str(Path(base).resolve()))
         child_id = SubagentRegistry._child_session_id(session_id, agent_id)
-        session = SubagentSession.load(identity, agent_id, Path(base) / "subagents" / f"{child_id}.jsonl")
+        return SubagentSession.load(identity, agent_id, Path(base) / "subagents" / f"{child_id}.jsonl")
+
+    def list_subagent_threads(
+        self, session_id: str, owner: str, live_rows: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """List all subagent threads (persisted multi-turn sessions merged with live feed).
+
+        ``live_rows`` must be a snapshot taken on the gateway loop. ``SubagentFeed``
+        is mutated only there; iterating ``feed.runs`` from a worker thread races
+        with ``setdefault`` / ``del``.
+        """
+        base, project = self._locate_session(session_id, owner)
+        sub_dir = Path(base) / "subagents"
+        identity = Owner(safe_user_segment(owner), str(Path(project).resolve()), session_id, str(Path(base).resolve()))
+
+        if live_rows is None:
+            live_rows = self.list_subagent_runs(session_id, owner)
+        live_by_agent: Dict[str, List[Dict[str, Any]]] = {}
+        for row in live_rows:
+            aid = str(row.get("agent_id") or "")
+            if aid:
+                live_by_agent.setdefault(aid, []).append(row)
+
+        threads: Dict[str, Dict[str, Any]] = {}
+        index = child_meta_index(sub_dir)
+        for meta_path in index.get(session_id, ()):
+            stem = meta_path.name[:-len(".meta.json")]
+            if ".subagent." not in stem:
+                continue
+            aid = stem.split(".subagent.", 1)[1]
+            if not _SUBAGENT_ID_RE.fullmatch(aid):
+                continue
+            session = SubagentSession.load(identity, aid, meta_path.with_name(f"{stem}.jsonl"))
+            if session is None:
+                continue
+            turns = _parse_subagent_turns(session, include_items=False)
+            live_rows = live_by_agent.get(aid, [])
+            live_by_run = {str(r.get("run_id") or ""): r for r in live_rows}
+            runs_summary: List[Dict[str, Any]] = []
+            for t in turns:
+                lr = live_by_run.pop(t["run_id"], None)
+                status = str(lr.get("status") or t["status"]) if lr else _settled_subagent_status(t["status"], False)
+                tool_count = max(int(t["tool_count"] or 0), int(lr.get("tool_count") or 0)) if lr else int(t["tool_count"] or 0)
+                tokens = t["total_tokens"] if t["total_tokens"] is not None else (lr.get("total_tokens") if lr else None)
+                resp = t["response"] or (str(lr.get("response") or "") if lr else "")
+                runs_summary.append({
+                    "run_id": t["run_id"],
+                    "parent_run_id": t["parent_run_id"],
+                    "continued_by_run_id": t["continued_by_run_id"],
+                    "status": status,
+                    "task": t["task"],
+                    "started_ms": t["started_ms"] or (lr.get("started_ms") if lr else None),
+                    "ended_ms": t["ended_ms"] or (lr.get("ended_ms") if lr else None),
+                    "tool_count": tool_count,
+                    "total_tokens": tokens,
+                    "response_preview": resp.replace("\n", " ")[:240],
+                })
+            for lr in live_by_run.values():
+                runs_summary.append({
+                    "run_id": str(lr.get("run_id") or ""),
+                    "parent_run_id": str(lr.get("parent_run_id") or ""),
+                    "continued_by_run_id": None,
+                    "status": str(lr.get("status") or "queued"),
+                    "task": str(lr.get("label") or lr.get("task") or ""),
+                    "started_ms": lr.get("started_ms"),
+                    "ended_ms": lr.get("ended_ms"),
+                    "tool_count": int(lr.get("tool_count") or 0),
+                    "total_tokens": lr.get("total_tokens"),
+                    "response_preview": str(lr.get("response") or "").replace("\n", " ")[:240],
+                })
+            if not runs_summary:
+                continue
+            runs_summary.sort(key=lambda r: (r["started_ms"] or 0, r["run_id"]))
+            latest = runs_summary[-1]
+            first = runs_summary[0]
+            is_live = any(str(lr.get("status") or "") in _SUBAGENT_LIVE_STATUSES for lr in live_rows)
+            token_vals = [r["total_tokens"] for r in runs_summary if isinstance(r["total_tokens"], int)]
+            updated_candidates = [
+                int(lr["updated_us"]) // 1000 for lr in live_rows if lr.get("updated_us")
+            ] + [
+                r["ended_ms"] or r["started_ms"] or 0 for r in runs_summary
+            ]
+            latest_live = max(live_rows, key=lambda r: r.get("updated_us") or 0) if live_rows else None
+            latest_msg = (
+                str(latest_live.get("message") or "") if latest_live else ""
+            ) or latest["response_preview"]
+            label = (
+                (str(latest_live.get("label") or "") if latest_live else "")
+                or (first["task"].splitlines()[0] if first["task"] else "")
+                or session.subagent_type
+                or aid
+            )
+            threads[aid] = {
+                "agent_id": aid,
+                "child_session_id": session.child_session_id,
+                "subagent_type": session.subagent_type,
+                "model_id": session.model_id,
+                "model_tier": session.model_tier,
+                "profile": session.profile if not session.requires_override else None,
+                "timeout": session.timeout,
+                "max_turns": session.max_turns,
+                "status": (
+                    "running" if any(r["status"] == "running" for r in runs_summary)
+                    else ("queued" if is_live else _settled_subagent_status(latest["status"], False))
+                ),
+                "live": is_live,
+                "label": label,
+                "run_count": len(runs_summary),
+                "tool_count": sum(r["tool_count"] for r in runs_summary),
+                "total_tokens": sum(token_vals) if token_vals else None,
+                "started_ms": first["started_ms"],
+                "ended_ms": None if is_live else latest["ended_ms"],
+                "updated_ms": max(updated_candidates) if updated_candidates else 0,
+                "latest_message": latest_msg[:240],
+                "runs": runs_summary,
+            }
+
+        # Include freshly queued live runs whose meta sidecar is not on disk yet.
+        for aid, live_rows in live_by_agent.items():
+            if aid in threads:
+                continue
+            live_rows_sorted = sorted(live_rows, key=lambda r: (r.get("started_ms") or r.get("updated_us", 0) // 1000, r["run_id"]))
+            first = live_rows_sorted[0]
+            latest = live_rows_sorted[-1]
+            runs_summary = [
+                {
+                    "run_id": str(r.get("run_id") or ""),
+                    "parent_run_id": str(r.get("parent_run_id") or ""),
+                    "continued_by_run_id": None,
+                    "status": str(r.get("status") or "queued"),
+                    "task": str(r.get("label") or r.get("task") or ""),
+                    "started_ms": r.get("started_ms"),
+                    "ended_ms": r.get("ended_ms"),
+                    "tool_count": int(r.get("tool_count") or 0),
+                    "total_tokens": r.get("total_tokens"),
+                    "response_preview": str(r.get("response") or "").replace("\n", " ")[:240],
+                }
+                for r in live_rows_sorted
+            ]
+            is_live = any(str(lr.get("status") or "") in _SUBAGENT_LIVE_STATUSES for lr in live_rows)
+            token_vals = [r["total_tokens"] for r in runs_summary if isinstance(r["total_tokens"], int)]
+            threads[aid] = {
+                "agent_id": aid,
+                "child_session_id": SubagentRegistry._child_session_id(session_id, aid),
+                "subagent_type": first.get("subagent_type") or first.get("agent_name") or "",
+                "model_id": first.get("model_id") or "",
+                "model_tier": first.get("model_tier") or "",
+                "profile": first.get("profile"),
+                "timeout": first.get("timeout"),
+                "max_turns": first.get("max_turns"),
+                "status": latest["status"],
+                "live": is_live,
+                "label": str(first.get("label") or first.get("task") or aid).splitlines()[0],
+                "run_count": len(runs_summary),
+                "tool_count": sum(r["tool_count"] for r in runs_summary),
+                "total_tokens": sum(token_vals) if token_vals else None,
+                "started_ms": first.get("started_ms"),
+                "ended_ms": None if is_live else latest.get("ended_ms"),
+                "updated_ms": int((latest.get("updated_us") or 0) // 1000),
+                "latest_message": str(latest.get("message") or latest.get("response") or "")[:240],
+                "runs": runs_summary,
+            }
+
+        ordered = list(threads.values())
+        ordered.sort(key=lambda t: (0 if t["live"] else 1, -(t["updated_ms"] or 0)))
+        return ordered
+
+    def subagent_thread(
+        self, session_id: str, owner: str, agent_id: str, live_rows: Optional[List[Dict[str, Any]]] = None,
+    ) -> dict | None:
+        """Read the full multi-turn conversation thread for one subagent session.
+
+        ``live_rows`` must be a snapshot taken on the gateway loop; see
+        ``list_subagent_threads``.
+        """
+        if not _SUBAGENT_ID_RE.fullmatch(agent_id):
+            return None
+        if live_rows is None:
+            live_rows = self.list_subagent_runs(session_id, owner)
+        live_rows = [r for r in live_rows if r.get("agent_id") == agent_id]
+        live_by_run = {str(r.get("run_id") or ""): r for r in live_rows}
+
+        session = self._load_subagent_session(session_id, owner, agent_id)
+        turns: List[Dict[str, Any]] = []
+        if session is not None:
+            turns = _parse_subagent_turns(session, include_items=True, include_inputs=True)
+            for t in turns:
+                lr = live_by_run.pop(t["run_id"], None)
+                if lr is None:
+                    continue
+                if lr.get("status"):
+                    t["status"] = str(lr["status"])
+                t["tool_count"] = max(int(t["tool_count"] or 0), int(lr.get("tool_count") or 0))
+                if t["total_tokens"] is None and lr.get("total_tokens") is not None:
+                    t["total_tokens"] = lr.get("total_tokens")
+                if not t["latest_report"] and lr.get("message"):
+                    t["latest_report"] = str(lr["message"])
+                if not t["response"] and lr.get("response"):
+                    t["response"] = str(lr["response"])
+                _overlay_live_step_items(t, lr)
+        elif not live_rows:
+            return None
+
+        for lr in live_by_run.values():
+            synthetic: Dict[str, Any] = {
+                "run_id": str(lr.get("run_id") or ""),
+                "parent_run_id": str(lr.get("parent_run_id") or ""),
+                "continued_from": None,
+                "continued_by_run_id": None,
+                "status": str(lr.get("status") or "queued"),
+                "started_ms": lr.get("started_ms"),
+                "ended_ms": lr.get("ended_ms"),
+                "task": str(lr.get("label") or ""),
+                "task_input": str(lr.get("task") or lr.get("label") or ""),
+                "response": str(lr.get("response") or ""),
+                "error": "",
+                "latest_report": str(lr.get("message") or ""),
+                "tool_count": int(lr.get("tool_count") or 0),
+                "total_tokens": lr.get("total_tokens"),
+                "unavailable_tools": list(lr.get("unavailable_tools") or []),
+                "items": [],
+            }
+            _overlay_live_step_items(synthetic, lr)
+            turns.append(synthetic)
+
+        turns.sort(key=lambda t: (t["started_ms"] or 0, t["run_id"]))
+        is_live = any(str(lr.get("status") or "") in _SUBAGENT_LIVE_STATUSES for lr in live_rows)
+        if not is_live:
+            for t in turns:
+                t["status"] = _settled_subagent_status(str(t.get("status") or ""), False)
+        token_vals = [t["total_tokens"] for t in turns if isinstance(t["total_tokens"], int)]
+        first = turns[0] if turns else None
+        latest = turns[-1] if turns else None
+        latest_live = max(live_rows, key=lambda r: r.get("updated_us") or 0) if live_rows else None
+        return {
+            "agent_id": agent_id,
+            "child_session_id": session.child_session_id if session else SubagentRegistry._child_session_id(session_id, agent_id),
+            "subagent_type": session.subagent_type if session else (latest_live.get("subagent_type") if latest_live else ""),
+            "model_id": session.model_id if session else (latest_live.get("model_id") if latest_live else ""),
+            "model_tier": session.model_tier if session else (latest_live.get("model_tier") if latest_live else ""),
+            "profile": (session.profile if not session.requires_override else None) if session else (latest_live.get("profile") if latest_live else None),
+            "timeout": session.timeout if session else (latest_live.get("timeout") if latest_live else None),
+            "max_turns": session.max_turns if session else (latest_live.get("max_turns") if latest_live else None),
+            "status": (
+                "running" if any(t["status"] == "running" for t in turns)
+                else ("queued" if is_live else (_settled_subagent_status(latest["status"], False) if latest else "idle"))
+            ),
+            "live": is_live,
+            "label": (
+                (str(latest_live.get("label") or "") if latest_live else "")
+                or (first["task"].splitlines()[0] if first and first["task"] else "")
+                or (session.subagent_type if session else agent_id)
+            ),
+            "run_count": len(turns),
+            "tool_count": sum(int(t["tool_count"] or 0) for t in turns),
+            "total_tokens": sum(token_vals) if token_vals else None,
+            "started_ms": first["started_ms"] if first else None,
+            "ended_ms": None if is_live else (latest["ended_ms"] if latest else None),
+            "turns": turns,
+        }
+
+    def subagent_trace(self, session_id: str, owner: str, agent_id: str, run_id: str) -> dict | None:
+        """Read the full redacted execution trace (tool args, outputs, thoughts) for one subagent run."""
+        session = self._load_subagent_session(session_id, owner, agent_id)
         if not session:
             return None
-        run = session.read_run(run_id)
-        if not run:
+        turns = _parse_subagent_turns(session, only_run_id=run_id, include_items=True, include_inputs=False)
+        if not turns:
             return None
-
-        _ARGS_LIMIT = 16_000
-        _RESULT_LIMIT = 24_000
-        _TEXT_LIMIT = 16_000
-
-        def _fmt_args(raw: Any) -> tuple[str, bool]:
-            if raw is None:
-                return "", False
-            if isinstance(raw, str):
-                text = raw.strip()
-                if text:
-                    try:
-                        parsed = json.loads(text)
-                        text = json.dumps(parsed, ensure_ascii=False, indent=2)
-                    except Exception:
-                        pass
-            else:
-                try:
-                    text = json.dumps(raw, ensure_ascii=False, indent=2)
-                except Exception:
-                    text = str(raw)
-            redacted = redact_sensitive_text(text)
-            if len(redacted) > _ARGS_LIMIT:
-                return redacted[:_ARGS_LIMIT], True
-            return redacted, False
-
-        def _extract_text(raw: Any) -> str:
-            if isinstance(raw, str):
-                return raw.strip()
-            if isinstance(raw, list):
-                parts = []
-                for blk in raw:
-                    if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
-                        parts.append(blk["text"])
-                    elif isinstance(blk, str):
-                        parts.append(blk)
-                return "\n".join(parts).strip()
-            return ""
-
-        items: List[Dict[str, Any]] = []
-        tool_by_call_id: Dict[str, Dict[str, Any]] = {}
-        unmatched_tools: List[Dict[str, Any]] = []
-        log = session.open_log()
-        in_run = False
-        for row in log.iter_raw_entries():
-            rtype = row.get("type")
-            if rtype == "event" and row.get("agent_id") == agent_id and row.get("run_id") == run_id:
-                name = row.get("name")
-                if name == "subagent.start":
-                    in_run = True
-                    continue
-                if name == "subagent.end":
-                    in_run = False
-                    continue
-            if not in_run:
-                continue
-            if rtype == "assistant":
-                reasoning = _extract_text(row.get("reasoning_content"))
-                if reasoning:
-                    red = redact_sensitive_text(reasoning)
-                    items.append({
-                        "kind": "thinking",
-                        "text": red[:_TEXT_LIMIT],
-                        "truncated": len(red) > _TEXT_LIMIT,
-                    })
-                text = _extract_text(row.get("partial_content") if row.get("partial_content") is not None else row.get("content"))
-                if text:
-                    red = redact_sensitive_text(text)
-                    items.append({
-                        "kind": "assistant",
-                        "text": red[:_TEXT_LIMIT],
-                        "truncated": len(red) > _TEXT_LIMIT,
-                    })
-                tcs = row.get("tool_calls")
-                if isinstance(tcs, list):
-                    for tc in tcs:
-                        if not isinstance(tc, dict):
-                            continue
-                        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                        tname = str(fn.get("name") or tc.get("name") or "")
-                        if not tname:
-                            continue
-                        cid = str(tc.get("id") or "")
-                        args_str, args_trunc = _fmt_args(fn.get("arguments") if "arguments" in fn else tc.get("arguments"))
-                        entry: Dict[str, Any] = {
-                            "kind": "tool",
-                            "call_id": cid,
-                            "name": tname,
-                            "args": args_str,
-                            "args_truncated": args_trunc,
-                            "status": "running",
-                            "result": None,
-                            "result_truncated": False,
-                            "diff": None,
-                            "is_error": False,
-                            "exit_code": None,
-                            "elapsed_ms": None,
-                        }
-                        items.append(entry)
-                        if cid:
-                            tool_by_call_id[cid] = entry
-                        unmatched_tools.append(entry)
-            elif rtype in ("tool", "tool_audit"):
-                cid = str(row.get("tool_call_id") or "")
-                tname = str(row.get("tool_name") or "")
-                target = tool_by_call_id.get(cid) if cid else None
-                if target is None and tname:
-                    for cand in unmatched_tools:
-                        if cand["result"] is None and cand["name"] == tname:
-                            target = cand
-                            break
-                raw_res = row.get("content")
-                res_str = raw_res if isinstance(raw_res, str) else ("" if raw_res is None else str(raw_res))
-                red_res = redact_sensitive_text(res_str)
-                raw_diff = row.get("diff")
-                diff_str = redact_sensitive_text(raw_diff)[:_RESULT_LIMIT] if isinstance(raw_diff, str) and raw_diff.strip() else None
-                is_err = tool_error_of(row)
-                if target is None:
-                    target = {
-                        "kind": "tool",
-                        "call_id": cid,
-                        "name": tname or "tool",
-                        "args": "",
-                        "args_truncated": False,
-                        "status": "error" if is_err else "completed",
-                        "result": red_res[:_RESULT_LIMIT],
-                        "result_truncated": len(red_res) > _RESULT_LIMIT,
-                        "diff": diff_str,
-                        "is_error": is_err,
-                        "exit_code": row.get("exit_code"),
-                        "elapsed_ms": row.get("elapsed_ms"),
-                    }
-                    items.append(target)
-                else:
-                    target["result"] = red_res[:_RESULT_LIMIT]
-                    target["result_truncated"] = len(red_res) > _RESULT_LIMIT
-                    if diff_str:
-                        target["diff"] = diff_str
-                    target["is_error"] = is_err
-                    target["status"] = "error" if is_err else "completed"
-                    if "exit_code" in row:
-                        target["exit_code"] = row.get("exit_code")
-                    if "elapsed_ms" in row:
-                        target["elapsed_ms"] = row.get("elapsed_ms")
-
+        turn = turns[0]
         return {
             "agent_id": agent_id,
             "run_id": run_id,
             "child_session_id": session.child_session_id,
             "subagent_type": session.subagent_type,
             "model_id": session.model_id,
-            "status": run.status,
-            "task": redact_sensitive_text(run.task_description),
-            "response": redact_sensitive_text(run.result or run.error or ""),
-            "started_ms": int(run.started_at.timestamp() * 1000),
-            "ended_ms": int(run.ended_at.timestamp() * 1000) if run.ended_at else None,
-            "items": items,
+            "status": turn["status"],
+            "task": turn["task_input"] or turn["task"],
+            "response": turn["response"],
+            "started_ms": turn["started_ms"],
+            "ended_ms": turn["ended_ms"],
+            "items": turn["items"],
         }
 
     def _background_registry_is_current(

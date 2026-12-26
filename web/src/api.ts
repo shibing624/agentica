@@ -222,6 +222,7 @@ export const fetchSubagentHistory = (id: string, agent: string, run: string, sig
   request<SubagentDetail>(`/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/runs/${encodeURIComponent(run)}`, { signal });
 
 export type SubagentTraceItem =
+  | { kind: "input"; text: string; truncated?: boolean }
   | { kind: "thinking"; text: string; truncated?: boolean }
   | { kind: "assistant"; text: string; truncated?: boolean }
   | {
@@ -234,6 +235,7 @@ export type SubagentTraceItem =
       result: string | null;
       result_truncated?: boolean;
       diff?: string | null;
+      is_error?: boolean;
       exit_code?: number | null;
       elapsed_ms?: number | null;
     };
@@ -255,6 +257,92 @@ export type SubagentTrace = {
 export const fetchSubagentTrace = (id: string, agent: string, run: string, signal?: AbortSignal) =>
   request<SubagentTrace>(
     `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/runs/${encodeURIComponent(run)}/trace`,
+    signal ? { signal } : undefined,
+  );
+
+export type SubagentRunSummary = {
+  run_id: string;
+  parent_run_id?: string;
+  continued_by_run_id?: string | null;
+  status: string;
+  task: string;
+  started_ms?: number | null;
+  ended_ms?: number | null;
+  tool_count: number;
+  total_tokens?: number | null;
+  response_preview?: string;
+};
+
+export type SubagentThreadSummary = {
+  agent_id: string;
+  child_session_id: string;
+  subagent_type?: string;
+  model_id?: string;
+  model_tier?: string;
+  profile?: string | null;
+  timeout?: number | null;
+  max_turns?: number | null;
+  status: string;
+  live: boolean;
+  label: string;
+  run_count: number;
+  tool_count: number;
+  total_tokens?: number | null;
+  started_ms?: number | null;
+  ended_ms?: number | null;
+  updated_ms?: number;
+  latest_message?: string;
+  runs: SubagentRunSummary[];
+};
+
+export type SubagentThreadTurn = {
+  run_id: string;
+  parent_run_id?: string;
+  continued_from?: string | null;
+  continued_by_run_id?: string | null;
+  status: string;
+  started_ms?: number | null;
+  ended_ms?: number | null;
+  task: string;
+  task_input: string;
+  response: string;
+  error?: string;
+  latest_report?: string;
+  tool_count: number;
+  total_tokens?: number | null;
+  unavailable_tools?: string[];
+  items: SubagentTraceItem[];
+};
+
+export type SubagentThread = {
+  agent_id: string;
+  child_session_id: string;
+  subagent_type?: string;
+  model_id?: string;
+  model_tier?: string;
+  profile?: string | null;
+  timeout?: number | null;
+  max_turns?: number | null;
+  status: string;
+  live: boolean;
+  label: string;
+  run_count: number;
+  tool_count: number;
+  total_tokens?: number | null;
+  started_ms?: number | null;
+  ended_ms?: number | null;
+  turns: SubagentThreadTurn[];
+};
+
+export const fetchSubagentThreads = (id: string, signal?: AbortSignal) =>
+  request<{ subagents: SubagentThreadSummary[] }>(
+    `/api/sessions/${encodeURIComponent(id)}/subagents`,
+    signal ? { signal } : undefined,
+  );
+
+export const fetchSubagentThread = (id: string, agent: string, signal?: AbortSignal) =>
+  request<SubagentThread>(
+    `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}`,
     signal ? { signal } : undefined,
   );
 

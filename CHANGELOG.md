@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### features
 
+- **Web 子智能体多轮独立对话视图（顶部 `Subagents` 标签页 + 底部可拖拽 `SubagentDrawer`）**：
+  - 后端新增 `GET /api/sessions/{session_id}/subagents` 与 `GET /api/sessions/{session_id}/subagents/{agent_id}`（`AgentSessionsMixin.list_subagent_threads` / `subagent_thread`），直接合并磁盘持久化的 `subagents/*.jsonl` 多轮记录（`child_meta_index` + `_parse_subagent_turns`）与内存实时 `SubagentFeed` 活动，跨重启保留完整历史且仅对实时运行中的线程置 `live: true`（避免对异常未写 `subagent.end` 的陈旧日志无限轮询）。
+  - 顶部标签栏新增 `Subagents` / `子智能体` 标签（带线程数量与实时指示点），采用左线程列表 + 右连续多轮对话的 Master-Detail 工作区，展示每轮 `task_input`、轮间追加 `input`、可折叠 `thinking`、Markdown 正文、可扩展工具调用（复用 `SubagentToolDetailView`）、轮次跳转胶囊 `#1 / #2`、一键展开/收起全部工具及去重后的最终输出。
+  - 新增借鉴 DSH 的底部可拖拽停靠窗口 `SubagentDrawer`（与 `TerminalDrawer` 交互一致，新实时子智能体启动时自动弹出一次，关闭后按会话记住免打扰），支持「放大为标签页」/「停靠底部」双向切换；并在 `TaskCard`、`SubagentTraceModal` 与 `BackgroundJobs` 中保留原 `SubagentRunLink` 契约不变，新增并列的「对话视图」入口按钮。
+  - 打开 `Subagents` 标签页时只替换消息列表，审批卡片、提问框和停止按钮仍留在输入区，避免子智能体等批准时被挡住。
+  - 列表/详情接口在事件循环上先快照 `SubagentFeed` 再进线程读盘，避免直播轮询与 `feed.runs` 增删并发时偶发 500；磁盘上未写 `subagent.end` 的孤儿 run 在非 live 时显示为 `interrupted`，不再标成执行中。
 - **原生 Gemini 协议 API 支持（`agentica.model.google.Gemini` / `model_provider: gemini`）**：
   - 新增基于核心 `httpx.AsyncClient` 的原生 Gemini REST 适配器 `Gemini`（`agentica/model/google/gemini.py`），直接调用 `/v1beta/models/{model}:generateContent` 与 `/v1beta/models/{model}:streamGenerateContent?alt=sse`，零额外 SDK 依赖即可同时对接 Google AI Studio 与 NewAPI / XHub 等 Gemini 协议中转网关。
   - 认证头默认携带 `x-goog-api-key`，并对非 `googleapis.com` 自定义 `base_url` 自动补齐 `Authorization: Bearer <token>`（支持 `default_headers` / `extra_headers` / `cache_control_session_header` 覆盖与透传）。
