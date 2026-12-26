@@ -8,6 +8,7 @@ Zero runtime coupling to ``agentica.agent`` or ``agentica.runner``.
 from agentica.llm.client import complete, complete_sync, stream_llm
 from agentica.llm.factory import (
     AnthropicModel,
+    GeminiModel,
     KimiModel,
     LiteLLMModel,
     OllamaModel,
@@ -49,6 +50,7 @@ __all__ = [
     "OpenAIModel",
     "OpenAIResponsesModel",
     "AnthropicModel",
+    "GeminiModel",
     "OllamaModel",
     "LiteLLMModel",
     "KimiModel",

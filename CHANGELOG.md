@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### features
 
+- **原生 Gemini 协议 API 支持（`agentica.model.google.Gemini` / `model_provider: gemini`）**：
+  - 新增基于核心 `httpx.AsyncClient` 的原生 Gemini REST 适配器 `Gemini`（`agentica/model/google/gemini.py`），直接调用 `/v1beta/models/{model}:generateContent` 与 `/v1beta/models/{model}:streamGenerateContent?alt=sse`，零额外 SDK 依赖即可同时对接 Google AI Studio 与 NewAPI / XHub 等 Gemini 协议中转网关。
+  - 认证头默认携带 `x-goog-api-key`，并对非 `googleapis.com` 自定义 `base_url` 自动补齐 `Authorization: Bearer <token>`（支持 `default_headers` / `extra_headers` / `cache_control_session_header` 覆盖与透传）。
+  - 完整支持 `systemInstruction`（自动剥离 `VOLATILE_SYSTEM_MARKER`）、多模态媒体识别（图片 / PDF / 音频 / 视频，支持 `inlineData` base64 与 `fileData.fileUri` 公开 URL / YouTube 链接）、工具调用（`functionDeclarations` + JSON Schema 清洗 + `toolConfig` + `functionResponse` 打包）、结构化输出（`responseMimeType` / `responseSchema`）、思考流（`thinkingConfig` / `reasoning_effort`）及跨轮 `thoughtSignature` 保留与跨模型切换占位符回放。
+  - 已全面接入 `create_model("gemini:...")` / `create_model("google:...")`、`agentica.llm.GeminiModel`、CLI（`--model_provider gemini` / `config.yaml` profile / `agentica setup`）、Gateway `model_factory` 与用量统计（`promptTokenCount` / `cachedContentTokenCount` / `candidatesTokenCount` / `thoughtsTokenCount`）。
 - **Web 侧边栏时间显示精简**：移除侧边栏会话行标题右侧的距今时间标签（为标题留出更完整宽度），隐藏左侧导航「定时任务」右侧的开启数量角标，并将悬浮卡片时间改为粗粒度大概时间（`刚刚`、`5分钟前`、`2小时前`、`1天前` 等），不再展示精确的 `HH:MM` 时刻。
 - **`analyze_image` 升级为原生多图分析，Web 过程区折叠态实时外显缩略图条**：
   - `BuiltinVisionTool.analyze_image` 参数从单图 `image_path_or_url: str` 升级为多图 `images: List[str]`（单次上限 `MAX_IMAGES_PER_CALL = 8`），并标记 `is_read_only=True, concurrency_safe=True`；主模型原生识图、辅助 `vision_model` 联合对比、运行时多模态降级与本地 OCR 均支持单次多图分析。

@@ -92,11 +92,17 @@ PROVIDER_PRESETS = {
         "env": "ANTHROPIC_API_KEY",
         "default_model": "claude-opus-4.8",
     },
+    "gemini": {
+        "label": "Google Gemini (Native API)",
+        "base_url": "https://generativelanguage.googleapis.com",
+        "env": "GEMINI_API_KEY",
+        "default_model": "gemini-2.5-flash",
+    },
 }
 
 # Order shown in the picker. "custom" is appended as the final option and maps
 # to an OpenAI-compatible endpoint (provider=openai + user base_url).
-_PROVIDER_ORDER = ["deepseek", "openai", "anthropic", "zhipuai", "moonshot", "ark", "yi"]
+_PROVIDER_ORDER = ["deepseek", "openai", "anthropic", "gemini", "zhipuai", "moonshot", "ark", "yi"]
 
 # Hardcoded fallback when nothing is configured.
 DEFAULT_PROVIDER = "deepseek"
@@ -186,8 +192,10 @@ def has_api_key(provider: str, base_url: Optional[str] = None) -> bool:
     env_var = provider_env_var(provider)
     if os.getenv(env_var):
         return True
-    # ZhipuAI keeps a legacy fallback name.
+    # ZhipuAI / Gemini keep legacy fallback env var names.
     if provider == "zhipuai" and os.getenv("ZHIPUAI_API_KEY"):
+        return True
+    if provider == "gemini" and os.getenv("GOOGLE_API_KEY"):
         return True
     return False
 
@@ -649,7 +657,7 @@ def _prompt_cache_control(console, provider: str, current: Optional[dict] = None
     ``current`` carries existing cache settings so a re-run pre-fills them;
     declining to edit returns the existing block unchanged (survives upsert).
     """
-    if provider == "anthropic":
+    if provider in ("anthropic", "gemini"):
         return _prompt_sticky_routing(console, current)
     existing = _pick_keys(current, _CACHE_KEYS)
     has_existing = existing.get("enable_cache_control") is True

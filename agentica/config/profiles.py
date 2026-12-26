@@ -128,6 +128,8 @@ PROVIDER_API_KEY_ENV = {
     "openai": "OPENAI_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "google": "GEMINI_API_KEY",
     "zhipuai": "ZAI_API_KEY",
     "moonshot": "MOONSHOT_API_KEY",
     "kimi": "KIMI_API_KEY",

@@ -70,7 +70,9 @@ def create_model(
     """
     _ANTHROPIC_PROVIDERS = {"kimi", "anthropic", "claude"}
     _CLAUDE_PROVIDERS = {"anthropic", "claude"}
-    if model_provider in _CLAUDE_PROVIDERS and reasoning_effort == "off":
+    _GEMINI_PROVIDERS = {"gemini", "google"}
+    normalized_provider = (model_provider or "").strip().lower()
+    if normalized_provider in _CLAUDE_PROVIDERS and reasoning_effort == "off":
         from agentica.model.anthropic.claude import is_claude_opus_5
 
         if is_claude_opus_5(model_name):
@@ -78,7 +80,7 @@ def create_model(
     effective_wire_api = wire_api or "chat_completions"
     if effective_wire_api not in ("chat_completions", "responses"):
         raise ValueError("wire_api must be either 'chat_completions' or 'responses'")
-    if wire_api and model_provider != "openai":
+    if wire_api and normalized_provider != "openai":
         raise ValueError("wire_api requires model_provider='openai'")
     if reasoning and effective_wire_api != "responses":
         raise ValueError("reasoning requires wire_api='responses'")
@@ -107,23 +109,30 @@ def create_model(
     # A Claude profile with an effort uses adaptive thinking instead (the
     # Claude class builds it, as in the CLI). Without one, "enabled" leaves
     # thinking to the model: Claude 4.7 and later reject a fixed budget.
-    claude_adaptive = model_provider in _CLAUDE_PROVIDERS and bool(reasoning_effort)
+    claude_adaptive = normalized_provider in _CLAUDE_PROVIDERS and bool(reasoning_effort)
     if thinking and thinking in ("enabled", "disabled", "auto") and not claude_adaptive:
-        if thinking == "disabled" and model_provider in _ANTHROPIC_PROVIDERS:
+        if thinking == "disabled" and normalized_provider in _ANTHROPIC_PROVIDERS:
             # A budget next to "disabled" is rejected.
             params["thinking"] = {"type": "disabled"}
-        elif model_provider in _CLAUDE_PROVIDERS:
+        elif normalized_provider in _CLAUDE_PROVIDERS:
             pass
-        elif model_provider in _ANTHROPIC_PROVIDERS:
+        elif normalized_provider in _ANTHROPIC_PROVIDERS:
             params["thinking"] = {"type": thinking, "budget_tokens": 8000}
+        elif normalized_provider in _GEMINI_PROVIDERS:
+            if thinking == "disabled":
+                params["thinking_config"] = {"thinkingBudget": 0}
+            elif thinking == "enabled" and not reasoning_effort:
+                params["thinking_config"] = {"includeThoughts": True}
         else:
             params["extra_body"] = {"thinking": {"type": thinking}}
-        logger.info(f"Model thinking mode: {thinking} (provider={model_provider})")
+        logger.info(f"Model thinking mode: {thinking} (provider={normalized_provider})")
 
-    if model_provider in _ANTHROPIC_PROVIDERS:
+    if normalized_provider in _ANTHROPIC_PROVIDERS:
         if default_headers:
             params["default_headers"] = dict(default_headers)
     else:
+        if normalized_provider in _GEMINI_PROVIDERS and default_headers:
+            params["default_headers"] = dict(default_headers)
         if extra_body:
             merged_body = dict(params.get("extra_body") or {})
             merged_body.update(extra_body)
@@ -133,20 +142,20 @@ def create_model(
 
     # Reasoning effort — any string the endpoint accepts. Claude takes it as
     # adaptive-thinking effort; Kimi skips it (thinking budget instead);
-    # DeepSeek/OpenAI/o-series take it as a top-level field; other
+    # DeepSeek/OpenAI/OpenRouter/Gemini take it as a top-level field; other
     # OpenAI-compatible providers get it via extra_body.
     effort = reasoning_effort
     if effort:
         if claude_adaptive:
             params["reasoning_effort"] = effort
-        elif model_provider not in _ANTHROPIC_PROVIDERS:
-            if model_provider in ("deepseek", "openai", "openrouter"):
+        elif normalized_provider not in _ANTHROPIC_PROVIDERS:
+            if normalized_provider in ("deepseek", "openai", "openrouter", "gemini", "google"):
                 params["reasoning_effort"] = effort
             else:
                 extra = params.get("extra_body") or {}
                 extra["reasoning_effort"] = effort
                 params["extra_body"] = extra
-            logger.info(f"Reasoning effort: {effort} (provider={model_provider})")
+            logger.info(f"Reasoning effort: {effort} (provider={normalized_provider})")
 
     # Delegate instantiation:
     # 1. OpenAI Responses wire_api uses OpenAIResponsesModel via agentica.llm.
@@ -157,7 +166,6 @@ def create_model(
     from agentica.llm import create_model as llm_create_model, list_llm_providers
     from agentica.model.providers import get_custom_provider_factory
 
-    normalized_provider = (model_provider or "").strip().lower()
     llm_slug = "anthropic" if normalized_provider == "claude" else normalized_provider
     supported_llm = set(list_llm_providers())
 

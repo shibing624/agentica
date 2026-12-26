@@ -386,12 +386,22 @@ def make_history_portable(working_memory) -> None:
         working_memory.messages = to_portable_history(working_memory.messages)
 
 
+def _provider_data_has_gemini_signature(provider_data: object) -> bool:
+    if not isinstance(provider_data, dict):
+        return False
+    parts = provider_data.get("gemini_parts")
+    if not isinstance(parts, list):
+        return False
+    return any(isinstance(p, dict) and bool(p.get("thoughtSignature")) for p in parts)
+
+
 def carries_signed_thinking(messages: List[Message]) -> bool:
     """True if an assistant turn replays signed thinking or tool-call provider state.
 
-    ``thinking`` / ``redacted_thinking`` blocks and non-portable fields on
-    ``tool_calls`` (such as Gemini's ``extra_content.google.thought_signature``)
-    only verify on the model that issued them.
+    ``thinking`` / ``redacted_thinking`` blocks, Gemini native ``gemini_parts``
+    carrying ``thoughtSignature``, and non-portable fields on ``tool_calls``
+    (such as Gemini's ``extra_content.google.thought_signature``) only verify
+    on the model that issued them.
     """
     return any(
         m.role == "assistant"
@@ -399,6 +409,7 @@ def carries_signed_thinking(messages: List[Message]) -> bool:
             _content_has_block_type(m.content, "thinking")
             or _content_has_block_type(m.content, "redacted_thinking")
             or _tool_calls_have_provider_state(m.tool_calls)
+            or _provider_data_has_gemini_signature(m.provider_data)
         )
         for m in messages
     )
