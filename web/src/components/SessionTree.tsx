@@ -13,7 +13,7 @@ import {
   pinSession, renameSession, searchAllSessionsContent, sessionPath, switchTo, syncSessionStatus, unarchiveSession,
 } from "../sessions";
 import {
-  IconArchive, IconChat, IconCheck, IconChevronRight, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
+  IconArchive, IconChat, IconCheck, IconChevronRight, IconClock, IconClose, IconDraft, IconFolder, IconLayers, IconMore,
   IconPencil, IconFinder, IconFolderOpen, IconPin, IconPinOff, IconPlus, IconRestore, IconSnooze, IconSpinner, IconTrash,
 } from "../icons";
 import * as api from "../api";
@@ -48,7 +48,7 @@ const HITS_PREVIEW = 3;
 
 export function SessionTree() {
   const s = useAppState();
-  // Conversations an automation delivers into (not ended), surfaced in the hover card.
+  // Conversations an automation delivers into (not ended): row mark + hover card.
   const automatedBySession = useMemo(() => {
     const map = new Map<string, { count: number; name: string }>();
     for (const j of s.cronJobs) {
@@ -446,7 +446,7 @@ export function SessionTree() {
           }}
         >
           {/* Left gutter: reserved for live status (busy / unread) so titles
-              stay cleanly aligned; automation status lives in the hover card. */}
+              stay cleanly aligned. Automation is a trailing mark, like CLI. */}
           {editingSession !== id && leading.gutter && (
             <span
               className={"s-lead " + leading.gutter}
@@ -522,6 +522,11 @@ export function SessionTree() {
             >
               <IconLayers />
               <span>{(session.backgroundJobs || 0) + (session.subagentsRunning || 0) + (session.activeSupervision || 0)}</span>
+            </span>
+          )}
+          {editingSession !== id && automatedBySession.has(id) && (
+            <span className="s-auto-mark" title={S.automation.sessionMark} aria-label={S.automation.sessionMark}>
+              <IconClock />
             </span>
           )}
           {editingSession !== id && sourceBadge && (

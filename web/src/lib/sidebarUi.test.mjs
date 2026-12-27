@@ -43,8 +43,12 @@ test("sidebar session rows omit inline relative timestamps, automations count ba
   assert.doesNotMatch(css, /\.s-item \.mt\b/);
   assert.doesNotMatch(shell, /nav-badge|activeAutomations/);
   assert.doesNotMatch(css, /\.nav-badge\b/);
-  assert.doesNotMatch(tree, /IconClock/);
+  assert.match(tree, /className="s-auto-mark"/);
+  assert.match(tree, /automatedBySession\.has\(id\)/);
+  assert.match(tree, /<IconClock \/>/);
   assert.doesNotMatch(css, /\.s-lead\.automated\b/);
+  assert.match(css, /\.s-auto-mark\b/);
+  assert.match(css, /\.s-item:hover \.s-auto-mark/);
   assert.match(tree, /automationLabel=\{hoverAutomationLabel\}/);
   assert.match(card, /className="s-hover-head"/);
   assert.match(card, /className="s-hover-time"[\s\S]*updatedText/);
