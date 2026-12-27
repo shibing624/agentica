@@ -287,7 +287,7 @@ function SubagentToolCard({
   onToggle: () => void;
 }) {
   const summary = formatSubagentToolSummary(item.name, parseToolArgs(item.args), "");
-  const isErr = item.status === "error" || item.is_error;
+  const isErr = item.status === "error";
   const isRunning = item.status === "running";
   return (
     <div className={"sa-trace-tool sa-th-tool" + (isErr ? " is-error" : "")}>

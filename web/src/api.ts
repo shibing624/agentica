@@ -235,7 +235,6 @@ export type SubagentTraceItem =
       result: string | null;
       result_truncated?: boolean;
       diff?: string | null;
-      is_error?: boolean;
       exit_code?: number | null;
       elapsed_ms?: number | null;
     };
