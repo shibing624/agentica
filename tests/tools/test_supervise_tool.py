@@ -409,3 +409,84 @@ def test_read_all_events_merges_ring_and_tolerates_corrupt_or_missing_journal(tm
     ids = {e.id for e in all_evts}
     assert "ev-1" in ids
     assert "ev-2" in ids
+
+
+def test_create_attaches_monitor_ids_and_hints_unattached_live_jobs(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    import os
+    import time
+    from agentica.supervision.store import get_task
+    from agentica.tools.background_processes import _background_root
+    from agentica.tools.supervise_tool import SuperviseTool
+
+    bg_dir = _background_root(str(tmp_path), "u").parent / "s_create" / "background"
+    bg_dir.mkdir(parents=True)
+    now = time.time()
+    for num, label, kind in ((1, "gpu-cal-watch", "watch"), (2, "gpu-eval-watch", "watch")):
+        (bg_dir / f"term_{num}.json").write_text(
+            json.dumps({
+                "id": f"term_{num}",
+                "num": num,
+                "kind": kind,
+                "pid": os.getpid(),
+                "owner_pid": os.getpid(),
+                "session_id": "s_create",
+                "user_id": "u",
+                "label": label,
+                "command": "agentica watch --done true",
+                "started_at": now,
+                "finished_at": None,
+            }),
+            encoding="utf-8",
+        )
+
+    tool = SuperviseTool()
+    agent = type("A", (), {"session_id": "s_create", "user_id": "u"})()
+    created = tool.supervise(
+        action="create",
+        name="isoloop exp",
+        goal="run cal and confirm",
+        monitor_ids=["term_1", "term_1"],
+        agent=agent,
+    )
+    tid = _extract_sv_id(created)
+    assert "Attached: `term_1` (watch)" in created
+    assert "advisory; no auto-wake" in created
+    assert "Unattached live job(s) in this session: `term_2` [watch] gpu-eval-watch" in created
+
+    task = get_task(tid, "u")
+    assert task is not None
+    assert [m.id for m in task.monitors] == ["term_1"]
+    assert json.loads((bg_dir / "term_1.json").read_text())["supervision_task_id"] == tid
+    assert "supervision_task_id" not in json.loads((bg_dir / "term_2.json").read_text())
+
+    batch = tool.supervise(action="attach", task_id=tid, monitor_ids=["term_2"], agent=agent)
+    assert "Attached `term_2`" in batch
+    assert json.loads((bg_dir / "term_2.json").read_text())["supervision_task_id"] == tid
+    assert [m.id for m in get_task(tid, "u").monitors] == ["term_1", "term_2"]
+
+
+def test_create_with_invalid_monitor_id_does_not_leak_partial_attach(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    from agentica.tools.supervise_tool import SuperviseTool
+
+    tool = SuperviseTool()
+    agent = type("A", (), {"session_id": "s_batch", "user_id": "u"})()
+    res = tool.supervise(action="attach", task_id="sv_deadbeefcafe", monitor_ids=["term_1", "term_2"], agent=agent)
+    assert res.startswith("Error:")
+
+
+def test_supervise_tool_and_skill_clarify_passive_ledger_and_goal_lifespan():
+    from pathlib import Path
+    from agentica.tools.supervise_tool import SuperviseTool
+
+    desc = SuperviseTool().description
+    assert "passive" in desc.lower()
+    assert "does not" in desc.lower() and "wake" in desc.lower()
+    fn = SuperviseTool().functions["supervise"]
+    fn.process_entrypoint()
+    assert "monitor_ids" in fn.parameters["properties"]
+
+    skill = Path("agentica/skills/bundled/long-running-jobs/SKILL.md").read_text(encoding="utf-8")
+    assert "passive state ledger" in skill.lower()
+    assert "even if only one aggregated `agentica watch`" in skill

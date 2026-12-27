@@ -8,18 +8,20 @@ description: >-
   or that must survive session/Gateway restarts — instead of foreground sleep
   loops or minute-level cron polling.
 metadata:
-  version: "2.1"
+  version: "2.2"
 ---
 
 # Long-running jobs
 
 ## Which tool
 
+Choose by **goal lifespan and structure**, not by how many `term_N` processes exist right now:
+
 | Situation | Do |
 |---|---|
-| Agentica runs the command, and it may end with the session | `execute(background=True)` |
-| The job runs on its own (tmux, nohup/setsid, ssh to another host, a queue) | **Recommended:** launch it detached with foreground `execute`, then `execute(background=True)` an `agentica watch` (survives Gateway restarts) |
-| Several commands/watches together form a multi-hour/day goal | create one `supervise(action="create")` task and attach each `term_N` |
+| Single-shot command owned by Agentica (minutes; ending with the session is fine; just wait for exit) | `execute(background=True)` |
+| Standalone detached job (`tmux`, `nohup`/`setsid`, `ssh`, queue) where the whole goal is just "notify me when this one job finishes" | Launch detached with foreground `execute`, then `execute(background=True)` an `agentica watch` (survives Gateway restarts) |
+| Multi-phase, multi-job, or multi-hour/day goal that should survive compaction or restarts with goal + milestones + logs — **even if only one aggregated `agentica watch` is running right now** | `supervise(action="create", ..., monitor_ids=["term_N"])` (or `attach` right after starting each `term_N` / `sa_...` / `r_...`) |
 | The very next step of this turn needs a background id's result | `wait(id)` |
 
 `wait` only blocks on an id that `execute(background=True)` returned; it cannot reach a pid, a tmux session or another host. Without a next
@@ -94,12 +96,15 @@ and a stable `event_id` so retries do not duplicate the event.
 
 ## supervise
 
-Use `supervise` for a durable goal that owns multiple background jobs, watches, or background subagents.
+Use `supervise` for a durable goal that spans multiple phases, jobs, compactions, or restarts — including when a single aggregated `agentica watch` tracks one stage (e.g. a 16-GPU phase of a 24-hour experiment).
+
+**`supervise` is a passive state ledger, not a timer.** It persists goal, attached monitors, milestones, and `.events.jsonl` across compacts/restarts and updates the UI card. It does **not** automatically wake the model on `review_interval_seconds`; `notify` and `budget` are advisory metadata only. Only add a low-frequency `cronjob` if you genuinely need a scheduled safety check.
+
 Typical sequence:
 
-1. `supervise(action="create", name="...", goal="...", notify="exception", review_interval_seconds=21600)`
+1. `supervise(action="create", name="...", goal="...", monitor_ids=["term_83"])` — you can pass existing `term_N` / `sa_...` / `r_...` directly on `create` (or omit `monitor_ids` and attach right after launch).
 2. Start the jobs / watches with `execute(background=True)` (or background subagents with `task(background=True)`).
-3. `supervise(action="attach", task_id="sv_...", monitor_id="term_83", kind="watch", label="...")` for `agentica watch`, `kind="command"` for a plain background command/loop, or `kind="subagent"` for a background subagent (`sa_...` / `r_...`). `kind` and `label` are auto-inferred from the linked job/subagent if omitted.
+3. `supervise(action="attach", task_id="sv_...", monitor_ids=["term_83", "term_84"])` (or single `monitor_id="..."`, optional `kind="watch"|"command"|"subagent"` and `label`). `kind` and `label` are auto-inferred from the linked job/subagent if omitted.
 4. Let structured watches update the task card, or add explicit events with
    `supervise(action="event", kind="milestone" | "blocked" | "resource_available", ...)`.
 5. Inspect status with `supervise(action="get", task_id="sv_...", monitor_filter="active"|"failed"|"all")` (returns a compact active-first, newest-first digest + greppable `state` and `events.jsonl` file paths). Query deep history with `supervise(action="events", task_id="sv_...", kind="milestone", search="...", limit=20)` or `grep` on `.events.jsonl`. Remove obsolete/ghost monitors with `supervise(action="detach", task_id="sv_...", monitor_id="...")`.
@@ -110,9 +115,11 @@ Typical sequence:
 7. When the whole goal is truly done, call `supervise(action="complete", ...)`
    or `supervise(action="fail", ...)`.
 
-`notify` is one of `silent`, `exception`, `milestone`, or `digest`. The default
-review interval is six hours; the minimum is five minutes. Normal progress
-belongs in the supervision state/card, not in a chat reply every few minutes.
+Optional metadata: `notify` (`silent`, `exception`, `milestone`, `digest`) and
+`review_interval_seconds` (default 21600s, min 300s) are stored for display
+and due-timestamp tracking only — they do not suppress notifications or wake the
+model. Normal progress belongs in the supervision state/card, not in a chat
+reply every few minutes.
 
 Shell scripts and `agentica watch --done` use the public CLI, not Python imports:
 

@@ -2,11 +2,11 @@
 
 长程任务是已经离开当前回合继续运行的工作：本机后台命令、`tmux` / `nohup`、远程 GPU 训练、评测队列或多天实验。Agentica 把它拆成三层：
 
-| 层 | 工具 | 是否消耗模型 Token | 做什么 |
+| 场景 | 工具 | 是否消耗模型 Token | 做什么 |
 |---|---|---:|---|
-| 后台命令 | `execute(background=True)` | 否 | 启动本机会随会话登记的命令，完成后回报。 |
-| 外部 Watch | `agentica watch` | 否 | 通过退出码探针观察已经独立运行的任务。 |
-| 长程状态 | `supervise` | 仅模型调用工具时 | 把多个后台命令 / Watch 归入一个目标，记录结构化事件、终态和下次复查时间。 |
+| 单次本机短时命令（分钟级，随会话结束无妨） | `execute(background=True)` | 否 | 启动本机会随会话登记的命令，完成后回报。 |
+| 单个独立外部任务（只需等它结束并通知） | `agentica watch` | 否 | 通过退出码探针观察已经独立运行的任务（Gateway 重启可自动重连）。 |
+| 多阶段 / 多路 / 跨多小时~多天目标（**哪怕当前只有一个汇总 Watch**） | `supervise` + `watch`/`term_N`/`sa_...` | 仅模型调用工具时 | 被动状态账本：持久化目标、监控项、结构化事件和 `.events.jsonl`，跨 compact/重启不丢。**不是定时器**，不会按 `review_interval_seconds` 自动唤醒模型。 |
 
 不要把 `task` 或 `write_todos` 当长程监控用：`task` 是进程内子 Agent 委派，`write_todos` 只是当前会话 checklist。多小时 / 多天的任务用 `supervise`。
 
@@ -85,19 +85,18 @@ agentica watch \
 
 ## 多路任务：`supervise`
 
-一个实验通常包含多路训练、评测和归档。用 `supervise` 建一个持久任务，然后把每个后台 id 附上去：
+边界按**目标跨度**而非当前 `term_N` 数量划分：哪怕当前只起了一个汇总 Watch，只要它属于多阶段、多小时/多天、需要跨 compact 或重启保留总目标与里程碑的工作，就建一个 `supervise` 持久任务并把后台 id 挂上去（`create` 时可直接传 `monitor_ids`）：
 
 ```python
 created = supervise(
     action="create",
     name="correction_learnability 两天实验",
     goal="完成训练、评测、结果汇总和论文草稿",
-    notify="exception",
-    review_interval_seconds=21600,
+    monitor_ids=["term_83"],
 )
 
-# 启动或挂载若干 execute(background=True) / agentica watch 后：
-supervise(action="attach", task_id="sv_abc123def456", monitor_id="term_83", kind="watch")
+# 后续再启动后台任务/Watch/子代理时，可批量挂载：
+supervise(action="attach", task_id="sv_abc123def456", monitor_ids=["term_84", "term_85"])
 ```
 
 常用动作：
@@ -112,6 +111,8 @@ supervise(action="attach", task_id="sv_abc123def456", monitor_id="term_83", kind
 | `events` | 按 `kind`、`monitor_id`、`search`、`limit` 倒序检索完整历史事件日志（`.events.jsonl`）。 |
 | `update` | 调整状态或下次复查时间。 |
 | `complete` / `fail` | 整体目标完成或失败时收尾。 |
+
+`notify`、`review_interval_seconds`、`budget` 仅作展示和元数据记录：**`supervise` 本身不按时唤醒模型，也不拦截/静默通知**；真正需要定时兜底巡检时，另配低频 `cronjob`。
 
 `notify` 可取：
 

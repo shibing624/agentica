@@ -26,11 +26,23 @@ from agentica.supervision.store import (
 from agentica.supervision.types import SupervisionEvent, SupervisionTask
 from agentica.tools.base import Tool
 
-_SUPERVISE_DESCRIPTION = """Manage durable long-running task supervision.
+_SUPERVISE_DESCRIPTION = """Manage durable long-running task supervision (passive state ledger).
 
-This is for multi-hour/day work that coordinates background terminals (`term_N`),
-`agentica watch` probes, and background subagents (`sa_...` / `r_...`).
-It is deliberately separate from:
+Create a task when the GOAL spans multiple phases, hours/days, compactions, or
+restarts — even if only one aggregated `agentica watch` is running right now
+(attach `term_N` / `sa_...` / `r_...` via `monitor_ids` on `create` or with
+`action="attach"`).
+Skip `supervise` for single-shot short background commands (`execute(background=True)`)
+or a standalone detached job where you only care about its exit notification
+(`agentica watch`).
+
+Passive ledger only: `supervise` persists goal, monitors, milestones, and
+`.events.jsonl` across compacts/restarts and updates the UI card. It does NOT
+run a timer or wake the model on `review_interval_seconds` — use `cronjob`
+only when you actually need a scheduled safety check. `notify` and `budget`
+are advisory metadata, not enforced gates.
+
+Deliberately separate from:
 - `task`: independent worker or read-only specialist delegation.
 - `write_todos`: this conversation's short checklist.
 
@@ -53,6 +65,11 @@ _PARAMETERS = {
         "monitor_id": {
             "type": "string",
             "description": "Monitor id to attach, detach, or filter by: background terminal/watch (term_83) or subagent (sa_... / r_...)",
+        },
+        "monitor_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "For create/attach: optional list of monitor ids (term_N / sa_... / r_...) to attach in one call. Auto-infers kind and label.",
         },
         "kind": {
             "type": "string",
@@ -83,12 +100,12 @@ _PARAMETERS = {
             "type": "integer",
             "description": "Max items to return (get: recent events default 10; events: default 20, max 200; list: default 20)",
         },
-        "notify": {"type": "string", "description": "Notification policy for create: silent, exception, milestone, digest"},
-        "review_interval_seconds": {"type": "integer", "description": "Maximum interval between model reviews; min 300"},
-        "next_review_after_seconds": {"type": "integer", "description": "For update: schedule next model review relative to now; min 300"},
+        "notify": {"type": "string", "description": "Optional advisory label for create: silent, exception, milestone, digest (stored for display; does not suppress or push wakes)"},
+        "review_interval_seconds": {"type": "integer", "description": "Optional target review cadence in seconds (min 300, default 21600). Stored as a due timestamp only — does NOT wake the model; pair with cronjob for timed checks"},
+        "next_review_after_seconds": {"type": "integer", "description": "For update: set the next due-review timestamp relative to now in seconds (min 300). Display/query metadata only; does NOT wake the model"},
         "status": {"type": "string", "description": "For update: running, paused, blocked, completed, failed, stopped, killed"},
         "include_done": {"type": "boolean", "description": "For list: include completed/failed/stopped/killed tasks"},
-        "budget": {"type": "string", "description": "Optional JSON object for token/wake/cost budget"},
+        "budget": {"type": "string", "description": "Optional JSON metadata object for token/wake/cost budget (advisory only; not enforced)"},
         "payload": {"type": "string", "description": "Optional JSON object attached to an event"},
     },
     "required": ["action"],
@@ -461,6 +478,149 @@ class SuperviseTool(Tool):
             lines.append(f"  Files: {_files_line(task.id, user_id)}")
         return "\n".join(lines)
 
+    def _attach_one(
+        self,
+        task_id: str,
+        mid: str,
+        *,
+        session_id: str,
+        user_id: Optional[str],
+        agent: Any,
+        kind: Optional[str] = None,
+        explicit_label: str = "",
+    ) -> Dict[str, Any]:
+        """Attach one terminal/watch/subagent monitor and reconcile settled state."""
+        mid = mid.strip()
+        norm_kind, norm_label = normalize_monitor_kind(kind, mid, explicit_label)
+        caller_specified_canonical = (kind or "").strip().lower() in CANONICAL_MONITOR_KINDS
+
+        linked_record = False
+        linked_log = ""
+        effective_session_id = session_id
+        linked_bg_rec: Optional[Dict[str, Any]] = None
+        linked_sub_snap: Optional[Dict[str, Any]] = None
+
+        if _TERM_ID_RE.fullmatch(mid):
+            try:
+                from agentica.tools.background_processes import link_supervision_record
+
+                linked_bg_rec = link_supervision_record(
+                    session_id=session_id,
+                    monitor_id=mid,
+                    task_id=task_id,
+                    user_id=user_id,
+                )
+            except Exception:
+                linked_bg_rec = None
+            if linked_bg_rec is not None:
+                linked_record = True
+                linked_log = str(linked_bg_rec.get("log_path") or "")
+                effective_session_id = str(linked_bg_rec.get("session_id") or session_id)
+                if not caller_specified_canonical:
+                    rec_kind = str(linked_bg_rec.get("kind") or "")
+                    if rec_kind in {"watch", "command"}:
+                        norm_kind = rec_kind
+                if not norm_label:
+                    rec_label = " ".join(str(linked_bg_rec.get("label") or "").split())
+                    if rec_label and rec_label != mid:
+                        norm_label = rec_label[:160]
+        elif norm_kind == "subagent" or _SUBAGENT_ID_RE.match(mid):
+            norm_kind = "subagent"
+            if agent is not None:
+                try:
+                    from agentica.subagents import SubagentRegistry
+
+                    linked_sub_snap = SubagentRegistry().attach_supervision(agent, mid, task_id)
+                except Exception:
+                    linked_sub_snap = None
+            if linked_sub_snap is not None:
+                linked_record = True
+                linked_log = str(linked_sub_snap.get("transcript_path") or "")
+                if not norm_label:
+                    norm_label = str(linked_sub_snap.get("label") or "")[:160]
+
+        task = attach_monitor(
+            task_id,
+            monitor_id=mid,
+            kind=norm_kind,
+            session_id=effective_session_id,
+            label=norm_label,
+            user_id=user_id,
+        )
+
+        # Immediately reconcile if the attached terminal/subagent already settled or emitted telemetry.
+        if linked_bg_rec is not None and (
+            linked_bg_rec.get("finished_at") is not None or linked_bg_rec.get("telemetry")
+        ):
+            try:
+                from agentica.tools.background_processes import ingest_supervision_record
+
+                ingest_supervision_record(linked_bg_rec, owner=user_id or "")
+                task = get_task(task_id, user_id) or task
+            except Exception:
+                pass
+        elif linked_sub_snap is not None and linked_sub_snap.get("finished"):
+            try:
+                from agentica.subagents import SubagentRegistry
+
+                ev_kind = SubagentRegistry._supervision_event_kind(str(linked_sub_snap.get("status") or ""))
+                if ev_kind:
+                    task = record_event(
+                        task_id,
+                        kind=ev_kind,
+                        monitor_id=mid,
+                        summary=f"subagent {mid} ({norm_label or linked_sub_snap.get('subagent_type', '')}) {linked_sub_snap.get('status')}",
+                        payload={
+                            "agent_id": linked_sub_snap.get("agent_id", ""),
+                            "run_id": linked_sub_snap.get("run_id", ""),
+                            "subagent_status": linked_sub_snap.get("status", ""),
+                        },
+                        event_id=f"subagent:{linked_sub_snap.get('run_id', mid)}:{ev_kind}",
+                        user_id=user_id,
+                    )
+            except Exception:
+                pass
+
+        return {
+            "task": task,
+            "monitor_id": mid,
+            "kind": norm_kind,
+            "label": norm_label,
+            "linked_record": linked_record,
+            "linked_log": linked_log,
+        }
+
+    def _unattached_live_hint(
+        self,
+        task: SupervisionTask,
+        session_id: str,
+        user_id: Optional[str],
+    ) -> Optional[str]:
+        """List currently running session jobs not yet linked to any supervision task."""
+        if not session_id:
+            return None
+        views = self._job_views(session_id, user_id, ingest=False)
+        attached = {m.id for m in task.monitors}
+        live_statuses = {"running", "unwatched", "stop_unknown"}
+        candidates: List[str] = []
+        for jid, v in views.items():
+            if jid in attached or v.get("supervision_task_id"):
+                continue
+            if v.get("status") not in live_statuses:
+                continue
+            kind = str(v.get("kind") or "command")
+            label = " ".join(str(v.get("label") or "").split())
+            label_part = f" {_clip(label, 40)}" if label and label != jid else ""
+            candidates.append(f"`{jid}` [{kind}]{label_part}")
+        if not candidates:
+            return None
+        shown = ", ".join(candidates[:5])
+        more = f" (+{len(candidates) - 5} more)" if len(candidates) > 5 else ""
+        return (
+            f"- Unattached live job(s) in this session: {shown}{more}. "
+            f'Attach related ones with `supervise(action="attach", task_id="{task.id}", monitor_ids=[...])`.'
+        )
+
     def supervise(
         self,
         action: str,
@@ -468,6 +628,7 @@ class SuperviseTool(Tool):
         name: Optional[str] = None,
         goal: Optional[str] = None,
         monitor_id: Optional[str] = None,
+        monitor_ids: Optional[List[str]] = None,
         kind: Optional[str] = None,
         label: Optional[str] = None,
         summary: Optional[str] = None,
@@ -497,15 +658,41 @@ class SuperviseTool(Tool):
                     review_interval_seconds=review_interval_seconds or 21600,
                     budget=_parse_object(budget, "budget"),
                 )
+                extra_lines = [
+                    f"- Goal: {task.goal}",
+                    f"- Review target: {_fmt_ts(task.next_review_at_ms)} (advisory; no auto-wake)",
+                ]
+                requested_mids: List[str] = []
+                seen_mids: set[str] = set()
+                for raw in ([monitor_id] if monitor_id else []) + list(monitor_ids or []):
+                    mid = str(raw or "").strip()
+                    if mid and mid not in seen_mids:
+                        seen_mids.add(mid)
+                        requested_mids.append(mid)
+                if requested_mids:
+                    attached_bits: List[str] = []
+                    for mid in requested_mids:
+                        res = self._attach_one(
+                            task.id,
+                            mid,
+                            session_id=session_id,
+                            user_id=user_id,
+                            agent=agent,
+                            kind=kind if len(requested_mids) == 1 else None,
+                            explicit_label=" ".join((label or "").split()) if len(requested_mids) == 1 else "",
+                        )
+                        task = res["task"]
+                        attached_bits.append(f"`{mid}` ({res['kind']})")
+                    extra_lines.append(f"- Attached: {', '.join(attached_bits)}")
+                hint = self._unattached_live_hint(task, session_id, user_id)
+                if hint:
+                    extra_lines.append(hint)
                 return self._format_write_receipt(
                     f"Created supervision task `{task.id}` — {task.name}",
                     task,
                     user_id,
                     agent,
-                    extra_lines=[
-                        f"- Goal: {task.goal}",
-                        f"- Notify: {task.notify} | Next review: {_fmt_ts(task.next_review_at_ms)}",
-                    ],
+                    extra_lines=extra_lines,
                 )
 
             if act == "list":
@@ -559,111 +746,45 @@ class SuperviseTool(Tool):
                 return "\n".join(lines)
 
             if act == "attach":
-                if not task_id or not monitor_id:
+                target_mids: List[str] = []
+                seen_mids = set()
+                for raw in ([monitor_id] if monitor_id else []) + list(monitor_ids or []):
+                    mid = str(raw or "").strip()
+                    if mid and mid not in seen_mids:
+                        seen_mids.add(mid)
+                        target_mids.append(mid)
+                if not task_id or not target_mids:
                     return "Error: task_id and monitor_id are required"
-                mid = monitor_id.strip()
                 # Validate task existence before mutating any external background record or subagent run.
                 if get_task(task_id, user_id) is None:
                     raise KeyError(task_id)
-                explicit_label = " ".join(((label or summary or "")).split())
-                norm_kind, norm_label = normalize_monitor_kind(kind, mid, explicit_label)
-                caller_specified_canonical = (kind or "").strip().lower() in CANONICAL_MONITOR_KINDS
-
-                linked_record = False
-                linked_log = ""
-                effective_session_id = session_id
-                linked_bg_rec: Optional[Dict[str, Any]] = None
-                linked_sub_snap: Optional[Dict[str, Any]] = None
-
-                if _TERM_ID_RE.fullmatch(mid):
-                    try:
-                        from agentica.tools.background_processes import link_supervision_record
-
-                        linked_bg_rec = link_supervision_record(
-                            session_id=session_id,
-                            monitor_id=mid,
-                            task_id=task_id,
-                            user_id=user_id,
-                        )
-                    except Exception:
-                        linked_bg_rec = None
-                    if linked_bg_rec is not None:
-                        linked_record = True
-                        linked_log = str(linked_bg_rec.get("log_path") or "")
-                        effective_session_id = str(linked_bg_rec.get("session_id") or session_id)
-                        if not caller_specified_canonical:
-                            rec_kind = str(linked_bg_rec.get("kind") or "")
-                            if rec_kind in {"watch", "command"}:
-                                norm_kind = rec_kind
-                        if not norm_label:
-                            rec_label = " ".join(str(linked_bg_rec.get("label") or "").split())
-                            if rec_label and rec_label != mid:
-                                norm_label = rec_label[:160]
-                elif norm_kind == "subagent" or _SUBAGENT_ID_RE.match(mid):
-                    norm_kind = "subagent"
-                    if agent is not None:
-                        try:
-                            from agentica.subagents import SubagentRegistry
-
-                            linked_sub_snap = SubagentRegistry().attach_supervision(agent, mid, task_id)
-                        except Exception:
-                            linked_sub_snap = None
-                    if linked_sub_snap is not None:
-                        linked_record = True
-                        linked_log = str(linked_sub_snap.get("transcript_path") or "")
-                        if not norm_label:
-                            norm_label = str(linked_sub_snap.get("label") or "")[:160]
-
-                task = attach_monitor(
-                    task_id,
-                    monitor_id=mid,
-                    kind=norm_kind,
-                    session_id=effective_session_id,
-                    label=norm_label,
-                    user_id=user_id,
+                single = len(target_mids) == 1
+                explicit_label = " ".join(((label or summary or "")).split()) if single else ""
+                extra = []
+                for mid in target_mids:
+                    res = self._attach_one(
+                        task_id,
+                        mid,
+                        session_id=session_id,
+                        user_id=user_id,
+                        agent=agent,
+                        kind=kind if single else None,
+                        explicit_label=explicit_label,
+                    )
+                    task = res["task"]
+                    extra.append(
+                        f"- Monitor: `{mid}` ({res['kind']}) | Record linked: {'yes' if res['linked_record'] else 'no'}"
+                        + (f" | Label: {_clip(res['label'], 120)}" if res["label"] else "")
+                    )
+                    if res["linked_log"]:
+                        extra.append(f"- Log: `{res['linked_log']}`")
+                headline = (
+                    f"Attached `{target_mids[0]}` to `{task.id}` — {task.name}"
+                    if single
+                    else f"Attached {len(target_mids)} monitors to `{task.id}` — {task.name}"
                 )
-
-                # Immediately reconcile if the attached terminal/subagent already settled or emitted telemetry.
-                if linked_bg_rec is not None and (
-                    linked_bg_rec.get("finished_at") is not None or linked_bg_rec.get("telemetry")
-                ):
-                    try:
-                        from agentica.tools.background_processes import ingest_supervision_record
-
-                        ingest_supervision_record(linked_bg_rec, owner=user_id or "")
-                        task = get_task(task_id, user_id) or task
-                    except Exception:
-                        pass
-                elif linked_sub_snap is not None and linked_sub_snap.get("finished"):
-                    try:
-                        from agentica.subagents import SubagentRegistry
-
-                        ev_kind = SubagentRegistry._supervision_event_kind(str(linked_sub_snap.get("status") or ""))
-                        if ev_kind:
-                            task = record_event(
-                                task_id,
-                                kind=ev_kind,
-                                monitor_id=mid,
-                                summary=f"subagent {mid} ({norm_label or linked_sub_snap.get('subagent_type', '')}) {linked_sub_snap.get('status')}",
-                                payload={
-                                    "agent_id": linked_sub_snap.get("agent_id", ""),
-                                    "run_id": linked_sub_snap.get("run_id", ""),
-                                    "subagent_status": linked_sub_snap.get("status", ""),
-                                },
-                                event_id=f"subagent:{linked_sub_snap.get('run_id', mid)}:{ev_kind}",
-                                user_id=user_id,
-                            )
-                    except Exception:
-                        pass
-
-                extra = [
-                    f"- Monitor: `{mid}` ({norm_kind}) | Record linked: {'yes' if linked_record else 'no'}"
-                    + (f" | Label: {_clip(norm_label, 120)}" if norm_label else "")
-                ]
-                if linked_log:
-                    extra.append(f"- Log: `{linked_log}`")
                 return self._format_write_receipt(
-                    f"Attached `{mid}` to `{task.id}` — {task.name}",
+                    headline,
                     task,
                     user_id,
                     agent,

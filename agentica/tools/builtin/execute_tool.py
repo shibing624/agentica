@@ -247,8 +247,9 @@ _BACKGROUND_GUIDANCE = """
   Never wait inside a turn with ``sleep`` or polling (a 120s+ leading ``sleep``
   is refused), and never detach with a trailing ``&``.
 - A job detached with ``tmux`` / ``nohup`` / ``setsid`` / ``ssh`` reports
-  nothing on its own: in the same turn, track it as the ``long-running-jobs``
-  skill says.
+  nothing on its own: in the same turn, track it with ``agentica watch`` (see
+  ``long-running-jobs``). If it is part of a multi-phase or multi-hour/day goal,
+  also track that goal with ``supervise`` and attach its ``term_N`` id(s).
 """
 
 _DELIVERED = (

@@ -35,11 +35,13 @@ do not schedule a minute-level poll. Start a read-only watcher with
 `execute` tool's tmux/nohup notes). It spends no tokens while it waits, and
 its exit comes back to this session as a new message.
 
-For a multi-hour/day goal with several watchers, create one durable
-`supervise` task and attach the returned `term_N` ids. `agentica watch
---structured` can update the supervision card with compact JSON progress and
-events while the LLM sleeps. Cron should be the fallback review clock (for
-example every 6-12 hours) or a genuinely recurring job, not the primary monitor.
+For a multi-phase or multi-hour/day goal (even with a single aggregated
+watcher), create one durable `supervise` task and attach its `term_N` id(s)
+(via `monitor_ids` on `create` or `action="attach"`). `supervise` is a passive
+state ledger, not a timer — `agentica watch --structured` updates the card with
+compact JSON progress while the LLM sleeps. Cron should be the fallback review
+clock (for example every 6-12 hours) or a genuinely recurring job, not the
+primary monitor.
 
 A cron monitor costs a full agent run per tick and cannot reach this session:
 one production job polled a 37-hour training run every 6 minutes, 400+ times,
