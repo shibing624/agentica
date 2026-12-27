@@ -23,7 +23,7 @@ import {
 import { getState, setState, type ApprovalDecision, type ApprovalRequest } from "../store";
 import { useStrings } from "../i18n";
 import { extractSupervisionId } from "../lib/automatedReport";
-import { PreviewableImage } from "./ImageLightbox";
+import { ImageGalleryProvider, PreviewableImage } from "./ImageLightbox";
 import { parseSkillTurn } from "../lib/skillInvocation";
 import type { ChatFileContext } from "./ChatFileLink";
 import type { InlineFileMentionResolver } from "../lib/messageFiles";
@@ -232,9 +232,11 @@ export function WorkGroup({
       </button>
       {!open && groupImages.length > 0 && (
         <div className="wg-thumbs">
-          {groupImages.map(({ source, url, fallbackUrl }) => (
-            <PreviewableImage key={url} className="wg-thumb" src={url} fallbackSrc={fallbackUrl} alt={source} loading="lazy" />
-          ))}
+          <ImageGalleryProvider items={groupImages.map(({ source, url, fallbackUrl }) => ({ src: url, fallbackSrc: fallbackUrl, alt: source }))}>
+            {groupImages.map(({ source, url, fallbackUrl }, i) => (
+              <PreviewableImage key={url} className="wg-thumb" src={url} fallbackSrc={fallbackUrl} alt={source} galleryIndex={i} loading="lazy" />
+            ))}
+          </ImageGalleryProvider>
         </div>
       )}
       {open && (
@@ -636,9 +638,11 @@ function ToolDetail({
     <div className="wr-body">
       {imageItems.length > 0 && (
         <div className="tool-thumbs">
-          {imageItems.map(({ source, url, fallbackUrl }) => (
-            <PreviewableImage key={`${source}:${url || fallbackUrl}`} className="tool-thumb" src={url || fallbackUrl} fallbackSrc={url ? fallbackUrl : undefined} alt={source} loading="lazy" />
-          ))}
+          <ImageGalleryProvider items={imageItems.map(({ source, url, fallbackUrl }) => ({ src: url || fallbackUrl!, fallbackSrc: url ? fallbackUrl : undefined, alt: source }))}>
+            {imageItems.map(({ source, url, fallbackUrl }, i) => (
+              <PreviewableImage key={`${source}:${url || fallbackUrl}`} className="tool-thumb" src={url || fallbackUrl} fallbackSrc={url ? fallbackUrl : undefined} alt={source} galleryIndex={i} loading="lazy" />
+            ))}
+          </ImageGalleryProvider>
         </div>
       )}
       {call && !diff && <pre className={layout.bodyKind === "call" ? "step-tool-call" : "step-pre"}>{call}</pre>}
@@ -842,7 +846,9 @@ export function SteerChip({ text, ts, previews = [], onOpenSkill }: {
         </div>
         {previews.length > 0 && (
           <div className="steer-chip-previews">
-            {previews.map((src, i) => <PreviewableImage key={i} src={src} alt="" />)}
+            <ImageGalleryProvider items={previews.map((src) => ({ src, alt: "" }))}>
+              {previews.map((src, i) => <PreviewableImage key={i} src={src} galleryIndex={i} alt="" />)}
+            </ImageGalleryProvider>
           </div>
         )}
       </div>

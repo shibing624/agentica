@@ -989,6 +989,14 @@ code .chat-file-link .ft-icon{width:13px;height:13px;margin-inline-end:4px;verti
 .img-lightbox-act:hover,.img-lightbox-close:hover{background:var(--bg2);border-color:var(--fg3)}
 .img-lightbox-act svg,.img-lightbox-close svg{width:16px;height:16px}
 .img-lightbox-act:focus-visible,.img-lightbox-close:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.img-lightbox-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:1;display:grid;place-items:center;width:40px;height:40px;border:var(--hair) solid var(--border);border-radius:999px;background:var(--bg);color:var(--fg);cursor:pointer;box-shadow:var(--elev-pop);transition:background var(--t),border-color var(--t),opacity var(--t);opacity:.9}
+.img-lightbox-nav:hover{background:var(--bg2);border-color:var(--fg3);opacity:1}
+.img-lightbox-nav.prev{left:20px}
+.img-lightbox-nav.next{right:20px}
+.img-lightbox-nav.prev svg{transform:rotate(180deg)}
+.img-lightbox-nav svg{width:18px;height:18px}
+.img-lightbox-nav:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.img-lightbox-counter{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);z-index:1;padding:4px 10px;border:var(--hair) solid var(--border);border-radius:999px;background:var(--bg);color:var(--fg2);font-size:12px;font-variant-numeric:tabular-nums;line-height:1.4;box-shadow:var(--elev-pop);pointer-events:none;user-select:none}
 .img-lightbox-menu{z-index:1200}
 .input-ta{width:100%;min-height:48px;max-height:220px;padding:16px 20px 6px;border:none;background:transparent;color:var(--fg);font-size:var(--content-font-size,15px);line-height:1.6;resize:none;outline:none;font-family:var(--sans);overflow-y:auto}
 .input-ta::placeholder{color:var(--fg3)}

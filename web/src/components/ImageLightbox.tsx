@@ -1,10 +1,28 @@
+import { stepSlideIndex } from "../lib/lightbox";
 import * as ContextMenu from "@radix-ui/react-context-menu";
-import { useCallback, useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ImgHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { useStrings } from "../i18n";
-import { IconClose, IconCopy, IconDownload, IconFolder } from "../icons";
+import { IconChevronRight, IconClose, IconCopy, IconDownload, IconFolder } from "../icons";
 import { getState, showToast } from "../store";
+
+/** One slide inside an `ImageLightbox` gallery. */
+export type LightboxImageItem = {
+  src: string;
+  fallbackSrc?: string;
+  alt?: string;
+};
+
+const LightboxGalleryContext = createContext<LightboxImageItem[] | null>(null);
+
+/**
+ * Provides a shared gallery of sibling images so clicking any `PreviewableImage`
+ * inside opens `ImageLightbox` with previous/next navigation and arrow keys.
+ */
+export function ImageGalleryProvider({ items, children }: { items: LightboxImageItem[]; children: ReactNode }) {
+  return <LightboxGalleryContext.Provider value={items}>{children}</LightboxGalleryContext.Provider>;
+}
 
 const EXT_BY_MIME: Record<string, string> = {
   "image/png": "png",
@@ -92,14 +110,49 @@ type SavePickerWindow = Window & {
 /**
  * Document-level original-image preview opened by clicking a thumbnail (dsh
  * `ImageLightbox`). Closes on Escape, backdrop press, or the close control,
- * and restores focus to the opener. Supports right-click & toolbar actions
- * for Copy Image, Download (with Finder reveal toast on local gateway), and
- * Save As.
+ * and restores focus to the opener. When given multiple `items`, supports
+ * Previous/Next buttons, Left/Right arrow keys, and an `index / total` badge.
+ * Supports right-click & toolbar actions for Copy Image, Download (with Finder
+ * reveal toast on local gateway), and Save As.
  */
-export function ImageLightbox({ src, alt, onClose, container }: { src: string; alt: string; onClose: () => void; container: HTMLElement }) {
+export function ImageLightbox({
+  src,
+  alt,
+  onClose,
+  container,
+  items,
+  initialIndex = 0,
+}: {
+  src: string;
+  alt: string;
+  onClose: () => void;
+  container: HTMLElement;
+  items?: LightboxImageItem[];
+  initialIndex?: number;
+}) {
   const S = useStrings();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const menuOpenRef = useRef(false);
+  const slides = useMemo<LightboxImageItem[]>(
+    () => (items && items.length > 0 ? items : [{ src, alt }]),
+    [items, src, alt],
+  );
+  const [index, setIndex] = useState(() => Math.min(Math.max(initialIndex, 0), Math.max(slides.length - 1, 0)));
+  const [failedSrcs, setFailedSrcs] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setIndex((cur) => Math.min(Math.max(cur, 0), Math.max(slides.length - 1, 0)));
+  }, [slides.length]);
+
+  const current = slides[index] ?? { src, alt };
+  const activeSrc = failedSrcs[current.src] && current.fallbackSrc ? current.fallbackSrc : current.src;
+  const activeAlt = current.alt ?? "";
+  const hasMany = slides.length > 1;
+
+  const step = useCallback((delta: number) => {
+    if (slides.length <= 1) return;
+    setIndex((cur) => stepSlideIndex(cur, delta, slides.length));
+  }, [slides.length]);
 
   const revealLabel = (() => {
     const platform = getState().serverPlatform;
@@ -112,18 +165,18 @@ export function ImageLightbox({ src, alt, onClose, container }: { src: string; a
       if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
         throw new Error("Clipboard image API unavailable");
       }
-      const pngPromise = fetchImageBlob(src).then(blobToPng);
+      const pngPromise = fetchImageBlob(activeSrc).then(blobToPng);
       await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
       showToast(S.common.imageCopied);
     } catch {
       showToast(S.common.copyImageFailed, 2500);
     }
-  }, [src, S]);
+  }, [activeSrc, S]);
 
   const handleDownload = useCallback(async () => {
     try {
-      const blob = await fetchImageBlob(src);
-      const filename = suggestImageFilename(src, alt, blob.type);
+      const blob = await fetchImageBlob(activeSrc);
+      const filename = suggestImageFilename(activeSrc, activeAlt, blob.type);
       if (isLocalHost()) {
         const saved = await api.saveDownloadApi(blob, filename);
         if (saved.ok && saved.data?.path) {
@@ -144,12 +197,12 @@ export function ImageLightbox({ src, alt, onClose, container }: { src: string; a
     } catch {
       showToast(S.common.downloadFailed, 2500);
     }
-  }, [src, alt, revealLabel, S]);
+  }, [activeSrc, activeAlt, revealLabel, S]);
 
   const handleSaveAs = useCallback(async () => {
     try {
-      const blob = await fetchImageBlob(src);
-      const filename = suggestImageFilename(src, alt, blob.type);
+      const blob = await fetchImageBlob(activeSrc);
+      const filename = suggestImageFilename(activeSrc, activeAlt, blob.type);
       const picker = (window as SavePickerWindow).showSaveFilePicker;
       if (typeof picker === "function") {
         const mime = (blob.type || "image/png").split(";")[0].trim();
@@ -172,17 +225,24 @@ export function ImageLightbox({ src, alt, onClose, container }: { src: string; a
       }
       showToast(S.common.downloadFailed, 2500);
     }
-  }, [src, alt, S]);
+  }, [activeSrc, activeAlt, S]);
 
   useEffect(() => {
     const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
+      if (menuOpenRef.current) return;
       if (e.key === "Escape") {
-        if (menuOpenRef.current) return;
         e.preventDefault();
         e.stopPropagation();
         onClose();
+        return;
+      }
+      if (hasMany && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        e.stopPropagation();
+        step(e.key === "ArrowLeft" ? -1 : 1);
+        return;
       }
       if (e.key === "Tab") { e.preventDefault(); closeRef.current?.focus(); }
     };
@@ -191,14 +251,35 @@ export function ImageLightbox({ src, alt, onClose, container }: { src: string; a
       window.removeEventListener("keydown", onKeyDown, true);
       restore?.focus();
     };
-  }, [onClose]);
+  }, [onClose, hasMany, step]);
 
   return createPortal(
     <div className="img-lightbox" role="dialog" aria-modal="true" aria-label={S.common.imagePreview}>
       <div className="img-lightbox-mask" aria-hidden="true" onMouseDown={onClose} />
+      {hasMany && (
+        <button
+          type="button"
+          className="img-lightbox-nav prev"
+          title={S.common.prevImage}
+          aria-label={S.common.prevImage}
+          onClick={() => step(-1)}
+        >
+          <IconChevronRight />
+        </button>
+      )}
       <ContextMenu.Root onOpenChange={(open) => { menuOpenRef.current = open; }}>
         <ContextMenu.Trigger asChild>
-          <img className="img-lightbox-image" src={src} alt={alt} />
+          <img
+            key={activeSrc}
+            className="img-lightbox-image"
+            src={activeSrc}
+            alt={activeAlt}
+            onError={() => {
+              if (current.fallbackSrc && activeSrc !== current.fallbackSrc) {
+                setFailedSrcs((prev) => ({ ...prev, [current.src]: true }));
+              }
+            }}
+          />
         </ContextMenu.Trigger>
         <ContextMenu.Portal container={container}>
           <ContextMenu.Content className="pt-menu chat-file-menu img-lightbox-menu" onKeyDown={(e) => e.stopPropagation()}>
@@ -214,6 +295,22 @@ export function ImageLightbox({ src, alt, onClose, container }: { src: string; a
           </ContextMenu.Content>
         </ContextMenu.Portal>
       </ContextMenu.Root>
+      {hasMany && (
+        <button
+          type="button"
+          className="img-lightbox-nav next"
+          title={S.common.nextImage}
+          aria-label={S.common.nextImage}
+          onClick={() => step(1)}
+        >
+          <IconChevronRight />
+        </button>
+      )}
+      {hasMany && (
+        <div className="img-lightbox-counter" aria-live="polite">
+          {index + 1} / {slides.length}
+        </div>
+      )}
       <div className="img-lightbox-bar">
         <button type="button" className="img-lightbox-act" title={S.common.copyImage} aria-label={S.common.copyImage} onClick={() => void handleCopyImage()}>
           <IconCopy />
@@ -235,9 +332,10 @@ export function ImageLightbox({ src, alt, onClose, container }: { src: string; a
 
 /** An `<img>` thumbnail that opens the full image in the lightbox on click. */
 export function PreviewableImage({
-  src, fallbackSrc, alt = "", className, onError, ...rest
-}: ImgHTMLAttributes<HTMLImageElement> & { src?: string; fallbackSrc?: string }) {
+  src, fallbackSrc, alt = "", className, onError, galleryIndex, ...rest
+}: ImgHTMLAttributes<HTMLImageElement> & { src?: string; fallbackSrc?: string; galleryIndex?: number }) {
   const S = useStrings();
+  const gallery = useContext(LightboxGalleryContext);
   const [container, setContainer] = useState<HTMLElement | null>(null);
   const [useFallback, setUseFallback] = useState(false);
   const [broken, setBroken] = useState(false);
@@ -247,6 +345,12 @@ export function PreviewableImage({
   }, [src, fallbackSrc]);
   const close = useCallback(() => setContainer(null), []);
   const activeSrc = useFallback && fallbackSrc ? fallbackSrc : (src || fallbackSrc);
+  const resolvedIndex = (() => {
+    if (!gallery || gallery.length === 0) return 0;
+    if (typeof galleryIndex === "number" && galleryIndex >= 0 && galleryIndex < gallery.length) return galleryIndex;
+    const idx = gallery.findIndex((item) => item.src === activeSrc || (src && item.src === src) || (fallbackSrc && item.fallbackSrc === fallbackSrc));
+    return idx >= 0 ? idx : 0;
+  })();
   if (!activeSrc || broken) return null;
   return (
     <>
@@ -268,7 +372,16 @@ export function PreviewableImage({
           }}
         />
       </button>
-      {container && <ImageLightbox src={activeSrc} alt={alt} onClose={close} container={container} />}
+      {container && (
+        <ImageLightbox
+          src={activeSrc}
+          alt={alt}
+          onClose={close}
+          container={container}
+          items={gallery ?? undefined}
+          initialIndex={resolvedIndex}
+        />
+      )}
     </>
   );
 }

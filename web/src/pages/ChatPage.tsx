@@ -70,7 +70,7 @@ import { resolveSubmitMode, type SubmitGesture } from "../lib/composerSubmission
 import { applyChatSearchHighlights } from "../lib/sessionRows";
 import { extractShareTurns, shareTurnKey } from "../lib/shareExport";
 import { BackgroundJobs } from "../components/BackgroundJobs";
-import { PreviewableImage } from "../components/ImageLightbox";
+import { ImageGalleryProvider, PreviewableImage } from "../components/ImageLightbox";
 import { FilesPanel } from "../workspace/FilesPanel";
 import { MessageFilesCard } from "../workspace/MessageFilesCard";
 import { createInlineFileMentionResolver, mentionedFileCandidates, messageEdits } from "../lib/messageFiles";
@@ -2087,7 +2087,9 @@ function MessageView({ idx, m, sessionId, workspace, turn, onOpenFile, onOpenRev
             <div className="bub">
               {!!m.previews?.length && (
                 <div className="msg-previews">
-                  {m.previews.map((src, i) => <PreviewableImage key={i} src={src} alt="" />)}
+                  <ImageGalleryProvider items={m.previews.map((src) => ({ src, alt: "" }))}>
+                    {m.previews.map((src, i) => <PreviewableImage key={i} src={src} galleryIndex={i} alt="" />)}
+                  </ImageGalleryProvider>
                 </div>
               )}
               {!!m.audios?.length && (
