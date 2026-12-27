@@ -114,6 +114,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
   const sel = s.shareSelect;
   const sessionId = mode === "turn" ? target?.sessionId : sel?.sessionId;
   const sess = sessionId ? s.sessions[sessionId] : undefined;
+  const overrideMsgs = mode === "turn" ? target?.msgs : undefined;
 
   const [fullMsgs, setFullMsgs] = useState<ChatMsg[] | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
@@ -168,14 +169,14 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
   }, []);
 
   const workspaceDir = sess?.dir || s.serverDir || "";
-  const rawTitle = sess?.title || "Agentica";
+  const rawTitle = target?.title || sess?.title || "Agentica";
 
   const loadedTurns = useMemo(
-    () => extractShareTurns(sess?.msgs ?? [], workspaceDir),
-    [sess?.msgs, workspaceDir],
+    () => extractShareTurns(overrideMsgs ?? sess?.msgs ?? [], workspaceDir),
+    [overrideMsgs, sess?.msgs, workspaceDir],
   );
 
-  const msgs = sess?.msgs;
+  const msgs = overrideMsgs ?? sess?.msgs;
   const keyAt = useCallback((i?: number) => (i == null ? "" : shareTurnKey(msgs?.[i])), [msgs]);
 
   // Identity, not index: older pages are prepended to `msgs` while the dock is
@@ -183,7 +184,7 @@ function ShareDock({ mode }: { mode: "turn" | "selection" }) {
   const loadedTurn = mode === "turn"
     ? loadedTurns.find((t) => t.assistantMsgIdx != null && keyAt(t.assistantMsgIdx) === target?.msgKey)
     : undefined;
-  const needsFullTranscript = mode === "turn" && !loadedTurn;
+  const needsFullTranscript = mode === "turn" && !loadedTurn && !overrideMsgs;
 
   useEffect(() => {
     if (!needsFullTranscript || fullMsgs !== null || !sessionId) return;

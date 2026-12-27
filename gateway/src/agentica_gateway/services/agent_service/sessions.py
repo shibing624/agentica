@@ -136,6 +136,17 @@ def _fmt_trace_args(raw: Any, limit: int = 16_000) -> tuple[str, bool]:
     return redacted, False
 
 
+_PARENT_INPUT_PREFIX = "[Parent agent input, not user approval]"
+
+
+def _strip_parent_input_prefix(text: str) -> tuple[str, bool]:
+    stripped = text.lstrip()
+    if stripped.startswith(_PARENT_INPUT_PREFIX):
+        rest = stripped[len(_PARENT_INPUT_PREFIX):].lstrip("\r\n ")
+        return rest, True
+    return text, False
+
+
 def _parse_subagent_turns(
     session: SubagentSession,
     *,
@@ -165,13 +176,26 @@ def _parse_subagent_turns(
                 continued_from = row.get("continued_from")
                 if isinstance(continued_from, str) and continued_from in by_run_id:
                     by_run_id[continued_from]["continued_by_run_id"] = rid
-                task_label = redact_sensitive_text(str(row.get("task") or ""))
-                task_input = redact_sensitive_text(str(row.get("task_input") or row.get("task") or ""))
+                raw_task_label = redact_sensitive_text(str(row.get("task") or ""))
+                raw_task_input = redact_sensitive_text(str(row.get("task_input") or row.get("task") or ""))
+                task_label, _ = _strip_parent_input_prefix(raw_task_label)
+                task_input, had_parent_prefix = _strip_parent_input_prefix(raw_task_input)
+                if had_parent_prefix or row.get("source") == "parent":
+                    turn_source = "parent"
+                elif row.get("source") == "user":
+                    turn_source = "user"
+                elif turns:
+                    # Follow-up without the parent prefix is a user message.
+                    # First-turn logs written before ``source`` existed stay parent.
+                    turn_source = "user"
+                else:
+                    turn_source = "parent"
                 current = {
                     "run_id": rid,
                     "parent_run_id": str(row.get("parent_run_id") or ""),
                     "continued_from": continued_from if isinstance(continued_from, str) else None,
                     "continued_by_run_id": None,
+                    "source": turn_source,
                     "status": "running",
                     "started_ms": _iso_to_ms(row.get("started_at")),
                     "ended_ms": None,
@@ -183,6 +207,9 @@ def _parse_subagent_turns(
                     "tool_count": 0,
                     "total_tokens": None,
                     "unavailable_tools": [],
+                    "user_uuid": None,
+                    "reply_uuid": None,
+                    "feedback": None,
                     "items": [],
                 }
                 by_run_id[rid] = current
@@ -218,19 +245,25 @@ def _parse_subagent_turns(
             text = _extract_trace_text(row.get("content"))
             if not text:
                 continue
+            clean_text, had_parent_prefix = _strip_parent_input_prefix(text)
             if not saw_initial_user:
                 saw_initial_user = True
+                if row.get("uuid"):
+                    current["user_uuid"] = str(row["uuid"])
                 if not current["task_input"]:
-                    current["task_input"] = redact_sensitive_text(text[:_INPUT_LIMIT])
+                    current["task_input"] = redact_sensitive_text(clean_text[:_INPUT_LIMIT])
                 continue
             if include_inputs:
-                red = redact_sensitive_text(text)
+                red = redact_sensitive_text(clean_text)
                 current["items"].append({
                     "kind": "input",
+                    "source": "parent" if had_parent_prefix else "user",
                     "text": red[:_INPUT_LIMIT],
                     "truncated": len(red) > _INPUT_LIMIT,
                 })
         elif rtype == "assistant":
+            if row.get("uuid"):
+                current["reply_uuid"] = str(row["uuid"])
             reasoning = _extract_trace_text(row.get("reasoning_content"))
             if reasoning:
                 red = redact_sensitive_text(reasoning)
@@ -332,11 +365,33 @@ def _parse_subagent_turns(
     return turns
 
 
+def _stable_subagent_label(first_task: str, subagent_type: str, agent_id: str) -> str:
+    """A child keeps the title of its first turn; later follow-ups do not rename it."""
+    line = (first_task or "").splitlines()[0].strip() if first_task else ""
+    return line or subagent_type or agent_id
+
+
+def _attach_turn_feedback(session: SubagentSession, turns: List[Dict[str, Any]]) -> None:
+    feedback = session.open_log().read_feedback()
+    if not feedback:
+        return
+    for turn in turns:
+        reply_uuid = turn.get("reply_uuid")
+        if isinstance(reply_uuid, str) and reply_uuid in feedback:
+            turn["feedback"] = feedback[reply_uuid]
+
+
 def _settled_subagent_status(status: str, live: bool) -> str:
     """Disk runs that never wrote subagent.end stay 'running' after a crash."""
     if not live and status in _SUBAGENT_LIVE_STATUSES:
         return "interrupted"
     return status
+
+
+def _subagent_registry_live(agent_id: str) -> bool:
+    """Nested runs are absent from the top-level SubagentFeed; the registry still knows."""
+    session = SubagentRegistry()._sessions.get(agent_id)
+    return session is not None and session.active is not None
 
 
 def _overlay_live_step_items(turn: Dict[str, Any], live_row: Dict[str, Any]) -> None:
@@ -797,9 +852,45 @@ class AgentSessionsMixin:
         if not _SUBAGENT_ID_RE.fullmatch(agent_id):
             return None
         base, project = self._locate_session(session_id, owner)
-        identity = Owner(safe_user_segment(owner), str(Path(project).resolve()), session_id, str(Path(base).resolve()))
-        child_id = SubagentRegistry._child_session_id(session_id, agent_id)
-        return SubagentSession.load(identity, agent_id, Path(base) / "subagents" / f"{child_id}.jsonl")
+        return self._find_subagent_session(
+            Path(base) / "subagents",
+            session_id,
+            agent_id,
+            safe_user_segment(owner),
+            str(Path(project).resolve()),
+        )
+
+    def _find_subagent_session(
+        self, sub_dir: Path, parent_session_id: str, agent_id: str, user: str, project: str,
+    ) -> Optional[SubagentSession]:
+        identity = Owner(user, project, parent_session_id, str(sub_dir.resolve()) if sub_dir.exists() else str(sub_dir))
+        child_id = SubagentRegistry._child_session_id(parent_session_id, agent_id)
+        loaded = SubagentSession.load(identity, agent_id, sub_dir / f"{child_id}.jsonl")
+        if loaded is not None:
+            return loaded
+        if not sub_dir.is_dir():
+            return None
+        index = child_meta_index(sub_dir)
+        for meta_path in index.get(parent_session_id, ()):
+            stem = meta_path.name[:-len(".meta.json")]
+            if ".subagent." not in stem:
+                continue
+            aid = stem.rsplit(".subagent.", 1)[1]
+            if not _SUBAGENT_ID_RE.fullmatch(aid):
+                continue
+            child = SubagentSession.load(identity, aid, meta_path.with_name(f"{stem}.jsonl"))
+            if child is None:
+                continue
+            nested = self._find_subagent_session(
+                Path(child.transcript_path).parent / "subagents",
+                child.child_session_id,
+                agent_id,
+                user,
+                project,
+            )
+            if nested is not None:
+                return nested
+        return None
 
     def list_subagent_threads(
         self, session_id: str, owner: str, live_rows: Optional[List[Dict[str, Any]]] = None,
@@ -828,7 +919,7 @@ class AgentSessionsMixin:
             stem = meta_path.name[:-len(".meta.json")]
             if ".subagent." not in stem:
                 continue
-            aid = stem.split(".subagent.", 1)[1]
+            aid = stem.rsplit(".subagent.", 1)[1]
             if not _SUBAGENT_ID_RE.fullmatch(aid):
                 continue
             session = SubagentSession.load(identity, aid, meta_path.with_name(f"{stem}.jsonl"))
@@ -885,12 +976,7 @@ class AgentSessionsMixin:
             latest_msg = (
                 str(latest_live.get("message") or "") if latest_live else ""
             ) or latest["response_preview"]
-            label = (
-                (str(latest_live.get("label") or "") if latest_live else "")
-                or (first["task"].splitlines()[0] if first["task"] else "")
-                or session.subagent_type
-                or aid
-            )
+            label = _stable_subagent_label(first["task"], session.subagent_type, aid)
             threads[aid] = {
                 "agent_id": aid,
                 "child_session_id": session.child_session_id,
@@ -906,6 +992,7 @@ class AgentSessionsMixin:
                 ),
                 "live": is_live,
                 "label": label,
+                "children": self._list_nested_subagent_threads(session),
                 "run_count": len(runs_summary),
                 "tool_count": sum(r["tool_count"] for r in runs_summary),
                 "total_tokens": sum(token_vals) if token_vals else None,
@@ -951,7 +1038,12 @@ class AgentSessionsMixin:
                 "max_turns": first.get("max_turns"),
                 "status": latest["status"],
                 "live": is_live,
-                "label": str(first.get("label") or first.get("task") or aid).splitlines()[0],
+                "label": _stable_subagent_label(
+                    str(first.get("label") or first.get("task") or ""),
+                    str(first.get("subagent_type") or first.get("agent_name") or ""),
+                    aid,
+                ),
+                "children": [],
                 "run_count": len(runs_summary),
                 "tool_count": sum(r["tool_count"] for r in runs_summary),
                 "total_tokens": sum(token_vals) if token_vals else None,
@@ -1025,7 +1117,12 @@ class AgentSessionsMixin:
             turns.append(synthetic)
 
         turns.sort(key=lambda t: (t["started_ms"] or 0, t["run_id"]))
-        is_live = any(str(lr.get("status") or "") in _SUBAGENT_LIVE_STATUSES for lr in live_rows)
+        if session is not None:
+            _attach_turn_feedback(session, turns)
+        is_live = (
+            any(str(lr.get("status") or "") in _SUBAGENT_LIVE_STATUSES for lr in live_rows)
+            or _subagent_registry_live(agent_id)
+        )
         if not is_live:
             for t in turns:
                 t["status"] = _settled_subagent_status(str(t.get("status") or ""), False)
@@ -1033,6 +1130,7 @@ class AgentSessionsMixin:
         first = turns[0] if turns else None
         latest = turns[-1] if turns else None
         latest_live = max(live_rows, key=lambda r: r.get("updated_us") or 0) if live_rows else None
+        subagent_type = session.subagent_type if session else (latest_live.get("subagent_type") if latest_live else "")
         return {
             "agent_id": agent_id,
             "child_session_id": session.child_session_id if session else SubagentRegistry._child_session_id(session_id, agent_id),
@@ -1047,11 +1145,12 @@ class AgentSessionsMixin:
                 else ("queued" if is_live else (_settled_subagent_status(latest["status"], False) if latest else "idle"))
             ),
             "live": is_live,
-            "label": (
-                (str(latest_live.get("label") or "") if latest_live else "")
-                or (first["task"].splitlines()[0] if first and first["task"] else "")
-                or (session.subagent_type if session else agent_id)
+            "label": _stable_subagent_label(
+                first["task"] if first else "",
+                str(subagent_type or ""),
+                agent_id,
             ),
+            "children": self._list_nested_subagent_threads(session) if session else [],
             "run_count": len(turns),
             "tool_count": sum(int(t["tool_count"] or 0) for t in turns),
             "total_tokens": sum(token_vals) if token_vals else None,
@@ -1059,6 +1158,121 @@ class AgentSessionsMixin:
             "ended_ms": None if is_live else (latest["ended_ms"] if latest else None),
             "turns": turns,
         }
+
+    def _list_nested_subagent_threads(self, session: SubagentSession) -> List[Dict[str, Any]]:
+        """Direct children spawned by this subagent (DSH catalog descendants)."""
+        nested_dir = Path(session.transcript_path).parent / "subagents"
+        if not nested_dir.is_dir():
+            return []
+        identity = Owner(
+            session.owner.user, session.owner.project, session.child_session_id, str(nested_dir.resolve()),
+        )
+        children: List[Dict[str, Any]] = []
+        index = child_meta_index(nested_dir)
+        for meta_path in index.get(session.child_session_id, ()):
+            stem = meta_path.name[:-len(".meta.json")]
+            if ".subagent." not in stem:
+                continue
+            aid = stem.rsplit(".subagent.", 1)[1]
+            if not _SUBAGENT_ID_RE.fullmatch(aid):
+                continue
+            child = SubagentSession.load(identity, aid, meta_path.with_name(f"{stem}.jsonl"))
+            if child is None:
+                continue
+            turns = _parse_subagent_turns(child, include_items=False)
+            if not turns:
+                continue
+            first = turns[0]
+            latest = turns[-1]
+            live = _subagent_registry_live(aid)
+            children.append({
+                "agent_id": aid,
+                "child_session_id": child.child_session_id,
+                "parent_agent_id": session.agent_id,
+                "subagent_type": child.subagent_type,
+                "model_id": child.model_id,
+                "model_tier": child.model_tier,
+                "status": (
+                    str(latest.get("status") or "")
+                    if live else _settled_subagent_status(str(latest.get("status") or ""), False)
+                ),
+                "live": live,
+                "label": _stable_subagent_label(str(first.get("task") or ""), child.subagent_type, aid),
+                "run_count": len(turns),
+                "tool_count": sum(int(t.get("tool_count") or 0) for t in turns),
+                "started_ms": first.get("started_ms"),
+                "ended_ms": latest.get("ended_ms"),
+                "children": self._list_nested_subagent_threads(child),
+            })
+        children.sort(key=lambda t: (t["started_ms"] or 0, t["agent_id"]))
+        return children
+
+    def fork_subagent_thread(
+        self, session_id: str, owner: str, agent_id: str, at_uuid: Optional[str] = None,
+    ) -> str:
+        """Copy a subagent transcript up to ``at_uuid`` into a new top-level session."""
+        session = self._load_subagent_session(session_id, owner, agent_id)
+        if session is None:
+            raise FileNotFoundError(f"Subagent not found: {agent_id}")
+        child_log = session.open_log()
+        if not child_log.path.exists() or child_log.path.stat().st_size == 0:
+            raise FileNotFoundError(f"Subagent transcript not found: {agent_id}")
+        if at_uuid and not child_log.has_entry(at_uuid):
+            raise ValueError(f"No entry {at_uuid} in subagent {agent_id}")
+        from agentica.session.ids import new_session_id
+
+        base, work_dir = self._locate_session(session_id, owner)
+        new_id = new_session_id()
+        entries = child_log._read_complete_entries(stop_at_uuid=at_uuid)
+        if at_uuid and not any(e.get("uuid") == at_uuid for e in entries):
+            raise ValueError(f"No entry {at_uuid} in subagent {agent_id}")
+        branch = SessionLog(session_id=new_id, base_dir=base, work_dir=work_dir or None)
+        for entry in entries:
+            entry = dict(entry)
+            entry["session_id"] = new_id
+            if entry.get("type") == "user" and isinstance(entry.get("content"), str):
+                clean, had_prefix = _strip_parent_input_prefix(entry["content"])
+                if had_prefix:
+                    entry["content"] = clean
+            branch._append(entry)
+            branch._last_uuid = entry.get("uuid")
+            branch._index_user_row(entry)
+            if at_uuid and entry.get("uuid") == at_uuid:
+                break
+        source_meta = SessionLog._read_meta(child_log.meta_path)
+        fork_meta = {
+            key: source_meta[key]
+            for key in ("profile_name", "profile_source", "reasoning_effort_override")
+            if isinstance(source_meta.get(key), str) and source_meta[key].strip()
+        }
+        fork_meta.update({
+            "forked_from": session.child_session_id,
+            "forked_at_uuid": at_uuid,
+            "fork_point_uuid": at_uuid or branch._last_uuid,
+            "source": RunSource.gateway.value,
+        })
+        branch._write_meta(fork_meta)
+        turns = _parse_subagent_turns(session, include_items=False)
+        title = _stable_subagent_label(
+            str(turns[0]["task"]) if turns else "", session.subagent_type, agent_id,
+        )
+        SessionLog.rename_session(new_id, f"{title} (fork)", base_dir=base)
+        branch.set_workspace_dir(self.get_session_work_dir(session_id, owner))
+        return new_id
+
+    def set_subagent_feedback(
+        self, session_id: str, owner: str, agent_id: str, entry_uuid: str,
+        rating: Optional[str], comment: str = "", tags: Optional[List[str]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        session = self._load_subagent_session(session_id, owner, agent_id)
+        if session is None:
+            raise FileNotFoundError(f"Subagent not found: {agent_id}")
+        log = session.open_log()
+        if not log.path.exists():
+            raise FileNotFoundError(f"Subagent transcript not found: {agent_id}")
+        if not log.has_entry(entry_uuid):
+            raise ValueError(f"No entry {entry_uuid} in subagent {agent_id}")
+        return log.set_feedback(entry_uuid, rating, comment, tags)
 
     async def send_subagent_input(
         self, session_id: str, owner: str, agent_id: str, message: str,

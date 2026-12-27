@@ -113,12 +113,14 @@ class SubagentSession:
             # transcript (see ``inflight_child_runs``).
             inflight_run_id=run.run_id,
         ))
+        input_source = "user" if (inputs and all(item.source == "user" for item in inputs)) else "parent"
         log.append_event(
             "subagent.start", agent_id=self.agent_id, run_id=run.run_id,
             parent_run_id=run.parent_run_id, started_at=run.started_at.isoformat(),
             task=run.task_label, task_input=redact_sensitive_text(run.task_description[:4000]),
             message_ids=[item.message_id for item in inputs],
             continued_from=run.continued_from,
+            source=input_source,
         )
 
     @classmethod
@@ -237,7 +239,7 @@ def child_meta_index(transcripts_dir: Path) -> Dict[str, List[Path]]:
         return index
     for meta_path in transcripts_dir.glob(f"*{_META_SUFFIX}"):
         stem = meta_path.name[:-len(_META_SUFFIX)]
-        index.setdefault(stem.split(".subagent.", 1)[0], []).append(meta_path)
+        index.setdefault(stem.rsplit(".subagent.", 1)[0], []).append(meta_path)
     return index
 
 

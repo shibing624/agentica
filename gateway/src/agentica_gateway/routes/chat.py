@@ -1073,6 +1073,47 @@ async def send_subagent_input(
     return result
 
 
+@router.post("/api/sessions/{session_id}/subagents/{agent_id}/fork")
+async def fork_subagent_thread(
+    session_id: str,
+    agent_id: str,
+    body: ForkRequest,
+    request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    """Branch a subagent conversation at one of its entries into a new session."""
+    try:
+        new_id = await asyncio.to_thread(
+            svc.fork_subagent_thread, session_id, _account(request), agent_id, body.at_uuid,
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Subagent thread not found")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"session_id": new_id}
+
+
+@router.post("/api/sessions/{session_id}/subagents/{agent_id}/feedback")
+async def set_subagent_feedback(
+    session_id: str,
+    agent_id: str,
+    body: FeedbackRequest,
+    request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+):
+    """Thumbs up/down, dislike tags, and an optional comment on one subagent reply."""
+    try:
+        feedback = await asyncio.to_thread(
+            svc.set_subagent_feedback, session_id, _account(request), agent_id,
+            body.uuid, body.rating, body.comment, body.tags,
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Subagent thread not found")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"feedback": feedback}
+
+
 @router.post("/api/sessions/{session_id}/subagents/{agent_id}/stop")
 async def stop_subagent(
     session_id: str,

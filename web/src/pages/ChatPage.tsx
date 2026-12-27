@@ -1186,6 +1186,7 @@ export function ChatPage() {
                 closeSubagentMain();
                 requestOpenSubagentTab(s.curSess!, aid, { label: lbl, runId: focusedSubagent.runId });
               }}
+              onOpenFile={files.browsePath}
             />
           )}
           <div className="input-area" ref={inputAreaRef} hidden={Boolean(focusedSubagent) && !pendingReq}>

@@ -20,6 +20,19 @@ export function approvalRowId(req?: ApprovalRequest, runs?: readonly SubagentRun
   return runs?.find(run => matchesApproval(run, req))?.parent_call_id ?? undefined;
 }
 
+/** Same child keeps the first-run title; later follow-ups must not rename it. */
+export function stableSubagentLabel(
+  runs: ReadonlyArray<Pick<SubagentRun, "agent_id" | "label" | "task" | "started_ms">>,
+  agentId: string,
+  fallback = "",
+): string {
+  const first = runs
+    .filter((row) => row.agent_id === agentId)
+    .sort((a, b) => (a.started_ms || 0) - (b.started_ms || 0))[0];
+  const line = (first?.label || first?.task || fallback).split("\n", 1)[0]?.trim();
+  return line || fallback;
+}
+
 export function groupSubagents(runs: ReadonlyArray<SubagentRun>, dismissed?: ReadonlySet<string>, inspecting?: SubagentDetail | null) {
   const live: SubagentRun[] = [];
   const settled: SubagentDetail[] = [];

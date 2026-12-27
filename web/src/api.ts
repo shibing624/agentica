@@ -222,7 +222,7 @@ export const fetchSubagentHistory = (id: string, agent: string, run: string, sig
   request<SubagentDetail>(`/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/runs/${encodeURIComponent(run)}`, { signal });
 
 export type SubagentTraceItem =
-  | { kind: "input"; text: string; truncated?: boolean }
+  | { kind: "input"; source?: "parent" | "user"; text: string; truncated?: boolean }
   | { kind: "thinking"; text: string; truncated?: boolean }
   | { kind: "assistant"; text: string; truncated?: boolean }
   | {
@@ -275,6 +275,7 @@ export type SubagentRunSummary = {
 export type SubagentThreadSummary = {
   agent_id: string;
   child_session_id: string;
+  parent_agent_id?: string;
   subagent_type?: string;
   model_id?: string;
   model_tier?: string;
@@ -291,7 +292,8 @@ export type SubagentThreadSummary = {
   ended_ms?: number | null;
   updated_ms?: number;
   latest_message?: string;
-  runs: SubagentRunSummary[];
+  children?: SubagentThreadSummary[];
+  runs?: SubagentRunSummary[];
 };
 
 export type SubagentThreadTurn = {
@@ -299,6 +301,7 @@ export type SubagentThreadTurn = {
   parent_run_id?: string;
   continued_from?: string | null;
   continued_by_run_id?: string | null;
+  source?: "parent" | "user";
   status: string;
   started_ms?: number | null;
   ended_ms?: number | null;
@@ -310,6 +313,9 @@ export type SubagentThreadTurn = {
   tool_count: number;
   total_tokens?: number | null;
   unavailable_tools?: string[];
+  user_uuid?: string | null;
+  reply_uuid?: string | null;
+  feedback?: MsgFeedback | null;
   items: SubagentTraceItem[];
 };
 
@@ -330,6 +336,7 @@ export type SubagentThread = {
   total_tokens?: number | null;
   started_ms?: number | null;
   ended_ms?: number | null;
+  children?: SubagentThreadSummary[];
   turns: SubagentThreadTurn[];
 };
 
@@ -362,6 +369,20 @@ export const sendSubagentInput = (id: string, agent: string, message: string) =>
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
     },
+  );
+
+export const forkSubagentThread = (id: string, agent: string, at_uuid?: string | null) =>
+  postJson<{ session_id: string }>(
+    `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/fork`,
+    { at_uuid: at_uuid || null },
+  );
+
+export const setSubagentFeedbackApi = (
+  id: string, agent: string, uuid: string, rating: "up" | "down" | null, comment = "", tags: string[] = [],
+) =>
+  postJson<{ feedback: Record<string, MsgFeedback> }>(
+    `/api/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(agent)}/feedback`,
+    { uuid, rating, comment, tags },
   );
 
 export const stopSubagent = (id: string, agent: string, runId?: string | null) =>

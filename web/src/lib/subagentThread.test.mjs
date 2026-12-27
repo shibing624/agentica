@@ -18,6 +18,8 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 const { SubagentBreadcrumbTitle, SubagentThreadPane } = await vite.ssrLoadModule("/src/components/SubagentThreadView.tsx");
+const { subagentThreadToChatMsgs } = await vite.ssrLoadModule("/src/lib/subagentThreadMsgs.ts");
+const { shareTurnKey } = await vite.ssrLoadModule("/src/lib/shareExport.ts");
 const {
   closeTab,
   initialTabs,
@@ -134,6 +136,9 @@ test("SubagentThreadPane and SubagentBreadcrumbTitle render composer and lineage
     }),
   );
   assert.match(mainHtml, /is-main/);
+  assert.match(mainHtml, /sa-th-msgs/);
+  assert.match(mainHtml, /input-area sa-th-composer is-main/);
+  assert.match(mainHtml, /input-box sa-th-composer-box is-main/);
   assert.match(mainHtml, /在侧边栏打开/);
 
   const crumbHtml = renderToStaticMarkup(
@@ -146,4 +151,33 @@ test("SubagentThreadPane and SubagentBreadcrumbTitle render composer and lineage
     }),
   );
   assert.match(crumbHtml, /北京未来一周天气查询/);
+});
+
+test("subagentThreadToChatMsgs keeps the final reply uuid unique for share", () => {
+  const msgs = subagentThreadToChatMsgs({
+    agent_id: "sa_07dd9422878b4baa",
+    child_session_id: "s_1.subagent.sa_07dd9422878b4baa",
+    subagent_type: "worker",
+    status: "completed",
+    live: false,
+    label: "inspect bug",
+    turns: [{
+      run_id: "r_1",
+      status: "completed",
+      task: "inspect bug",
+      task_input: "inspect bug",
+      response: "final answer",
+      reply_uuid: "reply-final",
+      items: [
+        { kind: "assistant", text: "partial" },
+        { kind: "input", source: "user", text: "also check tests" },
+        { kind: "assistant", text: "final answer" },
+      ],
+    }],
+  });
+  const assistants = msgs.filter((m) => m.role === "assistant");
+  assert.equal(assistants.length, 2);
+  assert.notEqual(assistants[0].uuid, "reply-final");
+  assert.equal(assistants[1].uuid, "reply-final");
+  assert.equal(shareTurnKey(assistants[1]), "uuid:reply-final");
 });

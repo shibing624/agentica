@@ -37,7 +37,9 @@ from typing import (
 from datetime import datetime
 
 from agentica.subagents.handoff import default_handoff_mapper
-from agentica.subagents.session import Execution, Owner, ParentQueue, SubagentSession, owner_of, writer_lock
+from agentica.subagents.session import (
+    Execution, Owner, ParentQueue, SubagentSession, child_meta_index, owner_of, writer_lock,
+)
 from agentica.utils import background_loop
 from agentica.run.config import RunConfig
 from agentica.run.context import RunSource
@@ -1064,7 +1066,7 @@ class SubagentRegistry:
         owner = owner_of(parent)
         with self._lock:
             session = self._sessions.get(agent_id)
-            if session and session.owner != owner:
+            if session and not self._reachable_from(session.owner, owner):
                 return None
             if session and (session.active or not owner.base):
                 return session
@@ -1075,17 +1077,119 @@ class SubagentRegistry:
         path = Path(owner.base) / "subagents" / f"{child_id}.jsonl"
         loaded = SubagentSession.load(owner, agent_id, path)
         if not loaded:
+            loaded = self._load_descendant(owner, agent_id)
+        if not loaded:
             return None
         with self._lock:
             current = self._sessions.get(agent_id)
             if current:
-                if current.owner != owner:
+                if not self._reachable_from(current.owner, owner):
                     return None
                 if not current.active and current.latest_run_id == prior_id:
                     current.latest_run_id = loaded.latest_run_id
                 return current
             self._sessions[agent_id] = loaded
             return loaded
+
+    @staticmethod
+    def _reachable_from(session_owner: Owner, owner: Owner) -> bool:
+        if session_owner.user != owner.user or session_owner.project != owner.project:
+            return False
+        if session_owner == owner:
+            return True
+        if not owner.base or not session_owner.base:
+            return False
+        root = (Path(owner.base) / "subagents").resolve()
+        base = Path(session_owner.base).resolve()
+        return base == root or root in base.parents
+
+    def _load_descendant(self, owner: Owner, agent_id: str) -> Optional[SubagentSession]:
+        """Find a nested child whose transcript lives under a descendant subagents/ dir."""
+        return self._walk_descendant(Path(owner.base) / "subagents", owner.parent, owner, agent_id)
+
+    def _walk_descendant(
+        self, sub_dir: Path, parent_session_id: str, owner: Owner, agent_id: str,
+    ) -> Optional[SubagentSession]:
+        if not sub_dir.is_dir():
+            return None
+        identity = Owner(owner.user, owner.project, parent_session_id, str(sub_dir.resolve()))
+        index = child_meta_index(sub_dir)
+        for meta_path in index.get(parent_session_id, ()):
+            stem = meta_path.name[:-len(".meta.json")]
+            if ".subagent." not in stem:
+                continue
+            aid = stem.rsplit(".subagent.", 1)[1]
+            if not re.fullmatch(r"sa_[0-9a-f]{16}", aid):
+                continue
+            child = SubagentSession.load(identity, aid, meta_path.with_name(f"{stem}.jsonl"))
+            if child is None:
+                continue
+            if aid == agent_id:
+                return child
+            nested = self._walk_descendant(
+                Path(child.transcript_path).parent / "subagents",
+                child.child_session_id,
+                owner,
+                agent_id,
+            )
+            if nested is not None:
+                return nested
+        return None
+
+    def _host_agent_for(self, session: SubagentSession, caller):
+        """Agent that owns ``session``: the caller, or the parent subagent."""
+        if ".subagent." not in session.owner.parent:
+            return caller
+        parent_session = self._lookup(caller, session.owner.parent.rsplit(".subagent.", 1)[1])
+        if parent_session is None:
+            return None
+        active = parent_session.active
+        if active is not None and active.child is not None and owner_of(active.child) == session.owner:
+            return active.child
+        host = self._host_agent_for(parent_session, caller)
+        if host is None:
+            return None
+        return self._materialize_idle_child(parent_session, host)
+
+    def _materialize_idle_child(self, session: SubagentSession, parent):
+        """Rebuild an idle child Agent so a nested grandchild can resume against it."""
+        config = get_subagent_config(session.subagent_type)
+        if not config or config.profile != session.profile:
+            return None
+        config = dataclasses.replace(
+            config, model_tier=session.model_tier, max_turns=session.max_turns, timeout=session.timeout,
+        )
+        if session.requires_override:
+            model = session.model_override
+        elif config.profile:
+            model = profile_model(config.profile)
+        elif config.model_tier == "main":
+            model = parent.model
+        else:
+            model = parent.resolve_auxiliary_model("task")
+        if not model or model.id != session.model_id:
+            return None
+        context = parent.context if isinstance(parent.context, dict) else {}
+        depth = int(context.get("_subagent_depth", 0)) + 1
+        try:
+            tools = self._select_child_tools(
+                parent.tools or [], config, background=True, parent=parent, unavailable=[],
+            )
+        except ValueError:
+            return None
+        run = SubagentRun(
+            session.latest_run_id or self._new_id("r_", self._runs),
+            config.type, parent.agent_id, "", "", datetime.now(),
+            status="completed", agent_id=session.agent_id,
+            child_session_id=session.child_session_id, transcript_path=session.transcript_path,
+            owner_user_id=parent.user_id,
+        )
+        execution = Execution(
+            run, parent, config, self._clone_parent_model(model), tools,
+            depth, True, "", parent._run_max_api_retry,
+            enabled_skills=copy.copy(parent._enabled_skills), notify_parent=False,
+        )
+        return self._build_child(session, execution)
 
     @staticmethod
     def _events(execution):
@@ -1792,6 +1896,10 @@ class SubagentRegistry:
         session = self._lookup(parent_agent, agent_id)
         if not session:
             return {"found": False, "error": "Subagent not found."}
+        host = self._host_agent_for(session, parent_agent)
+        if host is None:
+            return {"found": False, "error": "Subagent parent is unavailable."}
+        parent_agent = host
         if not message.strip():
             return {"status": "error", "error": "Message must be non-empty."}
         clean = message.strip()

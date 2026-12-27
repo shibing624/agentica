@@ -1,6 +1,7 @@
 """Tests for persistent multi-turn subagent thread listing and detail APIs."""
 from datetime import datetime, timedelta
 import json
+from pathlib import Path
 
 import pytest
 
@@ -28,6 +29,7 @@ def _write_multi_turn_session(tmp_path, session_id: str, owner_id: str, aid: str
     run1 = SubagentRun("r_turn1", "worker", "parent_1", "inspect bug", "inspect bug thoroughly", t0, agent_id=aid)
     session.begin(log, run1, [])
     log.append("user", "inspect bug thoroughly")
+    log.append("user", "[Parent agent input, not user approval]\nfocus on parser.py")
     log.append(
         "assistant",
         "Checking logs",
@@ -92,19 +94,25 @@ def test_list_and_load_multi_turn_subagent_threads(tmp_path, monkeypatch):
     assert row["total_tokens"] == 2600
     assert row["live"] is False
     assert row["status"] == "completed"
+    assert row["label"] == "inspect bug"
     assert [r["run_id"] for r in row["runs"]] == ["r_turn1", "r_turn2"]
     assert row["runs"][0]["continued_by_run_id"] == "r_turn2"
 
     detail = svc.subagent_thread("chat_1", "alice", aid)
     assert detail is not None
+    assert detail["label"] == "inspect bug"
     assert len(detail["turns"]) == 2
     turn1, turn2 = detail["turns"]
     assert turn1["run_id"] == "r_turn1"
+    assert turn1["user_uuid"]
+    assert turn1["reply_uuid"]
+    assert turn2["user_uuid"]
+    assert turn2["reply_uuid"]
     assert turn1["continued_by_run_id"] == "r_turn2"
-    assert [i["kind"] for i in turn1["items"]] == ["thinking", "assistant", "tool", "assistant"]
-    assert turn1["items"][2]["result"] == "1 failed"
-    assert turn1["items"][2]["exit_code"] == 1
-    assert turn1["items"][2]["elapsed_ms"] == 320
+    assert [i["kind"] for i in turn1["items"]] == ["input", "thinking", "assistant", "tool", "assistant"]
+    assert turn1["items"][3]["result"] == "1 failed"
+    assert turn1["items"][3]["exit_code"] == 1
+    assert turn1["items"][3]["elapsed_ms"] == 320
 
     assert turn2["run_id"] == "r_turn2"
     assert turn2["continued_from"] == "r_turn1"
@@ -298,3 +306,243 @@ async def test_send_input_from_user_sets_user_source_and_skips_parent_notify(tmp
     assert calls[1]["item"].source == "parent"
     assert calls[1]["item"].automated is True
     assert calls[1]["item"].text.startswith("[Parent agent input, not user approval]")
+
+
+def test_subagent_thread_distinguishes_parent_and_user_sources(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    from agentica.agent.base import SteerItem
+
+    svc = AgentService(workspace_path=str(tmp_path / "ws"))
+    monkeypatch.setattr(svc, "_locate_session", lambda sid, owner: (str(tmp_path), str(tmp_path)))
+
+    aid = "sa_" + "4" * 16
+    owner = Owner("alice", str(tmp_path), "chat_src", str(tmp_path))
+    child = SubagentRegistry._child_session_id("chat_src", aid)
+    session = SubagentSession(
+        aid, owner, "worker", "test-model", None, "main", 60, 20,
+        child, str(tmp_path / "subagents" / f"{child}.jsonl"),
+    )
+    log = session.open_log()
+    t0 = datetime(2026, 12, 27, 4, 0, 0)
+
+    # Turn 1: delegated by parent agent.
+    r1 = SubagentRun("r_parent", "worker", "p1", "check", "check logs", t0, agent_id=aid)
+    session.begin(log, r1, [])
+    log.append("user", "check logs")
+    log.append("user", "[Parent agent input, not user approval]\nfocus on timeout errors")
+    log.append("assistant", "done")
+    r1.status = "completed"
+    r1.ended_at = t0 + timedelta(seconds=2)
+    r1.result = "done"
+    r1.finish_log(log)
+
+    # Turn 2: sent directly by the user in the subagent view.
+    t1 = t0 + timedelta(seconds=10)
+    r2 = SubagentRun("r_user", "worker", "p1", "follow-up", "explain line 42", t1, agent_id=aid, continued_from="r_parent")
+    session.begin(log, r2, [SteerItem(text="explain line 42", source="user", automated=False)])
+    log.append("user", "explain line 42")
+    log.append("assistant", "line 42 retries")
+    r2.status = "completed"
+    r2.ended_at = t1 + timedelta(seconds=2)
+    r2.result = "line 42 retries"
+    r2.finish_log(log)
+
+    detail = svc.subagent_thread("chat_src", "alice", aid)
+    assert detail is not None
+    t_parent, t_user = detail["turns"]
+    assert t_parent["source"] == "parent"
+    assert t_parent["items"][0]["kind"] == "input"
+    assert t_parent["items"][0]["source"] == "parent"
+    assert t_parent["items"][0]["text"] == "focus on timeout errors"
+    assert t_user["source"] == "user"
+    assert t_user["task_input"] == "explain line 42"
+
+
+def test_subagent_label_stays_on_first_turn_and_nested_children_are_listed(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    svc = AgentService(workspace_path=str(tmp_path / "ws"))
+    monkeypatch.setattr(svc, "_locate_session", lambda sid, owner: (str(tmp_path), str(tmp_path)))
+
+    aid = "sa_" + "5" * 16
+    parent = _write_multi_turn_session(tmp_path, "chat_nested", "alice", aid)
+
+    nested_dir = tmp_path / "subagents" / "subagents"
+    nested_dir.mkdir(parents=True)
+    gaid = "sa_" + "6" * 16
+    g_owner = Owner("alice", str(tmp_path), parent.child_session_id, str(nested_dir))
+    g_child = SubagentRegistry._child_session_id(parent.child_session_id, gaid)
+    grandchild = SubagentSession(
+        gaid, g_owner, "explore", "gemini-4-neon", None, "auxiliary", 60, 20,
+        g_child, str(nested_dir / f"{g_child}.jsonl"),
+    )
+    glog = grandchild.open_log()
+    grun = SubagentRun(
+        "r_nested", "explore", "r_turn1", "scan nested files", "scan nested files",
+        datetime(2026, 12, 27, 3, 0, 12), agent_id=gaid,
+    )
+    grandchild.begin(glog, grun, [])
+    glog.append("user", "scan nested files")
+    glog.append("assistant", "found two files")
+    grun.status = "completed"
+    grun.ended_at = datetime(2026, 12, 27, 3, 0, 18)
+    grun.result = "found two files"
+    grun.finish_log(glog)
+
+    threads = svc.list_subagent_threads("chat_nested", "alice")
+    assert len(threads) == 1
+    assert threads[0]["label"] == "inspect bug"
+    assert len(threads[0]["children"]) == 1
+    assert threads[0]["children"][0]["agent_id"] == gaid
+    assert threads[0]["children"][0]["label"] == "scan nested files"
+
+    nested = svc.subagent_thread("chat_nested", "alice", gaid)
+    assert nested is not None
+    assert nested["agent_id"] == gaid
+    assert nested["label"] == "scan nested files"
+    assert nested["turns"][0]["reply_uuid"]
+
+
+def test_nested_running_child_stays_live_while_registry_owns_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    svc = AgentService(workspace_path=str(tmp_path / "ws"))
+    monkeypatch.setattr(svc, "_locate_session", lambda sid, owner: (str(tmp_path), str(tmp_path)))
+
+    aid = "sa_" + "8" * 16
+    parent = _write_multi_turn_session(tmp_path, "chat_live_nested", "alice", aid)
+    nested_dir = tmp_path / "subagents" / "subagents"
+    nested_dir.mkdir(parents=True)
+    gaid = "sa_" + "a" * 16
+    g_owner = Owner("alice", str(tmp_path), parent.child_session_id, str(nested_dir))
+    g_child = SubagentRegistry._child_session_id(parent.child_session_id, gaid)
+    grandchild = SubagentSession(
+        gaid, g_owner, "explore", "gemini-4-neon", None, "auxiliary", 60, 20,
+        g_child, str(nested_dir / f"{g_child}.jsonl"),
+    )
+    glog = grandchild.open_log()
+    grun = SubagentRun(
+        "r_nested_live", "explore", "r_turn1", "scan nested files", "scan nested files",
+        datetime(2026, 12, 27, 3, 0, 12), agent_id=gaid,
+    )
+    grandchild.begin(glog, grun, [])
+    glog.append("user", "scan nested files")
+
+    orphan = svc.subagent_thread("chat_live_nested", "alice", gaid)
+    assert orphan is not None
+    assert orphan["live"] is False
+    assert orphan["status"] == "interrupted"
+
+    registry = SubagentRegistry()
+    grandchild.active = object()
+    registry._sessions[gaid] = grandchild
+    try:
+        live = svc.subagent_thread("chat_live_nested", "alice", gaid)
+        assert live is not None
+        assert live["live"] is True
+        assert live["status"] == "running"
+        listed = svc.list_subagent_threads("chat_live_nested", "alice")
+        assert listed[0]["children"][0]["live"] is True
+        assert listed[0]["children"][0]["status"] == "running"
+    finally:
+        registry._sessions.pop(gaid, None)
+        grandchild.active = None
+
+
+def test_user_followup_without_source_field_is_still_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    svc = AgentService(workspace_path=str(tmp_path / "ws"))
+    monkeypatch.setattr(svc, "_locate_session", lambda sid, owner: (str(tmp_path), str(tmp_path)))
+
+    aid = "sa_" + "b" * 16
+    owner = Owner("alice", str(tmp_path), "chat_legacy_src", str(tmp_path))
+    child = SubagentRegistry._child_session_id("chat_legacy_src", aid)
+    session = SubagentSession(
+        aid, owner, "worker", "test-model", None, "main", 60, 20,
+        child, str(tmp_path / "subagents" / f"{child}.jsonl"),
+    )
+    log = session.open_log()
+    t0 = datetime(2026, 12, 27, 4, 0, 0)
+    r1 = SubagentRun("r_parent", "worker", "p1", "check", "check logs", t0, agent_id=aid)
+    session.begin(log, r1, [])
+    log.append("user", "check logs")
+    log.append("assistant", "done")
+    r1.status = "completed"
+    r1.ended_at = t0 + timedelta(seconds=2)
+    r1.result = "done"
+    r1.finish_log(log)
+    t1 = t0 + timedelta(seconds=10)
+    r2 = SubagentRun(
+        "r_user", "worker", "p1", "follow-up", "explain line 42", t1,
+        agent_id=aid, continued_from="r_parent",
+    )
+    session.begin(log, r2, [])
+    log.append("user", "explain line 42")
+    log.append("assistant", "line 42 retries")
+    r2.status = "completed"
+    r2.ended_at = t1 + timedelta(seconds=2)
+    r2.result = "line 42 retries"
+    r2.finish_log(log)
+    path = Path(session.transcript_path)
+    rewritten = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        row.pop("source", None)
+        rewritten.append(json.dumps(row, ensure_ascii=False))
+    path.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
+
+    detail = svc.subagent_thread("chat_legacy_src", "alice", aid)
+    assert detail is not None
+    assert detail["turns"][0]["source"] == "parent"
+    assert detail["turns"][1]["source"] == "user"
+
+
+def test_subagent_fork_and_feedback_round_trip(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    svc = AgentService(workspace_path=str(tmp_path / "ws"))
+    monkeypatch.setattr(svc, "_locate_session", lambda sid, owner: (str(tmp_path), str(tmp_path)))
+
+    aid = "sa_" + "7" * 16
+    _write_multi_turn_session(tmp_path, "chat_fork", "default", aid)
+    detail = svc.subagent_thread("chat_fork", "default", aid)
+    reply_uuid = detail["turns"][0]["reply_uuid"]
+    assert reply_uuid
+
+    svc.set_subagent_feedback("chat_fork", "default", aid, reply_uuid, "up")
+    rated = svc.subagent_thread("chat_fork", "default", aid)
+    assert rated["turns"][0]["feedback"]["rating"] == "up"
+
+    new_id = svc.fork_subagent_thread("chat_fork", "default", aid, reply_uuid)
+    assert new_id
+    assert new_id != "chat_fork"
+    fork_path = tmp_path / f"{new_id}.jsonl"
+    assert fork_path.is_file()
+    text = fork_path.read_text(encoding="utf-8")
+    assert reply_uuid in text
+    assert "Found root cause in parser.py" in text
+    assert "apply the minimal fix" not in text
+    assert "[Parent agent input, not user approval]" not in text
+    assert "focus on parser.py" in text
+
+    prev = main.app.dependency_overrides.get(deps.get_agent_service)
+    main.app.dependency_overrides[deps.get_agent_service] = lambda: svc
+    try:
+        client = TestClient(main.app)
+        res_fb = client.post(
+            f"/api/sessions/chat_fork/subagents/{aid}/feedback",
+            json={"uuid": reply_uuid, "rating": "down", "comment": "missed edge", "tags": ["other"]},
+        )
+        assert res_fb.status_code == 200
+        res_fork = client.post(
+            f"/api/sessions/chat_fork/subagents/{aid}/fork",
+            json={"at_uuid": reply_uuid},
+        )
+        assert res_fork.status_code == 200
+        assert res_fork.json()["session_id"]
+        assert client.post(
+            "/api/sessions/chat_fork/subagents/sa_" + "9" * 16 + "/fork",
+            json={"at_uuid": reply_uuid},
+        ).status_code == 404
+    finally:
+        if prev is None:
+            main.app.dependency_overrides.pop(deps.get_agent_service, None)
+        else:
+            main.app.dependency_overrides[deps.get_agent_service] = prev

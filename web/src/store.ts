@@ -250,6 +250,9 @@ export type ShareTarget = {
    *  Not an index: the loaded window is prepended / replaced while the dock is
    *  open, and an index would then name a different turn. */
   msgKey: string;
+  /** Subagent threads are not in `sessions`; share uses this transcript instead. */
+  msgs?: ChatMsg[];
+  title?: string;
 };
 
 /** In-chat turn picking: `selected` holds the keys of the user messages that

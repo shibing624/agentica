@@ -428,6 +428,7 @@ export function FilesPanel({
                       if (label && label !== tab.label) panel.updateSubagentTab(tab.key, { label });
                     }}
                     onOpenSubagent={(nextAgentId, nextLabel) => panel.openSubagent(nextAgentId, nextLabel)}
+                    onOpenFile={panel.browsePath}
                   />
                 )}
               </div>

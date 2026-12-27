@@ -240,3 +240,13 @@ test("partitionMonitorRows puts active and newest monitors first and pickSupervi
   // But if the task itself is failed, surface the most recent failed monitor.
   assert.equal(B.pickSupervisionAlert(rows, "failed")?.monitor.id, "term_6");
 });
+
+test("stableSubagentLabel keeps the first-run title across follow-ups", () => {
+  const runs = [
+    { agent_id: "sa_1", label: "inspect bug", task: "inspect bug thoroughly", started_ms: 10 },
+    { agent_id: "sa_1", label: "fix it", task: "apply the minimal fix", started_ms: 40 },
+    { agent_id: "sa_2", label: "other", task: "other", started_ms: 20 },
+  ];
+  assert.equal(B.stableSubagentLabel(runs, "sa_1", "sa_1"), "inspect bug");
+  assert.equal(B.stableSubagentLabel(runs, "sa_missing", "fallback"), "fallback");
+});

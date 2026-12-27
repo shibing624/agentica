@@ -13,7 +13,7 @@ import { SupervisionCard } from "./SupervisionCard";
 import { TaskCard } from "./TaskCard";
 import { fmtDurationMs, fmtN } from "../lib/format";
 import {
-  type BackgroundPane, currentRequestStartMs, groupSubagents, groupSupervision, isLiveJob, isLiveSubagent, jobDuration, orderJobs, pickDefaultBackgroundPane, settledInRequest, subagentApproval, visibleJobBadgeCount,
+  type BackgroundPane, currentRequestStartMs, groupSubagents, groupSupervision, isLiveJob, isLiveSubagent, jobDuration, orderJobs, pickDefaultBackgroundPane, settledInRequest, stableSubagentLabel, subagentApproval, visibleJobBadgeCount,
 } from "../lib/backgroundJobs";
 import { normalizeMentionedPath } from "../lib/filePath";
 import { taskModelLabel, updateSubagentRuns } from "../lib/workActivity";
@@ -720,7 +720,7 @@ export function BackgroundJobs({
     const model = taskModelLabel(r.model_id, r.model_tier, r.profile);
     const isOpen = expandedSub?.run_id === r.run_id && expandedSub.agent_id === r.agent_id;
     const svTask = svByMonitor.get(r.agent_id) || svByMonitor.get(r.run_id);
-    const name = r.label || r.task?.split("\n", 1)[0] || r.agent_name || r.agent_id;
+    const name = stableSubagentLabel(subRuns, r.agent_id, r.agent_name || r.agent_id);
     const role = r.subagent_type || r.agent_name;
     const last = r.activity?.at(-1);
     const summaryText = (r.response || (last ? [last.name, last.info].filter(Boolean).join(" · ") : r.message || r.info)

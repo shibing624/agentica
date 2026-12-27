@@ -5,7 +5,7 @@ import {
   IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconCornerUpLeft, IconDiff, IconFinder,
   IconFolder, IconFork, IconGitBranch, IconLaptop, IconSpinner, IconTerminal, IconTick,
 } from "../icons";
-import { groupSubagents, isLiveSubagent } from "../lib/backgroundJobs";
+import { groupSubagents, isLiveSubagent, stableSubagentLabel } from "../lib/backgroundJobs";
 import { parseFileDiffs, type FileEdits } from "../lib/fileDiff";
 import { isAbsOrHomePath, toWorkspaceRelative } from "../lib/filePath";
 import { fmtDurationMs } from "../lib/format";
@@ -662,7 +662,7 @@ export function SessionDetailsPopover({
             <div className="sd-sa-list">
               {visibleSubs.map((r) => {
                 const liveRow = isLiveSubagent(r);
-                const name = r.label || r.task?.split("\n", 1)[0] || r.agent_name || r.agent_id;
+                const name = stableSubagentLabel(cur?.subagents ?? [], r.agent_id, r.agent_name || r.agent_id);
                 const dur = r.started_ms ? fmtDurationMs((r.ended_ms ?? subNow) - r.started_ms) : "";
                 const dotTone = liveRow
                   ? "running"
