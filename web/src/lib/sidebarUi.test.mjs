@@ -45,6 +45,8 @@ test("sidebar session rows omit inline relative timestamps, automations count ba
   assert.doesNotMatch(css, /\.nav-badge\b/);
   assert.match(tree, /className="s-auto-mark"/);
   assert.match(tree, /automatedBySession\.has\(id\)/);
+  assert.match(tree, /j\.status !== "active" \|\| !j\.enabled/);
+  assert.match(tree, /j\.target === "new"/);
   assert.match(tree, /<IconClock \/>/);
   assert.doesNotMatch(css, /\.s-lead\.automated\b/);
   assert.match(css, /\.s-auto-mark\b/);

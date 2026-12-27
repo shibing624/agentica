@@ -48,11 +48,14 @@ const HITS_PREVIEW = 3;
 
 export function SessionTree() {
   const s = useAppState();
-  // Conversations an automation delivers into (not ended): row mark + hover card.
+  // Conversations with an active (enabled) automation delivering into them:
+  // row mark + hover card. Paused / ended jobs stay hidden so the mark only
+  // signals live recurring/scheduled work.
   const automatedBySession = useMemo(() => {
     const map = new Map<string, { count: number; name: string }>();
     for (const j of s.cronJobs) {
-      if (!j.session_id || j.status === "completed") continue;
+      if (!j.session_id || j.status !== "active" || !j.enabled) continue;
+      if (j.target === "new") continue;
       const prev = map.get(j.session_id);
       if (prev) prev.count += 1;
       else map.set(j.session_id, { count: 1, name: (j.name || "").trim() });
