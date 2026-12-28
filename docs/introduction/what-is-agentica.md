@@ -15,7 +15,7 @@
 
 ## 为什么选择 Agentica？
 
-- **不绑定单一模型厂商** — 支持 OpenAI、Claude、DeepSeek、智谱（含免费模型 `glm-4.7-flash`）、通义千问、Kimi、火山引擎豆包、Ollama 本地模型等，终端里敲 `/model` 随时切换，还能给子任务单配便宜的 `auxiliary_model`，给线上配 `fallback_models` 自动容灾。
+- **不绑定单一模型厂商** — 支持 OpenAI、Claude、Gemini、DeepSeek、智谱（含免费模型 `glm-4.7-flash`）、通义千问、Kimi、火山引擎豆包、Ollama 本地模型等，终端里敲 `/model` 随时切换，还能给子任务单配便宜的 `auxiliary_model`，给线上配 `fallback_models` 自动容灾。
 - **长对话不失忆、不爆窗口** — 超大命令输出自动存文件，窗口吃紧时自动清理早期工具结果，满窗时自动把目标和进度整理进 `<session>.notes.md` 并开启新窗口，原始对话随时可通过 `search_session` 查回。
 - **多会话像团队一样配合** — `task` 默认启动可写的 `worker`，继承当前主模型和可隔离的工具；`task(background=True)` 立即返回，用 `send_input(agent_id, message)` 中途纠偏或结束后追问，用 `get_task_result` / `stop_task` 取结果和停止。轻量只读调查显式选 `subagent_type="explore"`。必须活过当前进程的命令用 `execute(background=True)`，多天实验用 `supervise` 与 `agentica watch --structured`。共用同一个仓库时用 `/worktree` 隔离分支。详见 [Subagent](../multi-agent/subagent.md)。
 - **人离开电脑也能管** — 开启 Gateway 后，在微信、飞书、企微或 Telegram 里直接发指令就会落到本机绑定的项目会话：会话正开在终端里就注入那个终端跑，没开就由网关在后台跑并写进同一份会话日志；`/session` 换会话（`/session all` 看较早/归档）、`/project` 换项目、`/cancel` 中止，审批和追问会推一张免登录的 `/c/<token>` 卡片到手机。

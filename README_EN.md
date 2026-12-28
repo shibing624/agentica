@@ -57,7 +57,7 @@ Every surface shares the same local memory, skills, and session history on your 
 
 ### 1. 🏆 Same model, higher accuracy, half the time
 
-Deeply tuned for open and frontier models alike — DeepSeek, OpenAI, Claude, ZhipuAI, Qwen, Kimi, Volcengine Ark, and local Ollama — swappable mid-session. Head-to-head against OpenAI Codex on the same model and public benchmarks:
+Deeply tuned for open and frontier models alike — DeepSeek, OpenAI, Claude, Gemini, ZhipuAI, Qwen, Kimi, Volcengine Ark, and local Ollama — swappable mid-session. Head-to-head against OpenAI Codex on the same model and public benchmarks:
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png" width="880" alt="Benchmark: Agentica vs Claude Code & OpenAI Codex" />
@@ -138,6 +138,8 @@ See the single-page spec in [`docs/SDK_V2_SPEC.md`](https://github.com/shibing62
 
 ## 🔥 News
 
+- [2026/12/28] **v1.7.1**: Native Gemini protocol support (`GeminiModel`), multi-image `analyze_image`, and MCP import from Claude Code, Codex, Kimi Code, ZCode, and Antigravity. Web and Desktop add multi-turn subagent threads, full-text search across thinking and tool records, a CodeMirror source preview, and multi-image lightbox navigation. Also fixes a path traversal in `AirflowTool`. See [Release-v1.7.1](https://github.com/shibing624/agentica/releases/tag/v1.7.1)
+- [2026/12/25] **v1.7.0**: Layered SDK v2 built around `create_model`, `run` / `stream`, typed `Event`s, `Middleware`, and `Toolset`s. CLI, Gateway, ACP, and Cron move to v2, and third-party tools now ship in `agentica-contrib-tools`. See [Release-v1.7.0](https://github.com/shibing624/agentica/releases/tag/v1.7.0)
 - [2026/12/16] **v1.6.6**: `task` now starts a writable `worker` by default, with background runs, `send_input` follow-ups, and `report_to_parent`. Each parent session allows 8 concurrent subagents by default, up to 16. Long-running work uses `supervise` and `agentica watch --structured` instead of hourly model wakeups. Web and Desktop add workspace pinning, unchanged-line expansion in diffs, and links between background-terminal reports and subagent details. See [Release-v1.6.6](https://github.com/shibing624/agentica/releases/tag/v1.6.6)
 - [2026/11/19] **v1.6.1**: A browser tab in the right panel, uploads up to 1GB of any file type, one session catalog and one log reader, and compaction that prunes once at the window line. See [Release-v1.6.1](https://github.com/shibing624/agentica/releases/tag/v1.6.1)
 - [2026/11/12] **v1.5.2**: Web and Desktop background jobs and automations, a shared question card with live thinking, and `agentica watch` for long jobs outside this process. See [Release-v1.5.2](https://github.com/shibing624/agentica/releases/tag/v1.5.2)

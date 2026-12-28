@@ -33,7 +33,7 @@ Agentica 采用自底向上、严格正交的模块化分层设计：
 |   RunResult · RunOptions · RunMetadata · RunBreakReason           |
 +-------------------------------------------------------------------+
 |            Layer 0: Pure LLM Protocol (`agentica.llm`)            |
-|   create_model · OpenAIModel · OpenAIResponsesModel ·             |
+|   create_model · OpenAIModel · OpenAIResponsesModel · GeminiModel |
 |   AnthropicModel · OllamaModel · LiteLLMModel · KimiModel         |
 |   complete / stream_llm / complete_sync · Message · Usage         |
 +-------------------------------------------------------------------+

@@ -115,14 +115,24 @@ CLI 与 `MCPToolset.from_config()` 按当前目录向上查找，最后兜底 `$
 }
 ```
 
-### 从 Claude Code / Codex 导入
+### 从其他编码工具导入
 
 ```bash
 agentica mcp list
-agentica mcp import --dry-run
-agentica mcp import claude-code --defer-loading   # 支持 claude-code / codex / all
-agentica mcp import --overwrite
+agentica mcp import --dry-run                     # 预览全部来源，不写入
+agentica mcp import claude-code --defer-loading   # 只导入指定来源
+agentica mcp import --overwrite                   # 覆盖同名服务
 ```
+
+| 来源 | 读取位置 | 说明 |
+|---|---|---|
+| `claude-code` | `~/.claude.json`（或 `$CLAUDE_CONFIG_DIR/.claude.json`） | `mcpServers` |
+| `codex` | `~/.codex/config.toml`（或 `$CODEX_HOME/config.toml`） | `mcp_servers`；跳过非本地 `environment_id` |
+| `kimi-code` | `~/.kimi-code/mcp.json`（或 `$KIMI_CODE_HOME/mcp.json`） | `mcpServers`；跳过非本地 `environment_id` / `executor` 及 `stdio`、`http` 以外的传输 |
+| `zcode` | `~/.zcode/cli/config.json` | `mcp.servers`；仅导入 `stdio`、`http`、`remote`、`streamableHttp` |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `mcpServers`；远程服务可用 `serverUrl`，空文件直接忽略 |
+
+不指定来源或传 `all` 时导入全部来源。已禁用的服务会被跳过；同名服务默认保留现有配置。Web / 桌面端的插件页也能使用同一套导入。
 
 ### 延迟加载（`defer_loading`）与 `use_capability` 代理
 

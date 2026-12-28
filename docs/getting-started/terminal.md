@@ -23,7 +23,7 @@ agentica resume s_a8c3f217
 # 4. 临时指定某个已配置的模型 profile 启动
 agentica --profile deepseek_pro
 
-# 5. 查看或导入外部 MCP 服务（Claude Code / Codex）
+# 5. 查看或导入外部 MCP 服务（claude-code / codex / kimi-code / zcode / antigravity / all）
 agentica mcp list
 agentica mcp import --dry-run
 agentica mcp import claude-code --defer-loading

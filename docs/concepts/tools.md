@@ -152,7 +152,7 @@ from agentica.toolsets import (
     WebToolset,         # web_search, fetch_url
     TodoToolset,        # write_todos
     MemoryToolset,      # save_memory, search_memory
-    VisionToolset,      # analyze_image
+    VisionToolset,      # analyze_image(images=[...], question=...), up to 8 images
     SubagentToolset,    # task, send_input, get_task_result, stop_task
     SkillToolset,       # list_skills, get_skill_info
     MCPToolset,         # 单服务 MCP 工具集 (async with)

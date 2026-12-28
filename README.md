@@ -57,7 +57,7 @@ https://github.com/user-attachments/assets/39fb961e-3979-4629-a87d-81dce9196597
 
 ### 1. 🏆 同一个模型，更准、更快、更省钱
 
-对 DeepSeek、智谱、通义千问、Kimi、豆包以及 OpenAI、Claude 等模型深度适配，会话中随时切换。和 OpenAI Codex 用同一个模型跑同一批公开题库：
+对 DeepSeek、智谱、通义千问、Kimi、豆包以及 OpenAI、Claude、Gemini 等模型深度适配，会话中随时切换。和 OpenAI Codex 用同一个模型跑同一批公开题库：
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/shibing624/agentica/main/docs/assets/benchmark-agentica-vs-codex.png" width="880" alt="Benchmark: Agentica vs Claude Code & OpenAI Codex" />
@@ -138,6 +138,8 @@ asyncio.run(main())
 
 ## 🔥 News
 
+- [2026/12/28] **v1.7.1**：新增原生 Gemini 协议（`GeminiModel`）；`analyze_image` 支持一次分析多张图片；MCP 可从 Claude Code、Codex、Kimi Code、ZCode、Antigravity 导入。Web / Desktop 新增子智能体多轮对话、覆盖思考与工具记录的全文搜索、CodeMirror 源码预览和多图切换预览，并修复 `AirflowTool` 路径穿越。详见 [Release-v1.7.1](https://github.com/shibing624/agentica/releases/tag/v1.7.1)
+- [2026/12/25] **v1.7.0**：SDK v2 分层架构，统一使用 `create_model`、`run` / `stream`、强类型 `Event`、`Middleware` 与 `Toolset`；CLI、Gateway、ACP 和 Cron 同步迁移，第三方工具拆分到 `agentica-contrib-tools`。详见 [Release-v1.7.0](https://github.com/shibing624/agentica/releases/tag/v1.7.0)
 - [2026/12/16] **v1.6.6**：`task` 默认启动可写的 `worker`，支持后台执行、`send_input` 追问和 `report_to_parent` 汇报；每个父会话并发默认 8、最高 16。长程任务用 `supervise` 与 `agentica watch --structured` 做事件驱动监控。Web / Desktop 补齐工作区置顶、Diff 展开未变更行，以及后台终端和子代理详情的互相跳转。详见 [Release-v1.6.6](https://github.com/shibing624/agentica/releases/tag/v1.6.6)
 - [2026/11/19] **v1.6.1**：右侧栏浏览器标签、上传放宽到 1GB 且不限类型、会话目录与日志读法收敛到一处、压缩只在换窗线上修剪一次。详见 [Release-v1.6.1](https://github.com/shibing624/agentica/releases/tag/v1.6.1)
 - [2026/11/12] **v1.5.2**：Web / Desktop 后台任务与自动化任务、提问卡与实时思考，以及用 `agentica watch` 跟踪本机之外的长任务。详见 [Release-v1.5.2](https://github.com/shibing624/agentica/releases/tag/v1.5.2)

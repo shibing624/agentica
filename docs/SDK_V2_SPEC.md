@@ -26,7 +26,7 @@ from agentica import (
 
 | Layer | Module | Exports |
 |---|---|---|
-| L0 LLM | `agentica.llm` | create_model, OpenAIModel, OpenAIResponsesModel, AnthropicModel, OllamaModel, LiteLLMModel, KimiModel, complete, stream_llm, complete_sync, register_llm_provider, list_llm_providers, Model, Message, Usage, CostTracker |
+| L0 LLM | `agentica.llm` | create_model, OpenAIModel, OpenAIResponsesModel, AnthropicModel, GeminiModel, OllamaModel, LiteLLMModel, KimiModel, complete, stream_llm, complete_sync, register_llm_provider, list_llm_providers, Model, Message, Usage, CostTracker |
 | L1 Loop | `agentica.run` | run, stream, run_sync, stream_sync, agent_loop, iter_run, TurnStep, Event, `*Event`, RunResult, RunOptions, RunMetadata, RunBreakReason, RunConfig, RunState |
 | L2 Middleware | `agentica.middleware` | Middleware, MiddlewareChain, ModelCallRequest, ToolCallRequest, ToolCallOutcome, PermissionMiddleware, PermissionPolicy, ApprovalHandler, CompactionMiddleware, MemoryMiddleware, GuardrailMiddleware, SkillMiddleware, EvolutionMiddleware, GitSnapshotMiddleware, ShellHookMiddleware |
 | L2 Toolsets | `agentica.toolsets` | Toolset, FileToolset, ShellToolset, WebToolset, register_web_search_backend, TodoToolset, MemoryToolset, VisionToolset, SubagentToolset, SkillToolset, MCPToolset, MultiMCPToolset, BrowserToolset, WorktreeToolset, AskUserToolset, CronToolset, SupervisionToolset, GoalToolset |

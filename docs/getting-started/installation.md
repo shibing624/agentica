@@ -69,6 +69,7 @@ Desktop 安装包自带 Python 和同版本的 `agentica`、`agentica-gateway`�
 | 智谱 ZhipuAI | **零成本起步**（glm-4.7-flash 免费、128k、支持工具调用） | `ZAI_API_KEY` | 也接受 `ZHIPUAI_API_KEY` |
 | OpenAI | 生态最完整 | `OPENAI_API_KEY` | |
 | Anthropic Claude | 长上下文 / 推理 | `ANTHROPIC_API_KEY` | |
+| Google Gemini | 多模态（图片 / PDF / 音频 / 视频） | `GEMINI_API_KEY` | 也接受 `GOOGLE_API_KEY` |
 | DeepSeek | 性价比 | `DEEPSEEK_API_KEY` | |
 | Moonshot Kimi | 中文长文本 | `MOONSHOT_API_KEY` | |
 | 通义 Qwen / DashScope | 阿里云 | `DASHSCOPE_API_KEY` | |
@@ -81,6 +82,7 @@ Desktop 安装包自带 Python 和同版本的 `agentica`、`agentica-gateway`�
 export ZAI_API_KEY="your-api-key"          # 推荐：智谱免费 glm-4.7-flash
 # export OPENAI_API_KEY="sk-xxx"
 # export ANTHROPIC_API_KEY="sk-ant-xxx"
+# export GEMINI_API_KEY="your-api-key"
 # export DEEPSEEK_API_KEY="your-api-key"
 # export ARK_API_KEY="your-api-key"        # 火山引擎，跑豆包模型
 ```

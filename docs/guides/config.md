@@ -31,6 +31,7 @@ profiles:
     context_window: 1000000
     compact_token_limit: 300000    # 上下文达到 30 万 token 时提前触发换窗压缩
     temperature: 0.7
+    # supports_images: true        # 覆盖图片输入能力（Web / 桌面端 / Gateway 生效）
 
     # 可选：给子任务（task）和后台记忆提取配一个更便宜、更快的副模型
     auxiliary_model:
@@ -38,8 +39,9 @@ profiles:
       model_name: glm-4.7-flash
       base_url: https://open.bigmodel.cn/api/paas/v4
       api_key: your-zhipu-key
+      # reasoning_effort: low
 
-    # 可选：主模型 5xx / 429 / 超时后按顺序换这些模型。字段与 auxiliary_model 相同。
+    # 可选：主模型 5xx / 429 / 404 / 超时后按顺序换这些模型。字段与 auxiliary_model 相同。
     fallback_models:
       - model_provider: zhipuai
         model_name: glm-4.7-flash
@@ -144,19 +146,20 @@ agentica --profile gpt_responses
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `model_provider` | `str` | 提供商标识，如 `openai`、`anthropic`、`deepseek`、`zhipuai`、`qwen`、`moonshot`、`ark`、`ollama` |
+| `model_provider` | `str` | 提供商标识，如 `openai`、`anthropic`、`gemini`、`deepseek`、`zhipuai`、`qwen`、`moonshot`、`ark`、`ollama` |
 | `model_name` | `str` | 模型 ID，如 `gpt-4o`、`claude-sonnet-4-20250514`、`deepseek-chat`、`glm-4.7-flash` |
 | `base_url` | `str` | API 接口地址（官方地址或你的代理网关地址） |
 | `api_key` | `str` | API 密钥 |
 | `auxiliary_model` | `dict` | 副模型配置块（支持与主模型相同的字段），用于只读专家、记忆提取、`/goal` 裁判等；不配则复用主模型。`worker` 默认继承当前主模型 |
-| `fallback_models` | `list` | 主模型遇到 5xx、429、超时或内容过滤后按顺序尝试的模型块；同厂商继承主模型的地址和 key |
+| `fallback_models` | `list` | 主模型遇到 5xx、429、超时或内容过滤后按顺序尝试的模型块；遇到 404 时不在主模型上重试，直接切换。同厂商继承主模型的地址和 key |
 | `auto_review_model` | `dict` | 可选，auto 档 LLM 审查使用的模型块（结构同 `auxiliary_model`）；不配则用 `auxiliary_model`，再退回主模型 |
 | `wire_api` | `str` | 仅 `model_provider: openai` 使用：`chat_completions`（默认）或 `responses`（启用 OpenAI Responses API） |
-| `reasoning_effort` | `str` | Chat Completions 思考强度（如 `low` / `medium` / `high` / `max`），原样传给服务端 |
+| `reasoning_effort` | `str` | 思考强度（如 `low` / `medium` / `high` / `max`）。Chat Completions 原样传给服务端；`gemini` 映射为 `thinkingConfig`，也接受 `off` 或带引号的整数预算字符串（如 `"4096"`） |
 | `reasoning` | `str` | Responses API 思考强度（仅 `wire_api: responses` 时生效） |
 | `max_tokens` | `int` | 单次回复的最大输出 token 数 |
 | `context_window` | `int` | 模型上下文窗口大小（用于状态栏显示和压缩水位计算，覆盖内置目录默认值） |
 | `compact_token_limit` | `int \| str` | 压缩工作阈值；`>= 900K` 窗口默认 `400000`，传 `"off"` / `"max"` / `"unlimited"` 关闭软上限（见 [上下文压缩](../advanced/compression.md)） |
+| `supports_images` | `bool` | 是否支持图片输入；不填时按模型目录推断。该 profile 字段由 Gateway（Web / 桌面端 / IM）读取，也可在 Web 设置的模型配置中修改 |
 | `temperature` / `top_p` | `float` | 采样温度与 top_p |
 | `extra_body` | `dict` | 原样透传给请求体的额外 JSON 字段 |
 | `extra_headers` | `dict` | 原样透传的 HTTP 请求头（非 `anthropic` 提供商使用） |

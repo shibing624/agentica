@@ -9,6 +9,7 @@ Agentica SDK v2 统一通过 `"provider:model_id"` 字符串、`create_model()` 
 | `openai` | `OpenAIModel` | `gpt-4o`, `gpt-4o-mini` | `OPENAI_API_KEY` |
 | `openai-responses` | `OpenAIResponsesModel` | `gpt-5.6-sol` | `OPENAI_API_KEY` |
 | `anthropic` | `AnthropicModel` | `claude-sonnet-4-6` | `ANTHROPIC_API_KEY` |
+| `gemini` / `google` | `GeminiModel` | `gemini-2.5-flash` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
 | `deepseek` | `create_model("deepseek:...")` | `deepseek-chat`, `deepseek-reasoner` | `DEEPSEEK_API_KEY` |
 | `zhipuai` / `zai` | `create_model("zhipuai:...")` | `glm-4.7-flash` | `ZAI_API_KEY` / `ZHIPUAI_API_KEY` |
 | `qwen` | `create_model("qwen:...")` | `qwen-plus`, `qwen-max` | `DASHSCOPE_API_KEY` |
@@ -105,6 +106,29 @@ from agentica.llm import AnthropicModel
 agent = Agent(model=AnthropicModel(id="claude-sonnet-4-6"))
 print(run_sync(agent, "Explain quantum computing").content)
 ```
+
+### Google Gemini（原生协议）
+
+`GeminiModel` 直接调用 Gemini 原生 `generateContent` / `streamGenerateContent` 接口，无需额外 SDK，支持流式输出、工具调用、结构化输出、思考，以及图片、PDF、音频和视频输入。
+
+```python
+from agentica import Agent, run_sync
+from agentica.llm import GeminiModel
+
+agent = Agent(model=GeminiModel(id="gemini-2.5-flash", reasoning_effort="low"))
+print(run_sync(agent, "用一句话介绍杭州").content)
+
+# Gemini 协议中转网关（如 NewAPI / XHub）
+relay = GeminiModel(
+    id="gemini-2.5-flash",
+    base_url="https://your-relay.example.com",
+    api_key="your-relay-key",
+)
+```
+
+- `reasoning_effort` 可取 `off` / `none` / `minimal` / `low` / `medium` / `high` / `max` 或整数预算字符串；`thinking_config` 可直接传入 Gemini 的 `thinkingConfig`，优先级更高。
+- 自定义 `base_url` 指向非 `googleapis.com` 域名时，除 `x-goog-api-key` 外还会附带 `Authorization: Bearer <api_key>`。
+- CLI 与 Web 在 profile 中写 `model_provider: gemini` 即可。
 
 ### Kimi Coding
 

@@ -68,18 +68,25 @@ brew upgrade --cask shibing624/tap/agentica
 ### 会话侧栏
 
 - 侧栏默认同时显示 **gateway 会话与 CLI 会话**（设置 › 常规「显示 CLI 会话」`show_cli_sessions` 默认开启，可随时关闭）；SDK 脚本和没有记录来源的旧日志不进这个列表。正在运行、有子代理或 CLI 进程忙碌的会话显示为工作态（而非未读），并始终列出。接口是 `GET /api/sessions?scope=recent|all&recent_days=30`，默认 `recent`；响应含 `hidden`（被折叠的较早/归档会话数），会话行由 `agentica.session.catalog` 产出。
-- 置顶会话固定显示在对应工作区顶部（标题前带置顶图标），归档会话按状态分组，支持工作区一键归档；新建会话与 CLI、IM 统一使用 `s_*` ID 格式，兼容历史 uuid4 会话。
+- 置顶会话固定显示在对应工作区顶部（标题前带置顶图标），归档会话在侧栏筛选菜单中切换（隐藏已归档 / 全部对话 / 仅显示已归档），支持工作区一键归档；新建会话与 CLI、IM 统一使用 `s_*` ID 格式，兼容历史 uuid4 会话。
 - 左侧大纲 `ChatNav` 与消息分页解耦：全局轮次索引与大纲缓存在 SQLite `session_read_cache.db` 中，支持双向窗口分页跳转；右侧文件预览切换标签、会话或面板时会保留滚动位置。
 - `recent` 由 `agentica.session.catalog.list_catalog` 统一折叠超过 `recent_days` 天的会话（计入 `hidden`），不再按来源豁免；在跑、有后台任务、置顶的不折叠，归档的只在归档视图。`all` 去掉天窗口，仍不含 SDK 和无来源的旧日志。
 - 来源、可见性和标题统一由 `agentica.session.catalog` 读取 `<session_id>.meta.json`：识别 `gateway` / `cli` / 各 IM 渠道 / `cron`，无字段时按 CLI 偏好、`last_read_at`、旧 channel id 推断 `source` 与 `origin`，标题走 `SessionLog.display_title`。
-- 每个项目分组默认显示 5 条，当前会话和运行中的会话不会被折叠；搜索同时匹配标题、项目名和首条消息。
+- 每个项目分组默认显示 5 条，当前会话和运行中的会话不会被折叠。
+- 搜索匹配项目名，并全文检索会话标题、用户提问、助手回复、思考过程和工具调用/结果。全文命中项分别标为「标题 / 问 / 答 / 思 / 具」，点击可跳到对应轮次。跨会话搜索走 `GET /api/sessions/search`，数据来自 `session_index.db` 中按日志字节偏移增量更新的 SQLite FTS5 索引；传入 `session_id` 时只搜单个会话。
+- 会话行不显示时间，悬停卡片在标题右侧给出大致时间。有启用中的定时任务固定投递到该会话时，标题右侧显示闹钟图标。
 - 实测 5000 个会话：默认请求约 0.4 秒、12KB（原来约 5.5 秒、1.9MB）。
 
 ### 近期新增能力
 
 - **会话分享（Share Dock）**：支持单轮与多轮/整会话分享，导出 PNG 图片（长图预警）、离线 HTML（自动内联 KaTeX 样式与 woff2 字体）、Markdown，或上传 COS 生成在线链接；开启隐私脱敏，基于消息身份锚定轮次。
-- **Computer Use 悬浮预览与独立窗口（`/cua-pip`）**：CUA 工具截图经有界帧缓存（持久化到 `$AGENTICA_CACHE_DIR/images/`）通过 HTTP/SSE 旁路推送，不进入 LLM 上下文或 JSONL；支持页面内悬浮窗、记忆尺寸位置，以及独立 `/cua-pip` 画中画窗口。
-- **插件、MCP、Skills 与 CLI 工具管理**：插件页统一提供内置工具浏览、MCP 服务增删改与外部导入（Claude Code / Codex，支持切换 `defer_loading`）、用户自有 Skills 增删改与上传（打包内置技能只读），以及本地 CLI 工具管理（`$AGENTICA_HOME/cli_tools.json`）；编辑器以对话框打开并附完整字段标签。
+- **Computer Use 悬浮预览与独立窗口（`/cua-pip`）**：CUA 工具截图经有界帧缓存（持久化到 `$AGENTICA_CACHE_DIR/images/`）通过 HTTP/SSE 旁路推送，不进入 LLM 上下文或 JSONL；支持页面内悬浮窗、记忆尺寸位置，以及独立 `/cua-pip` 画中画窗口。等待审批或等待回复时窗口显示暂停状态，并保持可见直到处理完成。
+- **子智能体对话**：右上角后台任务面板和会话详情面板列出当前会话的子智能体。在会话详情面板点击子智能体行，或在后台任务面板展开该行后点「进入对话」，即可在主区打开（左上角面包屑返回主会话或切换其他子智能体）；点击行尾 `>` 在右侧栏并排打开。两处都能直接追问或停止。对已结束的子智能体追问时，新一轮的结果不自动回报主会话；并入主 Agent 正在运行的一轮时，该轮仍照常回报。回复支持复制、点赞、点踩、分叉为新会话和分享。
+- **源码预览**：右侧栏的代码文件使用 CodeMirror 6 预览，支持 40+ 种语言高亮和行号。焦点在预览内时按 `Cmd/Ctrl+F` 打开文件内查找，可切换区分大小写、全词匹配和正则。
+- **图片预览**：运行中的过程区在折叠状态下也会显示正在分析的图片缩略图；同一组多张图片打开后可用按钮或 `←` / `→` 切换。`analyze_image` 读过的本地图片会缓存到 `$AGENTICA_CACHE_DIR/images/`，原文件失效后仍可预览。
+- **恢复排队消息**：停止当前回合后，若输入框为空且还有排队消息，点击发送按钮或按 `Enter` 继续发送。
+- **模型配置**：设置中的模型配置可指定「图片输入（`supports_images`）」为自动、启用或禁用，并为辅助模型单独设置 `reasoning_effort`。
+- **插件、MCP、Skills 与 CLI 工具管理**：插件页统一提供内置工具浏览、MCP 服务增删改与外部导入（Claude Code / Codex / Kimi Code / ZCode / Antigravity，支持切换 `defer_loading`）、用户自有 Skills 增删改与上传（打包内置技能只读），以及本地 CLI 工具管理（`$AGENTICA_HOME/cli_tools.json`）；编辑器以对话框打开并附完整字段标签。
 - **中断一键续跑与轨迹联动**：因重启/中断停下的会话展示一键续跑横幅；Trace 页面提供精简的 CLI 恢复命令 `agentica resume <id>`。
 
 ---

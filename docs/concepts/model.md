@@ -12,6 +12,7 @@ from agentica import Agent, create_model
 # 方式一：直接传 "provider:model_id" 字符串给 Agent / agent_loop / presets
 agent = Agent(model="openai:gpt-4o-mini")
 agent = Agent(model="anthropic:claude-sonnet-4-6")
+agent = Agent(model="gemini:gemini-2.5-flash")
 agent = Agent(model="deepseek:deepseek-chat")
 agent = Agent(model="zhipuai:glm-4.7-flash")
 agent = Agent(model="qwen:qwen-plus")
@@ -34,6 +35,7 @@ agent = Agent(model=model)
 | `openai` | `OPENAI_API_KEY` | OpenAI Chat Completions (`OpenAIModel`) |
 | `openai-responses` | `OPENAI_API_KEY` | OpenAI Responses API (`OpenAIResponsesModel`) |
 | `anthropic` | `ANTHROPIC_API_KEY` | Anthropic Claude (`AnthropicModel`) |
+| `gemini` / `google` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` | 原生 Google Gemini (`GeminiModel`) |
 | `ollama` | 无需 Key | 本地 Ollama (`OllamaModel`) |
 | `litellm` | 按路由 | LiteLLM 通用适配 (`LiteLLMModel`) |
 | `kimi` / `moonshot` | `MOONSHOT_API_KEY` | Moonshot / Kimi (`KimiModel`) |
@@ -69,6 +71,7 @@ from agentica.llm import (
     OpenAIModel,
     OpenAIResponsesModel,
     AnthropicModel,
+    GeminiModel,
     OllamaModel,
     LiteLLMModel,
     KimiModel,
@@ -76,6 +79,7 @@ from agentica.llm import (
 
 model = OpenAIModel(id="gpt-4o", temperature=0.7, max_tokens=4096)
 claude = AnthropicModel(id="claude-sonnet-4-6", max_tokens=8192)
+gemini = GeminiModel(id="gemini-2.5-flash", reasoning_effort="low")
 local = OllamaModel(id="llama3.1")
 ```
 
@@ -114,7 +118,7 @@ from agentica import Agent, create_model
 agent = Agent(
     model="openai:gpt-4o",
     auxiliary_model=create_model("deepseek:deepseek-chat"),    # 记忆抽取、纠正分类、/goal 裁判
-    fallback_models=[create_model("zhipuai:glm-4.7-flash")],   # 主模型 5xx / 429 / 超时后切换
+    fallback_models=[create_model("zhipuai:glm-4.7-flash")],   # 主模型 5xx / 429 / 404 / 超时后切换
 )
 ```
 
@@ -145,6 +149,7 @@ model = OpenAIModel(
 | `max_tokens` | `int` | 最大输出 token 数 |
 | `timeout` | `int` | 请求超时秒数 |
 | `context_window` | `int` | 上下文窗口大小（自动按模型目录解析，可覆盖） |
+| `supports_images` | `bool` | 是否支持图片输入（自动按模型目录解析，可覆盖） |
 | `response_format` | `Any` | 响应格式 |
 
 ## 内置运行时安全机制
@@ -154,7 +159,7 @@ model = OpenAIModel(
 | **Death Spiral 检测** | 连续 5 轮全部工具调用失败时自动停止 |
 | **Cost Budget** | `CostTracker` 实时计费，超过 `RunOptions(max_cost_usd=...)` 自动停止 |
 | **Max Tokens Recovery** | 输出因 `max_tokens` 截断时自动续写重试 |
-| **API 重试与跨厂商切换** | 429 / 503 / timeout 指数退避重试，耗尽后按 `fallback_models` 逐调用切换 |
+| **API 重试与跨厂商切换** | 429 / 503 / timeout 指数退避重试，耗尽后按 `fallback_models` 逐调用切换；404 不重试，直接切换到备用模型 |
 | **单触发点上下文压缩** | 到 `compact_token_limit` 线先由 Layer 1 修剪旧工具结果头尾，达不到 50% 水位则由 Layer 2 空窗换窗 |
 
 当安全检查中断循环时，Runner 不会把英文错误拼进回复正文，而是写入 `RunResult.break_reason`（`RunBreakReason` 枚举）：

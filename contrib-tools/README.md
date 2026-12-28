@@ -84,3 +84,7 @@ from agentica_contrib_tools.sql_tool import SQLTool
 | Integrations | `airflow_tool` | `AirflowTool` |
 | Integrations | `memori_tool` | `MemoriTool` |
 | Integrations | `resend_tools` | `ResendTools` |
+
+> `AirflowTool.save_dag_file` / `read_dag_file` only accept a `dag_file` path
+> relative to and inside `dags_dir`. Absolute paths and paths that escape
+> `dags_dir` raise `ValueError`.

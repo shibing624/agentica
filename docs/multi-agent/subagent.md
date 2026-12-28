@@ -104,6 +104,14 @@ Do not create or modify files.
 /agents remove data-analyst     # 删除最高优先级的用户/项目定义
 ```
 
+## Web 与桌面端
+
+在 [Web 与桌面端](../advanced/gateway.md) 中，当前会话的子智能体列在右上角后台任务面板和会话详情面板里。标题固定为首轮任务，后续追问不会改名。
+
+- **打开**：在会话详情面板点击子智能体行，或在后台任务面板展开该行后点「进入对话」，即可在主区打开，左上角面包屑可返回主会话或切换同会话的其他子智能体（含嵌套子智能体）；点击行尾 `>` 在右侧栏标签页并排打开。
+- **追问与停止**：两处都使用与主聊天相同的输入框，运行中或已结束的子智能体都可以继续追问。对已结束的子智能体追问时，新一轮的结果不自动回报主会话；并入主 Agent 正在运行的一轮时，该轮仍照常回报。主 Agent 委派的内容以「主智能体委派」卡片区分。
+- **回复操作**：支持复制、点赞、点踩、分享，以及从某条回复分叉出一条新的顶层会话。
+
 ## SDK v2 调用
 
 ### 1. 通过 Preset 或 `SubagentToolset` 让宿主 Agent 自动委派
@@ -192,6 +200,7 @@ async def main():
 asyncio.run(main())
 ```
 
+- **用户直发追问**：`registry.send_input(parent, agent_id, message, from_user=True)` 以用户身份投递，不加父代理前缀。由它新开的一轮结束后不自动回报父代理；若并入父代理发起的运行中一轮，该轮仍照常回报。子代理调用 `report_to_parent` 仍会通知父代理。
 - **并发上限**：每个父会话默认并发 **8** 个（可配置 1–16：`config.yaml` 中 `settings.max_concurrent_subagents` 或 SDK `ToolConfig(max_concurrent_subagents=16)`）。
 - **主动汇报**：后台子代理可调用 `report_to_parent(message)` 推送阶段性重要进展；长输出自动按父会话文件读取能力落盘到 `tool-results/` 或截断。
 - **停止与清理**：`registry.stop_task(parent, agent_id, run_id)` 仅取消当前执行并保留子会话上下文；`await parent.close()` 停止并等待全部剩余后台任务。

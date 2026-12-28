@@ -75,7 +75,7 @@ from agentica import (
 ```python
 from agentica.llm import (
     create_model,
-    OpenAIModel, OpenAIResponsesModel, AnthropicModel,
+    OpenAIModel, OpenAIResponsesModel, AnthropicModel, GeminiModel,
     OllamaModel, LiteLLMModel, KimiModel,
     complete, stream_llm, complete_sync,
     register_llm_provider, unregister_llm_provider, list_llm_providers,

@@ -14,6 +14,8 @@ Agentica 只有一个压缩触发点：工作窗口的换窗线。线以下历�
 | **Layer 1: 修剪旧工具结果** | 到达换窗线：`compact_token_limit`（未设置时 `>= 900K` 窗口默认 `400,000`，其余为窗口的 **95%**） | 把早期轮次超过 4,096 字符的工具结果一次性修剪为「前 1,000 + 中段标记 + 后 1,000」。优先保护近期已读输出，只有修剪后能降到工作窗口 **50%** 以下才应用；仍不够则一个字都不改，直接进入 Layer 2。工具参数与当前活跃轮绝不触碰 | 中段标记附带 tool-call id，Agent 用 `search_session(uuid="<id>")` 取回全文 |
 | **Layer 2: 开启新窗口并交接笔记** | 同一换窗线上修剪不够时（或手动 `/compact`） | 主模型按两段式结构（`## Standing Facts & Constraints`、`## Active Working State`）更新 `<session>.notes.md`（覆盖前快照到 `<session>.notes.history.json`）；随后开启新窗口，注入 `<context_window>`（含 Window TOC）、`<session_notes>`、`<recent_context>`、`<active_work>` 与 `<dropped_span>` | 完整原始历史仍在 `.jsonl` 里，通过 `search_session` 按关键词、`[uuid]` 或 `recent_windows` 查回 |
 
+`<recent_context>` 保留最近的原文对话，默认剔除失败的工具调用及其报错输出，并注明这些内容只是历史参考。若写交接笔记的请求超出窗口，会改用逐级压缩的对话摘要重试，并按剩余窗口空间收紧输出上限。
+
 > **水位校准**：不同厂商对推理块、图片或长文本的计数可能高于本地估算。Agentica 根据接口实际返回的 prompt token 数自动校准水位比例，防止本地估算偏低漏触发。
 
 ---
@@ -87,7 +89,7 @@ agentica --no-evict --no-auto-compact
 
 | 工具 | 查什么 | 适用场景 |
 |---|---|---|
-| **`search_session`** | 当前会话完整 JSONL 日志（含所有换窗前对话与工具结果）及 `<session>.notes.md` | 找回本会话早期的报错、文件内容或命令输出 |
+| **`search_session`** | 当前会话完整 JSONL 日志（含所有换窗前对话、思考过程、工具调用与结果）及 `<session>.notes.md` | 找回本会话早期的报错、文件内容或命令输出 |
 | **`search_memory`** | 跨会话长期记忆（`MEMORY.md` 条目与归档） | 查找以前其他会话沉淀的偏好与规范 |
 
 ---

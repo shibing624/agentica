@@ -277,7 +277,7 @@ await run(agent, "你好", session=session)
 ```python
 from agentica import create_model, Model, Message
 from agentica.llm import (
-    OpenAIModel, OpenAIResponsesModel, AnthropicModel,
+    OpenAIModel, OpenAIResponsesModel, AnthropicModel, GeminiModel,
     OllamaModel, LiteLLMModel, KimiModel,
     complete, stream_llm, complete_sync,
     register_llm_provider, list_llm_providers,
