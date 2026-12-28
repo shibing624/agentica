@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING
 
-__version__ = "1.7.0"
+__version__ = "1.7.1"
 
 _LAZY_ATTRS: dict[str, str] = {
     "AirflowTool": "agentica_contrib_tools.airflow_tool",

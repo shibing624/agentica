@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-28
+
+#### security
+
+- **修复 `AirflowTool` 路径穿越（CWE-22）**：`agentica_contrib_tools/airflow_tool.py` 的 `save_dag_file` / `read_dag_file` 此前直接 `self.dags_dir.joinpath(dag_file)`，模型传入的 `dag_file` 可用 `../`、绝对路径或指向目录外的符号链接读写 `dags_dir` 之外的任意文件；现经 `_safe_path()` 统一校验（拒绝绝对路径，`resolve()` 后用 `is_relative_to(dags_dir)` 判定），越界抛 `ValueError`，子目录内路径保持可用，并新增 `contrib-tools/tests/test_airflow_tool.py` 回归用例。
+
 #### features
 
 - **右侧边栏源码预览升级为 CodeMirror 6 懒加载视图（`web/src/workspace/codeViewer/`）**：

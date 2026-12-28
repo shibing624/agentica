@@ -32,12 +32,12 @@ class AirflowTool(Tool):
 
         Args:
             `contents` (str): The contents of the DAG.
-            `dag_file` (str): The name of the file to save to.
+            `dag_file` (str): The name of the file to save to, relative to `dags_dir`.
 
         Returns:
             str: The absolute file path.
         """
-        file_path = self.dags_dir.joinpath(dag_file)
+        file_path = self._safe_path(dag_file)
         logger.debug(f"Saving contents to {file_path}")
         if not file_path.parent.exists():
             file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -49,11 +49,25 @@ class AirflowTool(Tool):
         """Reads an Airflow DAG file `dag_file` and returns the contents.
 
         Args:
-            `dag_file` (str): The name of the file to read.
+            `dag_file` (str): The name of the file to read, relative to `dags_dir`.
 
         Returns:
             str: The contents of the file.
         """
         logger.info(f"Reading file: {dag_file}")
-        file_path = self.dags_dir.joinpath(dag_file)
+        file_path = self._safe_path(dag_file)
         return file_path.read_text()
+
+    def _safe_path(self, dag_file: str) -> Path:
+        """Resolves `dag_file` under `dags_dir`, rejecting paths that escape it.
+
+        Absolute paths, `..` traversal and symlinks pointing outside `dags_dir`
+        are all rejected. Files in subdirectories of `dags_dir` remain allowed.
+        """
+        if not dag_file or Path(dag_file).is_absolute():
+            raise ValueError(f"Invalid dag_file {dag_file!r}: must be a relative path")
+        base = self.dags_dir.resolve()
+        file_path = (base / dag_file).resolve()
+        if not file_path.is_relative_to(base):
+            raise ValueError(f"Invalid dag_file {dag_file!r}: path must stay inside {base}")
+        return file_path
