@@ -473,6 +473,42 @@ class TestEveryReaderAgrees:
             assert other[1]["tool_calls"][0]["id"] == "call_g1"
             assert log.load(model="gemini-4-hydrogen")[1]["tool_calls"][0]["extra_content"] == sig
 
+    def test_message_level_reasoning_details_kept_for_same_model_and_stripped_for_other(self):
+        detail = {
+            "id": "call_rd9",
+            "format": "google-gemini-v1",
+            "index": 0,
+            "type": "reasoning.encrypted",
+            "data": "AY89a1/fake==",
+        }
+        calls = [{
+            "id": "call_rd9",
+            "type": "function",
+            "function": {"name": "execute", "arguments": "{}"},
+        }]
+        pdata = {"reasoning_details": [detail]}
+        with tempfile.TemporaryDirectory() as tmp:
+            log = SessionLog("reasoning-details-switch", base_dir=tmp)
+            log.append_event("session_meta", model="Gemini-4-Hydrogen")
+            log.append("user", "q1")
+            log.append("assistant", "", tool_calls=calls, provider_data=pdata)
+            log.append("tool", "ok", tool_call_id="call_rd9", tool_name="execute")
+            log.append("assistant", "done", model="Gemini-4-Hydrogen")
+            log.append_event("model_switch", **{"from": {"model": "Gemini-4-Hydrogen"}, "to": {"model": "minimax-m4-external"}})
+            log.append("user", "q2")
+            log.append("assistant", "ok2", model="minimax-m4-external")
+
+            # Same model resume: the encrypted details replay verbatim.
+            same = log.load(model="Gemini-4-Hydrogen")
+            assert same[1]["provider_data"]["reasoning_details"] == [detail]
+
+            # Different model resume: issuer-bound details go, tool call stays.
+            other = log.load(model="gemini-helium")
+            assert "reasoning_details" not in (other[1].get("provider_data") or {})
+            assert other[1]["tool_calls"][0]["id"] == "call_rd9"
+            # And the stored log is not mutated by the cross-model read.
+            assert log.load(model="Gemini-4-Hydrogen")[1]["provider_data"]["reasoning_details"] == [detail]
+
     def test_tool_call_extra_content_respects_compact_boundary_model(self):
         sig = {"google": {"thought_signature": "AY89a1/post_boundary_sig=="}}
         calls = [{

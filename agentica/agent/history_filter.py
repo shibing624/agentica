@@ -244,6 +244,26 @@ def _tool_calls_have_provider_state(tool_calls: Optional[List[dict]]) -> bool:
     )
 
 
+def reasoning_details_on_provider_data(message) -> list:
+    """Message-level ``reasoning_details`` an OpenAI-wire adapter stored.
+
+    Some Gemini-compatible proxies return each tool call's thought signature
+    as an encrypted reasoning detail on the assistant message
+    (``reasoning_details: [{id, type: "reasoning.encrypted", data, ...}]``,
+    the ``id`` matching the tool_call id) instead of on the tool_call. Stored
+    on ``provider_data`` — provider-bound replay state, dropped by the
+    portable-history rewrite like the rest of it. Returns [] unless every
+    entry is well-formed (has an id and data).
+    """
+    pdata = message.provider_data
+    if not isinstance(pdata, dict):
+        return []
+    details = pdata.get("reasoning_details")
+    if not isinstance(details, list):
+        return []
+    return [d for d in details if isinstance(d, dict) and d.get("id") and d.get("data")]
+
+
 def _tool_calls_from_blocks(content) -> List[dict]:
     """OpenAI-shape ``tool_calls`` for the ``tool_use`` blocks of a Claude turn."""
     return [
@@ -400,7 +420,9 @@ def carries_signed_thinking(messages: List[Message]) -> bool:
 
     ``thinking`` / ``redacted_thinking`` blocks, Gemini native ``gemini_parts``
     carrying ``thoughtSignature``, and non-portable fields on ``tool_calls``
-    (such as Gemini's ``extra_content.google.thought_signature``) only verify
+    (such as Gemini's ``extra_content.google.thought_signature``) and
+    message-level ``reasoning_details`` (encrypted thought signatures some
+    Gemini-compatible proxies return on the assistant message) only verify
     on the model that issued them.
     """
     return any(
@@ -410,6 +432,7 @@ def carries_signed_thinking(messages: List[Message]) -> bool:
             or _content_has_block_type(m.content, "redacted_thinking")
             or _tool_calls_have_provider_state(m.tool_calls)
             or _provider_data_has_gemini_signature(m.provider_data)
+            or reasoning_details_on_provider_data(m)
         )
         for m in messages
     )

@@ -49,3 +49,7 @@ class StreamData:
     response_reasoning_content: str = ""
     response_audio: Optional[dict] = None
     response_tool_calls: Optional[List[Any]] = None
+    # Message-level reasoning details (encrypted thought signatures some
+    # Gemini-compatible proxies attach to the assistant message), accumulated
+    # from stream deltas for same-session replay.
+    response_reasoning_details: Optional[List[Any]] = None

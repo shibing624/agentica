@@ -326,6 +326,104 @@ class TestAnthropicFormatsReplayedHistory(unittest.TestCase):
         self.assertEqual(len(results), 1)
 
 
+class TestMessageLevelReasoningDetailsReplay(unittest.TestCase):
+    """Gemini-compatible proxies put the thought signature on the message.
+
+    Live (Gemini-4-Hydrogen via a Vertex-fronting proxy): the signature of
+    each tool call arrives as ``reasoning_details: [{id, type:
+    "reasoning.encrypted", data, ...}]`` on the assistant message — the
+    ``id`` matching the tool_call id — and replaying the round without it
+    answers 400 "assistant tool_calls require reasoning_details returned by
+    the previous Gemini response". Unlike the official OpenAI-compat Gemini
+    endpoint, the placeholder signature does NOT satisfy this one; only the
+    exact encrypted details replay. They are stored on ``provider_data`` so
+    the same wire sends them back while a model switch drops them.
+    """
+
+    DETAIL = {
+        "id": "call_rd_1",
+        "format": "google-gemini-v1",
+        "index": 0,
+        "type": "reasoning.encrypted",
+        "data": "AY89a1/encrypted==",
+    }
+
+    def _round(self) -> list:
+        return [
+            Message(role="user", content="run pwd"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{
+                    "id": "call_rd_1",
+                    "type": "function",
+                    "function": {"name": "execute", "arguments": '{"command":"pwd"}'},
+                }],
+                provider_data={"reasoning_details": [self.DETAIL]},
+            ),
+            Message(role="tool", tool_call_id="call_rd_1", content="/tmp"),
+        ]
+
+    def test_wire_replays_the_details_verbatim(self):
+        wire = OpenAIChat(id="Gemini-4-Hydrogen", api_key="fake").format_messages(self._round())
+        self.assertEqual(wire[1]["reasoning_details"], [self.DETAIL])
+
+    def test_wire_without_details_stays_unchanged(self):
+        history = _replayed_history()  # no provider_data on the assistant turn
+        wire = OpenAIChat(id="Gemini-4-Hydrogen", api_key="fake").format_messages(history)
+        assistant = next(m for m in wire if m.get("tool_calls"))
+        self.assertNotIn("reasoning_details", assistant)
+
+    def test_malformed_details_do_not_reach_the_wire(self):
+        history = self._round()
+        history[1].provider_data = {
+            "reasoning_details": [{"id": "call_rd_1"}, {"no_id": True, "data": "x"}, "junk"]
+        }
+        wire = OpenAIChat(id="Gemini-4-Hydrogen", api_key="fake").format_messages(history)
+        assistant = next(m for m in wire if m.get("tool_calls"))
+        self.assertNotIn("reasoning_details", assistant)
+
+    def test_details_count_as_signed_provider_state(self):
+        from agentica.agent.history_filter import carries_signed_thinking
+
+        self.assertTrue(carries_signed_thinking(self._round()))
+        portable = to_portable_history(self._round())
+        self.assertFalse(carries_signed_thinking(portable))
+        self.assertIsNone(portable[1].provider_data)
+        wire = OpenAIChat(id="Gemini-4-Hydrogen", api_key="fake").format_messages(portable)
+        assistant = next(m for m in wire if m.get("tool_calls"))
+        self.assertNotIn("reasoning_details", assistant)
+
+    def test_extractor_takes_model_extra_and_delta_attribute(self):
+        from agentica.model.openai.chat import _extract_reasoning_details
+
+        class ExtraMsg:
+            reasoning_details = [self.DETAIL]
+
+        class DeltaMsg:
+            pass
+
+        d = DeltaMsg()
+        d.reasoning_details = [self.DETAIL]
+        self.assertEqual(_extract_reasoning_details(ExtraMsg()), [self.DETAIL])
+        self.assertEqual(_extract_reasoning_details(d), [self.DETAIL])
+        self.assertIsNone(_extract_reasoning_details(DeltaMsg()))
+
+    def test_stream_capture_stores_details_on_provider_data(self):
+        """The streaming path accumulates delta details into StreamData and the
+        assembled assistant message carries them on provider_data."""
+        from agentica.model.metrics import StreamData
+
+        sd = StreamData()
+        sd.response_reasoning_details = [self.DETAIL]
+        assistant = Message(role="assistant", content="")
+        assistant.provider_data = {
+            **(assistant.provider_data or {}),
+            "reasoning_details": sd.response_reasoning_details,
+        }
+        self.assertEqual(assistant.provider_data["reasoning_details"], [self.DETAIL])
+
+
 class TestReplayedToolHistoryCapability(unittest.TestCase):
     def test_no_provider_needs_a_replay_capability_flag(self):
         """Every adapter now replays the shared shape, so the flag is gone."""

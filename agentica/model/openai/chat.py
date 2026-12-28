@@ -79,6 +79,24 @@ class OpenAIImageType(Enum, metaclass=OpenAIImageTypeMeta):
 _FOREIGN_CALL_SIGNATURE = {"google": {"thought_signature": "skip_thought_signature_validator"}}
 
 
+def _extract_reasoning_details(obj: Any) -> Optional[List[Dict[str, Any]]]:
+    """Read a message-level ``reasoning_details`` list off a provider object.
+
+    Gemini-compatible proxies fronting Vertex return each tool call's thought
+    signature as an encrypted reasoning detail on the assistant message
+    (``reasoning_details: [{id, type: "reasoning.encrypted", data, ...}]``, the
+    ``id`` matching the tool_call id). The openai schema does not define the
+    field, so the SDK keeps it in ``model_extra``; a stream delta exposes it
+    as a plain attribute. Returns only well-formed detail dicts.
+    """
+    details = obj.reasoning_details if hasattr(obj, "reasoning_details") else None
+    if isinstance(details, dict):
+        details = details.get("reasoning_details")
+    if not isinstance(details, list):
+        return None
+    return [d for d in details if isinstance(d, dict) and d.get("id") and d.get("data")] or None
+
+
 def _next_unique_tool_call_id(original: str, seen: set[str]) -> str:
     """Return a <=40-char unique replacement id for a duplicated tool_call_id."""
     tail = original[-28:]
@@ -941,7 +959,10 @@ class OpenAIChat(Model):
         opus / glm / deepseek / hy4 / gpt chat endpoints).
         """
         # Imported here: agentica.agent imports this module.
-        from agentica.agent.history_filter import claude_blocks_to_shared_shape
+        from agentica.agent.history_filter import (
+            claude_blocks_to_shared_shape,
+            reasoning_details_on_provider_data,
+        )
 
         formatted = []
         seen_tc_ids: set[str] = set()
@@ -975,6 +996,10 @@ class OpenAIChat(Model):
                 tc_id = wire.get("tool_call_id")
                 if isinstance(tc_id, str) and tc_id in active_tc_remap:
                     wire["tool_call_id"] = active_tc_remap[tc_id]
+            if wire.get("role") == "assistant" and wire.get("tool_calls"):
+                details = reasoning_details_on_provider_data(message)
+                if details:
+                    wire["reasoning_details"] = details
             formatted.append(wire)
         return formatted
 
@@ -1268,6 +1293,11 @@ class OpenAIChat(Model):
             content=content,
         )
         assistant_message.provider_data = response_message.model_dump(exclude_none=True)
+        reasoning_details = _extract_reasoning_details(response_message)
+        if reasoning_details:
+            merged = dict(assistant_message.provider_data or {})
+            merged["reasoning_details"] = reasoning_details
+            assistant_message.provider_data = merged
         if response_message.tool_calls is not None and len(response_message.tool_calls) > 0:
             try:
                 # ``type`` is the discriminator the runner dispatches on, and
@@ -1451,6 +1481,12 @@ class OpenAIChat(Model):
                         stream_data.response_tool_calls = []
                     stream_data.response_tool_calls.extend(response_delta.tool_calls)
 
+                delta_reasoning_details = _extract_reasoning_details(response_delta)
+                if delta_reasoning_details:
+                    if stream_data.response_reasoning_details is None:
+                        stream_data.response_reasoning_details = []
+                    stream_data.response_reasoning_details.extend(delta_reasoning_details)
+
             if response.usage:
                 self.add_response_usage_to_metrics(metrics=metrics, response_usage=response.usage)
         metrics.response_timer.stop()
@@ -1469,6 +1505,12 @@ class OpenAIChat(Model):
             _tool_calls = self.build_tool_calls(stream_data.response_tool_calls)
             if len(_tool_calls) > 0:
                 assistant_message.tool_calls = _tool_calls
+
+        if stream_data.response_reasoning_details:
+            assistant_message.provider_data = {
+                **(assistant_message.provider_data or {}),
+                "reasoning_details": stream_data.response_reasoning_details,
+            }
 
         if (
             buffer_content_for_claude_xml

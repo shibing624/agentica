@@ -1919,6 +1919,14 @@ class SessionLog:
                             stripped = strip_tool_call_provider_state(tcs)
                             if stripped is not tcs:
                                 msg["tool_calls"] = stripped
+                            # Message-level reasoning details are the same
+                            # kind of issuer-bound replay state: encrypted
+                            # thought signatures the issuing endpoint alone
+                            # verifies. Drop them with the tool-call state.
+                            pdata = msg.get("provider_data")
+                            if isinstance(pdata, dict) and pdata.get("reasoning_details"):
+                                cleaned = {k: v for k, v in pdata.items() if k != "reasoning_details"}
+                                msg["provider_data"] = cleaned or None
                         legacy_assistant = _legacy_anthropic_assistant_blocks(msg.get("content"))
                         if legacy_assistant:
                             msg["content"] = _text_from_content_blocks(legacy_assistant)
