@@ -498,6 +498,9 @@ class OpenAIChat(Model):
     def _has_explicit_output_cap(self) -> bool:
         return self.max_tokens is not None or self.max_completion_tokens is not None
 
+    def get_output_cap(self) -> Optional[int]:
+        return self.max_completion_tokens if self.max_completion_tokens is not None else self.max_tokens
+
     def set_output_cap(self, max_output_tokens: int) -> None:
         if self.max_completion_tokens is not None:
             self.max_completion_tokens = max_output_tokens

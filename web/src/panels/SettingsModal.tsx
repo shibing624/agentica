@@ -55,6 +55,7 @@ async function editProfile(name: string) {
       max_tokens: d.max_tokens ? String(d.max_tokens) : "",
       context_window: d.context_window ? String(d.context_window) : "",
       compact_token_limit: d.compact_token_limit ? String(d.compact_token_limit) : "",
+      supports_images: d.supports_images === true ? "true" : d.supports_images === false ? "false" : "",
       temperature: d.temperature != null ? String(d.temperature) : "",
       top_p: d.top_p != null ? String(d.top_p) : "",
       enable_cache_control: Boolean(d.enable_cache_control),
@@ -63,6 +64,7 @@ async function editProfile(name: string) {
       aux_model: aux.model_name || "",
       aux_base_url: aux.base_url || "",
       aux_api_key: "",
+      aux_reasoning_effort: aux.reasoning_effort || "",
       envRows: Object.entries(d.env || {}).map(([key, value]) => ({ key, value: String(value) })),
     },
   });
@@ -82,9 +84,11 @@ async function saveProfile() {
     model_name: f.aux_model.trim(),
     base_url: f.aux_base_url.trim(),
     api_key: f.aux_api_key || undefined,
+    reasoning_effort: f.aux_reasoning_effort.trim(),
   } : undefined;
   const env: Record<string, string> = {};
   for (const row of f.envRows) if (row.key.trim()) env[row.key.trim()] = row.value;
+  const supportsImages = f.supports_images === "true" ? true : f.supports_images === "false" ? false : null;
   const body = {
     name,
     model_provider: f.model_provider.trim(),
@@ -96,6 +100,7 @@ async function saveProfile() {
     max_tokens: parseInt(f.max_tokens, 10) || undefined,
     context_window: parseInt(f.context_window, 10) || undefined,
     compact_token_limit: parseInt(f.compact_token_limit, 10) || undefined,
+    supports_images: supportsImages,
     temperature: f.temperature.trim() ? parseFloat(f.temperature) : undefined,
     top_p: f.top_p.trim() ? parseFloat(f.top_p) : undefined,
     enable_cache_control: f.enable_cache_control,
@@ -799,6 +804,17 @@ function ProfileForm() {
         {num("compact_token_limit")}
         {num("temperature", "0.1")}
         {num("top_p", "0.05")}
+        <Field label={S.settings.supportsImages}>
+          <select
+            className="pf-input"
+            value={f.supports_images}
+            onChange={(e) => patch({ supports_images: e.target.value as "" | "true" | "false" })}
+          >
+            <option value="">{S.settings.supportsImagesAuto}</option>
+            <option value="true">{S.settings.supportsImagesYes}</option>
+            <option value="false">{S.settings.supportsImagesNo}</option>
+          </select>
+        </Field>
         <label className="pf-check wide">
           <input type="checkbox" checked={f.enable_cache_control} onChange={(e) => patch({ enable_cache_control: e.target.checked })} />
           <span>{S.settings.enableCacheControl}</span>
@@ -814,6 +830,9 @@ function ProfileForm() {
         </Field>
         <Field label="aux model_name">
           <input className="pf-input" value={f.aux_model} onChange={(e) => patch({ aux_model: e.target.value })} />
+        </Field>
+        <Field label="aux reasoning_effort">
+          <input className="pf-input" placeholder="off / low / …" value={f.aux_reasoning_effort} onChange={(e) => patch({ aux_reasoning_effort: e.target.value })} />
         </Field>
         <Field label="aux base_url" wide>
           <input className="pf-input" placeholder={S.settings.auxBaseUrl} value={f.aux_base_url} onChange={(e) => patch({ aux_base_url: e.target.value })} />

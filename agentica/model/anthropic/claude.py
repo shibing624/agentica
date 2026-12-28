@@ -439,6 +439,10 @@ class Claude(Model):
             _request_params.update(self.request_params)
         return _request_params
 
+    def disable_thinking(self) -> None:
+        self.thinking = None
+        self.reasoning_effort = None
+
     def set_output_cap(self, max_output_tokens: int) -> None:
         # A fixed thinking budget must stay below max_tokens, or the request
         # is rejected; keep the requested room for visible output on top of it.

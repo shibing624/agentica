@@ -141,6 +141,23 @@ def extract_app_selector_from_code(code: str) -> str:
     return ""
 
 
+_MOVE_BY_RE = re.compile(r"\bmouseMove\s*\([^)]*\bmoveBy\s*:\s*true\b", re.DOTALL)
+_NORMALIZED_RE = re.compile(r"\bnormalized\s*:\s*true\b")
+_CODE_STEP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_MOVE_BY_RE, "Moving pointer (relative)"),
+    (re.compile(r"\bmouseMove\s*\("), "Moving pointer"),
+    (re.compile(r"\bdrag\s*\("), "Dragging pointer"),
+    (re.compile(r"\bclick\s*\("), "Clicking control"),
+    (re.compile(r"\btypeText\s*\("), "Typing text"),
+    (re.compile(r"\bpressKey\s*\("), "Pressing key"),
+    (re.compile(r"\bscroll\s*\("), "Scrolling window"),
+    (re.compile(r"\bsetValue\s*\("), "Setting field value"),
+    (re.compile(r"\binvoke\s*\("), "Invoking control"),
+    (re.compile(r"\bgetScreenshot\s*\("), "Capturing screenshot"),
+    (re.compile(r"\bgetAccessibilityTree\s*\("), "Reading accessibility tree"),
+)
+
+
 def extract_cua_step(canonical_name: str, args: Dict[str, Any]) -> str:
     if canonical_name == "cua_get_api_reference":
         return "Reading CUA API reference"
@@ -149,6 +166,13 @@ def extract_cua_step(canonical_name: str, args: Dict[str, Any]) -> str:
     desc = args.get("description")
     if isinstance(desc, str) and desc.strip():
         return desc.strip()
+    code = args.get("code")
+    if isinstance(code, str) and code.strip():
+        for pattern, label in _CODE_STEP_PATTERNS:
+            if pattern.search(code):
+                if label == "Moving pointer" and _NORMALIZED_RE.search(code):
+                    return "Moving pointer (normalized)"
+                return label
     return "Running CUA script"
 
 

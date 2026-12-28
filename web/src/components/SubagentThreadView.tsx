@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -50,6 +51,22 @@ import { WorkGroup } from "./WorkGroup";
 const ChatMarkdown = lazy(() => import("./ChatMarkdown").then((m) => ({ default: m.ChatMarkdown })));
 
 const POLL_MS = 2000;
+const FOLLOW_BOTTOM_GAP_PX = 48;
+
+// Keep unsent drafts across agent switches and main/sidebar switches.
+const draftStore = new Map<string, string>();
+const draftKeyOf = (sessionId: string, agentId: string) => `${sessionId}:${agentId}`;
+
+function useLiveClock(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return now;
+}
 
 function statusTone(status: string): string {
   if (status === "running" || status === "queued" || status === "starting" || status === "stopping") return "run";
@@ -211,6 +228,15 @@ export function useSubagentThread(
   return { thread, loading, refresh };
 }
 
+function SubagentSwitcherGlyph() {
+  return (
+    <svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true">
+      <path d="M6 12.7l2.96 2.25c.44.34.67.51.92.54.08.01.16.01.25 0 .25-.03.47-.2.92-.54L14 12.7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M14 7.74l-2.96-2.25c-.44-.34-.67-.51-.92-.54a1 1 0 00-.25 0c-.25.03-.47.2-.92.54L6 7.74" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 /**
  * Top-left breadcrumb trailing segment for an active subagent in the main
  * workspace (modeled after DSH `SubagentHeaderLineage`): shows the current
@@ -267,7 +293,7 @@ export function SubagentBreadcrumbTitle({
       >
         {current?.live && <span className="sa-th-dot run"><IconSpinner /></span>}
         <span className="tb-chat-title">{title}</span>
-        {flattenThreads(threads).length > 1 && <span className="tb-title-chev" aria-hidden="true"><IconChevronDown /></span>}
+        <span className="tb-title-chev" aria-hidden="true"><SubagentSwitcherGlyph /></span>
       </button>
       {open && threads.length > 0 && (
         <div className="sa-th-switch-menu tb-crumb-sa-menu" role="menu">
@@ -418,8 +444,15 @@ function splitTurnSegments(turn: SubagentThreadTurn): TurnBlockSegment[] {
     segments.push({ kind: "assistant", parts });
     parts = [];
   };
+  const initialPrompt = (turn.task_input || turn.task || "").trim();
   for (const item of turn.items) {
     if (item.kind === "input") {
+      const txt = item.text.trim();
+      if (!txt) continue;
+      // Skip the initial prompt if live step overlay echoed it back into turn.items.
+      if (segments.length === 0 && parts.length === 0 && initialPrompt && txt === initialPrompt) {
+        continue;
+      }
       flush();
       segments.push({
         kind: "input",
@@ -482,6 +515,7 @@ function TurnMessages({
   const [liveFolded, setLiveFolded] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [rating, setRating] = useState<"up" | "down" | null>(turn.feedback?.rating ?? null);
+  const liveNow = useLiveClock(turnLive);
   useEffect(() => {
     setRating(turn.feedback?.rating ?? null);
   }, [turn.feedback?.rating, turn.run_id]);
@@ -490,7 +524,7 @@ function TurnMessages({
   }, [turnLive, turn.error]);
   const processOpenNow = turnLive ? !liveFolded : processOpen;
   const processLabel = turnLive
-    ? S.chat.turnProcessRunningFor(fmtRunDuration(Date.now() - (turn.started_ms || Date.now()), S.chat.runDurationUnits))
+    ? S.chat.turnProcessRunningFor(fmtRunDuration(Math.max(0, liveNow - (turn.started_ms || liveNow)), S.chat.runDurationUnits))
     : turn.status !== "completed" && turn.status !== "running"
       ? (turn.status === "interrupted" ? S.chat.turnProcessStopped : S.chat.turnProcessFailed)
       : durationMs > 0
@@ -720,21 +754,40 @@ export function SubagentThreadPane({
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherRef = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState("");
+  const currentDraftKey = draftKeyOf(sessionId, agentId);
+  const [draft, setDraftState] = useState(() => draftStore.get(currentDraftKey) ?? "");
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [showJump, setShowJump] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const stickRef = useRef(true);
   const turnRefs = useRef<Map<string, HTMLElement>>(new Map());
   const scrolledRunRef = useRef<string | null>(null);
   const onLabelRef = useRef(onLabel);
   onLabelRef.current = onLabel;
 
+  const setDraft = useCallback((next: string) => {
+    if (next) draftStore.set(currentDraftKey, next);
+    else draftStore.delete(currentDraftKey);
+    setDraftState(next);
+  }, [currentDraftKey]);
+
   useEffect(() => {
     scrolledRunRef.current = null;
     setSwitcherOpen(false);
     setOptimisticLive(false);
-    setDraft("");
-  }, [agentId]);
+    stickRef.current = true;
+    setShowJump(false);
+    setDraftState(draftStore.get(currentDraftKey) ?? "");
+  }, [currentDraftKey]);
+
+  useLayoutEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, mode === "main" ? 220 : 140)}px`;
+  }, [draft, mode]);
 
   useEffect(() => {
     if (!optimisticLive) return;
@@ -775,8 +828,34 @@ export function SubagentThreadPane({
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (!el) return;
+    stickRef.current = true;
+    setShowJump(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, []);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = dist <= FOLLOW_BOTTOM_GAP_PX;
+    stickRef.current = atBottom;
+    setShowJump(!atBottom && el.scrollHeight > el.clientHeight + 40);
+  }, []);
+
+  const threadSig = useMemo(() => {
+    if (!thread) return "";
+    const last = thread.turns[thread.turns.length - 1];
+    return `${thread.agent_id}:${thread.turns.length}:${last?.run_id || ""}:${last?.items.length || 0}:${last?.response?.length || 0}:${last?.status || ""}`;
+  }, [thread]);
+
+  useLayoutEffect(() => {
+    if (!visible || !thread || targetRunId) return;
+    const el = scrollRef.current;
+    if (!el || !stickRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    setShowJump(false);
+  }, [visible, threadSig, targetRunId, thread]);
 
   useEffect(() => {
     if (!visible || !targetRunId || !thread) return;
@@ -784,6 +863,7 @@ export function SubagentThreadPane({
     const el = turnRefs.current.get(targetRunId);
     if (!el) return;
     scrolledRunRef.current = `${thread.agent_id}:${targetRunId}`;
+    stickRef.current = false;
     requestAnimationFrame(() => el.scrollIntoView({ behavior: "auto", block: "start" }));
   }, [visible, targetRunId, thread]);
 
@@ -791,6 +871,10 @@ export function SubagentThreadPane({
   const title = thread?.label || summary?.label || agentId;
   const status = thread?.status || summary?.status || "";
   const isLive = Boolean(thread?.live || summary?.live || optimisticLive);
+  const hasDraft = Boolean(draft.trim());
+  // Match main ChatPage / DSH InputBar: single primary button shows Stop only while running and draft is empty.
+  const showStop = isLive && !hasDraft;
+  const sendLabel = isLive ? S.chat.sendSteer : S.chat.send;
   const subagentType = thread?.subagent_type || summary?.subagent_type || "";
   const modelLabel = taskModelLabel(
     thread?.model_id ?? summary?.model_id,
@@ -831,8 +915,17 @@ export function SubagentThreadPane({
   };
 
   const onComposerKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Escape" && isLive && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void handleStop();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      if (showStop) {
+        void handleStop();
+        return;
+      }
       void handleSend();
     }
   };
@@ -933,7 +1026,11 @@ export function SubagentThreadPane({
         </div>
       </div>
 
-      <div className={"chat sa-th-chat" + (mode === "sidebar" ? " is-sidebar" : "")} ref={scrollRef}>
+      <div
+        className={"chat sa-th-chat" + (mode === "sidebar" ? " is-sidebar" : "")}
+        ref={scrollRef}
+        onScroll={handleScroll}
+      >
         <div className="msgs sa-th-msgs">
           {loading && !thread && (
             <div className="sa-trace-empty"><IconSpinner /><span>{S.common.loading}</span></div>
@@ -959,13 +1056,25 @@ export function SubagentThreadPane({
             />
           ))}
         </div>
+        {showJump && (
+          <button
+            type="button"
+            className="scroll-bottom-btn visible sa-th-jump has-hint hint-end"
+            data-hint={S.chat.jumpLatest}
+            aria-label={S.chat.jumpLatest}
+            onClick={scrollToBottom}
+          >
+            <IconChevronDown />
+          </button>
+        )}
       </div>
 
-      <div className={mode === "main" ? "input-area sa-th-composer is-main" : "sa-th-composer is-sidebar"}>
-        <div className={mode === "main" ? "input-box sa-th-composer-box is-main" : "sa-th-composer-box"}>
+      <div className={"input-area sa-input-area" + (mode === "sidebar" ? " is-sidebar" : "")}>
+        <div className="input-box sa-input-box">
           <textarea
-            className="sa-th-composer-input"
-            rows={mode === "main" ? 2 : 1}
+            ref={taRef}
+            className="input-ta"
+            rows={1}
             value={draft}
             disabled={sending}
             placeholder={isLive ? S.chat.subagentSteerPlaceholder : S.chat.subagentAskPlaceholder}
@@ -973,29 +1082,26 @@ export function SubagentThreadPane({
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onComposerKeyDown}
           />
-          <div className="sa-th-composer-acts">
-            {isLive && (
+          <div className="input-foot">
+            <div className="input-foot-l">
+              {subagentType && <span className="foot-btn sa-foot-tag">{subagentType}</span>}
+            </div>
+            <div className="input-foot-r">
+              {modelLabel && <span className="foot-btn model-sel sa-foot-tag">{modelLabel}</span>}
               <button
                 type="button"
-                className="sa-th-stop-btn"
-                disabled={stopping}
-                title={S.chat.subagentStop}
-                aria-label={S.chat.subagentStop}
-                onClick={() => void handleStop()}
+                className={"act-btn has-hint hint-end " + (showStop ? "stop" : "send")}
+                disabled={showStop ? stopping : (sending || !hasDraft)}
+                data-hint={showStop ? S.chat.subagentStop : sendLabel}
+                aria-label={showStop ? S.chat.subagentStop : sendLabel}
+                onClick={() => {
+                  if (showStop) void handleStop();
+                  else void handleSend();
+                }}
               >
-                <IconStop />
+                {showStop ? <IconStop /> : sending ? <IconSpinner /> : <IconSend />}
               </button>
-            )}
-            <button
-              type="button"
-              className="sa-th-send-btn"
-              disabled={sending || !draft.trim()}
-              title={S.chat.send}
-              aria-label={S.chat.send}
-              onClick={() => void handleSend()}
-            >
-              {sending ? <IconSpinner /> : <IconSend />}
-            </button>
+            </div>
           </div>
         </div>
       </div>

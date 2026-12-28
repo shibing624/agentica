@@ -35,3 +35,25 @@ test("the default is queue, and only the stored word steer changes it", () => {
   assert.equal(C.readBusyEnter("Steer"), "queue");
   assert.equal(C.readBusyEnter("something else"), "queue");
 });
+
+test("canResumeQueuedMessages enables send button only when idle with empty draft and parked queue", () => {
+  assert.equal(C.canResumeQueuedMessages({
+    showStop: false, hasDraft: false, queuedCount: 2, modelSaving: false, compacting: false,
+  }), true);
+  assert.equal(C.canResumeQueuedMessages({
+    showStop: true, hasDraft: false, queuedCount: 2, modelSaving: false, compacting: false,
+  }), false);
+  assert.equal(C.canResumeQueuedMessages({
+    showStop: false, hasDraft: true, queuedCount: 2, modelSaving: false, compacting: false,
+  }), false);
+  assert.equal(C.canResumeQueuedMessages({
+    showStop: false, hasDraft: false, queuedCount: 0, modelSaving: false, compacting: false,
+  }), false);
+  assert.equal(C.canResumeQueuedMessages({
+    showStop: false, hasDraft: false, queuedCount: 1, modelSaving: true, compacting: false,
+  }), false);
+  assert.equal(C.canResumeQueuedMessages({
+    showStop: false, hasDraft: false, queuedCount: 1, modelSaving: false, compacting: true,
+  }), false);
+});
+

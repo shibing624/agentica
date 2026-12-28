@@ -369,6 +369,128 @@ class TestSearchEntriesRank(unittest.TestCase):
         human = next(h for h in hits if h["snippet"] == "把学习率降到 1e-5 重跑")
         self.assertNotIn("automated", human)
 
+    def test_fts5_fulltext_index_and_conversation_search_cover_all_five_kinds(self):
+        import json
+        from pathlib import Path
+        from agentica.session.index import SessionIndex
+        from agentica.session.trace import search_conversation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "sess-fulltext.jsonl"
+            rows = [
+                {
+                    "type": "user",
+                    "uuid": "u1",
+                    "session_id": "sess-fulltext",
+                    "timestamp": "2026-12-28T01:00:00Z",
+                    "content": "请检查工单 ZX-41827 的调度器",
+                },
+                {
+                    "type": "assistant",
+                    "uuid": "a1",
+                    "session_id": "sess-fulltext",
+                    "timestamp": "2026-12-28T01:00:05Z",
+                    "content": "已完成调度器根因排查",
+                    "reasoning_content": "Internal hypothesis: deadlock_mutex_v9 in queue lock",
+                    "tool_calls": [
+                        {"id": "tc1", "function": {"name": "grep", "arguments": '{"pattern":"lock_guard_42"}'}},
+                    ],
+                },
+                {
+                    "type": "tool",
+                    "uuid": "t1",
+                    "session_id": "sess-fulltext",
+                    "timestamp": "2026-12-28T01:00:06Z",
+                    "tool_name": "grep",
+                    "tool_call_id": "tc1",
+                    "content": "scheduler.py:88: acquire_token_bucket_77()",
+                },
+            ]
+            p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+            # Single-session search_conversation covers title, user, assistant, thinking, and tool.
+            conv_title = search_conversation(rows, "Release Checklist", title="Release Checklist Q4")
+            self.assertEqual(conv_title[0]["kind"], "title")
+            conv_think = search_conversation(rows, "deadlock_mutex_v9")
+            self.assertEqual(conv_think[0]["kind"], "thinking")
+            conv_tool = search_conversation(rows, "acquire_token_bucket_77")
+            self.assertEqual(conv_tool[0]["kind"], "tool")
+
+            # Cross-session SessionIndex FTS5 incremental sync + search.
+            idx = SessionIndex(str(Path(tmp) / "session_index.db"), projects_dir=tmp)
+            try:
+                n1 = idx.sync_fulltext([("sess-fulltext", p, "/repo", "Release Checklist Q4")])
+                self.assertGreaterEqual(n1, 5)
+                # Second sync without changes is an O(1) no-op.
+                self.assertEqual(idx.sync_fulltext([("sess-fulltext", p, "/repo", "Release Checklist Q4")]), 0)
+
+                # Title, CJK bigram ("工单号" -> "工单"), assistant, thinking, tool all hit.
+                self.assertEqual(idx.search_fulltext("Release Checklist")["sess-fulltext"][0]["kind"], "title")
+                self.assertEqual(idx.search_fulltext("工单号")["sess-fulltext"][0]["kind"], "user")
+                self.assertEqual(idx.search_fulltext("根因排查")["sess-fulltext"][0]["kind"], "assistant")
+                self.assertEqual(idx.search_fulltext("deadlock_mutex_v9")["sess-fulltext"][0]["kind"], "thinking")
+                self.assertEqual(idx.search_fulltext("acquire_token_bucket_77")["sess-fulltext"][0]["kind"], "tool")
+
+                # Appending a new turn incrementally indexes only the new bytes.
+                with open(p, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({
+                        "type": "user",
+                        "uuid": "u2",
+                        "session_id": "sess-fulltext",
+                        "timestamp": "2026-12-28T01:02:00Z",
+                        "content": "followup_token_omega99",
+                    }) + "\n")
+                self.assertEqual(idx.sync_fulltext([("sess-fulltext", p, "/repo", "Release Checklist Q4")]), 1)
+                hits2 = idx.search_fulltext("followup_token_omega99")["sess-fulltext"]
+                self.assertEqual(hits2[0]["turn"], 2)
+                self.assertEqual(hits2[0]["kind"], "user")
+
+                # Clearing title removes stale title doc from FTS.
+                idx.sync_fulltext([("sess-fulltext", p, "/repo", "")])
+                self.assertEqual(idx.search_fulltext("Release Checklist"), {})
+
+                # NUL characters in query do not raise sqlite3.OperationalError.
+                self.assertEqual(idx.search_fulltext("\x00"), {})
+                self.assertEqual(idx.search_fulltext("a\x00b"), {})
+
+                # session_ids pushdown: hundreds of decoy hits in another session must not starve target.
+                decoy_p = Path(tmp) / "sess-decoy.jsonl"
+                with open(decoy_p, "w", encoding="utf-8") as fh:
+                    for i in range(450):
+                        fh.write(json.dumps({
+                            "type": "tool",
+                            "uuid": f"decoy-{i}",
+                            "session_id": "sess-decoy",
+                            "tool_name": "execute",
+                            "timestamp": "2026-12-28T01:03:00Z",
+                            "content": f"shared_common_token row {i}",
+                        }) + "\n")
+                with open(p, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({
+                        "type": "assistant",
+                        "uuid": "a-shared",
+                        "session_id": "sess-fulltext",
+                        "timestamp": "2026-12-28T01:04:00Z",
+                        "content": "shared_common_token inside target project",
+                    }) + "\n")
+                idx.sync_fulltext([
+                    ("sess-decoy", decoy_p, "/other", "Decoy"),
+                    ("sess-fulltext", p, "/repo", ""),
+                ])
+                scoped = idx.search_fulltext("shared_common_token", session_ids=["sess-fulltext"])
+                self.assertIn("sess-fulltext", scoped)
+
+                # Malformed/flat tool_calls in _entry_text never raise KeyError.
+                from agentica.session.search import _entry_text
+                flat_text = _entry_text({
+                    "type": "assistant",
+                    "content": "done",
+                    "tool_calls": ["not-a-dict", {"name": "flat_tool", "arguments": {"k": 1}}],
+                })
+                self.assertIn("flat_tool", flat_text)
+            finally:
+                idx.close()
+
 
 if __name__ == "__main__":
     unittest.main()

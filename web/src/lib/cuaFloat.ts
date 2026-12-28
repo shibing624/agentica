@@ -162,14 +162,32 @@ export function formatCuaRelativeTime(
   return zh ? `${days}天前` : `${days}d ago`;
 }
 
+export type CuaDisplayState = "running" | "paused_approval" | "paused_question" | "idle" | "error";
+
+export function resolveCuaDisplayState(params: {
+  cuaStatus: string;
+  turnBusy?: boolean;
+  hasPendingApproval?: boolean;
+  hasPendingQuestion?: boolean;
+}): CuaDisplayState {
+  if (params.hasPendingApproval) return "paused_approval";
+  if (params.hasPendingQuestion) return "paused_question";
+  if (params.cuaStatus === "running") return "running";
+  if (params.cuaStatus === "error") return "error";
+  return "idle";
+}
+
 export function shouldAutoHideCuaFloat(params: {
   floatOpen: boolean;
   pinned: boolean;
   cuaStatus: string;
   turnBusy: boolean;
+  hasPendingApproval?: boolean;
+  hasPendingQuestion?: boolean;
 }): boolean {
   if (!params.floatOpen) return false;
   if (params.pinned) return false;
+  if (params.hasPendingApproval || params.hasPendingQuestion) return false;
   if (params.turnBusy || params.cuaStatus === "running") return false;
   return true;
 }

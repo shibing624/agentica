@@ -90,6 +90,17 @@ test("formatCuaRelativeTime and shouldAutoHideCuaFloat behave cleanly", () => {
   assert.equal(cua.shouldAutoHideCuaFloat({ floatOpen: true, pinned: false, cuaStatus: "done", turnBusy: false }), true);
   assert.equal(cua.shouldAutoHideCuaFloat({ floatOpen: true, pinned: true, cuaStatus: "done", turnBusy: false }), false);
   assert.equal(cua.shouldAutoHideCuaFloat({ floatOpen: true, pinned: false, cuaStatus: "running", turnBusy: true }), false);
+  assert.equal(cua.shouldAutoHideCuaFloat({
+    floatOpen: true, pinned: false, cuaStatus: "done", turnBusy: false, hasPendingApproval: true,
+  }), false);
+  assert.equal(cua.shouldAutoHideCuaFloat({
+    floatOpen: true, pinned: false, cuaStatus: "done", turnBusy: false, hasPendingQuestion: true,
+  }), false);
+  assert.equal(cua.resolveCuaDisplayState({ cuaStatus: "running", hasPendingApproval: true }), "paused_approval");
+  assert.equal(cua.resolveCuaDisplayState({ cuaStatus: "running", hasPendingQuestion: true }), "paused_question");
+  assert.equal(cua.resolveCuaDisplayState({ cuaStatus: "running" }), "running");
+  assert.equal(cua.resolveCuaDisplayState({ cuaStatus: "error" }), "error");
+  assert.equal(cua.resolveCuaDisplayState({ cuaStatus: "done" }), "idle");
   assert.equal(cua.cuaPipUrl("abc/1"), "/cua-pip?session=abc%2F1");
 });
 

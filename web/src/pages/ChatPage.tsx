@@ -66,7 +66,7 @@ import { approvalKeyAction } from "../lib/approvalKeys";
 import {
   createStreamFollow, restoreScrollFromBottom, shouldFollowNewStream, stickToBottom,
 } from "../lib/streamFollow";
-import { resolveSubmitMode, type SubmitGesture } from "../lib/composerSubmission";
+import { canResumeQueuedMessages, resolveSubmitMode, type SubmitGesture } from "../lib/composerSubmission";
 import { applyChatSearchHighlights } from "../lib/sessionRows";
 import { extractShareTurns, shareTurnKey } from "../lib/shareExport";
 import { BackgroundJobs } from "../components/BackgroundJobs";
@@ -208,9 +208,7 @@ export function ChatPage() {
     s.busyEnter, busy, "enter",
     !!s.curSess && steerable(s.curSess, s.pendingFiles, s.inputText.trim()),
   );
-  // The label only speaks about delivery while there is a turn to deliver to;
-  // an idle Enter simply sends, so naming queue/steer there would be a lie.
-  const sendLabel = !busy ? S.chat.send : enterMode === "steer" ? S.chat.sendSteer : S.chat.sendQueue;
+  const queued = s.messageQueue.filter((q) => q.sessionId === s.curSess);
   const cur = s.curSess ? s.sessions[s.curSess] : null;
   const focusedSubagent = s.activeSubagent && s.activeSubagent.sessionId === s.curSess ? s.activeSubagent : null;
   const totalMsgs = cur ? cur.msgs.length : 0;
@@ -227,7 +225,6 @@ export function ChatPage() {
   }, [s.curSess, totalMsgs, visibleTail]);
   const sliceStart = cur && cur.msgs.length > visibleTail ? Math.max(0, cur.msgs.length - visibleTail) : 0;
   const visibleMsgs = cur ? (sliceStart > 0 ? cur.msgs.slice(sliceStart) : cur.msgs) : [];
-  const queued = s.messageQueue.filter((q) => q.sessionId === s.curSess);
   const pendingImages = s.pendingFiles.filter((f) => f.type.startsWith("image/"));
   const pendingApprovals = s.curSess ? (s.streams[s.curSess]?.pendingApprovals || []) : [];
   const questionSessionId = s.curSess;
@@ -793,6 +790,18 @@ export function ChatPage() {
       ? (chatModel.supportsImages !== undefined ? chatModel.supportsImages : s.serverSupportsImages)
       : (modelPending ? true : s.serverSupportsImages);
   const modelSaving = s.curSess !== null && s.sessionModelSaving === s.curSess;
+  const canResumeQueue = canResumeQueuedMessages({
+    showStop,
+    hasDraft,
+    queuedCount: queued.length,
+    modelSaving,
+    compacting,
+  });
+  // The label only speaks about delivery while there is a turn to deliver to;
+  // an idle Enter simply sends (or resumes parked queue items when the draft is empty).
+  const sendLabel = !busy
+    ? (canResumeQueue ? S.chat.sendResumeQueue : S.chat.send)
+    : enterMode === "steer" ? S.chat.sendSteer : S.chat.sendQueue;
   const skillTokens = findSkillTokens(s.inputText, invocableSkills(s.pluginsData.skills || []));
   // Tokens are drawn in an overlay under the textarea; hit-test their boxes so
   // a click on any skill name opens the skill while a click elsewhere edits.
@@ -1481,6 +1490,10 @@ export function ChatPage() {
                     showToast(S.chat.compactWait);
                     return;
                   }
+                  if (canResumeQueue && s.curSess) {
+                    void drainQueue(s.curSess);
+                    return;
+                  }
                   // Cmd/Ctrl+Enter is the opposite of what plain Enter does
                   // (dsh `keymap.ts`: exactly Ctrl or Meta takes the
                   // accelerated path). Shift+Enter still breaks the line.
@@ -1588,13 +1601,15 @@ export function ChatPage() {
                   )}
                 </div>
                 <button className={"act-btn has-hint hint-end " + (showStop ? "stop" : "send")}
-                        // dsh: an empty draft dims the send button; anything to send lights it.
-                        disabled={compacting || (!showStop && (modelSaving || !hasDraft))}
+                        // dsh: an empty draft dims the send button unless parked queue items can resume.
+                        disabled={compacting || (!showStop && (modelSaving || (!hasDraft && !canResumeQueue)))}
                         data-hint={showStop ? S.chat.stop : sendLabel}
                         aria-label={showStop ? S.chat.stop : sendLabel}
                         onClick={(e) => showStop
                           ? stopGen()
-                          : void submit(e.metaKey || e.ctrlKey ? "chord" : "enter")}>
+                          : canResumeQueue && s.curSess
+                            ? void drainQueue(s.curSess)
+                            : void submit(e.metaKey || e.ctrlKey ? "chord" : "enter")}>
                   {showStop ? <IconStop /> : <IconSend />}
                 </button>
               </div>
@@ -1638,7 +1653,12 @@ export function ChatPage() {
         }}
       />
       <WorktreePanel />
-      <CuaFloatLayer sessionId={s.curSess} turnBusy={busy} />
+      <CuaFloatLayer
+        sessionId={s.curSess}
+        turnBusy={busy}
+        hasPendingApproval={Boolean(pendingReq)}
+        hasPendingQuestion={Boolean(pendingQuestion)}
+      />
     </>
   );
 }

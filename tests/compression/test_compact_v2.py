@@ -472,3 +472,110 @@ def test_overflow_detection_cjk_clip_and_slots_agent_snapshot():
             self.user_id = None
 
     assert build_active_work_snapshot(_SlotsAgent()) is None
+
+
+def test_recent_context_filters_failed_tool_calls_by_default_and_warns_against_imitation():
+    from agentica.compression.new_window import recent_context_excerpt
+    from agentica.compression.notes_author import fitted_output_cap
+    from agentica.compression.recent_context import build_recent_context
+
+    msgs = [
+        Message(role="user", content="Run the test suite and inspect the config"),
+        Message(
+            role="assistant",
+            content="Checking both now.",
+            tool_calls=[
+                {"id": "call_fail", "function": {"name": "execute", "arguments": '{"command":"bad_cmd"}'}},
+                {"id": "call_ok", "function": {"name": "read_file", "arguments": '{"path":"pyproject.toml"}'}},
+            ],
+        ),
+        Message(role="tool", tool_call_id="call_fail", tool_name="execute", content="Error: command not found: bad_cmd", tool_call_error=True),
+        Message(role="tool", tool_call_id="call_ok", tool_name="read_file", content="name = 'agentica'"),
+    ]
+
+    filtered, _ = build_recent_context(msgs, budget_tokens=2000)
+    assert filtered is not None
+    assert "read_file" in filtered and "agentica" in filtered
+    assert "bad_cmd" not in filtered
+    assert "command not found" not in filtered
+
+    kept_all, _ = build_recent_context(msgs, budget_tokens=2000, include_failed_tool_calls=True)
+    assert kept_all is not None
+    assert "bad_cmd" in kept_all and "command not found" in kept_all
+
+    wrapped = recent_context_excerpt(filtered)
+    assert wrapped is not None
+    assert "not a format for calling tools" in wrapped
+
+    # fitted_output_cap bounds output budget to remaining window headroom.
+    assert fitted_output_cap(8192, context_window=10_000, input_tokens=8_000) == 1488
+    assert fitted_output_cap(2000, context_window=100_000, input_tokens=10_000) == 2000
+    assert fitted_output_cap(None, context_window=10_000, input_tokens=9_400) == 512
+
+
+def test_degraded_notes_uses_polymorphic_output_cap_without_ratcheting(tmp_path):
+    from agentica.compression.notes_author import author_session_notes
+    from agentica.model.base import Model
+    from agentica.model.response import ModelResponse
+
+    recorded_caps: list[int | None] = []
+    thinking_disabled: list[bool] = []
+    calls = 0
+
+    from dataclasses import dataclass
+
+    @dataclass
+    class _DummyModel(Model):
+        id: str = "dummy-degraded"
+        context_window: int = 8_000
+        max_tokens: int | None = 4_096
+        thinking_on: bool = True
+
+        def disable_thinking(self) -> None:
+            self.thinking_on = False
+
+        @property
+        def request_kwargs(self):
+            return {}
+
+        async def invoke(self, messages, **kwargs):
+            return None
+
+        async def invoke_stream(self, messages, **kwargs):
+            if False:
+                yield None
+
+        async def response(self, messages, **kwargs):
+            return ModelResponse(content="")
+
+        async def response_stream(self, messages, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                # Primary hot-cache attempt overflows
+                raise RuntimeError("context_length_exceeded: maximum context length")
+            recorded_caps.append(self.max_tokens)
+            thinking_disabled.append(not self.thinking_on)
+            if calls == 2:
+                # First degraded step (0.70) also overflows
+                raise RuntimeError("context_length_exceeded: still too large")
+            yield ModelResponse(
+                content="## Standing Facts & Constraints\n- ok\n\n## Active Working State\n- done"
+            )
+
+    m = _DummyModel()
+    long_msgs = [
+        Message(role="system", content="sys"),
+        Message(role="user", content="x " * 3000),
+        Message(role="assistant", content="y " * 3000),
+    ]
+    res = asyncio.run(author_session_notes(long_msgs, m, str(tmp_path / "sess.notes.md")))
+    assert res is not None and "## Standing Facts & Constraints" in res
+    assert len(recorded_caps) == 2
+    assert all(thinking_disabled)
+    # Second degraded step (0.45) has MORE room than first (0.70) and must NOT be ratcheted down!
+    assert recorded_caps[1] is not None and recorded_caps[0] is not None
+    assert recorded_caps[1] >= recorded_caps[0]
+    # Primary model stays completely untouched.
+    assert m.thinking_on is True
+    assert m.max_tokens == 4_096

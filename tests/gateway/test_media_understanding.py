@@ -79,7 +79,11 @@ class TestBaseSupportsModality:
         assert mu.base_supports_modality("gemini-2.5-flash", "video")
 
     def test_catalog_text_only_model(self):
-        assert not mu.base_supports_modality("deepseek-v4-flash", "image")
+        assert not mu.base_supports_modality("gpt-4", "image")
+        assert not mu.base_supports_modality("gpt-4", "audio")
+        assert not mu.base_supports_modality("gpt-4", "video")
+        # DeepSeek v4 models support image input (still no audio/video).
+        assert mu.base_supports_modality("deepseek-v4-flash", "image")
         assert not mu.base_supports_modality("deepseek-v4-flash", "audio")
         assert not mu.base_supports_modality("deepseek-v4-flash", "video")
 

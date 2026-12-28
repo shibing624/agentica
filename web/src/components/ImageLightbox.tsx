@@ -230,6 +230,12 @@ export function ImageLightbox({
   useEffect(() => {
     const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
+    return () => {
+      restore?.focus();
+    };
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (menuOpenRef.current) return;
       if (e.key === "Escape") {
@@ -249,7 +255,6 @@ export function ImageLightbox({
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
-      restore?.focus();
     };
   }, [onClose, hasMany, step]);
 

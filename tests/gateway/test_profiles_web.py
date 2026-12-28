@@ -80,6 +80,54 @@ def test_profile_effort_options_can_be_saved_and_cleared(client, monkeypatch, tm
     assert detail["reasoning_effort"] == "high"
 
 
+def test_profile_supports_images_can_be_overridden_and_cleared(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    c, _ = client
+    body = {"name": "ds-vision", "model_provider": "deepseek", "model_name": "deepseek-v4-pro"}
+    assert c.post("/api/profile", json={**body, "supports_images": False}).status_code == 200
+    url = "/api/profile/ds-vision"
+    assert c.get(url).json()["supports_images"] is False
+    listed = c.get("/api/profiles").json()["profiles"]
+    ds_entry = next(p for p in listed if p["name"] == "ds-vision")
+    assert ds_entry["supports_images"] is False
+
+    # Explicit null clears the override back to model-inferred auto detection.
+    assert c.put(url, json={**body, "supports_images": None}).status_code == 200
+    assert c.get(url).json().get("supports_images") is None
+    listed_after = c.get("/api/profiles").json()["profiles"]
+    ds_after = next(p for p in listed_after if p["name"] == "ds-vision")
+    assert ds_after["supports_images"] is True
+
+    # resolve_supports_images honors explicit False even on multimodal / Gemini model names.
+    from agentica_gateway.services.model_factory import resolve_supports_images
+    assert resolve_supports_images(False, "gpt-4o") is False
+    assert resolve_supports_images(False, "gemini-2.5-flash") is False
+    assert resolve_supports_images(True, "text-only-custom") is True
+    assert resolve_supports_images(None, "deepseek-v4-pro") is True
+
+    # aux.reasoning_effort can be set and explicitly cleared back to unset via PUT.
+    aux_body = {
+        **body,
+        "auxiliary_model": {
+            "model_provider": "openai",
+            "model_name": "gpt-4o-mini",
+            "reasoning_effort": "low",
+        },
+    }
+    assert c.put(url, json=aux_body).status_code == 200
+    assert c.get(url).json()["auxiliary_model"]["reasoning_effort"] == "low"
+    aux_clear = {
+        **body,
+        "auxiliary_model": {
+            "model_provider": "openai",
+            "model_name": "gpt-4o-mini",
+            "reasoning_effort": "",
+        },
+    }
+    assert c.put(url, json=aux_clear).status_code == 200
+    assert c.get(url).json()["auxiliary_model"]["reasoning_effort"] == ""
+
+
 def test_create_switch_delete_profile(client):
     c, svc = client
     with patch("agentica_gateway.routes.settings.upsert_profile") as upsert:

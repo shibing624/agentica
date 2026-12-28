@@ -99,6 +99,7 @@ export const fetchSessions = (signal?: AbortSignal) =>
 export type SessionContentHit = {
   turn: number;
   role: "user" | "assistant";
+  kind?: "title" | "user" | "assistant" | "thinking" | "tool";
   snippet: string;
 };
 export const searchSessionsApi = (

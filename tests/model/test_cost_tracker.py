@@ -486,6 +486,11 @@ class TestGetModelSupportsImages(unittest.TestCase):
         self.assertFalse(get_model_supports_images("gpt-4"))
         self.assertFalse(get_model_supports_images("unknown-company-model"))
 
+    def test_deepseek_models_support_images_in_fallback_catalog(self):
+        with unittest.mock.patch("agentica.model.cost._MODEL_CATALOG", None):
+            for model_id in ("deepseek-v4-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"):
+                self.assertTrue(get_model_supports_images(model_id), model_id)
+
     def test_dot_and_hyphen_model_version_aliases(self):
         catalog = {
             "gpt-6-3-astra": {

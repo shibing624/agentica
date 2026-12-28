@@ -1282,9 +1282,9 @@ export async function searchAllSessionsContent(
     const memHits = searchMsgsConversation(sess.msgs, sess.olderTurns || 0, q);
     if (!memHits.length) continue;
     const existing = out[id] || [];
-    const byKey = new Set(existing.map((h) => `${h.turn}:${h.role}`));
+    const byKey = new Set(existing.map((h) => `${h.turn}:${h.kind || h.role}`));
     for (const h of memHits) {
-      if (!byKey.has(`${h.turn}:${h.role}`)) existing.push(h);
+      if (!byKey.has(`${h.turn}:${h.kind || h.role}`)) existing.push(h);
     }
     existing.sort((a, b) => a.turn - b.turn);
     out[id] = existing;

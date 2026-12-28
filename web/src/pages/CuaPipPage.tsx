@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router";
 import * as api from "../api";
 import { useStrings } from "../i18n";
 import { IconClose, IconLaptop } from "../icons";
+import { resolveCuaDisplayState } from "../lib/cuaFloat";
 
 function PipAppGlyph({ name }: { name: string }) {
   const [failed, setFailed] = useState(false);
@@ -26,6 +27,8 @@ export function CuaPipPage() {
   const sessionId = (params.get("session") || "").trim();
   const S = useStrings();
   const [activity, setActivity] = useState<api.CuaActivity | null>(null);
+  const [pendingApprovalIds, setPendingApprovalIds] = useState<Set<string>>(() => new Set());
+  const [pendingQuestionIds, setPendingQuestionIds] = useState<Set<string>>(() => new Set());
   const lastPulseRef = useRef<number>(-1);
 
   useEffect(() => {
@@ -46,6 +49,8 @@ export function CuaPipPage() {
   }, [activity?.app_name, S.chat.detailsCuaTitle]);
 
   useEffect(() => {
+    setPendingApprovalIds(new Set());
+    setPendingQuestionIds(new Set());
     if (!sessionId) return;
     let disposed = false;
     let streamAbort: AbortController | null = null;
@@ -62,6 +67,9 @@ export function CuaPipPage() {
       if (streamActive || disposed) return;
       streamActive = true;
       streamAbort = new AbortController();
+      // Replaying from seq 0 rebuilds pending interaction state from scratch.
+      setPendingApprovalIds(new Set());
+      setPendingQuestionIds(new Set());
       try {
         const resp = await api.runEvents(runId, 0, streamAbort.signal);
         if (!resp.ok || !resp.body) return;
@@ -83,7 +91,45 @@ export function CuaPipPage() {
               const evt = JSON.parse(payload);
               if (evt.event === "cua_activity" && evt.data && !disposed) {
                 setActivity(evt.data as api.CuaActivity);
+              } else if (evt.event === "approval_request" && !disposed) {
+                const key = String(evt.data?.tool_call_id || evt.data?.id || "__approval__");
+                setPendingApprovalIds((prev) => {
+                  if (prev.has(key)) return prev;
+                  const next = new Set(prev);
+                  next.add(key);
+                  return next;
+                });
+              } else if (evt.event === "approval_resolved" && !disposed) {
+                const key = String(evt.data?.tool_call_id || evt.data?.id || "");
+                setPendingApprovalIds((prev) => {
+                  if (!prev.size) return prev;
+                  const next = new Set(prev);
+                  if (key && next.has(key)) next.delete(key);
+                  else next.clear();
+                  return next;
+                });
+              } else if (evt.event === "question_request" && !disposed) {
+                const key = String(evt.data?.question_id || evt.data?.id || "__question__");
+                setPendingQuestionIds((prev) => {
+                  if (prev.has(key)) return prev;
+                  const next = new Set(prev);
+                  next.add(key);
+                  return next;
+                });
+              } else if (evt.event === "question_resolved" && !disposed) {
+                const key = String(evt.data?.question_id || evt.data?.id || "");
+                setPendingQuestionIds((prev) => {
+                  if (!prev.size) return prev;
+                  const next = new Set(prev);
+                  if (key && next.has(key)) next.delete(key);
+                  else next.clear();
+                  return next;
+                });
               } else if (evt.event === "done" || evt.event === "aborted" || evt.event === "error") {
+                if (!disposed) {
+                  setPendingApprovalIds(new Set());
+                  setPendingQuestionIds(new Set());
+                }
                 void refreshActivity();
               }
             } catch {
@@ -155,16 +201,29 @@ export function CuaPipPage() {
     );
   }
 
-  const isRunning = activity?.status === "running";
+  const displayState = resolveCuaDisplayState({
+    cuaStatus: activity?.status || "idle",
+    hasPendingApproval: pendingApprovalIds.size > 0,
+    hasPendingQuestion: pendingQuestionIds.size > 0,
+  });
+  const isRunning = displayState === "running";
+  const isPaused = displayState === "paused_approval" || displayState === "paused_question";
+  const badgeText = displayState === "paused_approval"
+    ? S.chat.cuaPausedApproval
+    : displayState === "paused_question"
+      ? S.chat.cuaPausedQuestion
+      : isRunning
+        ? S.chat.detailsCuaOperating
+        : "";
   const appName = activity?.app_name || S.chat.detailsCuaTitle;
   const step = activity?.step || (isRunning ? S.chat.detailsCuaOperating : S.chat.cuaIdle);
-  const captionParts = [appName, step, isRunning ? S.chat.detailsCuaOperating : ""].filter(Boolean);
+  const captionParts = [appName, step, badgeText].filter(Boolean);
 
   return (
-    <div className={"cua-pip-root" + (isRunning ? " running" : "")}>
+    <div className={"cua-pip-root" + (isRunning ? " running" : "") + (isPaused ? " paused" : "")}>
       <div className="cua-pip-dragbar">
         <div className="cua-pip-title" title={captionParts.join(" · ")}>
-          <span className={"cua-status-dot" + (isRunning ? " running" : activity?.status === "error" ? " error" : "")} />
+          <span className={"cua-status-dot" + (isPaused ? " paused" : isRunning ? " running" : displayState === "error" ? " error" : "")} />
           <span className="cua-pip-app-icon"><PipAppGlyph name={activity?.app_name || ""} /></span>
           <span className="cua-pip-app-name">{appName}</span>
         </div>
@@ -199,7 +258,9 @@ export function CuaPipPage() {
 
       <div className="cua-pip-footer" title={captionParts.join(" · ")}>
         <span className="cua-pip-step">{step}</span>
-        {isRunning && <span className="cua-pip-live-badge">{S.chat.detailsCuaOperating}</span>}
+        {badgeText && (
+          <span className={"cua-pip-live-badge" + (isPaused ? " paused" : "")}>{badgeText}</span>
+        )}
       </div>
     </div>
   );

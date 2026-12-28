@@ -56,6 +56,9 @@ class OpenAIResponses(OpenAIChat):
     def _has_explicit_output_cap(self) -> bool:
         return self.max_output_tokens is not None or super()._has_explicit_output_cap()
 
+    def get_output_cap(self) -> Optional[int]:
+        return self.max_output_tokens if self.max_output_tokens is not None else self.max_tokens
+
     def set_output_cap(self, max_output_tokens: int) -> None:
         self.max_output_tokens = max_output_tokens
 

@@ -158,9 +158,10 @@ function SubagentTraceModal({
                 }
                 if (item.kind === "input") {
                   return (
-                    <div key={idx} className="sa-th-user-msg is-followup">
-                      <div className="sa-th-msg-label">{S.chat.subagentFollowupInput}</div>
-                      <div className="sa-th-user-bubble">{item.text}</div>
+                    <div key={idx} className="m m-u">
+                      <div className="msg-stack">
+                        <div className="bub">{item.text}</div>
+                      </div>
                     </div>
                   );
                 }

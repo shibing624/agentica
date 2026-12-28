@@ -5,8 +5,8 @@ import { useStrings } from "../i18n";
 import { IconClose, IconExternal, IconLaptop, IconPin, IconPinOff } from "../icons";
 import {
   clampFloatRect, CUA_FLOAT_AUTOHIDE_MS, CUA_FLOAT_DEFAULT_EDGE,
-  cuaPipUrl, resizeFloatRect, restoreFloatRect, shouldAutoHideCuaFloat, sizeForLongEdge,
-  writeStoredFloatRect,
+  cuaPipUrl, resizeFloatRect, resolveCuaDisplayState, restoreFloatRect,
+  shouldAutoHideCuaFloat, sizeForLongEdge, writeStoredFloatRect,
   type FloatRect, type ResizeCorner,
 } from "../lib/cuaFloat";
 import { closeCuaFloat, toggleCuaFloatPin, useAppState } from "../store";
@@ -44,7 +44,17 @@ function CuaAppGlyph({ name }: { name: string }) {
   );
 }
 
-export function CuaFloatLayer({ sessionId, turnBusy }: { sessionId: string | null; turnBusy: boolean }) {
+export function CuaFloatLayer({
+  sessionId,
+  turnBusy,
+  hasPendingApproval = false,
+  hasPendingQuestion = false,
+}: {
+  sessionId: string | null;
+  turnBusy: boolean;
+  hasPendingApproval?: boolean;
+  hasPendingQuestion?: boolean;
+}) {
   const s = useAppState();
   const S = useStrings();
   const cua = sessionId ? s.cuaBySession[sessionId] : undefined;
@@ -82,6 +92,8 @@ export function CuaFloatLayer({ sessionId, turnBusy }: { sessionId: string | nul
       pinned: cua.pinned,
       cuaStatus: cua.status,
       turnBusy,
+      hasPendingApproval,
+      hasPendingQuestion,
     })) {
       return;
     }
@@ -89,7 +101,7 @@ export function CuaFloatLayer({ sessionId, turnBusy }: { sessionId: string | nul
       closeCuaFloat(sessionId, { auto: true });
     }, CUA_FLOAT_AUTOHIDE_MS);
     return () => window.clearTimeout(timer);
-  }, [sessionId, cua?.floatOpen, cua?.pinned, cua?.status, turnBusy]);
+  }, [sessionId, cua?.floatOpen, cua?.pinned, cua?.status, turnBusy, hasPendingApproval, hasPendingQuestion]);
 
   // Global pointer tracking during drag or resize.
   useEffect(() => {
@@ -153,18 +165,42 @@ export function CuaFloatLayer({ sessionId, turnBusy }: { sessionId: string | nul
     );
   };
 
-  const isRunning = cua.status === "running";
-  const statusText = isRunning ? S.chat.detailsCuaOperating : "";
-  const captionParts = [cua.appName || S.chat.detailsCuaTitle, cua.step, statusText].filter(Boolean);
+  const displayState = resolveCuaDisplayState({
+    cuaStatus: cua.status,
+    turnBusy,
+    hasPendingApproval,
+    hasPendingQuestion,
+  });
+  const isRunning = displayState === "running";
+  const isPaused = displayState === "paused_approval" || displayState === "paused_question";
+  const statusText = displayState === "paused_approval"
+    ? S.chat.cuaPausedApproval
+    : displayState === "paused_question"
+      ? S.chat.cuaPausedQuestion
+      : isRunning
+        ? S.chat.detailsCuaOperating
+        : "";
+  const captionParts = [cua.appName || S.chat.detailsCuaTitle, cua.step].filter(Boolean);
 
   return createPortal(
     <div
-      className={"cua-float" + (isRunning ? " running" : "") + (interacting ? " dragging" : "")}
+      className={
+        "cua-float"
+        + (isRunning ? " running" : "")
+        + (isPaused ? " paused" : "")
+        + (interacting ? " dragging" : "")
+      }
       style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
       role="region"
       aria-label={S.chat.detailsCuaTitle}
       onPointerDown={startDrag}
     >
+      {statusText && (
+        <div className={"cua-status-capsule" + (isPaused ? " paused" : " running")} role="status">
+          <span className={"cua-status-dot" + (isPaused ? " paused" : " running")} />
+          <span>{statusText}</span>
+        </div>
+      )}
       {cua.frameUrl ? (
         <img
           className="cua-float-img"
@@ -200,7 +236,7 @@ export function CuaFloatLayer({ sessionId, turnBusy }: { sessionId: string | nul
 
       <div className="cua-float-overlay">
         <div className="cua-float-caption" title={captionParts.join(" · ")}>
-          <span className={"cua-status-dot" + (isRunning ? " running" : cua.status === "error" ? " error" : "")} />
+          <span className={"cua-status-dot" + (isPaused ? " paused" : isRunning ? " running" : displayState === "error" ? " error" : "")} />
           <span className="cua-float-app-icon"><CuaAppGlyph name={cua.appName} /></span>
           <span className="cua-float-caption-text">{captionParts.join(" · ")}</span>
         </div>

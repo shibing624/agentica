@@ -101,9 +101,49 @@ def _render_content_blocks(content: Any) -> str:
     return "\n".join(parts)
 
 
-def _render_tool_calls(message: Message) -> List[str]:
+_FAILED_TOOL_PREFIXES = (
+    "Error:",
+    "Error ",
+    "Tool error:",
+    "Command failed",
+    "Traceback (most recent call last):",
+)
+
+
+def _is_failed_tool_text(text: str, *, explicit_error: bool = False) -> bool:
+    if explicit_error:
+        return True
+    head = text.lstrip()
+    return head.startswith(_FAILED_TOOL_PREFIXES)
+
+
+def _collect_failed_tool_call_ids(messages: Sequence[Message]) -> set[str]:
+    """Return tool_call_ids whose tool result was an error."""
+    failed: set[str] = set()
+    for msg in messages:
+        if not carries_tool_results(msg):
+            continue
+        if msg.role == "tool":
+            raw = msg.content if isinstance(msg.content, str) else _render_content_blocks(msg.content)
+            if _is_failed_tool_text(raw, explicit_error=bool(msg.tool_call_error)) and msg.tool_call_id:
+                failed.add(str(msg.tool_call_id))
+        for block in tool_result_blocks(msg):
+            inner = block.get("content", "")
+            raw = inner if isinstance(inner, str) else _render_content_blocks(inner)
+            if _is_failed_tool_text(raw, explicit_error=bool(block.get("is_error"))):
+                cid = block.get("tool_use_id")
+                if cid:
+                    failed.add(str(cid))
+    return failed
+
+
+def _render_tool_calls(message: Message, *, skip_call_ids: Optional[set[str]] = None) -> List[str]:
     lines: List[str] = []
     for call in message.tool_calls or []:
+        if skip_call_ids and isinstance(call, dict):
+            cid = call.get("id")
+            if cid and str(cid) in skip_call_ids:
+                continue
         fn = call.get("function") if isinstance(call, dict) else None
         if not isinstance(fn, dict):
             fn = call if isinstance(call, dict) else {}
@@ -125,7 +165,12 @@ def _render_tool_result(name: str, text: str) -> str:
     return f"[Tool result ({name or 'tool'})]:\n{clean}"
 
 
-def _serialize_message(message: Message) -> Optional[str]:
+def _serialize_message(
+    message: Message,
+    *,
+    include_failed_tool_calls: bool = False,
+    failed_call_ids: Optional[set[str]] = None,
+) -> Optional[str]:
     """Turn one conversation message into clean text for ``<recent_context>``."""
     if message.role == "system" or message._runtime_notice:
         return None
@@ -134,12 +179,18 @@ def _serialize_message(message: Message) -> Optional[str]:
         if message.role == "tool":
             raw = message.content if isinstance(message.content, str) else _render_content_blocks(message.content)
             if raw.strip() and not _is_pad(raw):
-                parts.append(_render_tool_result(message.tool_name or "tool", raw))
+                if include_failed_tool_calls or not _is_failed_tool_text(
+                    raw, explicit_error=bool(message.tool_call_error),
+                ):
+                    parts.append(_render_tool_result(message.tool_name or "tool", raw))
         for block in tool_result_blocks(message):
             inner = block.get("content", "")
             raw = inner if isinstance(inner, str) else _render_content_blocks(inner)
             if raw.strip() and not _is_pad(raw):
-                parts.append(_render_tool_result("tool", raw))
+                if include_failed_tool_calls or not _is_failed_tool_text(
+                    raw, explicit_error=bool(block.get("is_error")),
+                ):
+                    parts.append(_render_tool_result("tool", raw))
         return "\n".join(parts) if parts else None
 
     if message.role == "user":
@@ -156,7 +207,10 @@ def _serialize_message(message: Message) -> Optional[str]:
         pieces: List[str] = []
         if raw and not _is_pad(raw):
             pieces.append(f"Assistant:\n{raw}")
-        pieces.extend(_render_tool_calls(message))
+        pieces.extend(_render_tool_calls(
+            message,
+            skip_call_ids=None if include_failed_tool_calls else failed_call_ids,
+        ))
         return "\n".join(pieces) if pieces else None
 
     return None
@@ -184,12 +238,14 @@ def build_recent_context(
     *,
     budget_tokens: int,
     model_id: str = "gpt-4o",
+    include_failed_tool_calls: bool = False,
 ) -> Tuple[Optional[str], int]:
     """Serialize the newest covered messages verbatim up to ``budget_tokens``.
 
     Returns ``(text, cut_index)`` where ``cut_index`` is the first index in
     ``messages`` included in ``text`` (or ``len(messages)`` when nothing was
-    selected).
+    selected). Failed tool calls and their error results are excluded by
+    default so stale error attempts do not pollute the next context window.
 
     Follows OpenCode V2's budget-cut rule:
     - Walks newest-to-oldest across serialized messages, stopping once
@@ -203,9 +259,14 @@ def build_recent_context(
     if budget_tokens <= 0 or not messages:
         return None, len(messages)
 
+    failed_ids = set() if include_failed_tool_calls else _collect_failed_tool_call_ids(messages)
     rendered: List[Tuple[int, str, int]] = []
     for idx, msg in enumerate(messages):
-        text = _serialize_message(msg)
+        text = _serialize_message(
+            msg,
+            include_failed_tool_calls=include_failed_tool_calls,
+            failed_call_ids=failed_ids,
+        )
         if not text:
             continue
         safe = _escape_closing_tags(text)

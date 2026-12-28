@@ -42,7 +42,7 @@ from agentica.agent.permissions import migrate_permission_mode
 from agentica.cli import self_manage
 from agentica.config import AGENTICA_HOME
 from agentica.utils.log import logger
-from agentica.model.cost import get_model_supports_images, refresh_model_catalog_if_stale_in_background
+from agentica.model.cost import refresh_model_catalog_if_stale_in_background
 from agentica.compression.manager import (
     UNLIMITED_COMPACT_LIMIT,
     parse_compact_token_limit_setting,
@@ -55,7 +55,8 @@ from ..models import (
     OpenRequest,
 )
 from ..services.agent_service import AgentService
-from ..services.media_understanding import is_gemini, media_model_label
+from ..services.media_understanding import media_model_label
+from ..services.model_factory import resolve_supports_images
 
 router = APIRouter()
 
@@ -83,6 +84,7 @@ class ProfileFields:
     max_tokens: int = 0
     context_window: int = 0
     compact_token_limit: int = 0
+    supports_images: Optional[bool] = None
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     enable_cache_control: Optional[bool] = None
@@ -101,6 +103,7 @@ PROFILE_FIELD_NAMES = tuple(f.name for f in fields(ProfileFields))
 TUNING_FIELD_NAMES = (
     "wire_api", "reasoning", "reasoning_effort", "max_tokens",
     "temperature", "top_p", "context_window", "compact_token_limit",
+    "supports_images",
     "enable_cache_control", "cache_control_messages",
     "cache_control_session_header", "max_api_retry",
 )
@@ -228,7 +231,7 @@ async def status(request: Request):
         "model": f"{svc.model_provider}/{svc.model_name}" if svc else f"{settings.model_provider}/{settings.model_name}",
         "model_provider": svc.model_provider if svc else settings.model_provider,
         "model_name": model_name,
-        "supports_images": bool(profile.get("supports_images")) or get_model_supports_images(model_name) or is_gemini(model_name),
+        "supports_images": resolve_supports_images(profile.get("supports_images"), model_name),
         "media_model": media_model_label(),
         "model_thinking": settings.model_thinking or "",
         "context_window": context_window,
@@ -509,13 +512,14 @@ def _profile_summary(name: str, profile: dict) -> dict:
     if isinstance(profile.get("fallback_models"), list) and profile["fallback_models"]:
         tuning.append(f"fallbacks={len(profile['fallback_models'])}")
     model_name = str(profile.get("model_name") or "")
+    supports_images = resolve_supports_images(profile.get("supports_images"), model_name)
     return {
         "name": name,
         "model_provider": profile.get("model_provider", ""),
         "model_name": model_name,
         "base_url": profile.get("base_url", ""),
         "reasoning_effort": profile.get(reasoning_effort_field(profile)) or "",
-        "supports_images": bool(profile.get("supports_images")) or get_model_supports_images(model_name) or is_gemini(model_name),
+        "supports_images": supports_images,
         "api_key_masked": _mask_key(profile.get("api_key", "")),
         "has_api_key": bool(profile.get("api_key")),
         "tuning": tuning,
@@ -656,7 +660,9 @@ async def update_profile(
         if k == "auxiliary_model" and isinstance(v, dict) and isinstance(existing.get("auxiliary_model"), dict):
             merged_aux = dict(existing["auxiliary_model"])
             for ak, av in v.items():
-                if av is not None and av != "":
+                if ak == "reasoning_effort" and av == "":
+                    merged_aux.pop("reasoning_effort", None)
+                elif av is not None and av != "":
                     merged_aux[ak] = av
             merged[k] = merged_aux
             continue
@@ -665,6 +671,8 @@ async def update_profile(
         merged.pop("enable_cache_control", None)
     if body.cache_control_session_header == "":
         merged.pop("cache_control_session_header", None)
+    if "supports_images" in body.model_fields_set and body.supports_images is None:
+        merged.pop("supports_images", None)
     upsert_profile(name, merged, make_active=False)
     return {"status": "ok", "name": name}
 

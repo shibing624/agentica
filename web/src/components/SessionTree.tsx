@@ -584,8 +584,16 @@ export function SessionTree() {
                 onClick={(e) => { e.stopPropagation(); pickHit(id, hit); }}
                 title={hit.snippet}
               >
-                <span className={"s-hit-tag " + hit.role}>
-                  {hit.role === "user" ? S.chat.searchTurnQ(hit.turn) : S.chat.searchTurnA(hit.turn)}
+                <span className={"s-hit-tag " + (hit.kind || hit.role)}>
+                  {hit.kind === "title"
+                    ? S.chat.searchHitTitle
+                    : hit.kind === "thinking"
+                      ? S.chat.searchTurnThink(hit.turn)
+                      : hit.kind === "tool"
+                        ? S.chat.searchTurnTool(hit.turn)
+                        : hit.role === "user"
+                          ? S.chat.searchTurnQ(hit.turn)
+                          : S.chat.searchTurnA(hit.turn)}
                 </span>
                 <span className="s-hit-text">{highlightSnippet(hit.snippet, q)}</span>
               </button>

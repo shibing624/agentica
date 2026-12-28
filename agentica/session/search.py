@@ -11,6 +11,7 @@ user turns (cap + char budget). Empty query returns only that index.
 Window preambles (``<context_window>``) are skipped because we injected
 them, not because of the words they contain.
 """
+import json
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Set
 
@@ -82,12 +83,27 @@ def _entry_text(entry: Dict) -> str:
     text = content if isinstance(content, str) else str(content)
     etype = entry.get("type", "")
     if etype == "assistant":
-        calls = " ".join(
-            f"{tc['function']['name']}({tc['function']['arguments']})"
-            for tc in entry.get("tool_calls") or []
-        )
-        if calls:
-            return f"{text}\n{calls}" if text else calls
+        parts = [text] if text else []
+        reasoning = str(entry.get("reasoning_content") or entry.get("thinking") or "").strip()
+        if reasoning:
+            parts.append(reasoning)
+        call_parts: List[str] = []
+        for tc in entry.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+            name = str(fn.get("name") or "").strip()
+            args = fn.get("arguments")
+            arg_str = (
+                args
+                if isinstance(args, str)
+                else (json.dumps(args, ensure_ascii=False) if args is not None else "")
+            )
+            if name or arg_str:
+                call_parts.append(f"{name}({arg_str})" if name else arg_str)
+        if call_parts:
+            parts.append(" ".join(call_parts))
+        return "\n".join(parts)
     elif etype in ("tool", "tool_audit"):
         tname = entry.get("tool_name", "")
         if tname:

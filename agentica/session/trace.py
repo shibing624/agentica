@@ -1286,23 +1286,53 @@ def _snippet_around(text: str, needle: str, radius_before: int = 24, radius_afte
     return f"{prefix}{flat[start:end]}{suffix}"
 
 
+def _format_tool_calls_text(tool_calls: Any) -> str:
+    if not isinstance(tool_calls, list):
+        return ""
+    parts: List[str] = []
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+        name = str(fn.get("name") or "").strip()
+        args = fn.get("arguments")
+        arg_str = args if isinstance(args, str) else (json.dumps(args, ensure_ascii=False) if args is not None else "")
+        if name or arg_str:
+            parts.append(f"{name}({arg_str})" if name else arg_str)
+    return " ".join(parts)
+
+
 def search_conversation(
     entries: Iterable[Dict[str, Any]],
     query: str,
     max_hits: int = 8,
+    *,
+    title: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Match ``query`` against user queries and assistant answers in a session log."""
+    """Match ``query`` against title, user, assistant, thinking, and tool text in a session log."""
     needle = " ".join(query.strip().lower().split())
     if not needle:
         return []
     hits: List[Dict[str, Any]] = []
+    if title:
+        clean_title = " ".join(str(title).split())
+        if clean_title and needle in clean_title.lower():
+            hits.append({
+                "turn": 1,
+                "role": "user",
+                "kind": "title",
+                "snippet": _snippet_around(clean_title, needle),
+            })
+            if len(hits) >= max_hits:
+                return hits
+
     turn = 0
-    seen_turn_role: set = set()
+    seen_turn_kind: set = set()
     for e in mark_window_replays([e for e in entries if isinstance(e, dict)]):
         if is_window_replay(e) and e.get("type") != "user":
             continue
-        kind = e.get("type")
-        if kind == "user":
+        etype = e.get("type")
+        if etype == "user":
             view = classify_user(e)
             if view.automated:
                 continue
@@ -1311,23 +1341,57 @@ def search_conversation(
                 turn += 1
             if not clean:
                 continue
-            if needle in " ".join(clean.lower().split()) and (turn, "user") not in seen_turn_role:
-                seen_turn_role.add((turn, "user"))
+            if needle in " ".join(clean.lower().split()) and (turn, "user") not in seen_turn_kind:
+                seen_turn_kind.add((turn, "user"))
                 hits.append({
                     "turn": max(1, turn),
                     "role": "user",
+                    "kind": "user",
                     "snippet": _snippet_around(clean, needle),
                 })
-        elif kind == "assistant":
+        elif etype == "assistant":
             text = str(e.get("content") or "").strip()
-            if not text:
-                continue
-            if needle in " ".join(text.lower().split()) and (turn, "assistant") not in seen_turn_role:
-                seen_turn_role.add((turn, "assistant"))
+            if text and needle in " ".join(text.lower().split()) and (turn, "assistant") not in seen_turn_kind:
+                seen_turn_kind.add((turn, "assistant"))
                 hits.append({
                     "turn": max(1, turn),
                     "role": "assistant",
+                    "kind": "assistant",
                     "snippet": _snippet_around(text, needle),
+                })
+            if len(hits) >= max_hits:
+                break
+            reasoning = str(e.get("reasoning_content") or e.get("thinking") or "").strip()
+            if reasoning and needle in " ".join(reasoning.lower().split()) and (turn, "thinking") not in seen_turn_kind:
+                seen_turn_kind.add((turn, "thinking"))
+                hits.append({
+                    "turn": max(1, turn),
+                    "role": "assistant",
+                    "kind": "thinking",
+                    "snippet": _snippet_around(reasoning, needle),
+                })
+            if len(hits) >= max_hits:
+                break
+            calls_text = _format_tool_calls_text(e.get("tool_calls"))
+            if calls_text and needle in " ".join(calls_text.lower().split()) and (turn, "tool") not in seen_turn_kind:
+                seen_turn_kind.add((turn, "tool"))
+                hits.append({
+                    "turn": max(1, turn),
+                    "role": "assistant",
+                    "kind": "tool",
+                    "snippet": _snippet_around(calls_text, needle),
+                })
+        elif etype in ("tool", "tool_audit"):
+            tname = str(e.get("tool_name") or "").strip()
+            body = str(e.get("content") or "").strip()
+            blob = f"{tname}: {body}" if (tname and body) else (tname or body)
+            if blob and needle in " ".join(blob.lower().split()) and (turn, "tool") not in seen_turn_kind:
+                seen_turn_kind.add((turn, "tool"))
+                hits.append({
+                    "turn": max(1, turn),
+                    "role": "assistant",
+                    "kind": "tool",
+                    "snippet": _snippet_around(blob, needle),
                 })
         if len(hits) >= max_hits:
             break

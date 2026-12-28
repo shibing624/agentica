@@ -147,6 +147,7 @@ class AgentModelMixin:
             "reasoning": self.model_reasoning,
             "reasoning_effort": self.model_reasoning_effort,
             "max_tokens": self.max_tokens,
+            "supports_images": active.get("supports_images") if matches_active else None,
             "temperature": self.temperature,
             "top_p": self.top_p,
             "context_window": self.context_window,

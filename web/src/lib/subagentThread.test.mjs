@@ -123,7 +123,9 @@ test("SubagentThreadPane and SubagentBreadcrumbTitle render composer and lineage
   assert.match(sidebarHtml, /sa-th-pane/);
   assert.match(sidebarHtml, /sa_07dd9422878b4baa/);
   assert.match(sidebarHtml, /当前会话暂无子智能体对话/);
-  assert.match(sidebarHtml, /sa-th-composer/);
+  assert.match(sidebarHtml, /input-area sa-input-area is-sidebar/);
+  assert.match(sidebarHtml, /input-box sa-input-box/);
+  assert.match(sidebarHtml, /act-btn has-hint hint-end send/);
   assert.match(sidebarHtml, /向该子智能体继续提问/);
 
   const mainHtml = renderToStaticMarkup(
@@ -137,8 +139,11 @@ test("SubagentThreadPane and SubagentBreadcrumbTitle render composer and lineage
   );
   assert.match(mainHtml, /is-main/);
   assert.match(mainHtml, /sa-th-msgs/);
-  assert.match(mainHtml, /input-area sa-th-composer is-main/);
-  assert.match(mainHtml, /input-box sa-th-composer-box is-main/);
+  assert.match(mainHtml, /input-area sa-input-area/);
+  assert.match(mainHtml, /input-box sa-input-box/);
+  assert.match(mainHtml, /act-btn has-hint hint-end send/);
+  assert.doesNotMatch(mainHtml, /sa-th-composer/);
+  assert.doesNotMatch(mainHtml, /sa-th-stop-btn/);
   assert.match(mainHtml, /在侧边栏打开/);
 
   const crumbHtml = renderToStaticMarkup(

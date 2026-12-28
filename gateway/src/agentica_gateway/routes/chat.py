@@ -14,8 +14,8 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from agentica.config.profiles import get_profiles
-from agentica.model.cost import get_model_supports_images
 from agentica.session.rows import image_marker
+from agentica.session.index import SessionIndex
 from agentica.session.trace import last_completed_round, search_conversation
 from agentica.tools.background_processes import read_activity_stamp_us
 
@@ -30,7 +30,7 @@ from ..models import (
 from ..services.agent_service import AgentService
 from ..services import chat_audio, chat_images, live_turn
 from ..services.cua_activity import cua_store
-from ..services.media_understanding import is_gemini
+from ..services.model_factory import resolve_supports_images
 from ..services.uploads import save_upload
 from ..workspace_files import WorkspacePathError, resolve_root
 from .settings import _files_base, show_cli_sessions_pref
@@ -737,27 +737,43 @@ async def search_sessions(
 
     def _scan() -> dict:
         if session_id:
-            sids = [session_id]
-        else:
-            catalog = svc.session_catalog(
-                account, scope=scope, recent_days=recent_days,
-                include_cli=include_cli, hide_temp_dirs=True,
-            )
-            if archived == "only":
-                sids = [r["session_id"] for r in catalog.rows if r["archived"]]
-            elif archived == "all":
-                sids = [r["session_id"] for r in catalog.rows]
-            else:
-                sids = [r["session_id"] for r in catalog.active]
-        out: dict = {}
-        for sid in sids:
-            log = svc.session_log_for(sid, owner=account)
+            log = svc.session_log_for(session_id, owner=account)
             if not log.path.exists():
-                continue
-            hits = search_conversation(log.iter_raw_entries(), needle, max_hits=per_session)
-            if hits:
-                out[sid] = hits
-        return out
+                return {}
+            title = log.get_name() or ""
+            hits = search_conversation(
+                log.iter_raw_entries(), needle, max_hits=per_session, title=title or None,
+            )
+            return {session_id: hits} if hits else {}
+
+        catalog = svc.session_catalog(
+            account, scope=scope, recent_days=recent_days,
+            include_cli=include_cli, hide_temp_dirs=True,
+        )
+        if archived == "only":
+            rows = [r for r in catalog.rows if r["archived"]]
+        elif archived == "all":
+            rows = list(catalog.rows)
+        else:
+            rows = list(catalog.active)
+        if not rows:
+            return {}
+
+        sids = [r["session_id"] for r in rows]
+        index_entries = []
+        for r in rows:
+            sid = r["session_id"]
+            log = svc.session_log_for(sid, owner=account)
+            if log.path.exists():
+                index_entries.append((
+                    sid,
+                    log.path,
+                    str(r.get("work_dir") or ""),
+                    str(r.get("title") or ""),
+                ))
+        idx = SessionIndex.for_user(account)
+        idx.sync_fulltext(index_entries)
+        return idx.search_fulltext(needle, session_ids=sids, per_session=per_session)
 
     return {"results": await asyncio.to_thread(_scan)}
 
@@ -929,7 +945,7 @@ def _session_model_payload(svc: AgentService, session_id: str, account: str) -> 
         "source": cfg["profile_source"],
         "model_provider": cfg["model_provider"],
         "model_name": model_name,
-        "supports_images": bool(cfg.get("supports_images")) or get_model_supports_images(model_name) or is_gemini(model_name),
+        "supports_images": resolve_supports_images(cfg.get("supports_images"), model_name),
         "reasoning_effort": cfg["reasoning"] if cfg["wire_api"] == "responses" else cfg["reasoning_effort"],
         "reasoning_effort_options": cfg["reasoning_effort_options"],
         "reasoning_effort_override": cfg["reasoning_effort_override"],

@@ -257,6 +257,9 @@ function removeMcp(name: string) {
 function sourceLabel(source: string) {
   if (source === "claude-code") return "Claude Code";
   if (source === "codex") return "Codex";
+  if (source === "kimi-code") return "Kimi Code";
+  if (source === "zcode") return "ZCode";
+  if (source === "antigravity") return "Antigravity";
   return source;
 }
 

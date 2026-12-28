@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from agentica.config.project import projects_root, read_project_file
-from agentica.session.rows import classify_user
+from agentica.session.rows import classify_user, is_window_replay, strip_image_markers
 from agentica.session.search import score_content, search_terms
 from agentica.utils.log import logger
 
@@ -42,8 +42,10 @@ INDEX_FILENAME = "session_index.db"
 # Stored text per user turn. Pasted logs can be huge; the ask sits at the end,
 # so keep both ends.
 TURN_MAX_CHARS = 4_000
+SEARCH_DOC_MAX_CHARS = 4_000
 # FTS candidates re-scored in Python per query.
 FTS_CANDIDATES = 200
+FULLTEXT_FTS_CANDIDATES = 400
 INTENT_STATUSES = ("open", "done", "dropped")
 
 _USER_LINE_PREFIX = '{"type": "user"'
@@ -104,6 +106,27 @@ CREATE TABLE IF NOT EXISTS message_feedback (
     PRIMARY KEY (session_id, entry_uuid)
 );
 CREATE INDEX IF NOT EXISTS idx_message_feedback_rating ON message_feedback(rating);
+
+CREATE TABLE IF NOT EXISTS search_docs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_key TEXT NOT NULL UNIQUE,
+    session_id TEXT NOT NULL,
+    work_dir TEXT NOT NULL,
+    turn INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ts REAL NOT NULL,
+    content TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_docs_session ON search_docs(session_id, turn, id);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_fts USING fts5(terms, tokenize = 'unicode61');
+
+CREATE TABLE IF NOT EXISTS search_files (
+    path TEXT PRIMARY KEY,
+    offset INTEGER NOT NULL,
+    turn INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -114,7 +137,11 @@ def index_terms(text: str) -> str:
 
 def fts_query(terms: Iterable[str]) -> str:
     """OR of quoted terms. Quoting makes punctuation inside a term literal."""
-    quoted = ['"' + t.replace('"', '""') + '"' for t in terms if t.strip()]
+    quoted: List[str] = []
+    for t in terms:
+        cleaned = t.replace("\x00", "").strip()
+        if cleaned:
+            quoted.append('"' + cleaned.replace('"', '""') + '"')
     return " OR ".join(quoted)
 
 
@@ -338,7 +365,10 @@ class SessionIndex:
         sql += " ORDER BY bm25(turns_fts) LIMIT ?"
         params.append(FTS_CANDIDATES)
         with self._lock:
-            rows = self._conn.execute(sql, params).fetchall()
+            try:
+                rows = self._conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                return []
         scored = []
         for r in rows:
             row = self._turn_row(r)
@@ -604,7 +634,10 @@ class SessionIndex:
         sql += " ORDER BY bm25(intents_fts) LIMIT ?"
         params.append(FTS_CANDIDATES)
         with self._lock:
-            rows = self._conn.execute(sql, params).fetchall()
+            try:
+                rows = self._conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                return []
         scored = []
         for r in rows:
             row = self._intent_row(r)
@@ -664,3 +697,368 @@ class SessionIndex:
             else:
                 self._conn.execute("UPDATE intent_pending SET claim = NULL WHERE claim = ?", (token,))
             self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Unified FTS5 full-text session search (title / user / assistant / thinking / tool)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _upsert_search_doc(
+        conn: sqlite3.Connection,
+        doc_key: str,
+        session_id: str,
+        work_dir: str,
+        turn: int,
+        role: str,
+        kind: str,
+        ts: float,
+        content: str,
+    ) -> int:
+        clipped = clip_both_ends(content.strip(), SEARCH_DOC_MAX_CHARS)
+        if not clipped:
+            return 0
+        existing = conn.execute(
+            "SELECT id, content FROM search_docs WHERE doc_key = ?",
+            (doc_key,),
+        ).fetchone()
+        if existing is not None:
+            doc_id, old_content = existing
+            if old_content == clipped:
+                return 0
+            conn.execute(
+                "UPDATE search_docs SET work_dir = ?, turn = ?, role = ?, kind = ?, ts = ?, content = ? WHERE id = ?",
+                (work_dir, turn, role, kind, ts, clipped, doc_id),
+            )
+            conn.execute("DELETE FROM search_docs_fts WHERE rowid = ?", (doc_id,))
+            conn.execute(
+                "INSERT INTO search_docs_fts (rowid, terms) VALUES (?, ?)",
+                (doc_id, index_terms(clipped)),
+            )
+            return 1
+        cur = conn.execute(
+            "INSERT INTO search_docs (doc_key, session_id, work_dir, turn, role, kind, ts, content) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (doc_key, session_id, work_dir, turn, role, kind, ts, clipped),
+        )
+        conn.execute(
+            "INSERT INTO search_docs_fts (rowid, terms) VALUES (?, ?)",
+            (cur.lastrowid, index_terms(clipped)),
+        )
+        return 1
+
+    @staticmethod
+    def _delete_search_doc(conn: sqlite3.Connection, doc_key: str) -> int:
+        row = conn.execute(
+            "SELECT id FROM search_docs WHERE doc_key = ?", (doc_key,),
+        ).fetchone()
+        if row is None:
+            return 0
+        doc_id = row[0]
+        conn.execute("DELETE FROM search_docs_fts WHERE rowid = ?", (doc_id,))
+        conn.execute("DELETE FROM search_docs WHERE id = ?", (doc_id,))
+        return 1
+
+    @staticmethod
+    def _delete_session_search_docs(conn: sqlite3.Connection, session_id: str) -> None:
+        ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM search_docs WHERE session_id = ?", (session_id,),
+            ).fetchall()
+        ]
+        if not ids:
+            return
+        conn.executemany("DELETE FROM search_docs_fts WHERE rowid = ?", [(i,) for i in ids])
+        conn.execute("DELETE FROM search_docs WHERE session_id = ?", (session_id,))
+
+    @staticmethod
+    def _extract_entry_search_docs(entry: Dict[str, Any], turn: int) -> tuple[int, List[tuple[str, str, str, str]]]:
+        """Extract ``(doc_suffix, role, kind, text)`` items from one raw JSONL row."""
+        etype = entry.get("type")
+        items: List[tuple[str, str, str, str]] = []
+        if etype == "user":
+            view = classify_user(entry)
+            if view.automated:
+                return turn, items
+            clean = strip_image_markers(view.text).strip()
+            if view.starts_turn:
+                turn += 1
+            if clean:
+                items.append(("user", "user", "user", clean))
+        elif is_window_replay(entry):
+            return turn, items
+        elif etype == "assistant":
+            text = str(entry.get("content") or "").strip()
+            if text:
+                items.append(("assistant", "assistant", "assistant", text))
+            reasoning = str(entry.get("reasoning_content") or entry.get("thinking") or "").strip()
+            if reasoning:
+                items.append(("thinking", "assistant", "thinking", reasoning))
+            tool_calls = entry.get("tool_calls")
+            if isinstance(tool_calls, list) and tool_calls:
+                parts: List[str] = []
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+                    name = str(fn.get("name") or "").strip()
+                    args = fn.get("arguments")
+                    arg_str = (
+                        args
+                        if isinstance(args, str)
+                        else (json.dumps(args, ensure_ascii=False) if args is not None else "")
+                    )
+                    if name or arg_str:
+                        parts.append(f"{name}({arg_str})" if name else arg_str)
+                if parts:
+                    items.append(("tool_calls", "assistant", "tool", " ".join(parts)))
+        elif etype in ("tool", "tool_audit"):
+            tname = str(entry.get("tool_name") or "").strip()
+            body = str(entry.get("content") or "").strip()
+            blob = f"{tname}: {body}" if (tname and body) else (tname or body)
+            if blob:
+                items.append(("tool", "assistant", "tool", blob))
+        return turn, items
+
+    def sync_fulltext(
+        self,
+        session_files: Sequence[tuple[str, Path, str, str]],
+    ) -> int:
+        """Incrementally index ``(session_id, jsonl_path, work_dir, title)`` into FTS5.
+
+        Reads only bytes appended after the last recorded offset per file, and
+        updates the session's ``title`` document whenever its title changes.
+        Disk reads and JSON parsing happen outside ``self._lock`` so cold
+        backfills do not stall concurrent index reads or writes.
+        """
+        if not session_files:
+            return 0
+
+        # Snapshot recorded file offsets under a brief lock.
+        keys = [str(path) for _, path, _, _ in session_files]
+        recorded: Dict[str, tuple[int, int, str]] = {}
+        with self._lock:
+            for start in range(0, len(keys), 400):
+                batch = keys[start:start + 400]
+                placeholders = ",".join("?" for _ in batch)
+                for p, off, trn, ttl in self._conn.execute(
+                    f"SELECT path, offset, turn, title FROM search_files WHERE path IN ({placeholders})",
+                    batch,
+                ).fetchall():
+                    recorded[p] = (int(off), int(trn), str(ttl or ""))
+
+        # Read and parse newly appended JSONL bytes without holding the SQLite lock.
+        staged: List[tuple[
+            str, str, str, bool, bool, str, int, int,
+            List[tuple[str, str, str, int, str, str, float, str]],
+        ]] = []
+        now = time.time()
+        for session_id, path, work_dir, title in session_files:
+            if not path.is_file():
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            key = str(path)
+            prev = recorded.get(key)
+            offset = prev[0] if prev is not None else 0
+            turn = prev[1] if prev is not None else 0
+            old_title = prev[2] if prev is not None else ""
+            clean_title = " ".join((title or "").split())
+
+            truncated = size < offset
+            if truncated:
+                offset = 0
+                turn = 0
+
+            docs: List[tuple[str, str, str, int, str, str, float, str]] = []
+            new_offset = offset
+            if size > offset:
+                try:
+                    with open(path, "rb") as fh:
+                        fh.seek(offset)
+                        chunk = fh.read(size - offset)
+                except OSError:
+                    continue
+                end = chunk.rfind(b"\n")
+                if end >= 0:
+                    line_pos = offset
+                    for raw in chunk[:end].split(b"\n"):
+                        raw_len = len(raw) + 1
+                        line_offset = line_pos
+                        line_pos += raw_len
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        try:
+                            entry = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(entry, dict):
+                            continue
+                        turn, items = self._extract_entry_search_docs(entry, turn)
+                        if not items:
+                            continue
+                        row_id = str(entry.get("uuid") or f"off-{line_offset}")
+                        ts = _iso_to_epoch(entry.get("timestamp"))
+                        eff_cwd = str(entry.get("cwd") or work_dir)
+                        eff_turn = max(1, turn)
+                        for suffix, role, kind, text in items:
+                            docs.append((
+                                f"{session_id}:{row_id}:{suffix}",
+                                session_id,
+                                eff_cwd,
+                                eff_turn,
+                                role,
+                                kind,
+                                ts,
+                                text,
+                            ))
+                    new_offset = offset + end + 1
+
+            title_changed = clean_title != old_title
+            if prev is None or truncated or new_offset != offset or title_changed:
+                staged.append((
+                    session_id, key, work_dir, truncated, title_changed,
+                    clean_title, new_offset, turn, docs,
+                ))
+
+        if not staged:
+            return 0
+
+        updated = 0
+        with self._lock:
+            for (
+                session_id, key, work_dir, truncated, title_changed,
+                clean_title, new_offset, turn, docs,
+            ) in staged:
+                if truncated:
+                    self._delete_session_search_docs(self._conn, session_id)
+                if clean_title and (truncated or title_changed):
+                    updated += self._upsert_search_doc(
+                        self._conn,
+                        f"{session_id}:title",
+                        session_id,
+                        work_dir,
+                        1,
+                        "user",
+                        "title",
+                        now,
+                        clean_title,
+                    )
+                elif not clean_title and title_changed and not truncated:
+                    updated += self._delete_search_doc(self._conn, f"{session_id}:title")
+
+                for doc_key, sid, eff_cwd, eff_turn, role, kind, ts, text in docs:
+                    updated += self._upsert_search_doc(
+                        self._conn, doc_key, sid, eff_cwd, eff_turn, role, kind, ts, text,
+                    )
+
+                self._conn.execute(
+                    "INSERT INTO search_files (path, offset, turn, title) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(path) DO UPDATE SET offset = excluded.offset, "
+                    "turn = excluded.turn, title = excluded.title",
+                    (key, new_offset, turn, clean_title),
+                )
+            self._conn.commit()
+        return updated
+
+    @staticmethod
+    def _fulltext_snippet(text: str, needle: str, terms: Sequence[str], radius_before: int = 24, radius_after: int = 56) -> str:
+        flat = " ".join(text.split())
+        low = flat.lower()
+        idx = low.find(needle)
+        match_len = len(needle)
+        if idx < 0:
+            for t in terms:
+                pos = low.find(t)
+                if pos >= 0:
+                    idx = pos
+                    match_len = len(t)
+                    break
+        if idx < 0:
+            return flat[:80] + ("…" if len(flat) > 80 else "")
+        start = max(0, idx - radius_before)
+        end = min(len(flat), idx + match_len + radius_after)
+        prefix = "…" if start > 0 else ""
+        suffix = "…" if end < len(flat) else ""
+        return f"{prefix}{flat[start:end]}{suffix}"
+
+    def search_fulltext(
+        self,
+        query: str,
+        *,
+        session_ids: Optional[Sequence[str]] = None,
+        per_session: int = 8,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Full-text FTS5 search over ``title``/``user``/``assistant``/``thinking``/``tool``."""
+        needle = " ".join((query or "").strip().lower().split())
+        if not needle:
+            return {}
+        terms = search_terms(needle)
+        match = fts_query(terms)
+        if not match:
+            return {}
+        allowed_list = list(dict.fromkeys(session_ids)) if session_ids is not None else None
+        if allowed_list is not None and not allowed_list:
+            return {}
+
+        rows: List[tuple[Any, ...]] = []
+        with self._lock:
+            try:
+                if allowed_list is None:
+                    rows = self._conn.execute(
+                        "SELECT d.session_id, d.turn, d.role, d.kind, d.ts, d.content "
+                        "FROM search_docs_fts f JOIN search_docs d ON d.id = f.rowid "
+                        "WHERE search_docs_fts MATCH ? ORDER BY bm25(search_docs_fts) LIMIT ?",
+                        (match, FULLTEXT_FTS_CANDIDATES),
+                    ).fetchall()
+                else:
+                    for start in range(0, len(allowed_list), 400):
+                        batch = allowed_list[start:start + 400]
+                        placeholders = ",".join("?" for _ in batch)
+                        rows.extend(
+                            self._conn.execute(
+                                "SELECT d.session_id, d.turn, d.role, d.kind, d.ts, d.content "
+                                "FROM search_docs_fts f JOIN search_docs d ON d.id = f.rowid "
+                                f"WHERE search_docs_fts MATCH ? AND d.session_id IN ({placeholders}) "
+                                "ORDER BY bm25(search_docs_fts) LIMIT ?",
+                                (match, *batch, FULLTEXT_FTS_CANDIDATES),
+                            ).fetchall()
+                        )
+            except sqlite3.OperationalError:
+                return {}
+
+        per_sess_scored: Dict[str, List[tuple[int, float, int, str, str, str]]] = {}
+        terms_list = sorted(terms, key=len, reverse=True)
+        for sid, turn, role, kind, ts, content in rows:
+            sc = score_content(content, needle, terms)
+            if sc <= 0:
+                continue
+            # Prefer exact normalized phrase match when query has whitespace/punctuation.
+            if needle in " ".join(content.lower().split()):
+                sc += 10
+            per_sess_scored.setdefault(sid, []).append((sc, ts, turn, role, kind, content))
+
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for sid, candidates in per_sess_scored.items():
+            candidates.sort(key=lambda x: (-x[0], x[2], -x[1]))
+            seen_turn_kind: set[tuple[int, str]] = set()
+            hits: List[Dict[str, Any]] = []
+            for _sc, _ts, turn, role, kind, content in candidates:
+                tk = (turn, kind)
+                if tk in seen_turn_kind:
+                    continue
+                seen_turn_kind.add(tk)
+                hits.append({
+                    "turn": max(1, int(turn)),
+                    "role": role,
+                    "kind": kind,
+                    "snippet": self._fulltext_snippet(content, needle, terms_list),
+                })
+                if len(hits) >= per_session:
+                    break
+            if hits:
+                out[sid] = hits
+        return out

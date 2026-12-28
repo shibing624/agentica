@@ -9,10 +9,10 @@ import type { ChangeEvent, ReactNode } from "react";
 import Markdown, { type ExtraProps } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import * as api from "../api";
-import { CodeFrame, MarkdownCode } from "../components/CodeFrame";
+import { MarkdownCode } from "../components/CodeFrame";
 import { useStrings } from "../i18n";
 import { fmtFileSize } from "../lib/format";
-import { languageFromFilename, HIGHLIGHT_LIMIT } from "../lib/highlight";
+import { HIGHLIGHT_LIMIT } from "../lib/highlight";
 import { classifyPreviewTarget, expandHomePath, formatFilePathPosition, joinWorkspacePath, splitExternalTarget, splitFilePathPosition, toWorkspaceRelative } from "../lib/filePath";
 import { bustPreviewAssetUrl, GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
 import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
@@ -23,6 +23,7 @@ import { FileContextMenu } from "../components/FileContextMenu";
 import { askConfirm, getState, showToast } from "../store";
 import { FileTypeIcon, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconFinder, IconFolder, IconRefresh, IconSearch, IconTerminal, IconUpload } from "../icons";
 import { PlainText, PreviewActions, type ViewMode } from "./PreviewActions";
+import { LazyCodeViewer } from "./codeViewer/LazyCodeViewer";
 import { FileBreadcrumbs } from "./FileBreadcrumbs";
 import { SheetView } from "./SheetView";
 import { PreviewableImage } from "../components/ImageLightbox";
@@ -399,13 +400,10 @@ export function FilePreview({
           <MarkdownDoc root={targetRoot} scope={!isExternal ? scope : undefined} path={effectiveRel} content={preview.content || ""} isExternal={isExternal} onOpenFile={onOpenFile} cacheBust={cacheBust} />
         )}
         {view === "code" && (
-          <CodeFrame
+          <LazyCodeViewer
             code={preview.content || ""}
-            language={languageFromFilename(preview.name)}
-            highlight={(preview.content || "").length <= HIGHLIGHT_LIMIT}
-            lineNumbers
+            filename={preview.name}
             wrap={wrap}
-            pane
             revealLine={targetLine}
             revealEndLine={targetEndLine}
             revealNonce={revealNonce}

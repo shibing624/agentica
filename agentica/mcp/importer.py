@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Import MCP server definitions from external coding tools (Claude Code, Codex)."""
+"""Import MCP server definitions from external coding tools (Claude Code, Codex, Kimi Code, ZCode, Antigravity)."""
 from __future__ import annotations
 
 import argparse
@@ -21,7 +21,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
         tomllib = None  # type: ignore[assignment]
 
 
-SUPPORTED_SOURCES = ("claude-code", "codex")
+SUPPORTED_SOURCES = ("claude-code", "codex", "kimi-code", "zcode", "antigravity")
 
 
 def default_agentica_mcp_path() -> Path:
@@ -47,14 +47,43 @@ def _source_path(source: str, *, home_dir: Optional[Path] = None, env: Optional[
         codex_home = (env_map.get("CODEX_HOME") or "").strip()
         base = Path(codex_home).expanduser() if codex_home else (home / ".codex")
         return base / "config.toml"
+    if source == "kimi-code":
+        kimi_home = (env_map.get("KIMI_CODE_HOME") or "").strip()
+        base = Path(kimi_home).expanduser() if kimi_home else (home / ".kimi-code")
+        return base / "mcp.json"
+    if source == "zcode":
+        return home / ".zcode" / "cli" / "config.json"
+    if source == "antigravity":
+        return home / ".gemini" / "config" / "mcp_config.json"
     raise ValueError(f"Unsupported MCP import source: {source!r}")
+
+
+_ZCODE_REMOTE_TYPES = frozenset({"http", "remote", "streamableHttp"})
 
 
 def _normalize_server_entry(raw: Mapping[str, Any], *, source: str) -> Optional[Dict[str, Any]]:
     if raw.get("disabled") is True or raw.get("enable") is False or raw.get("enabled") is False:
         return None
 
+    if source in ("codex", "kimi-code"):
+        env_id = raw.get("environment_id")
+        if isinstance(env_id, str) and env_id.strip() and env_id.strip() != "local":
+            return None
+    if source == "kimi-code":
+        executor = raw.get("executor")
+        if isinstance(executor, str) and executor.strip() and executor.strip() != "local":
+            return None
+        transport = raw.get("transport")
+        if isinstance(transport, str) and transport.strip() and transport.strip() not in ("stdio", "http"):
+            return None
+    if source == "zcode":
+        srv_type = raw.get("type")
+        if isinstance(srv_type, str) and srv_type.strip() and srv_type.strip() not in ("stdio", *_ZCODE_REMOTE_TYPES):
+            return None
+
     url = raw.get("url")
+    if (not isinstance(url, str) or not url.strip()) and source == "antigravity":
+        url = raw.get("serverUrl")
     command = raw.get("command")
     entry: Dict[str, Any] = {}
     if isinstance(url, str) and url.strip():
@@ -81,39 +110,75 @@ def _normalize_server_entry(raw: Mapping[str, Any], *, source: str) -> Optional[
 
     if source == "codex":
         startup_timeout = raw.get("startup_timeout_sec")
-        if isinstance(startup_timeout, (int, float)) and startup_timeout > 0:
+        if isinstance(startup_timeout, (int, float)) and not isinstance(startup_timeout, bool) and startup_timeout > 0:
             entry["timeout"] = float(startup_timeout)
         tool_timeout = raw.get("tool_timeout_sec")
-        if isinstance(tool_timeout, (int, float)) and tool_timeout > 0:
+        if isinstance(tool_timeout, (int, float)) and not isinstance(tool_timeout, bool) and tool_timeout > 0:
             entry["read_timeout"] = float(tool_timeout)
     else:
         timeout = raw.get("timeout")
-        if isinstance(timeout, (int, float)) and timeout > 0:
+        if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
             entry["timeout"] = float(timeout)
         read_timeout = raw.get("read_timeout")
-        if isinstance(read_timeout, (int, float)) and read_timeout > 0:
+        if isinstance(read_timeout, (int, float)) and not isinstance(read_timeout, bool) and read_timeout > 0:
             entry["read_timeout"] = float(read_timeout)
 
     return entry
 
 
-def _read_claude_code(path: Path) -> Dict[str, Dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8") or "{}")
+def _read_json_servers_table(
+    path: Path,
+    *,
+    source: str,
+    label: str,
+    allow_empty: bool = False,
+) -> Dict[str, Dict[str, Any]]:
+    raw_text = path.read_text(encoding="utf-8")
+    if allow_empty and not raw_text.strip():
+        return {}
+    data = json.loads(raw_text or "{}")
     if not isinstance(data, dict):
-        raise ValueError("Top-level Claude Code config must be a JSON object")
-    servers = data.get("mcpServers")
+        raise ValueError(f"Top-level {label} config must be a JSON object")
+    if source == "zcode":
+        mcp_section = data.get("mcp")
+        if mcp_section is None:
+            servers = data.get("mcpServers")
+        elif isinstance(mcp_section, dict):
+            servers = mcp_section.get("servers")
+        else:
+            raise ValueError("mcp must be a JSON object")
+    else:
+        servers = data.get("mcpServers")
     if servers is None:
         return {}
     if not isinstance(servers, dict):
-        raise ValueError("mcpServers must be a JSON object")
+        raise ValueError(f"{label} servers table must be a JSON object")
     out: Dict[str, Dict[str, Any]] = {}
     for name, raw in servers.items():
         if not isinstance(name, str) or not isinstance(raw, Mapping):
             continue
-        norm = _normalize_server_entry(raw, source="claude-code")
+        norm = _normalize_server_entry(raw, source=source)
         if norm is not None:
             out[name] = norm
     return out
+
+
+def _read_claude_code(path: Path) -> Dict[str, Dict[str, Any]]:
+    return _read_json_servers_table(path, source="claude-code", label="Claude Code")
+
+
+def _read_kimi_code(path: Path) -> Dict[str, Dict[str, Any]]:
+    return _read_json_servers_table(path, source="kimi-code", label="Kimi Code")
+
+
+def _read_zcode(path: Path) -> Dict[str, Dict[str, Any]]:
+    return _read_json_servers_table(path, source="zcode", label="ZCode")
+
+
+def _read_antigravity(path: Path) -> Dict[str, Dict[str, Any]]:
+    return _read_json_servers_table(
+        path, source="antigravity", label="Antigravity", allow_empty=True,
+    )
 
 
 def _read_codex(path: Path) -> Dict[str, Dict[str, Any]]:
@@ -133,6 +198,15 @@ def _read_codex(path: Path) -> Dict[str, Dict[str, Any]]:
         if norm is not None:
             out[name] = norm
     return out
+
+
+_SOURCE_READERS = {
+    "claude-code": _read_claude_code,
+    "codex": _read_codex,
+    "kimi-code": _read_kimi_code,
+    "zcode": _read_zcode,
+    "antigravity": _read_antigravity,
+}
 
 
 def _load_target_servers(path: Path) -> Dict[str, Any]:
@@ -197,7 +271,7 @@ def discover_external_mcp_servers(
             source_files.append({"source": src, "path": str(p), "exists": False, "count": 0})
             continue
         try:
-            parsed = _read_claude_code(p) if src == "claude-code" else _read_codex(p)
+            parsed = _SOURCE_READERS[src](p)
         except Exception as exc:
             source_files.append({"source": src, "path": str(p), "exists": True, "count": 0, "error": str(exc)})
             errors.append({"source": src, "path": str(p), "error": str(exc)})
@@ -277,12 +351,15 @@ def mcp_main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="agentica mcp", description="Manage Agentica MCP servers")
     sub = parser.add_subparsers(dest="subcommand")
 
-    p_import = sub.add_parser("import", help="Import MCP servers from Claude Code or Codex")
+    p_import = sub.add_parser(
+        "import",
+        help="Import MCP servers from Claude Code, Codex, Kimi Code, ZCode, or Antigravity",
+    )
     p_import.add_argument(
         "source",
         nargs="?",
         default="all",
-        choices=["claude-code", "codex", "all"],
+        choices=[*SUPPORTED_SOURCES, "all"],
         help="Source tool to import from (default: all)",
     )
     p_import.add_argument("--overwrite", action="store_true", help="Overwrite existing servers with the same name")

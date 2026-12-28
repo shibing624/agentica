@@ -4,6 +4,7 @@ export const COLLAPSED_SESSION_LIMIT = 5;
 export type SessionContentHit = {
   turn: number;
   role: "user" | "assistant";
+  kind?: "title" | "user" | "assistant" | "thinking" | "tool";
   snippet: string;
 };
 
@@ -135,16 +136,24 @@ export function searchMsgsConversation(
       const key = `${Math.max(1, turn)}:user`;
       if (!seen.has(key) && clean.replace(/\s+/g, " ").toLocaleLowerCase().includes(needle)) {
         seen.add(key);
-        hits.push({ turn: Math.max(1, turn), role: "user", snippet: snippetAround(clean, needle) });
+        hits.push({ turn: Math.max(1, turn), role: "user", kind: "user", snippet: snippetAround(clean, needle) });
       }
     } else if (m.role === "assistant") {
       for (const p of m.parts || []) {
-        if (p.kind !== "steer" || !p.text) continue;
-        const cleanSteer = p.text.trim();
-        const uKey = `${Math.max(1, turn)}:user`;
-        if (cleanSteer && !seen.has(uKey) && cleanSteer.replace(/\s+/g, " ").toLocaleLowerCase().includes(needle)) {
-          seen.add(uKey);
-          hits.push({ turn: Math.max(1, turn), role: "user", snippet: snippetAround(cleanSteer, needle) });
+        if (p.kind === "steer" && p.text) {
+          const cleanSteer = p.text.trim();
+          const uKey = `${Math.max(1, turn)}:user`;
+          if (cleanSteer && !seen.has(uKey) && cleanSteer.replace(/\s+/g, " ").toLocaleLowerCase().includes(needle)) {
+            seen.add(uKey);
+            hits.push({ turn: Math.max(1, turn), role: "user", kind: "user", snippet: snippetAround(cleanSteer, needle) });
+          }
+        } else if (p.kind === "thinking" && p.text) {
+          const cleanThink = p.text.trim();
+          const tKey = `${Math.max(1, turn)}:thinking`;
+          if (cleanThink && !seen.has(tKey) && cleanThink.replace(/\s+/g, " ").toLocaleLowerCase().includes(needle)) {
+            seen.add(tKey);
+            hits.push({ turn: Math.max(1, turn), role: "assistant", kind: "thinking", snippet: snippetAround(cleanThink, needle) });
+          }
         }
       }
       const clean = (m.content || "").trim();
@@ -152,7 +161,7 @@ export function searchMsgsConversation(
       const key = `${Math.max(1, turn)}:assistant`;
       if (!seen.has(key) && clean.replace(/\s+/g, " ").toLocaleLowerCase().includes(needle)) {
         seen.add(key);
-        hits.push({ turn: Math.max(1, turn), role: "assistant", snippet: snippetAround(clean, needle) });
+        hits.push({ turn: Math.max(1, turn), role: "assistant", kind: "assistant", snippet: snippetAround(clean, needle) });
       }
     }
     if (hits.length >= maxHits) break;

@@ -664,7 +664,8 @@ class SuperviseTool(Tool):
                 ]
                 requested_mids: List[str] = []
                 seen_mids: set[str] = set()
-                for raw in ([monitor_id] if monitor_id else []) + list(monitor_ids or []):
+                extra_mids = [monitor_ids] if isinstance(monitor_ids, str) else list(monitor_ids or [])
+                for raw in ([monitor_id] if monitor_id else []) + extra_mids:
                     mid = str(raw or "").strip()
                     if mid and mid not in seen_mids:
                         seen_mids.add(mid)
@@ -748,7 +749,8 @@ class SuperviseTool(Tool):
             if act == "attach":
                 target_mids: List[str] = []
                 seen_mids = set()
-                for raw in ([monitor_id] if monitor_id else []) + list(monitor_ids or []):
+                extra_mids = [monitor_ids] if isinstance(monitor_ids, str) else list(monitor_ids or [])
+                for raw in ([monitor_id] if monitor_id else []) + extra_mids:
                     mid = str(raw or "").strip()
                     if mid and mid not in seen_mids:
                         seen_mids.add(mid)

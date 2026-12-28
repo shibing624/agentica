@@ -61,6 +61,81 @@ def test_discover_and_import_claude_code_and_codex(tmp_path):
     assert written["mcpServers"]["cc-docs"]["url"] == "https://existing.local"
 
 
+def test_discover_and_import_kimi_zcode_and_antigravity(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+
+    # Kimi Code (~/.kimi-code/mcp.json)
+    kimi_dir = home / ".kimi-code"
+    kimi_dir.mkdir()
+    (kimi_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "km-http": {"transport": "http", "url": "https://kimi.example/mcp"},
+            "km-remote": {"command": "npx", "environment_id": "remote-box"},
+            "km-cloud": {"command": "node", "executor": "cloud"},
+            "km-sse-skip": {"transport": "sse", "url": "https://sse.example/mcp"},
+        }
+    }), encoding="utf-8")
+
+    # ZCode (~/.zcode/cli/config.json -> mcp.servers)
+    zcode_dir = home / ".zcode" / "cli"
+    zcode_dir.mkdir(parents=True)
+    (zcode_dir / "config.json").write_text(json.dumps({
+        "mcp": {
+            "servers": {
+                "zc-local": {"type": "stdio", "command": "uvx", "args": ["mcp-server-git"]},
+                "zc-remote": {"type": "streamableHttp", "url": "https://zc.example/mcp"},
+                "zc-off": {"command": "node", "disabled": True},
+            }
+        }
+    }), encoding="utf-8")
+
+    # Antigravity (~/.gemini/config/mcp_config.json with serverUrl)
+    ag_dir = home / ".gemini" / "config"
+    ag_dir.mkdir(parents=True)
+    (ag_dir / "mcp_config.json").write_text(json.dumps({
+        "mcpServers": {
+            "ag-url": {"serverUrl": "https://ag.example/mcp", "headers": {"X-Key": "k"}},
+        }
+    }), encoding="utf-8")
+
+    target = tmp_path / "agentica" / "mcp.json"
+    preview = discover_external_mcp_servers(home_dir=home, env={}, target_path=target)
+    by_name = {s["name"]: s for s in preview["servers"]}
+    assert set(by_name) == {"km-http", "zc-local", "zc-remote", "ag-url"}
+    assert by_name["km-http"]["source"] == "kimi-code"
+    assert by_name["km-http"]["type"] == "sse"
+    assert by_name["zc-local"]["source"] == "zcode"
+    assert by_name["zc-local"]["type"] == "stdio"
+    assert by_name["zc-remote"]["source"] == "zcode"
+    assert by_name["ag-url"]["source"] == "antigravity"
+    assert by_name["ag-url"]["type"] == "sse"
+
+    res = import_mcp_servers(home_dir=home, env={}, target_path=target, defer_loading=False)
+    assert {r["name"] for r in res["imported"]} == {"km-http", "zc-local", "zc-remote", "ag-url"}
+    written = json.loads(target.read_text(encoding="utf-8"))
+    assert written["mcpServers"]["ag-url"]["url"] == "https://ag.example/mcp"
+    assert written["mcpServers"]["km-http"]["url"] == "https://kimi.example/mcp"
+    assert written["mcpServers"]["zc-local"]["command"] == "uvx"
+    assert written["mcpServers"]["zc-remote"]["url"] == "https://zc.example/mcp"
+
+
+def test_antigravity_empty_file_is_ignored_cleanly(tmp_path):
+    home = tmp_path / "home"
+    ag_dir = home / ".gemini" / "config"
+    ag_dir.mkdir(parents=True)
+    (ag_dir / "mcp_config.json").write_text("   \n", encoding="utf-8")
+
+    preview = discover_external_mcp_servers(
+        sources=["antigravity"],
+        home_dir=home,
+        env={},
+        target_path=tmp_path / "mcp.json",
+    )
+    assert preview["servers"] == []
+    assert preview["errors"] == []
+
+
 def test_default_target_preserves_legacy_mcp_config_json(tmp_path, monkeypatch):
     from agentica.mcp.importer import default_agentica_mcp_path
 

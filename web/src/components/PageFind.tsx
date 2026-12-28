@@ -45,6 +45,9 @@ export function PageFind() {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        // Yield to the CodeMirror code viewer's own docked find bar when focus is inside it.
+        const activeEl = document.activeElement;
+        if (activeEl instanceof Element && activeEl.closest("[data-code-viewer]")) return;
         e.preventDefault();
         e.stopPropagation();
         activate();

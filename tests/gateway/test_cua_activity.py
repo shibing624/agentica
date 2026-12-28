@@ -26,6 +26,7 @@ from agentica_gateway.services.cua_activity import (  # noqa: E402
     cua_store,
     extract_app_from_result,
     extract_app_selector_from_code,
+    extract_cua_step,
     normalize_app_name,
     resolve_cua_tool,
 )
@@ -68,6 +69,14 @@ def test_app_extraction_and_normalization():
     assert normalize_app_name("/Applications/Visual Studio Code.app") == "Visual Studio Code"
     assert extract_app_from_result('{"appName": "Numbers", "title": "Budget"}') == "Numbers"
     assert extract_app_from_result('{"window": {"bundleId": "com.apple.Safari"}}') == "Safari"
+
+
+def test_extract_cua_step_infers_relative_and_normalized_mouse_move():
+    assert extract_cua_step("cua_run_code", {"description": "Custom step", "code": "win.mouseMove([10, 0], { moveBy: true })"}) == "Custom step"
+    assert extract_cua_step("cua_run_code", {"code": "await win.mouseMove([12, -4], { moveBy: true });"}) == "Moving pointer (relative)"
+    assert extract_cua_step("cua_run_code", {"code": "await win.mouseMove([500, 250], { normalized: true });"}) == "Moving pointer (normalized)"
+    assert extract_cua_step("cua_run_code", {"code": "await win.getAccessibilityTree({ showDiff: true });"}) == "Reading accessibility tree"
+    assert extract_cua_step("cua_run_code", {"code": "const x = 1;"}) == "Running CUA script"
 
 
 def test_cua_session_store_bounded_frames_and_owner_isolation():

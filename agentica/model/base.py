@@ -201,6 +201,7 @@ class Model(ABC):
     # -*- Model capability limits (not sent to the API) -*-
     # None resolves from the model catalog (or its fallback) at construction.
     context_window: int | None = None
+    max_tokens: Optional[int] = None
     supports_images: Optional[bool] = None
     supports_native_compaction: bool = False
     # Ratio between this provider's own prompt count and the local estimate,
@@ -331,11 +332,16 @@ class Model(ABC):
             cloned.set_output_cap(max_output_tokens)
         return cloned
 
-    def set_output_cap(self, max_output_tokens: int) -> None:
-        """Set the output-token cap the next request carries.
+    def get_output_cap(self) -> Optional[int]:
+        """Return the currently configured output-token cap, if any."""
+        return self.max_tokens
 
-        Providers whose cap agentica does not set keep this no-op default.
-        """
+    def set_output_cap(self, max_output_tokens: int) -> None:
+        """Set the output-token cap the next request carries."""
+        self.max_tokens = max_output_tokens
+
+    def disable_thinking(self) -> None:
+        """Disable extended thinking on detached fallback copies where prompt cache is unused."""
         return None
 
     async def close_client(self) -> None:

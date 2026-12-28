@@ -272,6 +272,7 @@ export type ProfileForm = {
   max_tokens: string;
   context_window: string;
   compact_token_limit: string;
+  supports_images: "" | "true" | "false";
   temperature: string;
   top_p: string;
   enable_cache_control: boolean;
@@ -280,6 +281,7 @@ export type ProfileForm = {
   aux_model: string;
   aux_base_url: string;
   aux_api_key: string;
+  aux_reasoning_effort: string;
   envRows: { key: string; value: string }[];
 };
 
@@ -494,9 +496,9 @@ export type AppState = {
 export function emptyProfileForm(): ProfileForm {
   return {
     name: "", editing: false, model_provider: "", model_name: "", base_url: "", api_key: "",
-    reasoning_effort: "", reasoning_effort_options: "", max_tokens: "", context_window: "", compact_token_limit: "", temperature: "", top_p: "",
+    reasoning_effort: "", reasoning_effort_options: "", max_tokens: "", context_window: "", compact_token_limit: "", supports_images: "", temperature: "", top_p: "",
     enable_cache_control: false, cache_control_session_header: "",
-    aux_provider: "", aux_model: "", aux_base_url: "", aux_api_key: "",
+    aux_provider: "", aux_model: "", aux_base_url: "", aux_api_key: "", aux_reasoning_effort: "",
     envRows: [],
   };
 }

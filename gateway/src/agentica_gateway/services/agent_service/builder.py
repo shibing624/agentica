@@ -231,6 +231,7 @@ class AgentBuilderMixin:
             temperature=cfg["temperature"],
             top_p=cfg["top_p"],
             context_window=cfg["context_window"],
+            supports_images=cfg.get("supports_images"),
             reasoning=cfg["reasoning"],
             reasoning_effort=cfg["reasoning_effort"],
             thinking="enabled",

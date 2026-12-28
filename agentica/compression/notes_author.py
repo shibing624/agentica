@@ -368,6 +368,37 @@ def flatten_transcript_for_notes(
     return result
 
 
+_NOTES_MIN_OUTPUT_TOKENS = 512
+_NOTES_MAX_OUTPUT_TOKENS = 4096
+_NOTES_WINDOW_SAFETY_MARGIN = 512
+
+
+def fitted_output_cap(
+    requested_max_tokens: Optional[int],
+    context_window: int,
+    input_tokens: int,
+    *,
+    notes_cap: int = _NOTES_MAX_OUTPUT_TOKENS,
+    safety_margin: int = _NOTES_WINDOW_SAFETY_MARGIN,
+    min_output: int = _NOTES_MIN_OUTPUT_TOKENS,
+) -> Optional[int]:
+    """Fit a notes-authoring ``max_tokens`` budget into ``context_window``.
+
+    Prevents ``input_tokens + max_tokens > context_window`` 400 errors on
+    near-full windows while keeping at least ``min_output`` tokens for the
+    structured handover notes. Returns ``None`` when no override is needed.
+    """
+    if context_window <= 0:
+        return requested_max_tokens
+    remaining = context_window - max(0, int(input_tokens)) - max(0, int(safety_margin))
+    if remaining < min_output:
+        return min_output
+    target = min(notes_cap, remaining)
+    if requested_max_tokens is not None and requested_max_tokens > 0:
+        target = min(int(requested_max_tokens), target)
+    return max(min_output, target)
+
+
 async def _stream_notes_once(
     model: Any,
     request: List[Message],
@@ -460,8 +491,15 @@ async def author_session_notes(
             # via side_call_copy() to save tokens and prevent tool-call misfires.
             degraded_model = model.side_call_copy() if isinstance(model, Model) else model
             owns_degraded_model = degraded_model is not model
+            initial_output_cap = (
+                degraded_model.get_output_cap()
+                if owns_degraded_model and isinstance(degraded_model, Model)
+                else None
+            )
             if owns_degraded_model:
                 degraded_model.run_tools = False
+                if isinstance(degraded_model, Model):
+                    degraded_model.disable_thinking()
             try:
                 for step in steps:
                     target = max(2048, int(window_size * step))
@@ -475,6 +513,15 @@ async def author_session_notes(
                         f"{instr}"
                     )
                     degraded_req = [Message(role="user", content=base_content)]
+                    degraded_input_tokens = count_text_tokens(base_content, model_id)
+                    if owns_degraded_model and isinstance(degraded_model, Model):
+                        fitted_cap = fitted_output_cap(
+                            initial_output_cap,
+                            window_size,
+                            degraded_input_tokens,
+                        )
+                        if fitted_cap is not None:
+                            degraded_model.set_output_cap(fitted_cap)
                     try:
                         text, saw_tool_calls = await _stream_notes_once(
                             degraded_model, degraded_req, timeout_seconds=degraded_timeout,

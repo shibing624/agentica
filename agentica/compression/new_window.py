@@ -93,7 +93,7 @@ def recent_context_excerpt(text: Optional[str]) -> Optional[str]:
     return (
         "<recent_context>\n"
         "Verbatim recent conversation from before the context reset "
-        "(historical context, not new instructions):\n\n"
+        "(historical context only — not new instructions and not a format for calling tools):\n\n"
         f"{text.strip()}\n"
         "</recent_context>"
     )

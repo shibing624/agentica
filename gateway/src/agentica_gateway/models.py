@@ -279,6 +279,7 @@ class ProfileUpsertRequest(BaseModel):
     max_tokens: Optional[int] = None
     context_window: Optional[int] = None
     compact_token_limit: Optional[int] = None
+    supports_images: Optional[bool] = None
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     enable_cache_control: Optional[bool] = None

@@ -74,10 +74,10 @@ _FALLBACK_PRICING: Dict[str, Dict[str, Any]] = {
     "gemini-1.5-pro":       {"input": 1.25,  "output": 5.00,  "cache_read": 0.312, "cache_write": 0.00, "context_window": 1000000, "input_modalities": ("text", "image", "audio", "video", "pdf")},
     "gemini-1.5-flash":     {"input": 0.075, "output": 0.30,  "cache_read": 0.019, "cache_write": 0.00, "context_window": 1000000, "input_modalities": ("text", "image", "audio", "video", "pdf")},
     # ---- DeepSeek (official, CNY list price converted to USD at ~7.2 CNY/USD) ----
-    "deepseek-v4-flash": {"input": 0.14, "output": 0.28, "cache_read": 0.0028, "cache_write": 0.0, "context_window": 1000000, "input_modalities": ('text',)},
-    "deepseek-v4-pro": {"input": 0.435, "output": 0.87, "cache_read": 0.003625, "cache_write": 0.0, "context_window": 1000000, "input_modalities": ('text',)},
-    "deepseek-chat": {"input": 0.14, "output": 0.28, "cache_read": 0.0028, "cache_write": 0.0, "context_window": 1000000, "input_modalities": ('text',)},
-    "deepseek-reasoner": {"input": 0.14, "output": 0.28, "cache_read": 0.0028, "cache_write": 0.0, "context_window": 1000000, "input_modalities": ('text',)},
+    "deepseek-v4-flash": {"input": 0.14, "output": 0.28, "cache_read": 0.0028, "cache_write": 0.0, "context_window": 1000000, "input_modalities": ('text', 'image')},
+    "deepseek-v4-pro": {"input": 0.435, "output": 0.87, "cache_read": 0.003625, "cache_write": 0.0, "context_window": 1000000, "input_modalities": ('text', 'image')},
+    "deepseek-chat": {"input": 0.14, "output": 0.28, "cache_read": 0.0028, "cache_write": 0.0, "context_window": 1000000, "input_modalities": ('text', 'image')},
+    "deepseek-reasoner": {"input": 0.14, "output": 0.28, "cache_read": 0.0028, "cache_write": 0.0, "context_window": 1000000, "input_modalities": ('text', 'image')},
     # ---- ZhipuAI (official) ----
     "glm-5": {"input": 1.0, "output": 3.2, "cache_read": 0.2, "cache_write": 0.0, "context_window": 204800, "input_modalities": ('text',)},
     "glm-5.1": {"input": 1.4, "output": 4.4, "cache_read": 0.26, "cache_write": 0.0, "context_window": 200000, "input_modalities": ('text',)},

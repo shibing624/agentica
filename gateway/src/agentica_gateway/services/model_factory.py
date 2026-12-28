@@ -11,7 +11,16 @@ import asyncio
 import dataclasses
 from typing import Any, Optional
 
+from agentica.model.cost import get_model_supports_images
 from agentica.utils.log import logger
+from .media_understanding import is_gemini
+
+
+def resolve_supports_images(explicit: Optional[bool], model_name: str) -> bool:
+    """Resolve effective image-input capability: honor explicit bool, else auto-detect."""
+    if explicit is not None:
+        return bool(explicit)
+    return bool(get_model_supports_images(model_name) or is_gemini(model_name))
 
 
 def create_model(
@@ -25,6 +34,7 @@ def create_model(
     temperature: Optional[float] = None,
     top_p: Optional[float] = None,
     context_window: int = 0,
+    supports_images: Optional[bool] = None,
     reasoning: str = "",
     reasoning_effort: str = "",
     thinking: str = "",
@@ -200,6 +210,8 @@ def create_model(
             model.context_window = context_window
         except (AttributeError, TypeError):
             logger.debug(f"Could not set context_window on {type(model).__name__}")
+    if supports_images is not None and "supports_images" in fields:
+        model.supports_images = bool(supports_images)
 
     return model
 

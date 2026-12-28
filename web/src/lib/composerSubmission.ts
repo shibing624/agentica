@@ -37,3 +37,19 @@ export function resolveSubmitMode(
 export function readBusyEnter(raw: string | null): BusyEnterBehavior {
   return raw === "steer" ? "steer" : DEFAULT_BUSY_ENTER;
 }
+
+/**
+ * After Stop pauses a running turn, queued messages remain parked instead of
+ * auto-draining. When the composer is idle with an empty draft and parked
+ * messages exist, the main Send button switches to resuming the queue.
+ */
+export function canResumeQueuedMessages(opts: {
+  showStop: boolean;
+  hasDraft: boolean;
+  queuedCount: number;
+  modelSaving: boolean;
+  compacting: boolean;
+}): boolean {
+  return !opts.showStop && !opts.hasDraft && opts.queuedCount > 0 && !opts.modelSaving && !opts.compacting;
+}
+
