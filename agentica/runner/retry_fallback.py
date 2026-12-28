@@ -22,7 +22,10 @@ from typing import (
 
 from agentica.agent.history_filter import (
     carries_signed_thinking,
+    has_assistant_tool_calls,
+    make_history_tool_rounds_flat,
     make_history_portable,
+    to_flat_history_with_input_ids,
     to_portable_history_with_input_ids,
 )
 from agentica.compression.evict import is_irreducible_prompt_too_long
@@ -521,6 +524,9 @@ class RetryMixin:
         candidate_offset = 1 if after_content_filter else 0
         quota_policy = agent.tool_config.quota_park_policy if agent.tool_config else None
         park_candidate: Optional[ProviderQuotaParkError] = None
+        # Set when a retry succeeded only after flattening the tool rounds to
+        # text; the stores are rewritten once the request actually goes through.
+        flat_pending = False
         for local_idx, current in enumerate(candidates):
             model_idx = local_idx + candidate_offset
             is_fallback = model_idx > 0
@@ -597,6 +603,9 @@ class RetryMixin:
                         opened = await _call_current_model()
                         state.last_used_model_id = current.id
                         state.last_used_model_idx = model_idx
+                        if flat_pending:
+                            flat_pending = False
+                            make_history_tool_rounds_flat(agent.working_memory)
                         if is_fallback:
                             _emit_fallback_recovery(current.id, model_idx)
                         return ModelCallResult(
@@ -626,6 +635,9 @@ class RetryMixin:
                     # Success: stamp who actually answered.
                     state.last_used_model_id = current.id
                     state.last_used_model_idx = model_idx
+                    if flat_pending:
+                        flat_pending = False
+                        make_history_tool_rounds_flat(agent.working_memory)
                     if is_fallback:
                         _emit_fallback_recovery(current.id, model_idx)
                     return ModelCallResult(
@@ -823,6 +835,34 @@ class RetryMixin:
                         # A second failure must trim against the rebuilt list.
                         message_checkpoint = len(messages)
                         continue
+
+                    # An endpoint that wants its own thought signature on every
+                    # assistant tool round (some Gemini-compatible proxies do,
+                    # and a placeholder does not satisfy them) rejects history
+                    # whose tool rounds were written by another model: those
+                    # rounds have no signature to send and never will. Fold the
+                    # tool rounds into text — calls and results stay readable,
+                    # no ``tool_calls`` remain to validate — and retry once.
+                    # The stores are rewritten only if this request succeeds,
+                    # so a 400 about something else costs one request and
+                    # leaves the transcript alone.
+                    if _is_request_rejected(last_exc) and has_assistant_tool_calls(messages):
+                        flat, flat_input_ids = to_flat_history_with_input_ids(
+                            messages,
+                            state.input_message_ids,
+                        )
+                        if not has_assistant_tool_calls(flat):
+                            logger.warning(
+                                f"[tool_round_signature] {current.id} rejected history carrying "
+                                f"tool rounds without its thought signature; folding them "
+                                f"into text and retrying once: {exc}"
+                            )
+                            messages[:] = flat
+                            state.context_collapsed = True
+                            state.input_message_ids = flat_input_ids
+                            message_checkpoint = len(messages)
+                            flat_pending = True
+                            continue
                     raise
 
         # All models in the chain failed.

@@ -424,6 +424,79 @@ class TestMessageLevelReasoningDetailsReplay(unittest.TestCase):
         self.assertEqual(assistant.provider_data["reasoning_details"], [self.DETAIL])
 
 
+class TestToolRoundsFoldedIntoText(unittest.TestCase):
+    """History whose tool rounds cannot carry the endpoint's thought signature.
+
+    Some Gemini-compatible proxies require their own signature on every
+    assistant ``tool_calls`` turn. A round written by another model has none
+    to send (and a placeholder is rejected), so the round is folded into text:
+    the calls and results stay readable, and no ``tool_calls`` remain.
+    """
+
+    def test_round_becomes_text_and_loses_tool_shape(self):
+        from agentica.agent.history_filter import flatten_tool_rounds
+
+        flat = flatten_tool_rounds(_replayed_history())
+        self.assertFalse(any(m.tool_calls for m in flat))
+        self.assertFalse(any(m.role == "tool" for m in flat))
+        assistant = next(m for m in flat if m.role == "assistant" and "[tool_calls]" in m.content)
+        self.assertIn("read_file", assistant.content)
+        self.assertIn('{"path": "config.py"}', assistant.content)
+        result_turn = next(m for m in flat if m.role == "user" and "[tool_results]" in m.content)
+        self.assertIn("PORT = 8080", result_turn.content)
+        self.assertEqual(flat[-1].content, "what did I ask before?",
+                         "the trailing user turn survives and merges with the result turn")
+
+    def test_adjacent_turns_of_the_same_role_are_joined(self):
+        from agentica.agent.history_filter import flatten_tool_rounds
+
+        flat = flatten_tool_rounds(_replayed_history())
+        roles = [m.role for m in flat]
+        self.assertEqual(roles, ["user", "assistant", "user", "assistant", "user"])
+
+    def test_call_text_and_result_stay_in_the_same_turn_shape(self):
+        from agentica.agent.history_filter import flatten_tool_rounds
+
+        messages = [
+            Message(role="user", content="look"),
+            Message(
+                role="assistant",
+                content="checking",
+                tool_calls=[{"id": "c1", "type": "function",
+                             "function": {"name": "read_file", "arguments": "{}"}}],
+            ),
+            Message(role="tool", tool_call_id="c1", content="ok"),
+        ]
+        flat = flatten_tool_rounds(messages)
+        assistant = next(m for m in flat if m.role == "assistant")
+        self.assertTrue(assistant.content.startswith("checking"))
+        self.assertIn("[tool_calls]", assistant.content)
+
+    def test_provenance_of_input_messages_is_preserved(self):
+        from agentica.agent.history_filter import to_flat_history_with_input_ids
+
+        messages = _replayed_history() + [Message(role="user", content="next")]
+        ids = {id(messages[0]), id(messages[-1])}
+        flat, flat_ids = to_flat_history_with_input_ids(messages, ids)
+        self.assertEqual(flat[0].role, "user")
+        self.assertIn(id(flat[0]), flat_ids, "the first user turn predates this turn")
+        self.assertNotIn(id(next(m for m in flat if m.role == "assistant")), flat_ids)
+        self.assertIn(id(flat[-1]), flat_ids, "the trailing user turn predates this turn")
+
+    def test_both_stores_of_a_working_memory_are_flat(self):
+        from agentica.agent.history_filter import make_history_tool_rounds_flat
+
+        history = _replayed_history()
+        memory = WorkingMemory()
+        memory.add_messages(list(history))
+        memory.add_run(AgentRun(response=RunResponse(messages=list(history))))
+        make_history_tool_rounds_flat(memory)
+        for messages in (memory.messages, memory.runs[0].response.messages):
+            self.assertFalse(any(m.tool_calls for m in messages))
+            self.assertFalse(any(m.role == "tool" for m in messages))
+            self.assertTrue(any("[tool_calls]" in (m.content or "") for m in messages))
+
+
 class TestReplayedToolHistoryCapability(unittest.TestCase):
     def test_no_provider_needs_a_replay_capability_flag(self):
         """Every adapter now replays the shared shape, so the flag is gone."""

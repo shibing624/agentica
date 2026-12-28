@@ -390,6 +390,139 @@ def to_portable_history_with_input_ids(
     )
 
 
+TOOL_CALLS_MARK = "[tool_calls]"
+TOOL_RESULTS_MARK = "[tool_results]"
+
+
+def has_assistant_tool_calls(messages: List[Message]) -> bool:
+    """True if any assistant turn on the wire still carries ``tool_calls``."""
+    return any(m.role == "assistant" and m.tool_calls for m in messages)
+
+
+def _render_tool_call(tc: dict) -> str:
+    fn = tc.get("function") if isinstance(tc, dict) else None
+    fn = fn if isinstance(fn, dict) else {}
+    return f"- {fn.get('name') or 'tool'}({fn.get('arguments') or '{}'})"
+
+
+def _merge_adjacent_text(
+    messages: List[Message],
+    input_message_ids: Optional[set[int]] = None,
+) -> tuple[List[Message], set[int]]:
+    """Join consecutive text turns of the same role (Anthropic wants alternation)."""
+    merged: List[Message] = []
+    merged_ids: set[int] = set()
+    for m in messages:
+        if (
+            merged
+            and merged[-1].role == m.role
+            and m.role in ("user", "assistant")
+            and isinstance(merged[-1].content, str)
+            and isinstance(m.content, str)
+        ):
+            prev = merged[-1]
+            text = "\n\n".join(t for t in (prev.content, m.content) if t)
+            images = _merge_images(prev.images, m.images)
+            joined = Message(role=m.role, content=text, images=images or None)
+            if input_message_ids is not None and (
+                id(prev) in input_message_ids or id(m) in input_message_ids
+            ):
+                merged_ids.add(id(joined))
+            merged_ids.discard(id(prev))
+            merged[-1] = joined
+            continue
+        merged.append(m)
+        if input_message_ids is not None and id(m) in input_message_ids:
+            merged_ids.add(id(m))
+    return merged, merged_ids
+
+
+def _flatten_tool_rounds(
+    messages: List[Message],
+    input_message_ids: Optional[set[int]] = None,
+) -> tuple[List[Message], set[int]]:
+    """Rewrite assistant tool rounds and their results as plain text turns."""
+    out: List[Message] = []
+    out_ids: set[int] = set()
+    call_names: dict = {}
+    pending_results: List[str] = []
+    pending_sources: List[Message] = []
+
+    def add(message: Message, sources: List[Message]) -> None:
+        out.append(message)
+        if input_message_ids is not None and any(id(s) in input_message_ids for s in sources):
+            out_ids.add(id(message))
+
+    def flush_results() -> None:
+        if not pending_results:
+            return
+        add(
+            Message(role="user", content=TOOL_RESULTS_MARK + "\n" + "\n".join(pending_results)),
+            list(pending_sources),
+        )
+        pending_results.clear()
+        pending_sources.clear()
+
+    for m in messages:
+        if m.role == "assistant" and m.tool_calls:
+            flush_results()
+            for tc in m.tool_calls:
+                if isinstance(tc, dict) and tc.get("id"):
+                    call_names[tc["id"]] = (tc.get("function") or {}).get("name")
+            calls = "\n".join(_render_tool_call(tc) for tc in m.tool_calls)
+            text = _text_from_content_blocks(m.content)
+            body = f"{text}\n\n{TOOL_CALLS_MARK}\n{calls}" if text.strip() else f"{TOOL_CALLS_MARK}\n{calls}"
+            add(Message(role="assistant", content=body), [m])
+            continue
+        if m.role == "tool":
+            name = m.tool_name or call_names.get(m.tool_call_id) or "tool"
+            pending_results.append(f"- {name}: {_tool_result_text(m.content)}")
+            pending_sources.append(m)
+            continue
+        flush_results()
+        add(m, [m])
+    flush_results()
+    return _merge_adjacent_text(out, input_message_ids)
+
+
+def flatten_tool_rounds(messages: List[Message]) -> List[Message]:
+    """Portable history with every tool round rewritten as plain text.
+
+    For an endpoint that requires its own thought signature on every assistant
+    ``tool_calls`` turn (some Gemini-compatible proxies do, and reject a
+    placeholder), a tool round written by another model can never be replayed:
+    there is no signature to send. Folding the round into text keeps what the
+    model read and did — the calls and their results — while leaving no
+    ``tool_calls`` for the endpoint to validate. Accepts either shape; the
+    messages go through ``to_portable_history`` first.
+    """
+    portable = to_portable_history(messages)
+    return _flatten_tool_rounds(portable)[0]
+
+
+def to_flat_history_with_input_ids(
+    messages: List[Message],
+    input_message_ids: set[int],
+) -> tuple[List[Message], set[int]]:
+    """``flatten_tool_rounds`` plus rebuilt IDs for messages that predated this turn."""
+    portable, portable_ids = _portable_history(
+        messages,
+        drop_system=False,
+        input_message_ids=input_message_ids,
+    )
+    return _flatten_tool_rounds(portable, portable_ids)
+
+
+def make_history_tool_rounds_flat(working_memory) -> None:
+    """Rewrite a WorkingMemory's history with ``flatten_tool_rounds``, in place."""
+    for run in working_memory.runs:
+        if run.response is None or not run.response.messages:
+            continue
+        run.response.messages = flatten_tool_rounds(run.response.messages)
+    if working_memory.messages:
+        working_memory.messages = flatten_tool_rounds(working_memory.messages)
+
+
 def make_history_portable(working_memory) -> None:
     """Rewrite a WorkingMemory's history with ``to_portable_history``, in place.
 

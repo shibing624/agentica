@@ -1319,28 +1319,141 @@ class TestInvalidThinkingSignatureRecovery(unittest.TestCase):
                 self.assertNotIn(id(result), state.input_message_ids)
 
     def test_bad_signature_repair_is_attempted_only_once(self):
+        """Each recovery step runs once: portable rewrite, then folding the tool
+        rounds to text; a third 400 is surfaced, and the stores stay intact."""
         calls = {"n": 0}
+        seen = []
 
         async def _always_bad(messages):
             calls["n"] += 1
+            seen.append([(m.role, m.content, m.tool_calls) for m in messages])
             raise _bad_request("messages.5.content.22: Invalid `signature` in `thinking` block")
 
         primary = _fake_model("claude-opus-5-5")
         primary.response = _always_bad
         agent = _make_agent()
         state = LoopState()
+        history = self._native_claude_tool_round()
+        agent.working_memory.add_messages(list(history))
 
         with self.assertRaises(anthropic.BadRequestError):
             asyncio.run(
                 Runner._call_with_retry(
                     primary,
-                    self._native_claude_tool_round(),
+                    history,
                     state,
                     agent,
                 )
             )
 
+        self.assertEqual(calls["n"], 3)
+        self.assertTrue(any(tool_calls for _, _, tool_calls in seen[1]), "second try keeps the tool round")
+        self.assertFalse(any(tool_calls for _, _, tool_calls in seen[2]), "third try has no tool_calls")
+        self.assertTrue(
+            any(m.tool_calls for m in agent.working_memory.messages),
+            "a failed flatten must not rewrite the stores",
+        )
+
+    def test_400_for_unsigned_tool_rounds_folds_them_into_text(self):
+        """A tool round written by another model has no thought signature to send.
+
+        Some Gemini-compatible proxies require their own signature on every
+        assistant tool_calls turn and reject a placeholder, so such history is
+        rejected no matter how often it is replayed. Folding the round into
+        text keeps what the model read and did and leaves nothing to validate.
+        """
+        messages = [
+            Message(role="user", content="pwd"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{
+                    "id": "chatcmpl-tool-1",
+                    "type": "function",
+                    "function": {"name": "execute", "arguments": '{"command":"pwd"}'},
+                }],
+            ),
+            Message(role="tool", tool_call_id="chatcmpl-tool-1", tool_name="execute",
+                    content="/Users/xuming/Temp"),
+            Message(role="user", content="what is the cwd?"),
+        ]
+        calls = {"n": 0}
+        seen_after = []
+
+        async def _respond(messages):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise _bad_request(
+                    "assistant tool_calls require reasoning_details returned by the "
+                    "previous Gemini response; replay them as-is, or set endpoint "
+                    "protocol_options.require_thought_signature=false"
+                )
+            seen_after.extend(messages)
+            return ModelResponse(content="/Users/xuming/Temp", finish_reason="stop")
+
+        primary = _fake_model("Gemini-4-Hydrogen")
+        primary.response = _respond
+        agent = _make_agent()
+        agent.working_memory.add_messages(list(messages))
+        state = LoopState()
+        state.input_message_ids = {id(messages[0]), id(messages[3])}
+
+        call = asyncio.run(Runner._call_with_retry(primary, messages, state, agent))
+        self.assertEqual(call.content, "/Users/xuming/Temp")
         self.assertEqual(calls["n"], 2)
+        self.assertFalse(any(m.tool_calls for m in seen_after), "no tool_calls may remain on the wire")
+        self.assertFalse(any(m.role == "tool" for m in seen_after))
+        assistant = next(m for m in seen_after if m.role == "assistant")
+        self.assertIn("execute", assistant.content)
+        self.assertIn('{"command":"pwd"}', assistant.content)
+        user = next(m for m in seen_after if m.role == "user" and "execute" in (m.content or ""))
+        self.assertIn("/Users/xuming/Temp", user.content)
+        # The stores follow the wire only after the retry went through.
+        self.assertFalse(any(m.tool_calls for m in agent.working_memory.messages))
+
+    def test_signed_round_falls_back_to_folding_when_portable_retry_is_rejected(self):
+        """Own signed round plus foreign rounds: portable rewrite first, then fold."""
+        detail = {
+            "id": "call_g1",
+            "format": "google-gemini-v1",
+            "index": 0,
+            "type": "reasoning.encrypted",
+            "data": "AY89a1/encrypted==",
+        }
+        messages = [
+            Message(role="user", content="pwd"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{
+                    "id": "call_g1",
+                    "type": "function",
+                    "function": {"name": "execute", "arguments": '{"command":"pwd"}'},
+                }],
+                provider_data={"reasoning_details": [detail]},
+            ),
+            Message(role="tool", tool_call_id="call_g1", tool_name="execute", content="/tmp"),
+            Message(role="user", content="and the largest file?"),
+        ]
+        calls = {"n": 0}
+        wires = []
+
+        async def _respond(messages):
+            calls["n"] += 1
+            wires.append([(m.role, m.content, m.tool_calls) for m in messages])
+            if calls["n"] <= 2:
+                raise _bad_request("assistant tool_calls require reasoning_details")
+            return ModelResponse(content="done", finish_reason="stop")
+
+        primary = _fake_model("Gemini-4-Hydrogen")
+        primary.response = _respond
+        call = asyncio.run(
+            Runner._call_with_retry(primary, messages, LoopState(), _make_agent())
+        )
+        self.assertEqual(call.content, "done")
+        self.assertEqual(calls["n"], 3)
+        self.assertTrue(any(tool_calls for _, _, tool_calls in wires[1]), "portable keeps the round")
+        self.assertFalse(any(tool_calls for _, _, tool_calls in wires[2]), "folded round has none")
 
     def test_any_400_wording_triggers_repair_when_request_replays_thinking(self):
         """Upstreams and proxies word the rejection differently; the request shape decides."""
