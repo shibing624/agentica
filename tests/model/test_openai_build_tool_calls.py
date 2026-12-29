@@ -92,6 +92,96 @@ class TestBuildToolCalls(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0]["id"], "t1")
 
+    def test_constant_index_splits_parallel_calls_by_id(self):
+        """Regression: proxies that pin index=0 across parallel calls must not concatenate them."""
+        out = self.model.build_tool_calls(
+            [
+                _mk(0, "call_1", "function", "execute", '{"command":"echo hi"}'),
+                _mk(0, "call_2", "function", "glob", '{"pattern":"*.py"}'),
+            ]
+        )
+        self.assertEqual(len(out), 2)
+        self.assertEqual([tc["id"] for tc in out], ["call_1", "call_2"])
+        self.assertEqual([tc["function"]["name"] for tc in out], ["execute", "glob"])
+        self.assertEqual(
+            [tc["function"]["arguments"] for tc in out],
+            ['{"command":"echo hi"}', '{"pattern":"*.py"}'],
+        )
+
+    def test_constant_index_routes_idless_continuation_to_latest_id(self):
+        """After index=0 switches from call_1 to call_2, an id-less chunk continues call_2."""
+        out = self.model.build_tool_calls(
+            [
+                _mk(0, "call_1", "function", "execute", '{"command":"ls"}'),
+                _mk(0, "call_2", "function", "glob", '{"pattern":'),
+                _mk(0, None, None, None, '"*.py"}'),
+                _mk(0, "call_1", None, None, ""),
+            ]
+        )
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]["function"]["arguments"], '{"command":"ls"}')
+        self.assertEqual(out[1]["function"]["arguments"], '{"pattern":"*.py"}')
+
+    def test_constant_index_overflow_does_not_collide_with_next_index(self):
+        """When index=0 splits into pos 1, a later index=1 with a new id starts pos 2."""
+        out = self.model.build_tool_calls(
+            [
+                _mk(0, "call_1", "function", "execute", "{}"),
+                _mk(0, "call_2", "function", "glob", "{}"),
+                _mk(1, "call_3", "function", "grep", "{}"),
+            ]
+        )
+        self.assertEqual(len(out), 3)
+        self.assertEqual([tc["id"] for tc in out], ["call_1", "call_2", "call_3"])
+        self.assertEqual([tc["function"]["name"] for tc in out], ["execute", "glob", "grep"])
+
+    def test_positional_first_chunk_without_id_accepts_later_id(self):
+        """If the first chunk at index=0 omits id, a later chunk carrying id fills the same slot."""
+        out = self.model.build_tool_calls(
+            [
+                _mk(0, None, "function", "execute", '{"command":'),
+                _mk(0, "call_1", None, None, '"pwd"}'),
+            ]
+        )
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["id"], "call_1")
+        self.assertEqual(out[0]["function"]["name"], "execute")
+        self.assertEqual(out[0]["function"]["arguments"], '{"command":"pwd"}')
+
+
+class TestLiteLLMToolCallDeltaMerge(unittest.TestCase):
+    def setUp(self):
+        from agentica.model.litellm.chat import LiteLLMChat
+
+        self.model = LiteLLMChat.__new__(LiteLLMChat)
+
+    def test_constant_index_splits_parallel_calls_by_id(self):
+        out = self.model._merge_tool_call_deltas(
+            [
+                _mk(0, "call_1", "function", "execute", '{"command":"echo hi"}'),
+                _mk(0, "call_2", "function", "glob", '{"pattern":"*.py"}'),
+            ]
+        )
+        self.assertEqual(len(out), 2)
+        self.assertEqual([tc["id"] for tc in out], ["call_1", "call_2"])
+        self.assertEqual([tc["function"]["name"] for tc in out], ["execute", "glob"])
+        self.assertEqual(
+            [tc["function"]["arguments"] for tc in out],
+            ['{"command":"echo hi"}', '{"pattern":"*.py"}'],
+        )
+
+    def test_indexless_deltas_group_by_id_and_continue(self):
+        out = self.model._merge_tool_call_deltas(
+            [
+                _mk(None, "call_1", "function", "execute", '{"command":'),
+                _mk(None, None, None, None, '"pwd"}'),
+                _mk(None, "call_2", "function", "glob", '{"pattern":"*.py"}'),
+            ]
+        )
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]["function"]["arguments"], '{"command":"pwd"}')
+        self.assertEqual(out[1]["function"]["name"], "glob")
+
 
 class TestGeminiToolCallsSurviveParsing(unittest.TestCase):
     """Gemini (chat wire) tool calls, as measured on gemini-3.7-flash.

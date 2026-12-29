@@ -399,6 +399,36 @@ def has_assistant_tool_calls(messages: List[Message]) -> bool:
     return any(m.role == "assistant" and m.tool_calls for m in messages)
 
 
+def _tool_calls_have_malformed_arguments(tool_calls) -> bool:
+    """True when any tool call carries non-empty arguments that are not a JSON object."""
+    if not tool_calls:
+        return False
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function")
+        if not isinstance(fn, dict):
+            continue
+        args = fn.get("arguments")
+        if not isinstance(args, str) or not args.strip():
+            continue
+        try:
+            parsed = json.loads(args)
+        except (ValueError, TypeError):
+            return True
+        if not isinstance(parsed, dict):
+            return True
+    return False
+
+
+def has_malformed_tool_call_arguments(messages: List[Message]) -> bool:
+    """True if any assistant turn carries tool_calls with invalid JSON object arguments."""
+    return any(
+        m.role == "assistant" and _tool_calls_have_malformed_arguments(m.tool_calls)
+        for m in messages
+    )
+
+
 def _render_tool_call(tc: dict) -> str:
     fn = tc.get("function") if isinstance(tc, dict) else None
     fn = fn if isinstance(fn, dict) else {}
@@ -511,6 +541,70 @@ def to_flat_history_with_input_ids(
         input_message_ids=input_message_ids,
     )
     return _flatten_tool_rounds(portable, portable_ids)
+
+
+def flatten_malformed_tool_rounds(
+    messages: List[Message],
+    input_message_ids: Optional[set[int]] = None,
+) -> tuple[List[Message], set[int]]:
+    """Fold only assistant tool rounds whose arguments are not valid JSON objects.
+
+    Valid tool rounds and their provider replay state (signatures,
+    ``reasoning_details``, etc.) are left untouched so a single corrupt tool
+    call does not strip replay state from unrelated history.
+    """
+    out: List[Message] = []
+    out_ids: set[int] = set()
+    folded_call_names: dict = {}
+    pending_results: List[str] = []
+    pending_sources: List[Message] = []
+
+    def add(message: Message, sources: List[Message]) -> None:
+        out.append(message)
+        if input_message_ids is not None and any(id(s) in input_message_ids for s in sources):
+            out_ids.add(id(message))
+
+    def flush_results() -> None:
+        if not pending_results:
+            return
+        add(
+            Message(role="user", content=TOOL_RESULTS_MARK + "\n" + "\n".join(pending_results)),
+            list(pending_sources),
+        )
+        pending_results.clear()
+        pending_sources.clear()
+
+    for m in messages:
+        if m.role == "assistant" and _tool_calls_have_malformed_arguments(m.tool_calls):
+            flush_results()
+            for tc in m.tool_calls:
+                if isinstance(tc, dict) and tc.get("id"):
+                    folded_call_names[tc["id"]] = (tc.get("function") or {}).get("name")
+            calls = "\n".join(_render_tool_call(tc) for tc in m.tool_calls)
+            text = _text_from_content_blocks(m.content)
+            body = f"{text}\n\n{TOOL_CALLS_MARK}\n{calls}" if text.strip() else f"{TOOL_CALLS_MARK}\n{calls}"
+            add(Message(role="assistant", content=body), [m])
+            continue
+        if m.role == "tool" and m.tool_call_id in folded_call_names:
+            name = m.tool_name or folded_call_names.get(m.tool_call_id) or "tool"
+            pending_results.append(f"- {name}: {_tool_result_text(m.content)}")
+            pending_sources.append(m)
+            continue
+        flush_results()
+        add(m, [m])
+    flush_results()
+    return _merge_adjacent_text(out, out_ids if input_message_ids is not None else None)
+
+
+def make_malformed_tool_rounds_flat(working_memory) -> None:
+    """Rewrite only malformed tool rounds in a WorkingMemory, in place."""
+    for run in working_memory.runs:
+        if run.response is None or not run.response.messages:
+            continue
+        if has_malformed_tool_call_arguments(run.response.messages):
+            run.response.messages = flatten_malformed_tool_rounds(run.response.messages)[0]
+    if working_memory.messages and has_malformed_tool_call_arguments(working_memory.messages):
+        working_memory.messages = flatten_malformed_tool_rounds(working_memory.messages)[0]
 
 
 def make_history_tool_rounds_flat(working_memory) -> None:

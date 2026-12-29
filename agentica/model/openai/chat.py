@@ -1576,13 +1576,18 @@ class OpenAIChat(Model):
 
         This reassembles defensively:
           * ``index`` present  -> positional accumulation (standard path).
+            If a proxy holds ``index`` constant across distinct non-empty
+            ``id`` values, each new ``id`` starts its own entry instead of
+            concatenating names and arguments into the previous call.
           * ``index`` missing  -> group by ``id``; a fragment with a fresh id
             starts a new call, id-less fragments append to the current one.
         Missing name/arguments/id/type fragments are tolerated throughout.
         """
         tool_calls: List[Dict[str, Any]] = []
-        # Maps an id -> position in ``tool_calls`` for the index-less fallback.
+        # Maps a non-empty id -> position in ``tool_calls`` across both paths.
         id_to_pos: Dict[str, int] = {}
+        # Maps each wire index -> most recent position in ``tool_calls``.
+        index_active_pos: Dict[int, int] = {}
 
         def _passthrough(_tool_call) -> Dict[str, Any]:
             """Provider fields a delta carries outside the OpenAI schema.
@@ -1623,20 +1628,42 @@ class OpenAIChat(Model):
             _function_name = _fn.name if _fn else None
             _function_arguments = _fn.arguments if _fn else None
 
-            if isinstance(_index, int):
-                # Standard positional path.
-                if len(tool_calls) <= _index:
-                    tool_calls.extend([{}] * (_index - len(tool_calls) + 1))
-                entry = tool_calls[_index]
+            if isinstance(_index, int) and not isinstance(_index, bool):
+                # Standard positional path, with id-collision splitting for
+                # proxies that pin ``index`` (e.g. always 0) across parallel calls.
+                if _tool_call_id and _tool_call_id in id_to_pos:
+                    pos = id_to_pos[_tool_call_id]
+                    _merge_into(
+                        tool_calls[pos], _tool_call_id, _tool_call_type, _function_name, _function_arguments,
+                        _passthrough(_tool_call),
+                    )
+                    index_active_pos[_index] = pos
+                    continue
+
+                pos = index_active_pos.get(_index)
+                if pos is None:
+                    if len(tool_calls) <= _index:
+                        tool_calls.extend([{}] * (_index - len(tool_calls) + 1))
+                    pos = _index
+                entry = tool_calls[pos]
                 if not entry:
-                    tool_calls[_index] = _new_entry(
+                    tool_calls[pos] = _new_entry(
                         _tool_call_id, _tool_call_type, _function_name, _function_arguments, _passthrough(_tool_call)
                     )
+                elif _tool_call_id and entry["id"] and entry["id"] != _tool_call_id:
+                    # Same wire index carried a different call id: start a fresh call.
+                    pos = len(tool_calls)
+                    tool_calls.append(_new_entry(
+                        _tool_call_id, _tool_call_type, _function_name, _function_arguments, _passthrough(_tool_call)
+                    ))
                 else:
                     _merge_into(
                         entry, _tool_call_id, _tool_call_type, _function_name, _function_arguments,
                         _passthrough(_tool_call),
                     )
+                index_active_pos[_index] = pos
+                if _tool_call_id:
+                    id_to_pos[_tool_call_id] = pos
                 continue
 
             # ── index-less fallback (loose proxy) ──

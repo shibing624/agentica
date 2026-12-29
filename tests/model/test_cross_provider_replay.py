@@ -496,6 +496,54 @@ class TestToolRoundsFoldedIntoText(unittest.TestCase):
             self.assertFalse(any(m.role == "tool" for m in messages))
             self.assertTrue(any("[tool_calls]" in (m.content or "") for m in messages))
 
+    def test_malformed_argument_detection_uses_json_object_validity(self):
+        from agentica.agent.history_filter import has_malformed_tool_call_arguments
+
+        def _msg(args):
+            return Message(
+                role="assistant",
+                content="",
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "f", "arguments": args}}],
+            )
+
+        for ok_args in (None, "", "   ", "{}", '{"a": 1}'):
+            with self.subTest(ok_args=ok_args):
+                self.assertFalse(has_malformed_tool_call_arguments([_msg(ok_args)]))
+        for bad_args in ('{"a":1}{"b":2}', "{not json", "[1, 2]", '"str"', "123"):
+            with self.subTest(bad_args=bad_args):
+                self.assertTrue(has_malformed_tool_call_arguments([_msg(bad_args)]))
+
+    def test_flatten_malformed_tool_rounds_preserves_valid_signed_rounds(self):
+        from agentica.agent.history_filter import flatten_malformed_tool_rounds
+
+        detail = {"id": "call_ok", "type": "reasoning.encrypted", "data": "sig=="}
+        messages = [
+            Message(role="user", content="start"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{"id": "call_ok", "type": "function", "function": {"name": "execute", "arguments": '{"command":"pwd"}'}}],
+                provider_data={"reasoning_details": [detail]},
+            ),
+            Message(role="tool", tool_call_id="call_ok", tool_name="execute", content="/tmp"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{"id": "call_bad", "type": "function", "function": {"name": "executeglob", "arguments": '{"command":"ls"}{"pattern":"*.py"}'}}],
+            ),
+            Message(role="tool", tool_call_id="call_bad", tool_name="executeglob", content="No tool named executeglob"),
+            Message(role="user", content="retry"),
+        ]
+        out, out_ids = flatten_malformed_tool_rounds(messages, {id(messages[0]), id(messages[-1])})
+        self.assertIn(id(out[0]), out_ids)
+        self.assertIn(id(out[-1]), out_ids)
+        valid_assistant = next(m for m in out if m.role == "assistant" and m.tool_calls)
+        self.assertEqual(valid_assistant.tool_calls[0]["id"], "call_ok")
+        self.assertEqual(valid_assistant.provider_data, {"reasoning_details": [detail]})
+        self.assertTrue(any(m.role == "tool" and m.tool_call_id == "call_ok" for m in out))
+        self.assertFalse(any(m.role == "tool" and m.tool_call_id == "call_bad" for m in out))
+        self.assertTrue(any(m.role == "assistant" and "[tool_calls]" in (m.content or "") and "executeglob" in (m.content or "") for m in out))
+
 
 class TestReplayedToolHistoryCapability(unittest.TestCase):
     def test_no_provider_needs_a_replay_capability_flag(self):

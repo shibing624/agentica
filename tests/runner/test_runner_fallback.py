@@ -1455,6 +1455,126 @@ class TestInvalidThinkingSignatureRecovery(unittest.TestCase):
         self.assertTrue(any(tool_calls for _, _, tool_calls in wires[1]), "portable keeps the round")
         self.assertFalse(any(tool_calls for _, _, tool_calls in wires[2]), "folded round has none")
 
+    def test_malformed_arguments_fold_only_bad_round_without_stripping_signatures(self):
+        """A 400 with invalid JSON tool_call arguments folds only that round and keeps signed history."""
+        detail = {
+            "id": "call_ok",
+            "format": "google-gemini-v1",
+            "index": 0,
+            "type": "reasoning.encrypted",
+            "data": "AY89a1/encrypted==",
+        }
+        messages = [
+            Message(role="user", content="start"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{
+                    "id": "call_ok",
+                    "type": "function",
+                    "function": {"name": "execute", "arguments": '{"command":"pwd"}'},
+                }],
+                provider_data={"reasoning_details": [detail]},
+            ),
+            Message(role="tool", tool_call_id="call_ok", tool_name="execute", content="/tmp"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{
+                    "id": "call_bad",
+                    "type": "function",
+                    "function": {"name": "executeglob", "arguments": '{"command":"ls"}{"pattern":"*.py"}'},
+                }],
+                provider_data={"reasoning_details": [{**detail, "id": "call_bad"}]},
+            ),
+            Message(role="tool", tool_call_id="call_bad", tool_name="executeglob", content="No tool found"),
+            Message(role="user", content="continue"),
+        ]
+        calls = {"n": 0}
+        wires = []
+
+        async def _respond(messages):
+            calls["n"] += 1
+            wires.append(list(messages))
+            if calls["n"] == 1:
+                raise _bad_request("invalid tool call arguments")
+            return ModelResponse(content="ok", finish_reason="stop")
+
+        primary = _fake_model("Gemini-4-Hydrogen")
+        primary.response = _respond
+        agent = _make_agent()
+        agent.working_memory.add_messages(list(messages))
+        result = asyncio.run(Runner._call_with_retry(primary, messages, LoopState(), agent))
+        self.assertEqual(result.content, "ok")
+        self.assertEqual(calls["n"], 2)
+        valid_assistant = next(m for m in wires[1] if m.role == "assistant" and m.tool_calls)
+        self.assertEqual(valid_assistant.tool_calls[0]["id"], "call_ok")
+        self.assertEqual(valid_assistant.provider_data, {"reasoning_details": [detail]})
+        self.assertFalse(any(m.role == "tool" and m.tool_call_id == "call_bad" for m in wires[1]))
+        # Store mirrors the repair only after retry succeeded.
+        stored_valid = next(m for m in agent.working_memory.messages if m.role == "assistant" and m.tool_calls)
+        self.assertEqual(stored_valid.provider_data, {"reasoning_details": [detail]})
+        self.assertFalse(any(m.role == "tool" and m.tool_call_id == "call_bad" for m in agent.working_memory.messages))
+
+    def test_malformed_arguments_recovery_falls_through_to_signature_chain_on_second_400(self):
+        """If the endpoint still rejects after folding the bad round, signature recovery still runs."""
+        detail = {
+            "id": "call_ok",
+            "format": "google-gemini-v1",
+            "index": 0,
+            "type": "reasoning.encrypted",
+            "data": "AY89a1/encrypted==",
+        }
+        messages = [
+            Message(role="user", content="start"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{
+                    "id": "call_ok",
+                    "type": "function",
+                    "function": {"name": "execute", "arguments": '{"command":"pwd"}'},
+                }],
+                provider_data={"reasoning_details": [detail]},
+            ),
+            Message(role="tool", tool_call_id="call_ok", tool_name="execute", content="/tmp"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{
+                    "id": "call_bad",
+                    "type": "function",
+                    "function": {"name": "executeglob", "arguments": '{"a":1}{"b":2}'},
+                }],
+            ),
+            Message(role="tool", tool_call_id="call_bad", tool_name="executeglob", content="err"),
+        ]
+        calls = {"n": 0}
+        wires = []
+
+        async def _respond(messages):
+            calls["n"] += 1
+            wires.append(list(messages))
+            if calls["n"] <= 3:
+                raise _bad_request("still rejected")
+            return ModelResponse(content="done", finish_reason="stop")
+
+        primary = _fake_model("Gemini-4-Hydrogen")
+        primary.response = _respond
+        result = asyncio.run(Runner._call_with_retry(primary, messages, LoopState(), _make_agent()))
+        self.assertEqual(result.content, "done")
+        self.assertEqual(calls["n"], 4)
+        # Call 2: only bad round folded; call_ok still keeps its signature.
+        self.assertEqual(
+            next(m for m in wires[1] if m.role == "assistant" and m.tool_calls).provider_data,
+            {"reasoning_details": [detail]},
+        )
+        # Call 3: portable rewrite drops signature while keeping call_ok.
+        portable_ok = next(m for m in wires[2] if m.role == "assistant" and m.tool_calls)
+        self.assertIsNone(portable_ok.provider_data)
+        # Call 4: all remaining tool rounds folded.
+        self.assertFalse(any(m.tool_calls for m in wires[3]))
+
     def test_any_400_wording_triggers_repair_when_request_replays_thinking(self):
         """Upstreams and proxies word the rejection differently; the request shape decides."""
         for wording in (

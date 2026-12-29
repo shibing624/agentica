@@ -343,29 +343,68 @@ class LiteLLMChat(Model):
 
     def _merge_tool_call_deltas(self, deltas: List[Any]) -> List[Dict[str, Any]]:
         """Merge streaming tool call deltas into complete tool calls."""
-        tool_calls_by_index: Dict[int, Dict[str, Any]] = {}
-        
+        tool_calls: List[Dict[str, Any]] = []
+        id_to_pos: Dict[str, int] = {}
+        index_active_pos: Dict[int, int] = {}
+
+        def _new_entry(tid, fname, fargs) -> Dict[str, Any]:
+            return {
+                "id": tid or "",
+                "type": "function",
+                "function": {"name": fname or "", "arguments": fargs or ""},
+            }
+
+        def _merge_into(entry: Dict[str, Any], tid, fname, fargs) -> None:
+            if tid:
+                entry["id"] = tid
+            if fname:
+                entry["function"]["name"] += fname
+            if fargs:
+                entry["function"]["arguments"] += fargs
+
         for delta in deltas:
-            idx = getattr(delta, "index", 0)
-            
-            if idx not in tool_calls_by_index:
-                tool_calls_by_index[idx] = {
-                    "id": "",
-                    "type": "function",
-                    "function": {"name": "", "arguments": ""}
-                }
-            
-            tc = tool_calls_by_index[idx]
-            
-            if hasattr(delta, "id") and delta.id:
-                tc["id"] = delta.id
-            if hasattr(delta, "function"):
-                if hasattr(delta.function, "name") and delta.function.name:
-                    tc["function"]["name"] += delta.function.name
-                if hasattr(delta.function, "arguments") and delta.function.arguments:
-                    tc["function"]["arguments"] += delta.function.arguments
-        
-        return list(tool_calls_by_index.values())
+            idx = getattr(delta, "index", None)
+            tid = getattr(delta, "id", None)
+            fn = getattr(delta, "function", None)
+            fname = fn.name if fn else None
+            fargs = fn.arguments if fn else None
+
+            if isinstance(idx, int) and not isinstance(idx, bool):
+                if tid and tid in id_to_pos:
+                    pos = id_to_pos[tid]
+                    _merge_into(tool_calls[pos], tid, fname, fargs)
+                    index_active_pos[idx] = pos
+                    continue
+
+                pos = index_active_pos.get(idx)
+                if pos is None:
+                    if len(tool_calls) <= idx:
+                        tool_calls.extend([{}] * (idx - len(tool_calls) + 1))
+                    pos = idx
+                entry = tool_calls[pos]
+                if not entry:
+                    tool_calls[pos] = _new_entry(tid, fname, fargs)
+                elif tid and entry["id"] and entry["id"] != tid:
+                    pos = len(tool_calls)
+                    tool_calls.append(_new_entry(tid, fname, fargs))
+                else:
+                    _merge_into(entry, tid, fname, fargs)
+                index_active_pos[idx] = pos
+                if tid:
+                    id_to_pos[tid] = pos
+                continue
+
+            if tid and tid in id_to_pos:
+                _merge_into(tool_calls[id_to_pos[tid]], tid, fname, fargs)
+            elif tid:
+                tool_calls.append(_new_entry(tid, fname, fargs))
+                id_to_pos[tid] = len(tool_calls) - 1
+            elif tool_calls:
+                _merge_into(tool_calls[-1], tid, fname, fargs)
+            else:
+                tool_calls.append(_new_entry(tid, fname, fargs))
+
+        return [tc for tc in tool_calls if tc]
     
     async def response(self, messages: List[Message]) -> ModelResponse:
         """Generate a response from the model (async-only)."""

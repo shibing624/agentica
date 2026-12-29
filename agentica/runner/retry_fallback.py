@@ -22,9 +22,12 @@ from typing import (
 
 from agentica.agent.history_filter import (
     carries_signed_thinking,
+    flatten_malformed_tool_rounds,
     has_assistant_tool_calls,
+    has_malformed_tool_call_arguments,
     make_history_tool_rounds_flat,
     make_history_portable,
+    make_malformed_tool_rounds_flat,
     to_flat_history_with_input_ids,
     to_portable_history_with_input_ids,
 )
@@ -527,6 +530,7 @@ class RetryMixin:
         # Set when a retry succeeded only after flattening the tool rounds to
         # text; the stores are rewritten once the request actually goes through.
         flat_pending = False
+        malformed_pending = False
         for local_idx, current in enumerate(candidates):
             model_idx = local_idx + candidate_offset
             is_fallback = model_idx > 0
@@ -605,7 +609,11 @@ class RetryMixin:
                         state.last_used_model_idx = model_idx
                         if flat_pending:
                             flat_pending = False
+                            malformed_pending = False
                             make_history_tool_rounds_flat(agent.working_memory)
+                        elif malformed_pending:
+                            malformed_pending = False
+                            make_malformed_tool_rounds_flat(agent.working_memory)
                         if is_fallback:
                             _emit_fallback_recovery(current.id, model_idx)
                         return ModelCallResult(
@@ -637,7 +645,11 @@ class RetryMixin:
                     state.last_used_model_idx = model_idx
                     if flat_pending:
                         flat_pending = False
+                        malformed_pending = False
                         make_history_tool_rounds_flat(agent.working_memory)
+                    elif malformed_pending:
+                        malformed_pending = False
+                        make_malformed_tool_rounds_flat(agent.working_memory)
                     if is_fallback:
                         _emit_fallback_recovery(current.id, model_idx)
                     return ModelCallResult(
@@ -806,6 +818,30 @@ class RetryMixin:
                         break
 
                     # Truly non-retryable (auth, malformed request, etc.).
+                    # First check for a concrete structural defect: tool_calls
+                    # whose ``function.arguments`` are not valid JSON objects
+                    # (e.g. concatenated fragments). Fold only those offending
+                    # rounds so unrelated signed history is left intact; if the
+                    # endpoint still rejects the rebuilt request, the next pass
+                    # falls through to the signature recovery chain below.
+                    if _is_request_rejected(last_exc) and has_malformed_tool_call_arguments(messages):
+                        repaired, repaired_input_ids = flatten_malformed_tool_rounds(
+                            messages,
+                            state.input_message_ids,
+                        )
+                        if not has_malformed_tool_call_arguments(repaired):
+                            logger.warning(
+                                f"[tool_round_arguments] {current.id} rejected history carrying "
+                                f"tool_calls with invalid JSON arguments; folding only those "
+                                f"rounds into text and retrying once: {exc}"
+                            )
+                            messages[:] = repaired
+                            state.context_collapsed = True
+                            state.input_message_ids = repaired_input_ids
+                            message_checkpoint = len(messages)
+                            malformed_pending = True
+                            continue
+
                     # Fallback would not help — propagate immediately, except
                     # for one case: a 400 on a request that replays signed
                     # thinking blocks. A signature can stop verifying on the
