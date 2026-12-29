@@ -403,6 +403,15 @@ class AgentExecutionMixin:
                     agent = self._cache.peek(key)
                     if feed is not None and agent is not None:
                         feed.collect_late(agent)
+                    try:
+                        flushed = self.flush_pending_model_switch(session_id, owner)
+                    except Exception as exc:
+                        logger.warning(f"Failed to flush pending model switch for {session_id}: {exc}")
+                        flushed = None
+                    if flushed is not None:
+                        turn = _pkg().live_turn.active(session_id, self._owner(owner))
+                        if turn is not None:
+                            turn.publish({"event": "model_switch", "data": flushed})
         finally:
             if self._disposed_agents or self._released_agent_keys:
                 await self._drain_released_agents()

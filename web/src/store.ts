@@ -395,6 +395,8 @@ export type AppState = {
     id: string; profile: string; source: string; provider: string; model: string; effort: string;
     effortOverride: string | null; effortOptions: string[];
     supportsImages?: boolean;
+    appliesOn?: "immediate" | "next_turn";
+    pendingSwitch?: { from: ModelSwitchEndpoint; to: ModelSwitchEndpoint } | null;
   } | null;
   sessionModelSaving: string | null;
   /** A model picked on the new-chat screen, applied when the chat is created. */

@@ -1450,15 +1450,25 @@ class SessionLog:
         matched = [original] if original is not None else [
             e for e in self._conversation_rows() if e["uuid"].startswith(handle)
         ]
-        return [
-            {
+        results: List[Dict[str, Any]] = []
+        for e in matched:
+            item: Dict[str, Any] = {
                 "uuid": e["uuid"],
                 "type": "tool" if e["type"] == "tool_audit" else e["type"],
                 "timestamp": e.get("timestamp", ""),
                 "content": _prose(e),
             }
-            for e in matched
-        ]
+            model = e.get("model")
+            if isinstance(model, str) and model:
+                item["model"] = model
+            finish_reason = e.get("finish_reason")
+            if isinstance(finish_reason, str) and finish_reason:
+                item["finish_reason"] = finish_reason
+            usage = e.get("usage")
+            if isinstance(usage, dict) and usage:
+                item["usage"] = usage
+            results.append(item)
+        return results
 
     def list_user_questions(self, limit: int = 20) -> List[Dict[str, Any]]:
         """Newest user turns across compact_boundary, preamble skipped."""
@@ -3659,6 +3669,25 @@ class SessionLog:
     def model_selection(self) -> tuple[Optional[str], Optional[str]]:
         meta = self._read_meta(self.meta_path)
         return self._meta_profile_name(meta), self._meta_reasoning_effort_override(meta)
+
+    def profile_meta_snapshot(self) -> Dict[str, Any]:
+        """Snapshot the sidecar fields that determine this session's model selection."""
+        meta = self._read_meta(self.meta_path)
+        return {
+            "profile_name": meta.get("profile_name"),
+            "profile_source": meta.get("profile_source"),
+            "profile_role": meta.get("profile_role"),
+            "reasoning_effort_override": meta.get("reasoning_effort_override"),
+        }
+
+    def restore_profile_meta(self, snapshot: Dict[str, Any]) -> None:
+        """Restore a snapshot produced by ``profile_meta_snapshot``."""
+        self._write_meta({
+            "profile_name": snapshot.get("profile_name"),
+            "profile_source": snapshot.get("profile_source"),
+            "profile_role": snapshot.get("profile_role"),
+            "reasoning_effort_override": snapshot.get("reasoning_effort_override"),
+        })
 
     def get_reasoning_effort_override(self) -> Optional[str]:
         return self.model_selection()[1]

@@ -35,7 +35,8 @@ import {
   uid, UNLIMITED_TOKEN_BUDGET, updateQueuedMessageText,
 } from "../lib/format";
 import { primeSettings } from "../lib/settingsModal";
-import { applyPendingModel, cachedSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
+import { applyFlushedModelSwitch, applyPendingModel, cachedSessionModel, cancelPendingSessionModel, loadSessionModel, pickSessionEffort, pickSessionModel, sessionModelKnown } from "../sessionModel";
+import { formatModelSwitchEndpoint } from "../lib/projectBadge";
 import { awaitSessionHydration, chatApprovalMode, createSession, forkAt, hydrateSession, jumpToLatest, jumpToTurn, loadNewerMessages, loadOlderMessages, markSessionRead, newChatInDir, pushPendingName, rateMessage, renameSession, sessionHydrating, setChatApprovalMode as setApprovalMode, switchTo, syncSessionRoundStats, unarchiveSession } from "../sessions";
 import { titleForFirstMessage } from "../lib/sessionTitle";
 import { loadCronJobs } from "../data";
@@ -784,6 +785,14 @@ export function ChatPage() {
   const shownProvider = pendingProfile?.model_provider || chatModel?.provider || s.serverProvider;
   const shownModel = pendingProfile?.model_name || chatModel?.model || s.serverModelName || s.serverModel;
   const shownEffort = pendingProfile ? pendingProfile.reasoning_effort : chatModel ? chatModel.effort : s.serverReasoningEffort;
+  const pendingModelSwitch = chatModel?.pendingSwitch ?? null;
+  const pendingFromEp = pendingModelSwitch ? formatModelSwitchEndpoint(pendingModelSwitch.from) : null;
+  const pendingToEp = pendingModelSwitch ? formatModelSwitchEndpoint(pendingModelSwitch.to) : null;
+  const modelBtnHint = s.modelDDOpen
+    ? undefined
+    : (pendingFromEp && pendingToEp
+      ? S.chat.modelSwitchPendingHint(pendingFromEp.label, pendingToEp.label)
+      : S.chat.switchProfile);
   const shownSupportsImages = pendingProfile
     ? (pendingProfile.supports_images !== undefined ? Boolean(pendingProfile.supports_images) : s.serverSupportsImages)
     : chatModel
@@ -1230,6 +1239,26 @@ export function ChatPage() {
           {!!queued.length && (
             <QueueDock queued={queued} streaming={streaming} />
           )}
+          {s.curSess && pendingModelSwitch && pendingFromEp && pendingToEp && (
+            <div className="pending-model-banner" role="status">
+              <span className="pending-model-banner-dot" aria-hidden="true" />
+              <span className="pending-model-banner-text">
+                <span>{S.chat.modelSwitchPendingLabel}</span>
+                {" · "}
+                <span className="pending-model-ep">{pendingFromEp.label}</span>
+                {" → "}
+                <span className="pending-model-ep strong">{pendingToEp.label}</span>
+              </span>
+              <button
+                type="button"
+                className="pending-model-banner-undo"
+                disabled={modelSaving}
+                onClick={() => { if (s.curSess) void cancelPendingSessionModel(s.curSess); }}
+              >
+                {S.chat.modelSwitchPendingUndo}
+              </button>
+            </div>
+          )}
           {s.curSess && isInterruptedBannerVisible({
             session: cur,
             busy,
@@ -1577,15 +1606,16 @@ export function ChatPage() {
                   )}
                 </div>
                 <div className="input-model-wrap" ref={modelWrapRef}>
-                  <button className="foot-btn model-sel has-hint hint-end"
+                  <button className={"foot-btn model-sel has-hint hint-end" + (pendingModelSwitch ? " is-pending" : "")}
                           style={modelPending ? { visibility: "hidden" } : undefined}
-                          data-hint={s.modelDDOpen ? undefined : S.chat.switchProfile}
-                          aria-label={S.chat.switchProfile}
+                          data-hint={modelBtnHint}
+                          aria-label={modelBtnHint ?? S.chat.switchProfile}
                           onClick={() => {
                             const open = !s.modelDDOpen;
                             setState({ modelDDOpen: open, approvalMenuOpen: false, composerPicker: null });
                             if (open && s.curSess) void loadSessionModel(s.curSess);
                           }}>
+                    {pendingModelSwitch && <span className="model-sel-pending-dot" aria-hidden="true" />}
                     {shownModel}
                   </button>
                   {s.modelDDOpen && (
@@ -3074,9 +3104,16 @@ async function consumeSse(
       }
       if (evt.event === "done" || evt.event === "error" || evt.event === "aborted") {
         terminal = true;
+        if (getState().sessionModel?.id === sessId && getState().sessionModel?.pendingSwitch) {
+          void loadSessionModel(sessId);
+        }
       }
       if (evt.event === "tool_completed") {
         void syncSessionUsage(sessId);
+      }
+      if (evt.event === "model_switch" && evt.data) {
+        applyFlushedModelSwitch(sessId, evt.data);
+        continue;
       }
       if (applyLiveSseEvent(aiMsg, evt, sessId)) continue;
       if (evt.event === "status" && evt.data && onStatus) onStatus(evt.data);

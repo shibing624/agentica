@@ -240,6 +240,7 @@ class AgentModelMixin:
 
     def clear_session_profile(self, session_id: str, owner: Optional[str] = None) -> None:
         """Clear the session's pinned profile so it inherits project/global default."""
+        self._pending_model_switches.pop(self._sk(session_id, owner), None)
         self.session_log_for(session_id, owner).clear_profile()
         self._invalidate_session_model(session_id, owner)
 
@@ -256,6 +257,91 @@ class AgentModelMixin:
             return
         log.set_profile_effort(profile, effort)
         self._invalidate_session_model(session_id, owner)
+
+    def is_session_stale(self, session_id: str, owner: Optional[str] = None) -> bool:
+        return self._sk(session_id, owner) in self._stale_agents
+
+    def pending_model_switch(self, session_id: str, owner: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Return ``{"from": ..., "to": ...}`` when a switch is queued for the next turn."""
+        pending = self._pending_model_switches.get(self._sk(session_id, owner))
+        if not pending:
+            return None
+        return {"from": dict(pending["from"]), "to": dict(pending["to"])}
+
+    def record_pending_model_switch(
+        self,
+        session_id: str,
+        *,
+        owner: Optional[str] = None,
+        from_ep: Dict[str, Any],
+        to_ep: Dict[str, Any],
+        prev_meta: Dict[str, Any],
+        was_stale: bool,
+    ) -> Optional[Dict[str, Any]]:
+        """Queue a model switch made mid-run until the in-flight turn finishes.
+
+        Consecutive mid-run switches coalesce against the original endpoint and
+        meta snapshot; switching back to the original model clears the pending
+        entry and avoids rebuilding the cached agent if nothing else marked it stale.
+        """
+        key = self._sk(session_id, owner)
+        existing = self._pending_model_switches.get(key)
+        origin_from = existing["from"] if existing else dict(from_ep)
+        origin_meta = existing["prev_meta"] if existing else dict(prev_meta)
+        origin_was_stale = bool(existing["was_stale"]) if existing else bool(was_stale)
+        if origin_from == to_ep:
+            self._pending_model_switches.pop(key, None)
+            if not origin_was_stale:
+                self._stale_agents.discard(key)
+            return None
+        entry = {
+            "from": origin_from,
+            "to": dict(to_ep),
+            "prev_meta": origin_meta,
+            "was_stale": origin_was_stale,
+        }
+        self._pending_model_switches[key] = entry
+        return {"from": dict(entry["from"]), "to": dict(entry["to"])}
+
+    def cancel_pending_model_switch(self, session_id: str, owner: Optional[str] = None) -> Dict[str, Any]:
+        """Undo a queued mid-run model switch and restore the previous sidecar meta."""
+        key = self._sk(session_id, owner)
+        pending = self._pending_model_switches.pop(key, None)
+        if not pending:
+            raise LookupError("No pending model switch to undo.")
+        log = self.session_log_for(session_id, owner)
+        log.restore_profile_meta(pending["prev_meta"])
+        if not pending["was_stale"]:
+            self._stale_agents.discard(key)
+        if not self.is_session_active(session_id, owner) and key not in self._agent_builds:
+            self._cache.delete(key)
+            self._schedule_drain_released_agents()
+        return {"from": dict(pending["from"]), "to": dict(pending["to"])}
+
+    def flush_pending_model_switch(self, session_id: str, owner: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Persist a queued mid-run model switch once the in-flight turn completes."""
+        key = self._sk(session_id, owner)
+        pending = self._pending_model_switches.pop(key, None)
+        if not pending:
+            return None
+        sw_from = pending["from"]
+        sw_to = pending["to"]
+        if sw_from == sw_to:
+            return None
+        log = self.session_log_for(session_id, owner)
+        if not log.has_transcript():
+            return None
+        log.append_model_switch(
+            from_profile=str(sw_from.get("profile") or ""),
+            from_provider=str(sw_from.get("provider") or ""),
+            from_model=str(sw_from.get("model") or ""),
+            from_effort=str(sw_from.get("effort") or "") or None,
+            to_profile=str(sw_to.get("profile") or ""),
+            to_provider=str(sw_to.get("provider") or ""),
+            to_model=str(sw_to.get("model") or ""),
+            to_effort=str(sw_to.get("effort") or "") or None,
+        )
+        return {"from": dict(sw_from), "to": dict(sw_to)}
 
     def _invalidate_session_model(self, session_id: str, owner: Optional[str]) -> None:
         key = self._sk(session_id, owner)

@@ -166,6 +166,25 @@ class TestContextTool(unittest.TestCase):
         self.assertNotIn("MID-MARK-42", index)
         self.assertIn("MID-MARK-42", asyncio.run(tool.search_session(uuid=uid[:8])))
 
+    def test_search_and_uuid_include_session_log_path_and_entry_metadata(self):
+        tool, _, slog = self._agent()
+        uid = slog.append(
+            "assistant",
+            "done analyzing trace",
+            model="gpt-4o",
+            finish_reason="stop",
+            usage={"input_tokens": 120, "output_tokens": 45},
+        )
+        expected_log = f"session_log: {slog.path}"
+        self.assertIn(expected_log, asyncio.run(tool.search_session()))
+        self.assertIn(expected_log, asyncio.run(tool.search_session("token budget")))
+        self.assertIn(expected_log, asyncio.run(tool.search_session("no-such-term-xyz")))
+        fetched = asyncio.run(tool.search_session(uuid=uid[:8]))
+        self.assertIn(expected_log, fetched)
+        self.assertIn("model=gpt-4o", fetched)
+        self.assertIn("finish_reason=stop", fetched)
+        self.assertIn("usage=120/45", fetched)
+
 
 if __name__ == "__main__":
     unittest.main()

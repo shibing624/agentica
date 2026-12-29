@@ -603,3 +603,122 @@ def test_session_model_and_profiles_report_per_model_supports_images(svc, monkey
     assert picked.status_code == 200
     assert picked.json()["supports_images"] is True
     assert client.get("/api/sessions/a/model").json()["supports_images"] is True
+
+
+def test_mid_run_model_switch_defers_log_coalesces_and_supports_undo(svc, monkeypatch):
+    """Switching models while a run holds the session lock queues the switch
+    until the run completes, supports undo (restoring exact meta), and avoids
+    logging mid-turn model_switch rows."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agentica_gateway import deps
+    from agentica_gateway.routes import chat as chat_routes
+
+    profiles = {
+        "model-a": {"model_provider": "openai", "model_name": "gpt-a"},
+        "model-b": {"model_provider": "openai", "model_name": "gpt-b"},
+        "model-c": {"model_provider": "openai", "model_name": "gpt-c"},
+    }
+    monkeypatch.setattr("agentica_gateway.routes.chat.get_profiles", lambda: profiles)
+    monkeypatch.setattr("agentica_gateway.services.agent_service.get_profiles", lambda: profiles)
+    monkeypatch.setattr("agentica_gateway.services.agent_service.get_profile", lambda name: profiles.get(name) or {})
+    monkeypatch.setattr(svc, "_default_model_config", lambda: {
+        "profile": "model-a",
+        "model_provider": "openai",
+        "model_name": "gpt-a",
+        "wire_api": "chat",
+        "reasoning": "",
+        "reasoning_effort": "",
+    })
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = SimpleNamespace(user_id=svc._owner(None))
+        return await call_next(request)
+
+    app.include_router(chat_routes.router)
+    app.dependency_overrides[deps.get_agent_service] = lambda: svc
+    client = TestClient(app)
+
+    log = svc.session_log_for("s-live")
+    log.append("user", "hello")
+
+    def switch_events():
+        return [e for e in log.iter_raw_entries() if e.get("type") == "event" and e.get("name") == "model_switch"]
+
+    # Simulate an active run holding the session lock.
+    lock = svc._get_session_lock("s-live")
+    asyncio.run(lock.acquire())
+    try:
+        # First mid-run switch: A -> B (deferred, nothing written yet).
+        r1 = client.post("/api/sessions/s-live/model", json={"profile": "model-b"})
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["profile"] == "model-b"
+        assert b1["applies_on"] == "next_turn"
+        assert b1["pending_switch"]["from"]["model"] == "gpt-a"
+        assert b1["pending_switch"]["to"]["model"] == "gpt-b"
+        assert switch_events() == []
+        assert svc.is_session_stale("s-live") is True
+
+        # GET reflects the same pending state (survives page reload).
+        g1 = client.get("/api/sessions/s-live/model").json()
+        assert g1["applies_on"] == "next_turn"
+        assert g1["pending_switch"] == b1["pending_switch"]
+
+        # Second switch mid-run: B -> C coalesces against original A.
+        r2 = client.post("/api/sessions/s-live/model", json={"profile": "model-c"})
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["pending_switch"]["from"]["model"] == "gpt-a"
+        assert b2["pending_switch"]["to"]["model"] == "gpt-c"
+        assert switch_events() == []
+
+        # Undo restores exact original inherited meta (source=default) and clears stale.
+        u1 = client.delete("/api/sessions/s-live/model/pending")
+        assert u1.status_code == 200
+        ub = u1.json()
+        assert ub["profile"] == "model-a"
+        assert ub["source"] == "default"
+        assert ub["applies_on"] == "immediate"
+        assert ub["pending_switch"] is None
+        assert svc.is_session_stale("s-live") is False
+        assert switch_events() == []
+
+        # Repeating undo returns 409.
+        assert client.delete("/api/sessions/s-live/model/pending").status_code == 409
+
+        # Switching A -> B -> A auto-clears pending and stale without writing JSONL.
+        assert client.post("/api/sessions/s-live/model", json={"profile": "model-b"}).json()["applies_on"] == "next_turn"
+        back = client.post("/api/sessions/s-live/model", json={"profile": "model-a"}).json()
+        assert back["applies_on"] == "immediate"
+        assert back["pending_switch"] is None
+        assert svc.is_session_stale("s-live") is False
+        assert switch_events() == []
+
+        # Switching A -> B and flushing when the turn finishes logs one model_switch.
+        assert client.post("/api/sessions/s-live/model", json={"profile": "model-b"}).json()["applies_on"] == "next_turn"
+        log.append("assistant", "reply from A", model="gpt-a")
+        flushed = svc.flush_pending_model_switch("s-live")
+        assert flushed == {
+            "from": {"profile": "model-a", "provider": "openai", "model": "gpt-a"},
+            "to": {"profile": "model-b", "provider": "openai", "model": "gpt-b"},
+        }
+        assert svc.flush_pending_model_switch("s-live") is None
+        events = switch_events()
+        assert len(events) == 1
+        assert events[0]["from"]["model"] == "gpt-a"
+        assert events[0]["to"]["model"] == "gpt-b"
+    finally:
+        lock.release()
+
+    # While idle, switching logs immediately.
+    idle = client.post("/api/sessions/s-live/model", json={"profile": "model-c"})
+    assert idle.status_code == 200
+    ib = idle.json()
+    assert ib["applies_on"] == "immediate"
+    assert ib["pending_switch"] is None
+    assert len(switch_events()) == 2

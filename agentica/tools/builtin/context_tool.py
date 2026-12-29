@@ -213,6 +213,28 @@ class BuiltinContextTool(Tool):
         return "\n".join(lines)
 
     @staticmethod
+    def _format_entry_meta(entry: dict) -> str:
+        parts: List[str] = []
+        model = entry.get("model")
+        if isinstance(model, str) and model:
+            parts.append(f"model={model}")
+        finish_reason = entry.get("finish_reason")
+        if isinstance(finish_reason, str) and finish_reason:
+            parts.append(f"finish_reason={finish_reason}")
+        usage = entry.get("usage")
+        if isinstance(usage, dict):
+            inp = usage.get("input_tokens")
+            out = usage.get("output_tokens")
+            if inp is not None or out is not None:
+                parts.append(f"usage={inp if inp is not None else '?'}/{out if out is not None else '?'}")
+        return " ".join(parts)
+
+    @staticmethod
+    def _session_log_line(slog) -> str:
+        path = slog.path
+        return f"session_log: {path}" if path else ""
+
+    @staticmethod
     def _read_entry(slog, handle: str, cross: bool) -> str:
         from agentica.session.log import local_turn_stamp
 
@@ -233,8 +255,13 @@ class BuiltinContextTool(Tool):
             return f"uuid {handle!r} matches {len(matches)} entries ({ids}); pass a longer prefix."
         entry = matches[0]
         stamp = local_turn_stamp(entry.get("timestamp"))
-        header = " ".join(p for p in (stamp, f"[{entry['uuid']}]", f"{entry['type']}:") if p)
-        return f"{header}\n{entry['content']}"
+        meta = BuiltinContextTool._format_entry_meta(entry)
+        header = " ".join(
+            p for p in (stamp, f"[{entry['uuid']}]", f"({meta})" if meta else "", f"{entry['type']}:") if p
+        )
+        log_line = BuiltinContextTool._session_log_line(slog)
+        body = f"{header}\n{entry['content']}"
+        return f"{body}\n\n{log_line}" if log_line else body
 
     async def search_session(
         self,
@@ -267,13 +294,20 @@ class BuiltinContextTool(Tool):
             return self._search_across(current, q, scope, cap)
         questions = slog.list_user_questions()
         q_block = self._format_user_questions(questions)
+        log_line = self._session_log_line(slog)
         if not q:
-            return q_block or "No user questions in this session log."
+            base = q_block or "No user questions in this session log."
+            return f"{base}\n\n{log_line}" if log_line else base
         hits = slog.search_entries(q, limit=cap, role=role, recent_windows=recent_windows or None)
         notes = None if (role or "").strip() or slog is not current else self._notes_hit(slog, q)
         if not hits and not notes:
             head = f"No session-log matches for {q!r}."
-            return f"{head}\n\n{q_block}" if q_block else head
+            sections = [head]
+            if q_block:
+                sections.append(q_block)
+            if log_line:
+                sections.append(log_line)
+            return "\n\n".join(sections)
         total = len(hits) + (1 if notes else 0)
         lines = [f"{total} hit(s) for {q!r}:"]
         for hit in hits:
@@ -283,4 +317,7 @@ class BuiltinContextTool(Tool):
         if q_block:
             lines.append("")
             lines.append(q_block)
+        if log_line:
+            lines.append("")
+            lines.append(log_line)
         return "\n".join(lines)

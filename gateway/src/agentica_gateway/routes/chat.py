@@ -935,9 +935,21 @@ class SessionModelRequest(BaseModel):
     reasoning_effort_override: Optional[str] = None
 
 
+def _model_switch_endpoint(profile: str, provider: str, model: str, effort: Optional[str]) -> dict:
+    ep = {
+        "profile": str(profile or ""),
+        "provider": str(provider or ""),
+        "model": str(model or ""),
+    }
+    if effort:
+        ep["effort"] = str(effort)
+    return ep
+
+
 def _session_model_payload(svc: AgentService, session_id: str, account: str) -> dict:
     cfg = svc.session_model_config(session_id, owner=account)
     model_name = str(cfg.get("model_name") or "")
+    pending = svc.pending_model_switch(session_id, owner=account)
     return {
         "session_id": session_id,
         "profile": cfg["profile"],
@@ -949,6 +961,8 @@ def _session_model_payload(svc: AgentService, session_id: str, account: str) -> 
         "reasoning_effort": cfg["reasoning"] if cfg["wire_api"] == "responses" else cfg["reasoning_effort"],
         "reasoning_effort_options": cfg["reasoning_effort_options"],
         "reasoning_effort_override": cfg["reasoning_effort_override"],
+        "applies_on": "next_turn" if pending else "immediate",
+        "pending_switch": pending,
     }
 
 
@@ -981,6 +995,10 @@ async def set_session_model(
     account = _account(request)
     if work_dir:
         await _apply_session_work_dir(svc, session_id, work_dir, request)
+    log = svc.session_log_for(session_id, owner=account)
+    prev_meta = log.profile_meta_snapshot()
+    was_active = svc.is_session_active(session_id, account)
+    was_stale = svc.is_session_stale(session_id, account)
     prev_cfg = svc.session_model_config(session_id, account)
     prev_effort = (
         prev_cfg["reasoning"] if prev_cfg.get("wire_api") == "responses" else prev_cfg.get("reasoning_effort")
@@ -994,31 +1012,63 @@ async def set_session_model(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     else:
         await svc.set_session_profile(session_id, name, owner=account)
-    payload = _session_model_payload(svc, session_id, account)
-    next_effort = payload.get("reasoning_effort") or ""
-    log = svc.session_log_for(session_id, owner=account)
-    if log.has_transcript() and (
-        prev_cfg.get("profile") or "",
-        prev_cfg.get("model_provider") or "",
-        prev_cfg.get("model_name") or "",
-        prev_effort,
-    ) != (
-        payload.get("profile") or "",
-        payload.get("model_provider") or "",
-        payload.get("model_name") or "",
-        next_effort,
-    ):
+    next_cfg = svc.session_model_config(session_id, owner=account)
+    next_effort = (
+        next_cfg["reasoning"] if next_cfg.get("wire_api") == "responses" else next_cfg.get("reasoning_effort")
+    ) or ""
+    prev_ep = _model_switch_endpoint(
+        str(prev_cfg.get("profile") or ""),
+        str(prev_cfg.get("model_provider") or ""),
+        str(prev_cfg.get("model_name") or ""),
+        str(prev_effort or "") or None,
+    )
+    next_ep = _model_switch_endpoint(
+        str(next_cfg.get("profile") or ""),
+        str(next_cfg.get("model_provider") or ""),
+        str(next_cfg.get("model_name") or ""),
+        str(next_effort or "") or None,
+    )
+    if was_active:
+        svc.record_pending_model_switch(
+            session_id,
+            owner=account,
+            from_ep=prev_ep,
+            to_ep=next_ep,
+            prev_meta=prev_meta,
+            was_stale=was_stale,
+        )
+        if not svc.is_session_active(session_id, account):
+            svc.flush_pending_model_switch(session_id, owner=account)
+    elif log.has_transcript() and prev_ep != next_ep:
         log.append_model_switch(
-            from_profile=str(prev_cfg.get("profile") or ""),
-            from_provider=str(prev_cfg.get("model_provider") or ""),
-            from_model=str(prev_cfg.get("model_name") or ""),
+            from_profile=str(prev_ep["profile"]),
+            from_provider=str(prev_ep["provider"]),
+            from_model=str(prev_ep["model"]),
             from_effort=str(prev_effort or "") or None,
-            to_profile=str(payload.get("profile") or ""),
-            to_provider=str(payload.get("model_provider") or ""),
-            to_model=str(payload.get("model_name") or ""),
+            to_profile=str(next_ep["profile"]),
+            to_provider=str(next_ep["provider"]),
+            to_model=str(next_ep["model"]),
             to_effort=str(next_effort or "") or None,
         )
-    return payload
+    return _session_model_payload(svc, session_id, account)
+
+
+@router.delete("/api/sessions/{session_id}/model/pending")
+async def cancel_pending_session_model(
+    session_id: str,
+    request: Request,
+    svc: AgentService = Depends(deps.get_agent_service),
+    work_dir: Optional[str] = Query(None),
+):
+    """Undo a mid-run model switch before the next turn starts."""
+    account = _account(request)
+    if work_dir:
+        await _apply_session_work_dir(svc, session_id, work_dir, request)
+    try:
+        svc.cancel_pending_model_switch(session_id, owner=account)
+    except LookupError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _session_model_payload(svc, session_id, account)
 
 
 @router.get("/api/sessions/{session_id}/background")

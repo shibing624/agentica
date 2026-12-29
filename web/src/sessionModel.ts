@@ -24,12 +24,10 @@ function sameEndpoint(a: ModelSwitchEndpoint, b: ModelSwitchEndpoint): boolean {
   return a.profile === b.profile && a.provider === b.provider && a.model === b.model && (a.effort || "") === (b.effort || "");
 }
 
-function recordLiveModelSwitch(id: string, prev: View | null | undefined, next: View) {
+function pushModelSwitchDivider(id: string, from: ModelSwitchEndpoint, to: ModelSwitchEndpoint) {
   const sess = getState().sessions[id];
-  if (!sess || !prev || prev.id !== id) return;
+  if (!sess) return;
   if (!sess.msgs.length && !(sess.sizeBytes || 0)) return;
-  const from = toEndpoint(prev);
-  const to = toEndpoint(next);
   if (sameEndpoint(from, to)) return;
   const tail = sess.msgs[sess.msgs.length - 1];
   if (tail?.modelSwitch) {
@@ -51,12 +49,19 @@ function recordLiveModelSwitch(id: string, prev: View | null | undefined, next: 
   bump();
 }
 
+function recordLiveModelSwitch(id: string, prev: View | null | undefined, next: View) {
+  if (!prev || prev.id !== id) return;
+  pushModelSwitchDivider(id, toEndpoint(prev), toEndpoint(next));
+}
+
 function view(id: string, m: api.SessionModel): View {
   return {
     id, profile: m.profile, source: m.source,
     provider: m.model_provider, model: m.model_name, effort: m.reasoning_effort,
     effortOptions: m.reasoning_effort_options, effortOverride: m.reasoning_effort_override,
     supportsImages: m.supports_images,
+    appliesOn: m.applies_on ?? (m.pending_switch ? "next_turn" : "immediate"),
+    pendingSwitch: m.pending_switch ?? null,
   };
 }
 
@@ -118,8 +123,16 @@ export async function pickSessionModel(profile: string) {
   if (!ok || !data) { showToast((data as any)?.detail || S.settings.switchFailed, 3000); return; }
   const picked = remember(id, data);
   if (nonce === seq && getState().curSess === id) setState({ sessionModel: picked });
-  recordLiveModelSwitch(id, prev, picked);
-  showToast(S.settings.switchedTo(profile));
+  if (picked.pendingSwitch) {
+    const curName = picked.pendingSwitch.from.model || picked.pendingSwitch.from.profile;
+    const nextName = picked.pendingSwitch.to.model || picked.pendingSwitch.to.profile || profile;
+    showToast(S.chat.modelSwitchPendingToast(nextName, curName), 3000);
+  } else if (prev?.pendingSwitch) {
+    showToast(S.chat.modelSwitchRevertedToast(picked.model || picked.profile));
+  } else {
+    recordLiveModelSwitch(id, prev, picked);
+    showToast(S.settings.switchedTo(profile));
+  }
 }
 
 export async function pickSessionEffort(id: string, profile: string, effort: string | null) {
@@ -140,12 +153,53 @@ export async function pickSessionEffort(id: string, profile: string, effort: str
     }
     const picked = remember(id, data);
     if (getState().curSess === id) setState({ sessionModel: picked });
-    recordLiveModelSwitch(id, prev, picked);
+    if (picked.pendingSwitch) {
+      const curName = picked.pendingSwitch.from.model || picked.pendingSwitch.from.profile;
+      const nextName = picked.pendingSwitch.to.model || picked.pendingSwitch.to.profile || profile;
+      showToast(S.chat.modelSwitchPendingToast(nextName, curName), 3000);
+    } else if (prev?.pendingSwitch) {
+      showToast(S.chat.modelSwitchRevertedToast(picked.model || picked.profile));
+    } else {
+      recordLiveModelSwitch(id, prev, picked);
+    }
   } finally {
     effortWrite = null;
     setState({ sessionModelSaving: null });
     if (profileChanged && getState().curSess === id) void loadSessionModel(id);
   }
+}
+
+/** Undo a queued mid-run model switch before the current turn finishes. */
+export async function cancelPendingSessionModel(id: string) {
+  const S = getStrings();
+  if (getState().sessionModelSaving === id) return;
+  const nonce = ++seq;
+  setState({ sessionModelSaving: id });
+  try {
+    const { ok, data, status } = await api.cancelPendingSessionModelApi(id, workDirOf(id));
+    if (!ok || !data) {
+      showToast(status === 409 ? S.chat.modelSwitchUndoUnavailable : ((data as any)?.detail || S.settings.switchFailed), 3000);
+      if (status === 409 && getState().curSess === id) void loadSessionModel(id);
+      return;
+    }
+    const restored = remember(id, data);
+    if (nonce === seq && getState().curSess === id) setState({ sessionModel: restored });
+    showToast(S.chat.modelSwitchRevertedToast(restored.model || restored.profile));
+  } finally {
+    setState({ sessionModelSaving: null });
+  }
+}
+
+/** Commit a flushed mid-run model switch pushed by the backend at turn end. */
+export function applyFlushedModelSwitch(id: string, payload: { from?: ModelSwitchEndpoint; to?: ModelSwitchEndpoint }) {
+  if (!payload?.from || !payload?.to) return;
+  const cur = known.get(id);
+  if (cur) {
+    const updated: View = { ...cur, appliesOn: "immediate", pendingSwitch: null };
+    known.set(id, updated);
+    if (getState().curSess === id) setState({ sessionModel: updated });
+  }
+  pushModelSwitchDivider(id, payload.from, payload.to);
 }
 
 /** The first message of a new chat: record the model picked before it existed. */

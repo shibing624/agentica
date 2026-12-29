@@ -125,12 +125,18 @@ export type OrganizeAction =
 export const organizeSessionApi = (id: string, action: OrganizeAction, snoozedUntil?: string) =>
   postJson(`/api/sessions/${id}/organize`, snoozedUntil ? { action, snoozed_until: snoozedUntil } : { action });
 /** The model one chat runs on (its own pick, else its project's default). */
+export type PendingModelSwitch = {
+  from: { profile: string; provider: string; model: string; effort?: string };
+  to: { profile: string; provider: string; model: string; effort?: string };
+};
 export type SessionModel = {
   session_id: string; profile: string; source: "session" | "project" | "default";
   model_provider: string; model_name: string; reasoning_effort: string;
   supports_images?: boolean;
   reasoning_effort_override: string | null;
   reasoning_effort_options: string[];
+  applies_on?: "immediate" | "next_turn";
+  pending_switch?: PendingModelSwitch | null;
   detail?: string;
 };
 const workDirQuery = (workDir: string) => (workDir ? `?work_dir=${encodeURIComponent(workDir)}` : "");
@@ -139,6 +145,10 @@ export const fetchSessionModel = (id: string, workDir: string) =>
 export const setSessionModelApi = (id: string, profile: string, workDir: string, reasoningEffortOverride?: string | null) =>
   postJson<SessionModel>(`/api/sessions/${encodeURIComponent(id)}/model${workDirQuery(workDir)}`, {
     profile, reasoning_effort_override: reasoningEffortOverride,
+  });
+export const cancelPendingSessionModelApi = (id: string, workDir: string) =>
+  request<SessionModel>(`/api/sessions/${encodeURIComponent(id)}/model/pending${workDirQuery(workDir)}`, {
+    method: "DELETE",
   });
 export const unarchiveSessionApi = (id: string) => request(`/api/sessions/${id}/unarchive`, { method: "POST" });
 export const renameSessionApi = (id: string, name: string) => postJson(`/api/sessions/${id}/rename`, { name });
