@@ -378,9 +378,13 @@ class LiteLLMChat(Model):
 
                 pos = index_active_pos.get(idx)
                 if pos is None:
-                    if len(tool_calls) <= idx:
-                        tool_calls.extend([{}] * (idx - len(tool_calls) + 1))
-                    pos = idx
+                    if idx < len(tool_calls) and tool_calls[idx]:
+                        pos = len(tool_calls)
+                        tool_calls.append({})
+                    else:
+                        if len(tool_calls) <= idx:
+                            tool_calls.extend([{}] * (idx - len(tool_calls) + 1))
+                        pos = idx
                 entry = tool_calls[pos]
                 if not entry:
                     tool_calls[pos] = _new_entry(tid, fname, fargs)

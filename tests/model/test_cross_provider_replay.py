@@ -598,6 +598,41 @@ class TestToolRoundsFoldedIntoText(unittest.TestCase):
         self.assertFalse(any(m.role == "tool" and m.tool_call_id == "call_bad" for m in out))
         self.assertTrue(any(m.role == "assistant" and "[tool_calls]" in (m.content or "") and "executeglob" in (m.content or "") for m in out))
 
+    def test_flatten_malformed_tool_rounds_keeps_adjacent_replay_state_and_folds_empty_ids(self):
+        from agentica.agent.history_filter import flatten_malformed_tool_rounds
+
+        messages = [
+            Message(role="user", content="start"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{"id": "", "type": "function", "function": {"name": "executeglob", "arguments": '{"a":1}{"b":2}'}}],
+            ),
+            Message(role="tool", tool_call_id="", content="err"),
+            Message(role="user", content="auto", automated=True),
+            Message(
+                role="assistant",
+                content="noted",
+                provider_data={"gemini_parts": [{"thoughtSignature": "sig-text"}]},
+            ),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{"id": "c_bad", "type": "function", "function": {"name": "exec", "arguments": "{bad"}}],
+            ),
+            Message(role="tool", tool_call_id="c_bad", tool_name="exec", content="bad"),
+        ]
+        out, _ = flatten_malformed_tool_rounds(messages)
+        self.assertFalse(any(m.role == "tool" for m in out))
+        self.assertTrue(any(m.role == "user" and m.automated is True for m in out))
+        self.assertTrue(
+            any(
+                m.role == "assistant"
+                and m.provider_data == {"gemini_parts": [{"thoughtSignature": "sig-text"}]}
+                for m in out
+            )
+        )
+
 
 class TestReplayedToolHistoryCapability(unittest.TestCase):
     def test_no_provider_needs_a_replay_capability_flag(self):

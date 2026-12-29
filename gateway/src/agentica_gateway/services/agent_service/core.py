@@ -65,6 +65,7 @@ class AgentService(AgentModelMixin, AgentBuilderMixin, AgentExecutionMixin, Agen
         self._session_locks: Dict[str, asyncio.Lock] = {}
         self._stale_agents: set[str] = set()
         self._pending_model_switches: Dict[str, Dict[str, Any]] = {}
+        self._building_model_cfg: Dict[str, Dict[str, Any]] = {}
         self._agent_builds = {}
         self._workspace: Optional[Workspace] = None
         self._initialized = False

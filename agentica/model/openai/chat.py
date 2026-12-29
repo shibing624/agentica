@@ -1642,9 +1642,13 @@ class OpenAIChat(Model):
 
                 pos = index_active_pos.get(_index)
                 if pos is None:
-                    if len(tool_calls) <= _index:
-                        tool_calls.extend([{}] * (_index - len(tool_calls) + 1))
-                    pos = _index
+                    if _index < len(tool_calls) and tool_calls[_index]:
+                        pos = len(tool_calls)
+                        tool_calls.append({})
+                    else:
+                        if len(tool_calls) <= _index:
+                            tool_calls.extend([{}] * (_index - len(tool_calls) + 1))
+                        pos = _index
                 entry = tool_calls[pos]
                 if not entry:
                     tool_calls[pos] = _new_entry(

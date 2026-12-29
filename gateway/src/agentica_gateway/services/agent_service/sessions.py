@@ -648,6 +648,7 @@ class AgentSessionsMixin:
             ).start()
         self._session_locks.pop(key, None)
         self._stale_agents.discard(key)
+        self._pending_model_switches.pop(key, None)
         self._report_wakes.pop(key, None)
         self._subagent_feeds.pop(key, None)
         cua_store.clear_session(self._owner(owner), session_id)

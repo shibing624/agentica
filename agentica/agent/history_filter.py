@@ -436,10 +436,22 @@ def _render_tool_call(tc: dict) -> str:
 
 
 def _is_mergeable_text_message(m: Message) -> bool:
-    """True if ``m`` is a plain user/assistant turn (no tool_calls) safe to join."""
+    """True if ``m`` is a plain user/assistant turn safe to join without dropping state."""
     return (
         m.role in ("user", "assistant")
         and not m.tool_calls
+        and not m.name
+        and not m.audio
+        and not m.videos
+        and not m.audio_output
+        and not m.thinking
+        and not m.redacted_thinking
+        and not m.provider_data
+        and not m.provider_checkpoint
+        and not m.reasoning_content
+        and not m.automated
+        and not m._injected
+        and not m._runtime_notice
         and (isinstance(m.content, str) or (m.content is None and bool(m.images)))
     )
 
@@ -570,6 +582,7 @@ def flatten_malformed_tool_rounds(
     out: List[Message] = []
     out_ids: set[int] = set()
     folded_call_names: dict = {}
+    fold_empty_id_names: List[Optional[str]] = []
     pending_results: List[str] = []
     pending_sources: List[Message] = []
 
@@ -579,6 +592,7 @@ def flatten_malformed_tool_rounds(
             out_ids.add(id(message))
 
     def flush_results() -> None:
+        fold_empty_id_names.clear()
         if not pending_results:
             return
         add(
@@ -592,15 +606,26 @@ def flatten_malformed_tool_rounds(
         if m.role == "assistant" and _tool_calls_have_malformed_arguments(m.tool_calls):
             flush_results()
             for tc in m.tool_calls:
-                if isinstance(tc, dict) and tc.get("id"):
-                    folded_call_names[tc["id"]] = (tc.get("function") or {}).get("name")
+                if not isinstance(tc, dict):
+                    continue
+                fn_name = (tc.get("function") or {}).get("name") if isinstance(tc.get("function"), dict) else None
+                if tc.get("id"):
+                    folded_call_names[tc["id"]] = fn_name
+                else:
+                    fold_empty_id_names.append(fn_name)
             calls = "\n".join(_render_tool_call(tc) for tc in m.tool_calls)
             text = _text_from_content_blocks(m.content)
             body = f"{text}\n\n{TOOL_CALLS_MARK}\n{calls}" if text.strip() else f"{TOOL_CALLS_MARK}\n{calls}"
             add(Message(role="assistant", content=body), [m])
             continue
-        if m.role == "tool" and m.tool_call_id in folded_call_names:
+        if m.role == "tool" and m.tool_call_id and m.tool_call_id in folded_call_names:
             name = m.tool_name or folded_call_names.get(m.tool_call_id) or "tool"
+            pending_results.append(f"- {name}: {_tool_result_text(m.content)}")
+            pending_sources.append(m)
+            continue
+        if m.role == "tool" and not m.tool_call_id and fold_empty_id_names:
+            fallback_name = fold_empty_id_names.pop(0)
+            name = m.tool_name or fallback_name or "tool"
             pending_results.append(f"- {name}: {_tool_result_text(m.content)}")
             pending_sources.append(m)
             continue

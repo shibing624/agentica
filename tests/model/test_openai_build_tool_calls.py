@@ -148,6 +148,17 @@ class TestBuildToolCalls(unittest.TestCase):
         self.assertEqual(out[0]["function"]["name"], "execute")
         self.assertEqual(out[0]["function"]["arguments"], '{"command":"pwd"}')
 
+    def test_idless_index_after_id_split_does_not_overwrite_split_call(self):
+        out = self.model.build_tool_calls(
+            [
+                _mk(0, "call_1", "function", "execute", '{"command":"pwd"}'),
+                _mk(0, "call_2", "function", "glob", '{"pattern":"*.py"}'),
+                _mk(1, None, "function", "read_file", '{"path":"a.py"}'),
+            ]
+        )
+        self.assertEqual(len(out), 3)
+        self.assertEqual([c["function"]["name"] for c in out], ["execute", "glob", "read_file"])
+
 
 class TestLiteLLMToolCallDeltaMerge(unittest.TestCase):
     def setUp(self):
@@ -181,6 +192,18 @@ class TestLiteLLMToolCallDeltaMerge(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]["function"]["arguments"], '{"command":"pwd"}')
         self.assertEqual(out[1]["function"]["name"], "glob")
+
+    def test_idless_index_after_id_split_does_not_overwrite_split_call(self):
+        out = self.model._merge_tool_call_deltas(
+            [
+                _mk(0, "call_1", "function", "execute", '{"command":"pwd"}'),
+                _mk(0, "call_2", "function", "glob", '{"pattern":"*.py"}'),
+                _mk(1, None, "function", "read_file", '{"path":"a.py"}'),
+            ]
+        )
+        self.assertEqual(len(out), 3)
+        self.assertEqual([c["function"]["name"] for c in out], ["execute", "glob", "read_file"])
+        self.assertEqual([c["id"] for c in out], ["call_1", "call_2", ""])
 
 
 class TestGeminiToolCallsSurviveParsing(unittest.TestCase):

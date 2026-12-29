@@ -220,7 +220,8 @@ class AgentBuilderMixin:
         from agentica.model.cost import refresh_model_catalog_if_stale_in_background
         refresh_model_catalog_if_stale_in_background()
         pkg = _pkg()
-        cfg = self.session_model_config(session_id, owner)
+        snap = self._building_model_cfg.get(self._sk(session_id, owner))
+        cfg = snap if snap is not None else self.session_model_config(session_id, owner)
         model = pkg.create_model(
             cfg["model_provider"],
             cfg["model_name"],
@@ -283,7 +284,7 @@ class AgentBuilderMixin:
         permission_mode = self.get_session_approval_mode(session_id, owner)
         sandbox_mode, sandbox_network_access = self._sandbox_settings()
         enable_evict, enable_auto_compact = resolve_compression_flags(get_setting_fn=get_setting)
-        profile = pkg.get_profile(self.session_profile_name(session_id, owner) or pkg.get_active_profile_name()) or {}
+        profile = pkg.get_profile(cfg.get("profile") or pkg.get_active_profile_name()) or {}
         compact_token_limit = resolve_compact_token_limit(profile=profile, get_setting_fn=get_setting)
         builtin_memory = resolve_builtin_memory(get_setting_fn=get_setting)
         auto_extract = self._auto_extract_for(owner)
@@ -396,7 +397,9 @@ class AgentBuilderMixin:
                 build.add_done_callback(_forget)
             agent = await asyncio.shield(build)
             # A usage poll can have started building before a model update.
-            if not for_run or current(agent):
+            # If a model switch was queued mid-run, this turn still executes on
+            # the pre-switch agent and the switch takes effect on the next turn.
+            if not for_run or key in self._pending_model_switches or current(agent):
                 return agent
         raise RuntimeError("Session model changed repeatedly while it was being prepared. Please retry.")
 
@@ -405,6 +408,7 @@ class AgentBuilderMixin:
     ) -> Agent:
         self._stale_agents.discard(key)
         selection = self.session_log_for(session_id, owner).model_selection()
+        self._building_model_cfg[key] = self.session_model_config(session_id, owner)
 
         try:
             agent = await asyncio.wait_for(
@@ -416,6 +420,8 @@ class AgentBuilderMixin:
                 f"Agent build timed out after {_AGENT_BUILD_TIMEOUT_S}s "
                 f"for session {session_id}. Check MCP server connectivity."
             )
+        finally:
+            self._building_model_cfg.pop(key, None)
 
         agent._session_model_selection = selection
         agent.set_permission_mode(self.get_session_approval_mode(session_id, owner))

@@ -119,19 +119,24 @@ export async function pickSessionModel(profile: string) {
   if (st.sessionModel?.id === id && st.sessionModel.source === "session" && st.sessionModel.profile === profile) return;
   const prev = (st.sessionModel?.id === id ? st.sessionModel : null) ?? known.get(id);
   const nonce = ++seq;
-  const { ok, data } = await api.setSessionModelApi(id, profile, workDirOf(id));
-  if (!ok || !data) { showToast((data as any)?.detail || S.settings.switchFailed, 3000); return; }
-  const picked = remember(id, data);
-  if (nonce === seq && getState().curSess === id) setState({ sessionModel: picked });
-  if (picked.pendingSwitch) {
-    const curName = picked.pendingSwitch.from.model || picked.pendingSwitch.from.profile;
-    const nextName = picked.pendingSwitch.to.model || picked.pendingSwitch.to.profile || profile;
-    showToast(S.chat.modelSwitchPendingToast(nextName, curName), 3000);
-  } else if (prev?.pendingSwitch) {
-    showToast(S.chat.modelSwitchRevertedToast(picked.model || picked.profile));
-  } else {
-    recordLiveModelSwitch(id, prev, picked);
-    showToast(S.settings.switchedTo(profile));
+  setState({ sessionModelSaving: id });
+  try {
+    const { ok, data } = await api.setSessionModelApi(id, profile, workDirOf(id));
+    if (!ok || !data) { showToast((data as any)?.detail || S.settings.switchFailed, 3000); return; }
+    const picked = remember(id, data);
+    if (nonce === seq && getState().curSess === id) setState({ sessionModel: picked });
+    if (picked.pendingSwitch) {
+      const curName = picked.pendingSwitch.from.model || picked.pendingSwitch.from.profile;
+      const nextName = picked.pendingSwitch.to.model || picked.pendingSwitch.to.profile || profile;
+      showToast(S.chat.modelSwitchPendingToast(nextName, curName), 3000);
+    } else if (prev?.pendingSwitch) {
+      showToast(S.chat.modelSwitchRevertedToast(picked.model || picked.profile));
+    } else {
+      recordLiveModelSwitch(id, prev, picked);
+      showToast(S.settings.switchedTo(profile));
+    }
+  } finally {
+    if (getState().sessionModelSaving === id) setState({ sessionModelSaving: null });
   }
 }
 

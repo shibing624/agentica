@@ -722,3 +722,81 @@ def test_mid_run_model_switch_defers_log_coalesces_and_supports_undo(svc, monkey
     assert ib["applies_on"] == "immediate"
     assert ib["pending_switch"] is None
     assert len(switch_events()) == 2
+
+
+def test_cold_start_mid_run_switch_keeps_current_turn_on_original_model_and_delete_clears_pending(svc, monkeypatch):
+    """Switching models while a session's cold-start agent is still building under the run lock
+    must not rebuild the in-flight turn onto the new model."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from agentica_gateway.routes import chat as chat_routes
+    from agentica_gateway import deps
+
+    profiles = {
+        "model-a": {"model_provider": "openai", "model_name": "gpt-a"},
+        "model-b": {"model_provider": "openai", "model_name": "gpt-b"},
+    }
+    monkeypatch.setattr("agentica_gateway.routes.chat.get_profiles", lambda: profiles)
+    monkeypatch.setattr("agentica_gateway.services.agent_service.get_profiles", lambda: profiles)
+    monkeypatch.setattr("agentica_gateway.services.agent_service.get_profile", lambda name: profiles.get(name) or {})
+    monkeypatch.setattr(svc, "_default_model_config", lambda: {
+        "profile": "model-a",
+        "model_provider": "openai",
+        "model_name": "gpt-a",
+        "wire_api": "chat",
+        "reasoning": "",
+        "reasoning_effort": "",
+    })
+
+    started = threading.Event()
+    finish = threading.Event()
+    built_models = []
+
+    def build(sid, owner, under_own_lock=False):
+        snap = svc._building_model_cfg.get(svc._sk(sid, owner))
+        cfg = snap if snap is not None else svc.session_model_config(sid, owner)
+        built_models.append(cfg["model_name"])
+        started.set()
+        assert finish.wait(5)
+        return SimpleNamespace(
+            user_id=svc._owner(owner),
+            set_permission_mode=lambda mode: None,
+            subscribe=lambda *a, **k: (lambda: None),
+            model_name=cfg["model_name"],
+        )
+
+    monkeypatch.setattr(svc, "_build_agent", build)
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.principal = SimpleNamespace(user_id=svc._owner(None))
+        return await call_next(request)
+
+    app.include_router(chat_routes.router)
+    app.dependency_overrides[deps.get_agent_service] = lambda: svc
+    client = TestClient(app)
+
+    async def scenario():
+        lock = svc._get_session_lock("s-cold")
+        async with lock:
+            agent_task = asyncio.create_task(svc._get_agent("s-cold", for_run=True))
+            try:
+                assert await asyncio.to_thread(started.wait, 5)
+                resp = await asyncio.to_thread(
+                    client.post, "/api/sessions/s-cold/model", json={"profile": "model-b"}
+                )
+                assert resp.status_code == 200
+                assert resp.json()["applies_on"] == "next_turn"
+            finally:
+                finish.set()
+            agent = await agent_task
+            assert agent.model_name == "gpt-a"
+            assert built_models == ["gpt-a"]
+            assert svc._sk("s-cold") in svc._pending_model_switches
+
+        svc.delete_session("s-cold")
+        assert svc._sk("s-cold") not in svc._pending_model_switches
+
+    asyncio.run(scenario())
