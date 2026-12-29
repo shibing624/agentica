@@ -483,18 +483,72 @@ class TestToolRoundsFoldedIntoText(unittest.TestCase):
         self.assertNotIn(id(next(m for m in flat if m.role == "assistant")), flat_ids)
         self.assertIn(id(flat[-1]), flat_ids, "the trailing user turn predates this turn")
 
+    def test_provenance_of_folded_prior_tool_rounds_is_preserved(self):
+        """Prior tool rounds in input_message_ids stay marked as prior after folding."""
+        from agentica.agent.history_filter import to_flat_history_with_input_ids
+
+        prior = _replayed_history()
+        current_user = Message(role="user", content="next")
+        messages = prior + [current_user]
+        # Note: prior[-1] is a user turn ("what did I ask before?"), and
+        # current_user is also a user turn; they merge, and the merged turn
+        # predates this turn because one source is in prior.
+        prior_ids = {id(m) for m in prior}
+        flat, flat_ids = to_flat_history_with_input_ids(messages, prior_ids)
+        folded_calls = next(m for m in flat if m.role == "assistant" and "[tool_calls]" in (m.content or ""))
+        folded_results = next(m for m in flat if m.role == "user" and "[tool_results]" in (m.content or ""))
+        self.assertIn(id(folded_calls), flat_ids)
+        self.assertIn(id(folded_results), flat_ids)
+
+        # When current turn has its own tool round, only the prior round is in flat_ids.
+        cur_asst = Message(
+            role="assistant",
+            content="",
+            tool_calls=[{"id": "call_cur", "type": "function", "function": {"name": "execute", "arguments": "{}"}}],
+        )
+        cur_tool = Message(role="tool", tool_call_id="call_cur", tool_name="execute", content="done")
+        flat2, flat_ids2 = to_flat_history_with_input_ids(
+            prior + [current_user, cur_asst, cur_tool],
+            prior_ids,
+        )
+        new_calls = [m for m in flat2 if m.role == "assistant" and "[tool_calls]" in (m.content or "")][-1]
+        new_results = [m for m in flat2 if m.role == "user" and "[tool_results]" in (m.content or "")][-1]
+        self.assertNotIn(id(new_calls), flat_ids2)
+        self.assertNotIn(id(new_results), flat_ids2)
+
+    def test_image_only_user_turn_merges_with_preceding_tool_results(self):
+        from agentica.agent.history_filter import flatten_tool_rounds
+
+        img = {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}
+        messages = [
+            Message(role="user", content="look"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "execute", "arguments": "{}"}}],
+            ),
+            Message(role="tool", tool_call_id="c1", tool_name="execute", content="a.png"),
+            Message(role="user", content=None, images=[img]),
+        ]
+        flat = flatten_tool_rounds(messages)
+        self.assertEqual([m.role for m in flat], ["user", "assistant", "user"])
+        self.assertIn("[tool_results]", flat[-1].content)
+        self.assertEqual(flat[-1].images, [img])
+
     def test_both_stores_of_a_working_memory_are_flat(self):
         from agentica.agent.history_filter import make_history_tool_rounds_flat
 
         history = _replayed_history()
+        with_system = [Message(role="system", content="sys")] + list(history)
         memory = WorkingMemory()
-        memory.add_messages(list(history))
-        memory.add_run(AgentRun(response=RunResponse(messages=list(history))))
+        memory.add_messages(list(with_system))
+        memory.add_run(AgentRun(response=RunResponse(messages=list(with_system))))
         make_history_tool_rounds_flat(memory)
         for messages in (memory.messages, memory.runs[0].response.messages):
             self.assertFalse(any(m.tool_calls for m in messages))
             self.assertFalse(any(m.role == "tool" for m in messages))
             self.assertTrue(any("[tool_calls]" in (m.content or "") for m in messages))
+        self.assertFalse(any(m.role == "system" for m in memory.runs[0].response.messages))
 
     def test_malformed_argument_detection_uses_json_object_validity(self):
         from agentica.agent.history_filter import has_malformed_tool_call_arguments

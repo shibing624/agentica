@@ -1334,6 +1334,8 @@ class TestInvalidThinkingSignatureRecovery(unittest.TestCase):
         agent = _make_agent()
         state = LoopState()
         history = self._native_claude_tool_round()
+        orig_ids = {id(history[0])}
+        state.input_message_ids = set(orig_ids)
         agent.working_memory.add_messages(list(history))
 
         with self.assertRaises(anthropic.BadRequestError):
@@ -1349,10 +1351,107 @@ class TestInvalidThinkingSignatureRecovery(unittest.TestCase):
         self.assertEqual(calls["n"], 3)
         self.assertTrue(any(tool_calls for _, _, tool_calls in seen[1]), "second try keeps the tool round")
         self.assertFalse(any(tool_calls for _, _, tool_calls in seen[2]), "third try has no tool_calls")
+        self.assertFalse(state.context_collapsed, "failed speculative recovery must restore context_collapsed")
+        self.assertEqual(state.input_message_ids, orig_ids)
+        self.assertTrue(any(m.provider_data for m in history), "caller message list must be restored")
         self.assertTrue(
             any(m.tool_calls for m in agent.working_memory.messages),
             "a failed flatten must not rewrite the stores",
         )
+        self.assertTrue(
+            any(m.provider_data for m in agent.working_memory.messages),
+            "a failed portable retry must not strip provider_data from the stores",
+        )
+
+    def test_failed_run_after_speculative_fold_keeps_working_memory_runs_intact(self):
+        """An unrelated 400 in Agent.run must not persist folded history into working_memory.runs."""
+        from agentica.agent import Agent
+        from agentica.memory.models import AgentRun
+        from agentica.model.openai import OpenAIChat
+        from agentica.run.response import RunResponse
+
+        model = OpenAIChat(id="Gemini-4-Hydrogen", api_key="fake_openai_key")
+        agent = Agent(name="t", model=model, max_api_retry=1, add_history_to_context=True)
+        prev_u = Message(role="user", content="pwd")
+        prev_a = Message(
+            role="assistant",
+            content="",
+            tool_calls=[{
+                "id": "call_prev_1",
+                "type": "function",
+                "function": {"name": "execute", "arguments": '{"command":"pwd"}'},
+            }],
+        )
+        prev_t = Message(role="tool", tool_call_id="call_prev_1", tool_name="execute", content="/tmp")
+        prev_final = Message(role="assistant", content="/tmp")
+        prev_msgs = [prev_u, prev_a, prev_t, prev_final]
+        agent.working_memory.add_messages(list(prev_msgs))
+        agent.working_memory.add_run(AgentRun(message=prev_u, response=RunResponse(messages=list(prev_msgs))))
+
+        async def _always_400(messages, **kwargs):
+            raise _bad_request("unrelated 400 error")
+
+        model.response = _always_400
+        with self.assertRaises(anthropic.BadRequestError):
+            asyncio.run(agent.run("next question"))
+
+        self.assertTrue(
+            any(m.tool_calls for m in agent.working_memory.runs[0].response.messages),
+            "working_memory.runs must not be overwritten with folded text on failed speculative retry",
+        )
+        self.assertTrue(
+            any(m.tool_calls for m in agent.working_memory.messages),
+            "working_memory.messages must keep original tool_calls on failed speculative retry",
+        )
+
+    def test_successful_fold_in_agent_run_does_not_duplicate_prior_tool_rounds(self):
+        """Successful fold must keep prior rounds once in working_memory.messages."""
+        from agentica.agent import Agent
+        from agentica.memory.models import AgentRun
+        from agentica.model.openai import OpenAIChat
+        from agentica.run.response import RunResponse
+
+        model = OpenAIChat(id="Gemini-4-Hydrogen", api_key="fake_openai_key")
+        agent = Agent(name="t", model=model, max_api_retry=1, add_history_to_context=True)
+        prev_u = Message(role="user", content="pwd")
+        prev_a = Message(
+            role="assistant",
+            content="",
+            tool_calls=[{
+                "id": "call_prev_1",
+                "type": "function",
+                "function": {"name": "execute", "arguments": '{"command":"pwd"}'},
+            }],
+        )
+        prev_t = Message(role="tool", tool_call_id="call_prev_1", tool_name="execute", content="/tmp")
+        prev_final = Message(role="assistant", content="cwd is /tmp")
+        prev_msgs = [prev_u, prev_a, prev_t, prev_final]
+        agent.working_memory.add_messages(list(prev_msgs))
+        agent.working_memory.add_run(AgentRun(message=prev_u, response=RunResponse(messages=list(prev_msgs))))
+
+        calls = {"n": 0}
+
+        async def _respond(messages, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise _bad_request("assistant tool_calls require reasoning_details")
+            messages.append(Message(role="assistant", content="answered"))
+            return ModelResponse(content="answered", finish_reason="stop")
+
+        model.response = _respond
+        res = asyncio.run(agent.run("next question"))
+        self.assertEqual(res.content, "answered")
+        self.assertEqual(calls["n"], 2)
+        call_blocks = [
+            m for m in agent.working_memory.messages
+            if "[tool_calls]" in (m.content or "")
+        ]
+        result_blocks = [
+            m for m in agent.working_memory.messages
+            if "[tool_results]" in (m.content or "")
+        ]
+        self.assertEqual(len(call_blocks), 1)
+        self.assertEqual(len(result_blocks), 1)
 
     def test_400_for_unsigned_tool_rounds_folds_them_into_text(self):
         """A tool round written by another model has no thought signature to send.

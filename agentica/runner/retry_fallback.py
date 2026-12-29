@@ -527,388 +527,416 @@ class RetryMixin:
         candidate_offset = 1 if after_content_filter else 0
         quota_policy = agent.tool_config.quota_park_policy if agent.tool_config else None
         park_candidate: Optional[ProviderQuotaParkError] = None
-        # Set when a retry succeeded only after flattening the tool rounds to
-        # text; the stores are rewritten once the request actually goes through.
+        # Set when a speculative 400 recovery rewrites the wire list; the
+        # stores are committed only once a retry actually goes through, and a
+        # failure restores the caller's ``messages`` and ``state`` snapshot so
+        # incomplete-turn persistence does not overwrite ``working_memory.runs``.
         flat_pending = False
+        portable_pending = False
         malformed_pending = False
-        for local_idx, current in enumerate(candidates):
-            model_idx = local_idx + candidate_offset
-            is_fallback = model_idx > 0
-            if is_fallback:
-                logger.warning(
-                    f"[fallback] switching to {current.id} "
-                    f"({model_idx}/{candidate_offset + len(candidates) - 1}) trigger={trigger}"
+        speculative_snapshot: Optional[tuple[List[Message], bool, set[int]]] = None
+
+        def _begin_speculative_rewrite() -> None:
+            nonlocal speculative_snapshot
+            if speculative_snapshot is None:
+                speculative_snapshot = (
+                    list(messages),
+                    state.context_collapsed,
+                    set(state.input_message_ids),
                 )
 
-            # A reactive-compact resend is a structural fix (one-shot via
-            # reactive_compact_done), not a retry: it does not spend an attempt.
-            attempt = 0
-            while attempt < state.max_api_retry:
-                await RetryMixin._prepare_fallback_candidate(
-                    agent, current, model, messages, state, is_fallback=is_fallback
-                )
+        def _commit_pending_rewrites() -> None:
+            nonlocal flat_pending, portable_pending, malformed_pending
+            if flat_pending:
+                flat_pending = False
+                portable_pending = False
+                malformed_pending = False
+                make_history_tool_rounds_flat(agent.working_memory)
+                return
+            if portable_pending:
+                portable_pending = False
+                make_history_portable(agent.working_memory)
+            if malformed_pending:
+                malformed_pending = False
+                make_malformed_tool_rounds_flat(agent.working_memory)
 
-                message_checkpoint = len(messages)
-
-                async def _call_current_model() -> Any:
-                    observation_context = langfuse_observation_context(
-                        name=current.id,
-                        as_type="generation",
-                        input_data=[message.to_model_dict() for message in messages],
-                        model=current.id,
-                        metadata={
-                            "provider": current.provider or "",
-                            "attempt": attempt + 1,
-                            "fallback_index": model_idx + (1 if trace_is_fallback else 0),
-                            "is_fallback": is_fallback or trace_is_fallback,
-                            "trigger": trace_trigger or trigger or "primary",
-                        },
+        try:
+            for local_idx, current in enumerate(candidates):
+                model_idx = local_idx + candidate_offset
+                is_fallback = model_idx > 0
+                if is_fallback:
+                    logger.warning(
+                        f"[fallback] switching to {current.id} "
+                        f"({model_idx}/{candidate_offset + len(candidates) - 1}) trigger={trigger}"
                     )
-                    observation = observation_context.__enter__()
-                    try:
-                        CompressMixin._emit_context_usage(agent, current, messages)
-                        if stream:
-                            opened_stream = await _open_stream(
-                                current.response_stream(messages=messages)
-                            )
-                            return _trace_model_stream(
-                                opened_stream,
-                                observation_context=observation_context,
-                                observation=observation,
-                                messages=messages,
-                                checkpoint=message_checkpoint,
-                            )
-                        response = await current.response(messages=messages)
-                        _finalize_generation(
-                            observation,
-                            messages,
-                            message_checkpoint,
-                            response,
-                        )
-                        observation_context.__exit__(None, None, None)
-                        return response
-                    except BaseException as error:
-                        observation.update(
-                            level="ERROR",
-                            status_message=str(error)[:1000],
-                        )
-                        observation_context.__exit__(
-                            type(error),
-                            error,
-                            error.__traceback__,
-                        )
-                        raise
 
-                try:
-                    if stream:
-                        # Stream finish_reason is available only after the
-                        # consumer exhausts the generator. The Runner checks it
-                        # there before accepting the call as complete.
-                        opened = await _call_current_model()
+                # A reactive-compact resend is a structural fix (one-shot via
+                # reactive_compact_done), not a retry: it does not spend an attempt.
+                attempt = 0
+                while attempt < state.max_api_retry:
+                    await RetryMixin._prepare_fallback_candidate(
+                        agent, current, model, messages, state, is_fallback=is_fallback
+                    )
+
+                    message_checkpoint = len(messages)
+
+                    async def _call_current_model() -> Any:
+                        observation_context = langfuse_observation_context(
+                            name=current.id,
+                            as_type="generation",
+                            input_data=[message.to_model_dict() for message in messages],
+                            model=current.id,
+                            metadata={
+                                "provider": current.provider or "",
+                                "attempt": attempt + 1,
+                                "fallback_index": model_idx + (1 if trace_is_fallback else 0),
+                                "is_fallback": is_fallback or trace_is_fallback,
+                                "trigger": trace_trigger or trigger or "primary",
+                            },
+                        )
+                        observation = observation_context.__enter__()
+                        try:
+                            CompressMixin._emit_context_usage(agent, current, messages)
+                            if stream:
+                                opened_stream = await _open_stream(
+                                    current.response_stream(messages=messages)
+                                )
+                                return _trace_model_stream(
+                                    opened_stream,
+                                    observation_context=observation_context,
+                                    observation=observation,
+                                    messages=messages,
+                                    checkpoint=message_checkpoint,
+                                )
+                            response = await current.response(messages=messages)
+                            _finalize_generation(
+                                observation,
+                                messages,
+                                message_checkpoint,
+                                response,
+                            )
+                            observation_context.__exit__(None, None, None)
+                            return response
+                        except BaseException as error:
+                            observation.update(
+                                level="ERROR",
+                                status_message=str(error)[:1000],
+                            )
+                            observation_context.__exit__(
+                                type(error),
+                                error,
+                                error.__traceback__,
+                            )
+                            raise
+
+                    try:
+                        if stream:
+                            # Stream finish_reason is available only after the
+                            # consumer exhausts the generator. The Runner checks it
+                            # there before accepting the call as complete.
+                            opened = await _call_current_model()
+                            state.last_used_model_id = current.id
+                            state.last_used_model_idx = model_idx
+                            _commit_pending_rewrites()
+                            if is_fallback:
+                                _emit_fallback_recovery(current.id, model_idx)
+                            return ModelCallResult(
+                                response=opened,
+                                used_model=current,
+                                used_fallback=is_fallback,
+                            )
+
+                        resp = await _call_current_model()
+
+                        # Content filtering is deterministic for this model: switch
+                        # candidates immediately without same-model retry.
+                        _fr = (resp.finish_reason or "").lower()
+                        if _fr in state.CONTENT_FILTER_FINISH_REASONS:
+                            logger.warning(
+                                f"[content_filter] {current.id} returned "
+                                f"finish_reason={resp.finish_reason!r}; trying next fallback"
+                            )
+                            del messages[message_checkpoint:]
+                            trigger = "content_filter"
+                            last_exc = ContentFilterError(
+                                current.id,
+                                f"finish_reason={resp.finish_reason!r}",
+                            )
+                            break
+
+                        # Success: stamp who actually answered.
                         state.last_used_model_id = current.id
                         state.last_used_model_idx = model_idx
-                        if flat_pending:
-                            flat_pending = False
-                            malformed_pending = False
-                            make_history_tool_rounds_flat(agent.working_memory)
-                        elif malformed_pending:
-                            malformed_pending = False
-                            make_malformed_tool_rounds_flat(agent.working_memory)
+                        _commit_pending_rewrites()
                         if is_fallback:
                             _emit_fallback_recovery(current.id, model_idx)
                         return ModelCallResult(
-                            response=opened,
+                            response=resp,
                             used_model=current,
                             used_fallback=is_fallback,
                         )
 
-                    resp = await _call_current_model()
-
-                    # Content filtering is deterministic for this model: switch
-                    # candidates immediately without same-model retry.
-                    _fr = (resp.finish_reason or "").lower()
-                    if _fr in state.CONTENT_FILTER_FINISH_REASONS:
-                        logger.warning(
-                            f"[content_filter] {current.id} returned "
-                            f"finish_reason={resp.finish_reason!r}; trying next fallback"
-                        )
+                    except Exception as exc:
                         del messages[message_checkpoint:]
-                        trigger = "content_filter"
-                        last_exc = ContentFilterError(
-                            current.id,
-                            f"finish_reason={resp.finish_reason!r}",
-                        )
-                        break
+                        last_exc = exc
+                        err = str(exc).lower()
 
-                    # Success: stamp who actually answered.
-                    state.last_used_model_id = current.id
-                    state.last_used_model_idx = model_idx
-                    if flat_pending:
-                        flat_pending = False
-                        malformed_pending = False
-                        make_history_tool_rounds_flat(agent.working_memory)
-                    elif malformed_pending:
-                        malformed_pending = False
-                        make_malformed_tool_rounds_flat(agent.working_memory)
-                    if is_fallback:
-                        _emit_fallback_recovery(current.id, model_idx)
-                    return ModelCallResult(
-                        response=resp,
-                        used_model=current,
-                        used_fallback=is_fallback,
-                    )
+                        if isinstance(exc, ContentFilterError):
+                            trigger = "content_filter"
+                            break
 
-                except Exception as exc:
-                    del messages[message_checkpoint:]
-                    last_exc = exc
-                    err = str(exc).lower()
-
-                    if isinstance(exc, ContentFilterError):
-                        trigger = "content_filter"
-                        break
-
-                    # One-shot recovery: cross-provider tool-call/tool-result
-                    # format mismatch (e.g. resuming a session recorded under
-                    # a different model provider). Strip tool artifacts and
-                    # retry immediately — independent of max_api_retry /
-                    # fallback-candidate bookkeeping, since this is a
-                    # guaranteed-safe structural fix, not a flaky transient.
-                    is_tool_history_error = any(h in err for h in state.TOOL_HISTORY_HINTS)
-                    if is_tool_history_error and not state.tool_history_sanitized_done:
-                        state.tool_history_sanitized_done = True
-                        logger.warning(
-                            f"[tool_history] {current.id} rejected tool-call "
-                            f"history (likely cross-model resume); stripping "
-                            f"tool messages and retrying once: {exc}"
-                        )
-                        PersistMixin._sanitize_tool_history_after_error(agent, messages, state)
-                        # The list shrank; a failed retry must be trimmed back
-                        # to the stripped end, not to the pre-strip length.
-                        message_checkpoint = len(messages)
-                        try:
-                            if stream:
-                                opened = await _call_current_model()
+                        # One-shot recovery: cross-provider tool-call/tool-result
+                        # format mismatch (e.g. resuming a session recorded under
+                        # a different model provider). Strip tool artifacts and
+                        # retry immediately — independent of max_api_retry /
+                        # fallback-candidate bookkeeping, since this is a
+                        # guaranteed-safe structural fix, not a flaky transient.
+                        is_tool_history_error = any(h in err for h in state.TOOL_HISTORY_HINTS)
+                        if is_tool_history_error and not state.tool_history_sanitized_done:
+                            state.tool_history_sanitized_done = True
+                            logger.warning(
+                                f"[tool_history] {current.id} rejected tool-call "
+                                f"history (likely cross-model resume); stripping "
+                                f"tool messages and retrying once: {exc}"
+                            )
+                            PersistMixin._sanitize_tool_history_after_error(agent, messages, state)
+                            # The list shrank; a failed retry must be trimmed back
+                            # to the stripped end, not to the pre-strip length.
+                            message_checkpoint = len(messages)
+                            try:
+                                if stream:
+                                    opened = await _call_current_model()
+                                    state.last_used_model_id = current.id
+                                    state.last_used_model_idx = model_idx
+                                    if is_fallback:
+                                        _emit_fallback_recovery(current.id, model_idx)
+                                    return ModelCallResult(
+                                        response=opened,
+                                        used_model=current,
+                                        used_fallback=is_fallback,
+                                    )
+                                resp = await _call_current_model()
                                 state.last_used_model_id = current.id
                                 state.last_used_model_idx = model_idx
                                 if is_fallback:
                                     _emit_fallback_recovery(current.id, model_idx)
-                                return ModelCallResult(
-                                    response=opened,
-                                    used_model=current,
-                                    used_fallback=is_fallback,
-                                )
-                            resp = await _call_current_model()
-                            state.last_used_model_id = current.id
-                            state.last_used_model_idx = model_idx
-                            if is_fallback:
-                                _emit_fallback_recovery(current.id, model_idx)
-                            return ModelCallResult(response=resp, used_model=current, used_fallback=is_fallback)
-                        except Exception as exc2:
-                            del messages[message_checkpoint:]
-                            last_exc = exc2
-                            err = str(exc2).lower()
-                            # Fall through to the normal classification below
-                            # with the post-sanitize exception.
+                                return ModelCallResult(response=resp, used_model=current, used_fallback=is_fallback)
+                            except Exception as exc2:
+                                del messages[message_checkpoint:]
+                                last_exc = exc2
+                                err = str(exc2).lower()
+                                # Fall through to the normal classification below
+                                # with the post-sanitize exception.
 
-                    # Reactive compact: prompt_too_long -> emergency compress.
-                    # Only attempted on the primary model; fallbacks inherit the
-                    # already-compacted message list. An oversized *trailing*
-                    # user turn cannot be rescued (Layer 2 keeps it), so surface
-                    # the provider error immediately instead of hiding it behind
-                    # a summary that preserves the same text.
-                    is_too_long = state.is_prompt_too_long(last_exc)
-                    if is_too_long:
-                        _window = current.context_window if isinstance(current.context_window, int) else 0
-                        if is_irreducible_prompt_too_long(
-                            messages, context_window=_window, model_id=current.id,
-                        ):
-                            logger.warning(
-                                f"[prompt_too_long] {current.id}: trailing user turn "
-                                f"already fills the context window; surfacing provider error"
-                            )
+                        # Reactive compact: prompt_too_long -> emergency compress.
+                        # Only attempted on the primary model; fallbacks inherit the
+                        # already-compacted message list. An oversized *trailing*
+                        # user turn cannot be rescued (Layer 2 keeps it), so surface
+                        # the provider error immediately instead of hiding it behind
+                        # a summary that preserves the same text.
+                        is_too_long = state.is_prompt_too_long(last_exc)
+                        if is_too_long:
+                            _window = current.context_window if isinstance(current.context_window, int) else 0
+                            if is_irreducible_prompt_too_long(
+                                messages, context_window=_window, model_id=current.id,
+                            ):
+                                logger.warning(
+                                    f"[prompt_too_long] {current.id}: trailing user turn "
+                                    f"already fills the context window; surfacing provider error"
+                                )
+                                raise
+                            if not state.reactive_compact_done and not is_fallback:
+                                state.reactive_compact_done = True
+                                if await CompressMixin._try_reactive_compact(messages, agent, current):
+                                    state.context_collapsed = True
+                                    continue
+                            # Compact already tried (or refused) and the retry still
+                            # does not fit — do not wrap/fallback; raise the original
+                            # BadRequest so the CLI shows the model's limit text.
                             raise
-                        if not state.reactive_compact_done and not is_fallback:
-                            state.reactive_compact_done = True
-                            if await CompressMixin._try_reactive_compact(messages, agent, current):
+
+                        # Reactive multimodal fallback: catalog/config claimed
+                        # supports_images=True, but this deployment rejected image
+                        # input (HTTP 400). Disable supports_images on this model
+                        # instance, transcribe images via vision_model/OCR (or omit
+                        # cleanly), and retry once. Because the rewritten messages
+                        # carry no images, this is naturally one-shot.
+                        if (
+                            _is_request_rejected(last_exc)
+                            and messages_carry_images(messages)
+                            and is_multimodal_unsupported_error(last_exc)
+                        ):
+                            if await downgrade_multimodal_messages(messages, agent, current) > 0:
                                 state.context_collapsed = True
+                                message_checkpoint = len(messages)
                                 continue
-                        # Compact already tried (or refused) and the retry still
-                        # does not fit — do not wrap/fallback; raise the original
-                        # BadRequest so the CLI shows the model's limit text.
+
+                        # Some providers raise instead of returning a finish_reason.
+                        # Switch candidates immediately; do not retry this model.
+                        is_content_filter = any(h in err for h in state.CONTENT_FILTER_HINTS)
+                        if is_content_filter:
+                            logger.warning(f"[content_filter] {current.id} raised content_filter exception: {exc}")
+                            last_exc = ContentFilterError(current.id, str(exc))
+                            trigger = "content_filter"
+                            break
+
+                        # Retryable transient errors: backoff within current model.
+                        # Merge SDK defaults with model-level + env-level user
+                        # extensions, so deployment-specific proxy markers
+                        # (e.g. a private "gateway_error") become retryable
+                        # without touching SDK source.
+                        _retryable = current.get_retryable_substrings(state.RETRYABLE_SUBSTRINGS)
+                        is_retryable, is_fallback_only = RetryMixin._classify_api_error(
+                            last_exc, _retryable, state.FALLBACK_ONLY_SUBSTRINGS,
+                        )
+                        if is_fallback_only and local_idx < len(candidates) - 1:
+                            logger.warning(f"[fallback] {current.id} hit non-retry outage: {exc}; trying next fallback")
+                            trigger = "fallback_only"
+                            break
+
+                        # An outage on the last candidate is retried like a
+                        # transient error: there is nothing left to switch to, and
+                        # giving up ends the run on a connection blip. HTTP 404 is
+                        # excluded because re-sending to the same missing model or
+                        # lost stateful proxy handle will not self-heal.
+                        is_retryable = is_retryable or (
+                            is_fallback_only and _http_status(last_exc) != 404
+                        )
+                        park_err = decide_quota_park(
+                            last_exc, quota_policy, model_id=current.id,
+                        )
+                        if park_err is not None:
+                            if park_candidate is None or park_err.resume_at_ts < park_candidate.resume_at_ts:
+                                park_candidate = park_err
+                            logger.warning(
+                                f"[quota_park] {current.id} reported long quota reset "
+                                f"({int(park_err.retry_after_seconds)}s via {park_err.header_source}); "
+                                "skipping same-model retries"
+                            )
+                            trigger = "quota_exhausted"
+                            break
+
+                        if is_retryable and attempt < state.max_api_retry - 1:
+                            wait = _retry_wait_seconds(last_exc, attempt)
+                            logger.warning(
+                                f"[APIRetry] {current.id} attempt "
+                                f"{attempt + 1}/{state.max_api_retry}, "
+                                f"retrying same model in {wait:.1f}s: {exc}"
+                            )
+                            await asyncio.sleep(wait)
+                            attempt += 1
+                            continue
+
+                        if is_retryable:
+                            # Exhausted local attempts → fall through to next model.
+                            logger.warning(
+                                f"[APIRetry] {current.id} exhausted {state.max_api_retry} attempts; trying next fallback"
+                            )
+                            trigger = "exhausted_retry"
+                            break
+
+                        # Truly non-retryable (auth, malformed request, etc.).
+                        # First check for a concrete structural defect: tool_calls
+                        # whose ``function.arguments`` are not valid JSON objects
+                        # (e.g. concatenated fragments). Fold only those offending
+                        # rounds so unrelated signed history is left intact; if the
+                        # endpoint still rejects the rebuilt request, the next pass
+                        # falls through to the signature recovery chain below.
+                        if _is_request_rejected(last_exc) and has_malformed_tool_call_arguments(messages):
+                            repaired, repaired_input_ids = flatten_malformed_tool_rounds(
+                                messages,
+                                state.input_message_ids,
+                            )
+                            if not has_malformed_tool_call_arguments(repaired):
+                                logger.warning(
+                                    f"[tool_round_arguments] {current.id} rejected history carrying "
+                                    f"tool_calls with invalid JSON arguments; folding only those "
+                                    f"rounds into text and retrying once: {last_exc}"
+                                )
+                                _begin_speculative_rewrite()
+                                messages[:] = repaired
+                                state.context_collapsed = True
+                                state.input_message_ids = repaired_input_ids
+                                message_checkpoint = len(messages)
+                                malformed_pending = True
+                                continue
+
+                        # Fallback would not help — propagate immediately, except
+                        # for one case: a 400 on a request that replays signed
+                        # thinking blocks. A signature can stop verifying on the
+                        # next request, and every upstream or proxy words that
+                        # rejection differently, so it is decided by request shape,
+                        # not error text. Re-sending the same payload fails the
+                        # same way, while dropping the tool rounds loses completed
+                        # work. Rewrite both stores to the portable shape (thinking
+                        # and replay state go, tool_calls and results stay) and
+                        # re-send. The rewritten request has no thinking blocks, so
+                        # this runs at most once per call and a second 400 is
+                        # raised as is; a 400 caused by something else costs one
+                        # extra request and leaves the stores intact if it fails.
+                        if _is_request_rejected(last_exc) and carries_signed_thinking(messages):
+                            logger.warning(
+                                f"[thinking_signature] {current.id} rejected a request replaying "
+                                f"signed thinking; removing it and retrying once: {last_exc}"
+                            )
+                            _begin_speculative_rewrite()
+                            portable, portable_input_ids = to_portable_history_with_input_ids(
+                                messages,
+                                state.input_message_ids,
+                            )
+                            messages[:] = portable
+                            state.context_collapsed = True
+                            state.input_message_ids = portable_input_ids
+                            # A second failure must trim against the rebuilt list.
+                            message_checkpoint = len(messages)
+                            portable_pending = True
+                            continue
+
+                        # An endpoint that wants its own thought signature on every
+                        # assistant tool round (some Gemini-compatible proxies do,
+                        # and a placeholder does not satisfy them) rejects history
+                        # whose tool rounds were written by another model: those
+                        # rounds have no signature to send and never will. Fold the
+                        # tool rounds into text — calls and results stay readable,
+                        # no ``tool_calls`` remain to validate — and retry once.
+                        # The stores are rewritten only if this request succeeds,
+                        # so a 400 about something else costs one request and
+                        # leaves the transcript alone.
+                        if _is_request_rejected(last_exc) and has_assistant_tool_calls(messages):
+                            flat, flat_input_ids = to_flat_history_with_input_ids(
+                                messages,
+                                state.input_message_ids,
+                            )
+                            if not has_assistant_tool_calls(flat):
+                                logger.warning(
+                                    f"[tool_round_signature] {current.id} rejected history carrying "
+                                    f"tool rounds without its thought signature; folding them "
+                                    f"into text and retrying once: {last_exc}"
+                                )
+                                _begin_speculative_rewrite()
+                                messages[:] = flat
+                                state.context_collapsed = True
+                                state.input_message_ids = flat_input_ids
+                                message_checkpoint = len(messages)
+                                flat_pending = True
+                                continue
                         raise
 
-                    # Reactive multimodal fallback: catalog/config claimed
-                    # supports_images=True, but this deployment rejected image
-                    # input (HTTP 400). Disable supports_images on this model
-                    # instance, transcribe images via vision_model/OCR (or omit
-                    # cleanly), and retry once. Because the rewritten messages
-                    # carry no images, this is naturally one-shot.
-                    if (
-                        _is_request_rejected(last_exc)
-                        and messages_carry_images(messages)
-                        and is_multimodal_unsupported_error(last_exc)
-                    ):
-                        if await downgrade_multimodal_messages(messages, agent, current) > 0:
-                            state.context_collapsed = True
-                            message_checkpoint = len(messages)
-                            continue
-
-                    # Some providers raise instead of returning a finish_reason.
-                    # Switch candidates immediately; do not retry this model.
-                    is_content_filter = any(h in err for h in state.CONTENT_FILTER_HINTS)
-                    if is_content_filter:
-                        logger.warning(f"[content_filter] {current.id} raised content_filter exception: {exc}")
-                        last_exc = ContentFilterError(current.id, str(exc))
-                        trigger = "content_filter"
-                        break
-
-                    # Retryable transient errors: backoff within current model.
-                    # Merge SDK defaults with model-level + env-level user
-                    # extensions, so deployment-specific proxy markers
-                    # (e.g. a private "gateway_error") become retryable
-                    # without touching SDK source.
-                    _retryable = current.get_retryable_substrings(state.RETRYABLE_SUBSTRINGS)
-                    is_retryable, is_fallback_only = RetryMixin._classify_api_error(
-                        last_exc, _retryable, state.FALLBACK_ONLY_SUBSTRINGS,
-                    )
-                    if is_fallback_only and local_idx < len(candidates) - 1:
-                        logger.warning(f"[fallback] {current.id} hit non-retry outage: {exc}; trying next fallback")
-                        trigger = "fallback_only"
-                        break
-
-                    # An outage on the last candidate is retried like a
-                    # transient error: there is nothing left to switch to, and
-                    # giving up ends the run on a connection blip. HTTP 404 is
-                    # excluded because re-sending to the same missing model or
-                    # lost stateful proxy handle will not self-heal.
-                    is_retryable = is_retryable or (
-                        is_fallback_only and _http_status(last_exc) != 404
-                    )
-                    park_err = decide_quota_park(
-                        last_exc, quota_policy, model_id=current.id,
-                    )
-                    if park_err is not None:
-                        if park_candidate is None or park_err.resume_at_ts < park_candidate.resume_at_ts:
-                            park_candidate = park_err
-                        logger.warning(
-                            f"[quota_park] {current.id} reported long quota reset "
-                            f"({int(park_err.retry_after_seconds)}s via {park_err.header_source}); "
-                            "skipping same-model retries"
-                        )
-                        trigger = "quota_exhausted"
-                        break
-
-                    if is_retryable and attempt < state.max_api_retry - 1:
-                        wait = _retry_wait_seconds(last_exc, attempt)
-                        logger.warning(
-                            f"[APIRetry] {current.id} attempt "
-                            f"{attempt + 1}/{state.max_api_retry}, "
-                            f"retrying same model in {wait:.1f}s: {exc}"
-                        )
-                        await asyncio.sleep(wait)
-                        attempt += 1
-                        continue
-
-                    if is_retryable:
-                        # Exhausted local attempts → fall through to next model.
-                        logger.warning(
-                            f"[APIRetry] {current.id} exhausted {state.max_api_retry} attempts; trying next fallback"
-                        )
-                        trigger = "exhausted_retry"
-                        break
-
-                    # Truly non-retryable (auth, malformed request, etc.).
-                    # First check for a concrete structural defect: tool_calls
-                    # whose ``function.arguments`` are not valid JSON objects
-                    # (e.g. concatenated fragments). Fold only those offending
-                    # rounds so unrelated signed history is left intact; if the
-                    # endpoint still rejects the rebuilt request, the next pass
-                    # falls through to the signature recovery chain below.
-                    if _is_request_rejected(last_exc) and has_malformed_tool_call_arguments(messages):
-                        repaired, repaired_input_ids = flatten_malformed_tool_rounds(
-                            messages,
-                            state.input_message_ids,
-                        )
-                        if not has_malformed_tool_call_arguments(repaired):
-                            logger.warning(
-                                f"[tool_round_arguments] {current.id} rejected history carrying "
-                                f"tool_calls with invalid JSON arguments; folding only those "
-                                f"rounds into text and retrying once: {exc}"
-                            )
-                            messages[:] = repaired
-                            state.context_collapsed = True
-                            state.input_message_ids = repaired_input_ids
-                            message_checkpoint = len(messages)
-                            malformed_pending = True
-                            continue
-
-                    # Fallback would not help — propagate immediately, except
-                    # for one case: a 400 on a request that replays signed
-                    # thinking blocks. A signature can stop verifying on the
-                    # next request, and every upstream or proxy words that
-                    # rejection differently, so it is decided by request shape,
-                    # not error text. Re-sending the same payload fails the
-                    # same way, while dropping the tool rounds loses completed
-                    # work. Rewrite both stores to the portable shape (thinking
-                    # and replay state go, tool_calls and results stay) and
-                    # re-send. The rewritten request has no thinking blocks, so
-                    # this runs at most once per call and a second 400 is
-                    # raised as is; a 400 caused by something else costs one
-                    # extra request and the thinking history.
-                    if _is_request_rejected(last_exc) and carries_signed_thinking(messages):
-                        logger.warning(
-                            f"[thinking_signature] {current.id} rejected a request replaying "
-                            f"signed thinking; removing it and retrying once: {exc}"
-                        )
-                        make_history_portable(agent.working_memory)
-                        portable, portable_input_ids = to_portable_history_with_input_ids(
-                            messages,
-                            state.input_message_ids,
-                        )
-                        messages[:] = portable
-                        state.context_collapsed = True
-                        state.input_message_ids = portable_input_ids
-                        # A second failure must trim against the rebuilt list.
-                        message_checkpoint = len(messages)
-                        continue
-
-                    # An endpoint that wants its own thought signature on every
-                    # assistant tool round (some Gemini-compatible proxies do,
-                    # and a placeholder does not satisfy them) rejects history
-                    # whose tool rounds were written by another model: those
-                    # rounds have no signature to send and never will. Fold the
-                    # tool rounds into text — calls and results stay readable,
-                    # no ``tool_calls`` remain to validate — and retry once.
-                    # The stores are rewritten only if this request succeeds,
-                    # so a 400 about something else costs one request and
-                    # leaves the transcript alone.
-                    if _is_request_rejected(last_exc) and has_assistant_tool_calls(messages):
-                        flat, flat_input_ids = to_flat_history_with_input_ids(
-                            messages,
-                            state.input_message_ids,
-                        )
-                        if not has_assistant_tool_calls(flat):
-                            logger.warning(
-                                f"[tool_round_signature] {current.id} rejected history carrying "
-                                f"tool rounds without its thought signature; folding them "
-                                f"into text and retrying once: {exc}"
-                            )
-                            messages[:] = flat
-                            state.context_collapsed = True
-                            state.input_message_ids = flat_input_ids
-                            message_checkpoint = len(messages)
-                            flat_pending = True
-                            continue
-                    raise
-
-        # All models in the chain failed.
-        logger.error(f"[fallback] All {len(candidates)} models exhausted. Last error: {last_exc}")
-        if park_candidate is not None:
-            raise park_candidate from park_candidate.original_error
-        if isinstance(last_exc, ContentFilterError):
-            raise last_exc
-        raise RuntimeError(
-            f"LLM call failed across {len(candidates)} model(s) "
-            f"(primary + {len(candidates) - 1} fallback). Last error: {last_exc}"
-        ) from last_exc
+            # All models in the chain failed.
+            logger.error(f"[fallback] All {len(candidates)} models exhausted. Last error: {last_exc}")
+            if park_candidate is not None:
+                raise park_candidate from park_candidate.original_error
+            if isinstance(last_exc, ContentFilterError):
+                raise last_exc
+            raise RuntimeError(
+                f"LLM call failed across {len(candidates)} model(s) "
+                f"(primary + {len(candidates) - 1} fallback). Last error: {last_exc}"
+            ) from last_exc
+        except BaseException:
+            if speculative_snapshot is not None:
+                orig_messages, orig_collapsed, orig_input_ids = speculative_snapshot
+                messages[:] = orig_messages
+                state.context_collapsed = orig_collapsed
+                state.input_message_ids = orig_input_ids
+            raise
 

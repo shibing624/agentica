@@ -435,6 +435,15 @@ def _render_tool_call(tc: dict) -> str:
     return f"- {fn.get('name') or 'tool'}({fn.get('arguments') or '{}'})"
 
 
+def _is_mergeable_text_message(m: Message) -> bool:
+    """True if ``m`` is a plain user/assistant turn (no tool_calls) safe to join."""
+    return (
+        m.role in ("user", "assistant")
+        and not m.tool_calls
+        and (isinstance(m.content, str) or (m.content is None and bool(m.images)))
+    )
+
+
 def _merge_adjacent_text(
     messages: List[Message],
     input_message_ids: Optional[set[int]] = None,
@@ -446,14 +455,19 @@ def _merge_adjacent_text(
         if (
             merged
             and merged[-1].role == m.role
-            and m.role in ("user", "assistant")
-            and isinstance(merged[-1].content, str)
-            and isinstance(m.content, str)
+            and _is_mergeable_text_message(merged[-1])
+            and _is_mergeable_text_message(m)
         ):
             prev = merged[-1]
-            text = "\n\n".join(t for t in (prev.content, m.content) if t)
+            text = "\n\n".join(
+                t for t in (prev.content, m.content) if isinstance(t, str) and t
+            )
             images = _merge_images(prev.images, m.images)
-            joined = Message(role=m.role, content=text, images=images or None)
+            joined = Message(
+                role=m.role,
+                content=text or (None if images else ""),
+                images=images or None,
+            )
             if input_message_ids is not None and (
                 id(prev) in input_message_ids or id(m) in input_message_ids
             ):
@@ -512,10 +526,10 @@ def _flatten_tool_rounds(
         flush_results()
         add(m, [m])
     flush_results()
-    return _merge_adjacent_text(out, input_message_ids)
+    return _merge_adjacent_text(out, out_ids if input_message_ids is not None else None)
 
 
-def flatten_tool_rounds(messages: List[Message]) -> List[Message]:
+def flatten_tool_rounds(messages: List[Message], *, drop_system: bool = False) -> List[Message]:
     """Portable history with every tool round rewritten as plain text.
 
     For an endpoint that requires its own thought signature on every assistant
@@ -526,7 +540,7 @@ def flatten_tool_rounds(messages: List[Message]) -> List[Message]:
     ``tool_calls`` for the endpoint to validate. Accepts either shape; the
     messages go through ``to_portable_history`` first.
     """
-    portable = to_portable_history(messages)
+    portable = to_portable_history(messages, drop_system=drop_system)
     return _flatten_tool_rounds(portable)[0]
 
 
@@ -612,7 +626,7 @@ def make_history_tool_rounds_flat(working_memory) -> None:
     for run in working_memory.runs:
         if run.response is None or not run.response.messages:
             continue
-        run.response.messages = flatten_tool_rounds(run.response.messages)
+        run.response.messages = flatten_tool_rounds(run.response.messages, drop_system=True)
     if working_memory.messages:
         working_memory.messages = flatten_tool_rounds(working_memory.messages)
 
