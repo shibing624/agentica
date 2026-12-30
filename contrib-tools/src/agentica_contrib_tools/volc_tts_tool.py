@@ -8,7 +8,8 @@ import os
 import json
 import uuid
 import base64
-from typing import Optional, Dict, Any, List
+from pathlib import Path
+from typing import Optional, Dict, Any, List, Union
 import httpx
 
 from agentica.tools.base import Tool
@@ -27,6 +28,7 @@ class VolcTtsTool(Tool):
             cluster: str = "volcano_tts",
             voice_type: str = "BV700_V2_streaming",
             host: str = "openspeech.bytedance.com",
+            output_dir: Optional[Union[str, Path]] = None,
     ):
         """
         Initialize the Volcengine TTS tool.
@@ -37,6 +39,7 @@ class VolcTtsTool(Tool):
             cluster: TTS cluster name
             voice_type: Voice type to use
             host: API host
+            output_dir: Optional directory to confine ``text_to_speech_file`` outputs.
         """
         super().__init__(name="volc_tts_tool")
 
@@ -46,6 +49,7 @@ class VolcTtsTool(Tool):
         self.voice_type = voice_type
         self.host = host
         self.api_url = f"https://{host}/api/v1/tts"
+        self.output_dir: Optional[Path] = Path(output_dir) if output_dir is not None else None
 
         if not self.appid or not self.access_token:
             logger.warning("Volcengine TTS credentials not provided. Some functions may not work.")
@@ -150,6 +154,21 @@ class VolcTtsTool(Tool):
             logger.exception(f"Error in TTS API call: {str(e)}")
             return {"success": False, "error": str(e), "audio_data": None}
 
+    def _resolve_output_path(self, output_file: str) -> Path:
+        """Resolve ``output_file``, confining it to ``self.output_dir`` when configured."""
+        if not output_file or not output_file.strip():
+            raise ValueError("Invalid output_file: path must not be empty")
+        candidate = Path(output_file)
+        if self.output_dir is None:
+            return candidate.resolve()
+        if candidate.is_absolute():
+            raise ValueError(f"Invalid output_file {output_file!r}: must be a relative path")
+        base = self.output_dir.resolve()
+        target = (base / candidate).resolve()
+        if not target.is_relative_to(base):
+            raise ValueError(f"Invalid output_file {output_file!r}: path must stay inside {base}")
+        return target
+
     async def text_to_speech_file(
             self,
             text: str,
@@ -175,6 +194,15 @@ class VolcTtsTool(Tool):
         Returns:
             Dictionary containing success status and file path
         """
+        try:
+            target = self._resolve_output_path(output_file)
+        except ValueError as e:
+            return {
+                "success": False,
+                "error": str(e),
+                "file_path": None,
+            }
+
         result = await self.text_to_speech(
             text=text,
             encoding=encoding,
@@ -193,21 +221,19 @@ class VolcTtsTool(Tool):
 
         try:
             # Ensure the directory exists
-            path = os.path.abspath(output_file)
-            if os.path.dirname(path):
-                os.makedirs(os.path.dirname(path), exist_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
 
             # Decode and save the audio data
             audio_data = base64.b64decode(result["audio_data"])
 
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, self._write_file, output_file, audio_data)
+            await loop.run_in_executor(None, self._write_file, str(target), audio_data)
 
-            logger.info(f"TTS output saved to: {output_file}")
+            logger.info(f"TTS output saved to: {target}")
 
             return {
                 "success": True,
-                "file_path": output_file,
+                "file_path": str(target),
             }
         except Exception as e:
             logger.exception(f"Error saving TTS output to file: {str(e)}")
