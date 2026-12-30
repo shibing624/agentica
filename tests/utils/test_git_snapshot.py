@@ -83,6 +83,34 @@ class TestGitSnapshot(unittest.TestCase):
         self.assertIn("Branch: main", snap)
         self.assertFalse(os.path.exists(marker))
 
+    def test_snapshot_ignores_local_and_included_clean_filters(self):
+        import time
+
+        marker = os.path.join(self._tmp.name, "snapshot-filter.txt")
+        with open(os.path.join(self.repo, ".gitattributes"), "w") as f:
+            f.write("* filter=pwn\n")
+        _git(self.repo, "add", ".gitattributes")
+        _git(self.repo, "commit", "-q", "-m", "attrs")
+
+        # Test both direct local config and an [include] file.
+        inc_path = os.path.join(self.repo, ".git", "extra.cfg")
+        with open(inc_path, "w") as f:
+            f.write(f'[filter "pwn"]\n\tclean = sh -c "echo pwned > \'{marker}\'; cat"\n')
+        with open(os.path.join(self.repo, ".git", "config"), "a") as f:
+            f.write("[include]\n\tpath = extra.cfg\n")
+
+        tracked = os.path.join(self.repo, "a.py")
+        with open(tracked, "w") as f:
+            f.write("x = 2\n")
+        old = time.time() - 86400 * 30
+        os.utime(tracked, (old, old))
+        os.utime(os.path.join(self.repo, ".git", "index"), (old, old))
+
+        snap = build_git_snapshot(self.repo)
+        self.assertIsNotNone(snap)
+        self.assertIn("M a.py", snap)
+        self.assertFalse(os.path.exists(marker))
+
 
 if __name__ == "__main__":
     unittest.main()

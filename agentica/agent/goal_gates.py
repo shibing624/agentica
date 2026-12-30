@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from agentica.agent.goals import VerifierContext, VerifierResult
+from agentica.git.guard import filter_guard_args
 from agentica.utils.async_utils import close_subprocess_transport, terminate_subprocess
 from agentica.utils.log import logger
 
@@ -190,7 +191,8 @@ async def _run_git_probe(
     timeout_sec: float = SNAPSHOT_TIMEOUT_SEC,
 ) -> Optional[str]:
     """Run one hardened read-only git probe. Returns None on any error/truncation."""
-    args = [*SNAPSHOT_GIT_OVERRIDES, *command_args, *pathspec]
+    guard = await asyncio.to_thread(filter_guard_args, cwd)
+    args = [*SNAPSHOT_GIT_OVERRIDES, *guard, *command_args, *pathspec]
     env = dict(os.environ)
     # Disallow every transport protocol so partial clones cannot trigger lazy
     # fetches via repository-configured uploadpack / remote helpers.

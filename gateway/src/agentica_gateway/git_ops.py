@@ -13,6 +13,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agentica.git.guard import filter_guard_args
+
 
 class GitError(Exception):
     def __init__(self, status: int, detail: str):
@@ -28,9 +30,10 @@ _DIFF_CAP = 24_000
 
 
 def _git(cwd: Path, *args: str, timeout: int = _TIMEOUT_S, check: bool = True) -> subprocess.CompletedProcess:
+    guard = filter_guard_args(str(cwd)) if args and args[0] in ("status", "diff") else []
     try:
         proc = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", *args],
+            ["git", "-c", "core.fsmonitor=false", *guard, *args],
             cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
         )
     except FileNotFoundError as e:

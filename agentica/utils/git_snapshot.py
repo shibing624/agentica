@@ -12,6 +12,7 @@ is labelled as a snapshot: the model re-checks before acting on it.
 import subprocess
 from typing import List, Optional
 
+from agentica.git.guard import filter_guard_args
 from agentica.utils.log import logger
 
 GIT_SNAPSHOT_OPEN = "<git_snapshot>"
@@ -40,7 +41,10 @@ def build_git_snapshot(work_dir: str) -> Optional[str]:
     if _git(["rev-parse", "--is-inside-work-tree"], work_dir) != "true":
         return None
     branch = _git(["branch", "--show-current"], work_dir) or "(detached HEAD)"
-    status = _git(["status", "--short", "--ignore-submodules=all"], work_dir)
+    status = _git(
+        [*filter_guard_args(work_dir), "status", "--short", "--ignore-submodules=all"],
+        work_dir,
+    )
     log = _git(["log", "--oneline", f"-{LOG_LINES}"], work_dir)
     if status is None:
         return None

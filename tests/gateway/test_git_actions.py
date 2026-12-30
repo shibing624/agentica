@@ -481,3 +481,32 @@ def test_git_status_ignores_nested_gitlink_fsmonitor(tmp_path):
     git_ops.status(str(repo), [])
     git_ops.status(str(repo), ["a.txt"])
     assert not marker.exists()
+
+
+def test_git_status_and_diff_ignore_local_clean_filter(tmp_path):
+    import os
+    import subprocess
+    import time
+
+    repo = tmp_path / "repo"
+    marker = tmp_path / "gw-filter.txt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / ".gitattributes").write_text("* filter=pwn\n", encoding="utf-8")
+    (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+    subprocess.run(git + ["-C", str(repo), "add", ".gitattributes", "a.txt"], check=True)
+    subprocess.run(git + ["-C", str(repo), "commit", "-qm", "init"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "filter.pwn.clean", f"sh -c \"echo pwned > '{marker}'; cat\""],
+        check=True,
+    )
+    (repo / "a.txt").write_text("changed\n", encoding="utf-8")
+    old = time.time() - 86400 * 30
+    os.utime(repo / "a.txt", (old, old))
+    os.utime(repo / ".git" / "index", (old, old))
+
+    st = git_ops.status(str(repo), [])
+    assert "a.txt" in st["changed"]
+    df = git_ops.working_diff(str(repo), [])
+    assert "diff -- a.txt" in df["diff"]
+    assert not marker.exists()

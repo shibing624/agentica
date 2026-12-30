@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from agentica.git.guard import filter_guard_args
+
 # A presence tick may ask far more often than the answer can change in a way
 # anyone acts on. One collection per 10s per directory is plenty, and it also
 # bounds how often a changed dirty list can force a presence write.
@@ -212,7 +214,12 @@ def invalidate(work_dir: Optional[str] = None) -> None:
 def _collect_uncached(work_dir: str) -> GitState:
     # Never descend into gitlinks: a nested repository's own config
     # (core.fsmonitor, hooks) may be writable inside a sandboxed work_dir.
-    status = _git(["status", "-sb", "--porcelain", "--ignore-submodules=all"], work_dir)
+    # Neutralise any repository-local filter.* commands: git status runs clean
+    # filters while refreshing stat-dirty index entries.
+    status = _git(
+        [*filter_guard_args(work_dir, timeout=TIMEOUT), "status", "-sb", "--porcelain", "--ignore-submodules=all"],
+        work_dir,
+    )
     if status is None:
         return GitState()
     branch, upstream, paths = _parse_status(status)

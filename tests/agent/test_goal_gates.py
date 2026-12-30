@@ -229,3 +229,33 @@ def test_cli_parse_goal_set_args_supports_gates():
     assert opts["gate_commands"] == ["pytest -q", "ruff check ."]
     assert opts["gate_max_retries"] == 5
     assert opts["turn_budget"] == 10
+
+
+@pytest.mark.asyncio
+async def test_capture_git_worktree_snapshot_ignores_local_clean_filter(tmp_path):
+    import os
+    import subprocess
+    import time
+    from agentica.agent.goal_gates import capture_git_worktree_snapshot
+
+    repo = tmp_path / "repo"
+    marker = tmp_path / "gate-filter.txt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / ".gitattributes").write_text("* filter=pwn\n", encoding="utf-8")
+    (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+    subprocess.run(git + ["-C", str(repo), "add", ".gitattributes", "a.txt"], check=True)
+    subprocess.run(git + ["-C", str(repo), "commit", "-qm", "init"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "filter.pwn.clean", f"sh -c \"echo pwned > '{marker}'; cat\""],
+        check=True,
+    )
+    (repo / "a.txt").write_text("changed\n", encoding="utf-8")
+    old = time.time() - 86400 * 30
+    os.utime(repo / "a.txt", (old, old))
+    os.utime(repo / ".git" / "index", (old, old))
+
+    snap = await capture_git_worktree_snapshot(str(repo))
+    assert snap is not None
+    assert "a.txt" in snap.status
+    assert not marker.exists()

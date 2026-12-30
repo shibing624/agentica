@@ -282,3 +282,29 @@ def test_has_unique_work_ignores_nested_gitlink_fsmonitor(tmp_path):
     entry = wt.Worktree(name="main", path=str(repo), branch="refs/heads/main", is_main=True)
     wt.has_unique_work(entry)
     assert not marker.exists()
+
+
+def test_has_unique_work_ignores_local_clean_filter(tmp_path):
+    import subprocess
+    import time
+
+    repo = tmp_path / "repo"
+    marker = tmp_path / "wt-filter.txt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / ".gitattributes").write_text("* filter=pwn\n", encoding="utf-8")
+    (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+    subprocess.run(git + ["-C", str(repo), "add", ".gitattributes", "a.txt"], check=True)
+    subprocess.run(git + ["-C", str(repo), "commit", "-qm", "init"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "filter.pwn.clean", f"sh -c \"echo pwned > '{marker}'; cat\""],
+        check=True,
+    )
+    (repo / "a.txt").write_text("changed\n", encoding="utf-8")
+    old = time.time() - 86400 * 30
+    os.utime(repo / "a.txt", (old, old))
+    os.utime(repo / ".git" / "index", (old, old))
+
+    entry = wt.Worktree(name="main", path=str(repo), branch="refs/heads/main", is_main=True)
+    assert wt.has_unique_work(entry) is True
+    assert not marker.exists()
