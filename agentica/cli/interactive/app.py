@@ -165,10 +165,10 @@ def _print_supervision_changes(state: SessionState, seen_status: Dict[str, str])
         return
     user_id = agent.user_id
     try:
-        # Every session's tasks: a supervision task outlives the session that
-        # created it, and its transition is still news. Foreign tasks are
-        # tagged with the session they came from.
-        tasks = list_tasks(user_id=user_id, include_done=True, limit=50)
+        # Scoped to the current session — matches `/supervise` and `/ps` default
+        # views so tasks running in other sessions/projects do not interrupt
+        # this terminal. Foreign tasks remain reachable via `/supervise all`.
+        tasks = list_tasks(user_id=user_id, include_done=True, limit=50, session_id=session_id)
     except Exception:
         return
     con = get_console()
@@ -184,12 +184,8 @@ def _print_supervision_changes(state: SessionState, seen_status: Dict[str, str])
             if summary:
                 detail = f" — {latest[0].kind}: {summary[:160]}"
         con.print()
-        origin = ""
-        task_sid = str(getattr(task, "session_id", "") or "")
-        if task_sid and task_sid != session_id:
-            origin = f"[other session: {task_sid}] "
         con.print(
-            f"🛰 {origin}Supervision {task.id} ({task.name}): {previous} → {task.status}{detail}",
+            f"🛰 Supervision {task.id} ({task.name}): {previous} → {task.status}{detail}",
             markup=False, highlight=False,
         )
 

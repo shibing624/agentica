@@ -400,6 +400,15 @@ def test_supervision_status_transition_prints_once(tmp_path, monkeypatch):
     cli_app._print_supervision_changes(state, seen)
     assert out.getvalue() == "", "an unchanged status must stay silent"
 
+    # A transition on a task owned by another session must not interrupt this CLI.
+    from agentica.supervision.store import create_task
+
+    foreign = create_task(name="Foreign eval", goal="other work", session_id="s_foreign", user_id="u")
+    cli_app._print_supervision_changes(state, seen)
+    record_event(foreign.id, kind="completed", summary="done elsewhere", user_id="u")
+    cli_app._print_supervision_changes(state, seen)
+    assert out.getvalue() == "", "other sessions' supervision transitions must stay out of this terminal"
+
 
 # ── Web → CLI resume linkage ────────────────────────────────────────────────
 
