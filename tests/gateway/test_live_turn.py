@@ -284,3 +284,48 @@ def test_public_hands_out_voice_audio_and_transcript_without_placeholder():
     assert pub["user_message"] == ""
     assert pub["user_audios"] == [name]
     assert pub["user_transcripts"] == ["检查一下构建"]
+
+
+def test_progress_summary_tracks_parallel_tools_recent_steps_and_phase():
+    turn = live_turn.start("s_prog", owner="default", user_message="修一下报错")
+    assert turn.progress_summary()["phase"] == "starting"
+
+    turn.publish({"event": "thinking", "data": "先看下两个文件"})
+    assert turn.progress_summary()["phase"] == "thinking"
+    assert turn.progress_summary()["last_thinking"] == "先看下两个文件"
+
+    turn.publish({
+        "event": "tool_call",
+        "data": {"tool_call_id": "tc_1", "name": "read_file", "args": {"file_path": "a.py"}},
+    })
+    turn.publish({
+        "event": "tool_call",
+        "data": {"tool_call_id": "tc_2", "name": "grep", "args": {"pattern": "foo"}},
+    })
+    prog_mid = turn.progress_summary()
+    assert prog_mid["phase"] == "tool"
+    assert prog_mid["tool_calls"] == 2
+    assert prog_mid["tool_calls_completed"] == 0
+    assert [c["name"] for c in prog_mid["open_calls"]] == ["read_file", "grep"]
+    assert prog_mid["active_tool"] == "grep"
+
+    turn.publish({
+        "event": "tool_result",
+        "data": {"tool_call_id": "tc_1", "name": "read_file", "result": "ok", "isError": False},
+    })
+    turn.publish({
+        "event": "tool_result",
+        "data": {"tool_call_id": "tc_2", "name": "grep", "result": "Error: boom", "isError": True},
+    })
+    turn.publish({"event": "content", "data": "定位到原因了"})
+
+    prog_end = turn.progress_summary()
+    assert prog_end["phase"] == "responding"
+    assert prog_end["tool_calls"] == 2
+    assert prog_end["tool_calls_completed"] == 2
+    assert prog_end["tool_calls_errors"] == 1
+    assert prog_end["open_calls"] == []
+    assert [s["name"] for s in prog_end["recent_steps"]] == ["read_file", "grep"]
+    assert [s["is_error"] for s in prog_end["recent_steps"]] == [False, True]
+    assert prog_end["last_content"] == "定位到原因了"
+    assert prog_end["user_message"] == "修一下报错"

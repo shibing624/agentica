@@ -89,6 +89,8 @@ def parse_im_command(text: str) -> ImCommand:
         return ImCommand(kind="model", arg=rest)
     if lower_head in ("/ps", "/jobs", "/bg") or trimmed in ("后台", "后台任务"):
         return ImCommand(kind="ps", arg=rest)
+    if head in ("后台", "后台任务") and rest.lower() in ("all", "--all", "全部"):
+        return ImCommand(kind="ps", arg="all")
     if lower_head in ("/stop",) or (head == "停止" and rest):
         if rest:
             return ImCommand(kind="stop_bg", arg=rest)
@@ -242,9 +244,9 @@ IM_COMMANDS: List[Tuple[str, str, str]] = [
     ("/new", "新建", "在当前目录新建会话"),
     ("/project", "项目", "切换本机项目工作区（多会话时继续选择会话）"),
     ("/model", "", "切换当前会话模型"),
-    ("/status", "状态", "查看当前目录、会话、模型、实时执行步骤与后台任务"),
+    ("/status", "状态", "查看当前目录、Git、会话统计、上下文/费用、实时工具轨迹与任务概览"),
     ("/history", "最近对话", "查看当前会话最近几轮对话内容（可跟条数，如 /history 5）"),
-    ("/ps", "后台", "查看后台任务实时进度、最新日志并支持停止"),
+    ("/ps", "后台", "查看后台终端、子代理与长程监督进度及日志（/ps all 看全会话）"),
     ("/cancel", "取消", "中止当前正在运行的对话轮次（/stop <编号|all> 停止后台任务）"),
     ("/verbose", "详细", "汇报附带工具统计与思考摘要"),
     ("/concise", "简洁", "只汇报最终结论与产物文件"),

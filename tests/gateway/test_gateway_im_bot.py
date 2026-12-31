@@ -122,6 +122,8 @@ class FakeAgentService:
         self.chat_calls: List[Tuple[str, str, str]] = []
         self.chat_channels: List[Optional[str]] = []
         self.bg_jobs: Dict[str, List[dict]] = {}
+        self.subagent_runs: Dict[str, List[dict]] = {}
+        self.pending_switches: Dict[str, dict] = {}
         self.chat_handler = None
         self.default_work_dir = default_work_dir
 
@@ -187,6 +189,33 @@ class FakeAgentService:
 
     def list_background_jobs(self, session_id: str, owner=None) -> List[dict]:
         return list(self.bg_jobs.get(session_id, []))
+
+    def list_all_background_jobs(self, owner=None) -> List[dict]:
+        out: List[dict] = []
+        for sid, jobs in self.bg_jobs.items():
+            for j in jobs:
+                row = dict(j)
+                row.setdefault("session_id", sid)
+                out.append(row)
+        return out
+
+    def list_subagent_runs(self, session_id: str, owner=None) -> List[dict]:
+        return [dict(r) for r in self.subagent_runs.get(session_id, [])]
+
+    def list_all_subagent_runs(self, owner=None) -> List[dict]:
+        out: List[dict] = []
+        for sid, rows in self.subagent_runs.items():
+            for r in rows:
+                row = dict(r)
+                row.setdefault("session_id", sid)
+                out.append(row)
+        return out
+
+    def pending_model_switch(self, session_id: str, owner=None):
+        return self.pending_switches.get(session_id)
+
+    def _cached_agent_for_owner(self, session_id: str, owner=None):
+        return None
 
     def background_job_output(self, session_id: str, job_id: str, owner=None, max_lines: int = 400, max_chars: int = 20000):
         for j in self.bg_jobs.get(session_id, []):
@@ -1536,6 +1565,279 @@ class TestImBotControllerFlows:
         await bot.handle(_msg("/history"))
         empty_hist = ch.sent[-1][1]
         assert "暂无历史对话记录" in empty_hist
+
+    @pytest.mark.asyncio
+    async def test_enriched_status_shows_trace_stats_goal_subagents_and_supervision(self, tmp_path, monkeypatch):
+        import time as _t
+        from agentica.supervision import create_task as sv_create, record_event as sv_record
+        from agentica_gateway.services import live_turn
+
+        monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+        live_turn.reset()
+        proj = tmp_path / "proj"
+        proj.mkdir()
+
+        ch = FakeChannel()
+        svc = FakeAgentService(default_work_dir=str(proj))
+        bot = ImBotController(
+            channel_manager=FakeChannelManager(ch),
+            agent_service=svc,
+            state_file=tmp_path / "im_state.json",
+        )
+        state = bot.state_for(_msg("noop"))
+        sid = state.session_id
+        bot._bind_session(state, str(proj), sid)
+
+        # Populate session log with turns, usage, and active /goal
+        log = SessionLog(session_id=sid, work_dir=str(proj), user_id="default")
+        log.set_source("wechat")
+        log.append("user", "排查网关性能瓶颈")
+        log.append(
+            "assistant",
+            "已完成首轮检查",
+            model="gpt-4o",
+            usage={"input_tokens": 1200, "output_tokens": 350, "cached_tokens": 600},
+            metrics={"elapsed": 2.5},
+        )
+        log.append_goal({
+            "objective": "将首屏响应耗时压到 200ms 以内",
+            "status": "active",
+            "turns_used": 2,
+            "turn_budget": 8,
+        })
+
+        svc.pending_switches[sid] = {"to_model": "claude-sonnet-4"}
+        now_ms = int(_t.time() * 1000)
+        svc.subagent_runs[sid] = [
+            {
+                "agent_id": "sa_0123456789abcdef",
+                "run_id": "r_sub_1",
+                "subagent_type": "explore",
+                "model_id": "gpt-4o-mini",
+                "status": "running",
+                "tool_count": 3,
+                "tool_name": "grep",
+                "info": "session_usage",
+                "task": "检索全部用量统计入口",
+                "started_ms": now_ms - 15_000,
+                "updated_us": now_ms * 1000,
+            }
+        ]
+        svc.bg_jobs[sid] = [
+            {
+                "id": "term_watch_1",
+                "num": 1,
+                "pid": 51001,
+                "kind": "watch",
+                "label": "训练监控",
+                "command": "agentica watch ...",
+                "status": "running",
+                "progress": "step=500/1000 loss=0.42",
+                "telemetry": {"completed": 500, "total": 1000, "eta_seconds": 300, "health": "running"},
+                "started_at_ms": now_ms - 60_000,
+            }
+        ]
+
+        sv_task = sv_create(
+            name="全量回归训练",
+            goal="跑完 1000 步并验证评测达标",
+            user_id="default",
+            session_id=sid,
+        )
+        sv_record(sv_task.id, kind="milestone", summary="已完成 500 步 checkpoint", user_id="default")
+
+        turn = live_turn.start(sid, owner="default", user_message="同时读两个配置并跑基准")
+        turn.publish({"event": "tool_call", "data": {"tool_call_id": "t1", "name": "read_file", "args": {"file_path": "a.py"}}})
+        turn.publish({"event": "tool_result", "data": {"tool_call_id": "t1", "name": "read_file", "result": "ok", "isError": False}})
+        turn.publish({"event": "tool_call", "data": {"tool_call_id": "t2", "name": "execute", "args": {"description": "运行基准测试"}}})
+        turn.publish({"event": "tool_call", "data": {"tool_call_id": "t3", "name": "grep", "args": {"pattern": "TODO"}}})
+        svc.active_sessions.add(sid)
+
+        try:
+            await bot.handle(_msg("/status"))
+            reply = ch.sent[-1][1]
+            assert "下轮切模→claude-sonnet-4" in reply
+            assert "统计：" in reply and "消耗：" in reply
+            assert "🎯 目标 [active 2/8 轮]：将首屏响应耗时压到 200ms 以内" in reply
+            assert "⚡ 实时执行轨迹：" in reply
+            assert "当前请求：同时读两个配置并跑基准" in reply
+            assert "正在执行（2）：" in reply
+            assert "▶ execute (运行基准测试)" in reply
+            assert "▶ grep (TODO)" in reply
+            assert "最近步骤（近 1 步）：" in reply
+            assert "✓ read_file a.py" in reply
+            assert "🤖 子代理（运行中 1 / 共 1" in reply
+            assert "检索全部用量统计入口" in reply
+            assert "500/1000 · ETA 5m" in reply
+            assert f"• {sv_task.id} [运行中] 全量回归训练" in reply
+            assert "已完成 500 步 checkpoint" in reply
+        finally:
+            turn.finish("completed")
+            svc.active_sessions.discard(sid)
+            live_turn.reset()
+
+    @pytest.mark.asyncio
+    async def test_enriched_ps_supports_subagents_supervision_and_ps_all(self, tmp_path, monkeypatch):
+        import time as _t
+        from agentica.supervision import create_task as sv_create, record_event as sv_record
+        from agentica_gateway.services import live_turn
+
+        monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+        live_turn.reset()
+        proj = tmp_path / "proj"
+        proj.mkdir()
+
+        ch = FakeChannel()
+        svc = FakeAgentService(default_work_dir=str(proj))
+        bot = ImBotController(
+            channel_manager=FakeChannelManager(ch),
+            agent_service=svc,
+            state_file=tmp_path / "im_state.json",
+        )
+        state = bot.state_for(_msg("noop"))
+        sid = state.session_id
+        bot._bind_session(state, str(proj), sid)
+        other_sid = "other-sess-9999"
+
+        now_ms = int(_t.time() * 1000)
+        svc.bg_jobs[sid] = [
+            {
+                "id": "term_cur_1",
+                "num": 1,
+                "pid": 61001,
+                "kind": "command",
+                "label": "本会话服务",
+                "command": "uvicorn app:app --port 8000",
+                "cwd": str(proj),
+                "status": "running",
+                "progress": "Application startup complete",
+                "output": "INFO: Started server\nApplication startup complete",
+                "log_path": str(proj / "term_cur_1.log"),
+                "started_at_ms": now_ms - 30_000,
+            }
+        ]
+        svc.bg_jobs[other_sid] = [
+            {
+                "id": "term_other_2",
+                "num": 2,
+                "pid": 62002,
+                "kind": "watch",
+                "label": "跨会话训练监控",
+                "command": "agentica watch ...",
+                "status": "running",
+                "progress": "epoch=3/10",
+                "output": "epoch=3/10",
+                "log_path": str(proj / "term_other_2.log"),
+                "started_at_ms": now_ms - 90_000,
+            }
+        ]
+        svc.subagent_runs[sid] = [
+            {
+                "agent_id": "sa_abcdef0123456789",
+                "run_id": "r_1",
+                "subagent_type": "code",
+                "model_id": "gpt-4o",
+                "status": "running",
+                "tool_count": 4,
+                "tool_name": "read_file",
+                "info": "menus.py",
+                "task": "分析菜单渲染路径",
+                "started_ms": now_ms - 10_000,
+                "updated_us": now_ms * 1000,
+                "activity": [
+                    {"kind": "tool", "name": "grep", "info": "_render_status", "status": "completed", "elapsed_ms": 12},
+                    {"kind": "tool", "name": "read_file", "info": "menus.py", "status": "running"},
+                ],
+            }
+        ]
+        sv_cur = sv_create(name="本会话长程任务", goal="完成端到端压测", user_id="default", session_id=sid)
+        sv_record(sv_cur.id, kind="progress", summary="压测完成 50%", user_id="default")
+        sv_other = sv_create(name="其他会话长程任务", goal="夜间数据同步", user_id="default", session_id=other_sid)
+
+        # 1. Default /ps shows current session jobs, subagents, supervision, and other-session hint
+        await bot.handle(_msg("/ps"))
+        ps_cur = ch.sent[-1][1]
+        assert "本会话服务" in ps_cur
+        assert "PID:61001" in ps_cur
+        assert "分析菜单渲染路径" in ps_cur
+        assert sv_cur.id in ps_cur
+        assert "压测完成 50%" in ps_cur
+        assert "跨会话训练监控" not in ps_cur
+        assert "其他会话还有" in ps_cur and "发送 /ps all 查看" in ps_cur
+
+        # 2. Numeric '2' opens subagent detail, '1' goes back, numeric '3' opens supervision detail
+        await bot.handle(_msg("2"))
+        sa_detail = ch.sent[-1][1]
+        assert "子代理 [sa_abcdef0123456789]" in sa_detail
+        assert "最近工具活动" in sa_detail
+        assert "✓ grep _render_status (12ms)" in sa_detail
+
+        await bot.handle(_msg(f"/ps {sv_cur.id}"))
+        sv_detail = ch.sent[-1][1]
+        assert f"长程监督 {sv_cur.id}" in sv_detail
+        assert "完成端到端压测" in sv_detail
+        assert "压测完成 50%" in sv_detail
+
+        # 3. `后台 all` / `/ps all` lists cross-session items tagged with origin session
+        assert parse_im_command("后台 all").kind == "ps"
+        assert parse_im_command("后台 all").arg == "all"
+        await bot.handle(_msg("/ps all"))
+        ps_all = ch.sent[-1][1]
+        assert "全会话" in ps_all
+        assert "本会话服务" in ps_all
+        assert "跨会话训练监控" in ps_all
+        assert f"[会话 {other_sid[:6]}]" in ps_all
+        assert sv_other.id in ps_all
+        live_turn.reset()
+
+    def test_agent_service_list_all_background_jobs_and_subagent_runs(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        from agentica.tools.background_processes import BackgroundProcessRegistry
+        from agentica_gateway.services.agent_service import AgentService
+
+        monkeypatch.setenv("AGENTICA_HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("AGENTICA_PROJECTS_DIR", str(tmp_path / "projects"))
+        svc = AgentService(workspace_path=str(tmp_path / "ws"))
+
+        reg = BackgroundProcessRegistry(user_id="default", session_id="s_mem_1")
+        reg._items["term_m1"] = SimpleNamespace(
+            id="term_m1",
+            num=1,
+            session_id="s_mem_1",
+            pid=99991,
+            kind="command",
+            label="mem job",
+            command="sleep 10",
+            cwd=str(tmp_path),
+            log_path="",
+            stop_unknown=False,
+            stop_requested=False,
+            finished=SimpleNamespace(is_set=lambda: False),
+            running=True,
+            returncode=None,
+            watch_outcome="",
+            started_at=1000.0,
+            finished_at=None,
+            elapsed="1s",
+            ticket_id="",
+        )
+        svc._session_background[svc._sk("s_mem_1", "default")] = reg
+        svc._subagent_feeds[svc._sk("s_mem_1", "default")] = SimpleNamespace(
+            runs={"r1": {"agent_id": "sa_1111222233334444", "run_id": "r1", "status": "running"}}
+        )
+        svc._subagent_feeds[svc._sk("s_other_owner", "alice")] = SimpleNamespace(
+            runs={"r2": {"agent_id": "sa_aaaabbbbccccdddd", "run_id": "r2", "status": "running"}}
+        )
+
+        jobs = svc.list_all_background_jobs(owner="default")
+        assert [j["id"] for j in jobs] == ["term_m1"]
+        assert jobs[0]["session_id"] == "s_mem_1"
+
+        subagents = svc.list_all_subagent_runs(owner="default")
+        assert [r["agent_id"] for r in subagents] == ["sa_1111222233334444"]
+        assert subagents[0]["session_id"] == "s_mem_1"
 
 
 

@@ -90,6 +90,7 @@ class LiveTurn:
         self.finished_at = 0.0
         self._subs: list[asyncio.Queue] = []
         self._buffer_chars = 0
+        self._event_ts: Dict[int, float] = {}
         self.approvals = ApprovalRegistry()
         # ask_user_question: open questions and the futures their answers land in.
         self._questions: Dict[str, Tuple[PendingQuestion, asyncio.Future[QuestionAnswer | None]]] = {}
@@ -244,48 +245,118 @@ class LiveTurn:
     def progress_summary(self) -> Dict[str, Any]:
         """Current live step summary for IM /status and /ps."""
         tool_calls = 0
-        open_calls: list[Tuple[str, str, dict]] = []
-        last_note = ""
+        tool_calls_completed = 0
+        tool_calls_errors = 0
+        open_calls: list[Tuple[str, str, str, Optional[float]]] = []
+        completed_steps: list[Dict[str, Any]] = []
+        last_thinking = ""
+        last_content = ""
+        last_kind = ""
+
+        def _detail_of(args: dict) -> str:
+            for key in ("description", "file_path", "path", "pattern", "command", "url", "task", "query"):
+                val = args.get(key)
+                if isinstance(val, str) and val.strip():
+                    return " ".join(val.strip().splitlines()[0].split())[:140]
+            return ""
+
         for ev in self.events:
             kind = ev.get("event")
             data = ev.get("data")
+            ev_ts = self._event_ts.get(int(ev.get("seq") or 0))
             if kind == "tool_call" and isinstance(data, dict):
                 tool_calls += 1
                 tc_id = str(data.get("tool_call_id") or "")
                 t_name = str(data.get("name") or "tool")
                 t_args = data.get("args") if isinstance(data.get("args"), dict) else {}
-                open_calls.append((tc_id, t_name, t_args))
+                open_calls.append((tc_id, t_name, _detail_of(t_args), ev_ts))
             elif kind == "tool_result" and isinstance(data, dict):
+                tool_calls_completed += 1
+                is_err = bool(data.get("isError") or data.get("is_error"))
+                if is_err:
+                    tool_calls_errors += 1
                 tc_id = str(data.get("tool_call_id") or "")
+                matched: Optional[Tuple[str, str, str, Optional[float]]] = None
                 if tc_id:
-                    open_calls = [c for c in open_calls if c[0] != tc_id]
+                    kept = []
+                    for c in open_calls:
+                        if matched is None and c[0] == tc_id:
+                            matched = c
+                        else:
+                            kept.append(c)
+                    open_calls = kept
                 elif open_calls:
-                    open_calls.pop()
+                    matched = open_calls.pop()
+                step_name = (matched[1] if matched else None) or str(data.get("name") or "tool")
+                step_detail = matched[2] if matched else ""
+                step_elapsed = (
+                    max(0.0, ev_ts - matched[3])
+                    if (ev_ts is not None and matched is not None and matched[3] is not None)
+                    else None
+                )
+                completed_steps.append({
+                    "name": step_name,
+                    "detail": step_detail,
+                    "elapsed_s": step_elapsed,
+                    "is_error": is_err,
+                })
             elif kind in ("thinking", "content") and isinstance(data, str) and data.strip():
                 lines = [ln.strip() for ln in data.splitlines() if ln.strip()]
                 if lines:
-                    last_note = lines[-1][:140]
+                    clipped_line = lines[-1][:140]
+                    if kind == "thinking":
+                        last_thinking = clipped_line
+                    else:
+                        last_content = clipped_line
+                    last_kind = kind
 
         active_tool = ""
         active_detail = ""
         if open_calls:
-            _, active_tool, args = open_calls[-1]
-            for key in ("description", "file_path", "path", "pattern", "command", "url", "task"):
-                val = args.get(key)
-                if isinstance(val, str) and val.strip():
-                    active_detail = " ".join(val.strip().splitlines()[0].split())[:140]
-                    break
-        elif last_note:
-            active_detail = last_note
+            _, active_tool, active_detail, _ = open_calls[-1]
+        elif last_content or last_thinking:
+            active_detail = last_content if last_kind == "content" and last_content else (last_thinking or last_content)
 
         pending = self.approvals.list()
+        pending_q = self.pending_question_label()
+        if pending:
+            phase = "waiting_approval"
+        elif pending_q:
+            phase = "waiting_question"
+        elif open_calls:
+            phase = "tool"
+        elif last_kind == "content":
+            phase = "responding"
+        elif last_kind == "thinking":
+            phase = "thinking"
+        else:
+            phase = "starting"
+        now = time.time()
+        user_text = split_media_markers(self.user_message)[0] if self.user_message else ""
+        user_preview = " ".join(user_text.split())[:120]
         return {
-            "elapsed_s": max(0.0, time.time() - self.started_wall),
+            "elapsed_s": max(0.0, now - self.started_wall),
+            "phase": phase,
+            "user_message": user_preview,
+            "cron_job": dict(self.cron_job) if self.cron_job else None,
             "tool_calls": tool_calls,
+            "tool_calls_completed": tool_calls_completed,
+            "tool_calls_errors": tool_calls_errors,
+            "open_calls": [
+                {
+                    "name": name,
+                    "detail": detail,
+                    "elapsed_s": max(0.0, now - start_ts) if start_ts is not None else None,
+                }
+                for _, name, detail, start_ts in open_calls
+            ],
+            "recent_steps": completed_steps[-5:],
             "active_tool": active_tool,
             "active_detail": active_detail,
+            "last_thinking": last_thinking,
+            "last_content": last_content,
             "pending_approval": pending[0].name if pending else "",
-            "pending_question": self.pending_question_label(),
+            "pending_question": pending_q,
         }
 
     def public(self) -> Dict[str, Any]:
@@ -327,6 +398,7 @@ class LiveTurn:
         if self.status == "starting":
             self.status = "running"
         self.seq += 1
+        self._event_ts[self.seq] = time.time()
         wrapped = {"seq": self.seq, "event": item.get("event"), "data": item.get("data")}
         last = self.events[-1] if self.events else None
         if (
@@ -366,6 +438,7 @@ class LiveTurn:
         ):
             dropped = self.events.pop(0)
             self._buffer_chars -= _event_chars(dropped)
+            self._event_ts.pop(int(dropped.get("seq") or 0), None)
 
     def replay(self, after: int = 0) -> list[dict]:
         """Events with ``seq > after``, as the client would have received them.

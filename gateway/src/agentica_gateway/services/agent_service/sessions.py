@@ -46,6 +46,7 @@ from agentica.tools.background_processes import (
     load_session_job_views,
     ingest_supervision_record,
     ingest_supervision_records,
+    list_all_job_views,
     mark_job_delivered,
     max_report_wakes,
     note_job_delivery_failure,
@@ -818,6 +819,20 @@ class AgentSessionsMixin:
         feed = self._subagent_feeds.get(self._sk(session_id, owner))
         return [row.copy() for row in feed.runs.values()] if feed else []
 
+    def list_all_subagent_runs(self, owner: Optional[str] = None) -> List[Dict[str, Any]]:
+        uid = self._owner(owner)
+        prefix = self._sk("", uid)
+        rows: List[Dict[str, Any]] = []
+        for key, feed in list(self._subagent_feeds.items()):
+            if not key.startswith(prefix):
+                continue
+            sid = key[len(prefix):]
+            for row in feed.runs.values():
+                copy_row = row.copy()
+                copy_row.setdefault("session_id", sid)
+                rows.append(copy_row)
+        return rows
+
     def subagent_history(self, session_id: str, owner: str, agent_id: str, run_id: str) -> dict | None:
         """Read one settled run on demand, without opening an Agent or consuming any reports."""
         if not re.fullmatch(r"sa_[0-9a-f]{16}", agent_id):
@@ -1419,6 +1434,26 @@ class AgentSessionsMixin:
         registry = self._session_background.get(self._sk(session_id, owner))
         records_dir = self._session_bg_records_dir(session_id, owner)
         return load_session_job_views(records_dir, registry)
+
+    def list_all_background_jobs(self, owner: Optional[str] = None) -> List[Dict[str, Any]]:
+        uid = self._owner(owner)
+        views = list_all_job_views(user_id=uid)
+        known = {str(v.get("id") or "") for v in views}
+        prefix = self._sk("", uid)
+        for key, registry in list(self._session_background.items()):
+            if not key.startswith(prefix):
+                continue
+            sid = key[len(prefix):]
+            for item in registry.list(include_finished=True):
+                if item.id in known:
+                    continue
+                view = self._background_job_view(item)
+                if not view.get("session_id"):
+                    view["session_id"] = sid
+                views.append(view)
+                known.add(item.id)
+        views.sort(key=lambda v: int(v.get("started_at_ms") or 0), reverse=True)
+        return views
 
     def background_job_output(
         self, session_id: str, job_id: str, owner: Optional[str] = None,
