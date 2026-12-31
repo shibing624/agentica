@@ -956,3 +956,65 @@ def test_loading_a_skill_does_not_reorder_the_catalogue_in_the_next_process(tmp_
     _, after = catalogue()
     assert before == after
     assert before.index("alpha-skill") < before.index("zulu-skill")
+
+
+def test_mid_session_experience_and_skill_evolution_preserve_prefix_cache(tmp_path, monkeypatch):
+    """Mid-session new experiences and skill reloads must never invalidate messages[0] or prior turns."""
+    from agentica.experience.compiler import CompiledCard
+    from agentica.tools.skill_tool import SkillTool
+
+    monkeypatch.setenv("AGENTICA_HOME", str(tmp_path))
+    ws = Workspace(str(tmp_path / "ws"))
+    ws.initialize()
+    gen_dir = ws._get_user_generated_skills_dir()
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    s1 = gen_dir / "initial-skill"
+    s1.mkdir()
+    (s1 / "SKILL.md").write_text("---\nname: initial-skill\ndescription: Initial skill\n---\nbody\n", encoding="utf-8")
+
+    skill_tool = SkillTool(custom_skill_dirs=[str(gen_dir)], auto_load=False)
+    spy = _SpyOpenAIChat(id="DeepSeek-V4.1-Flash")
+    agent = Agent(
+        model=spy,
+        workspace=ws,
+        tools=[skill_tool],
+        enable_experience_capture=True,
+        add_history_to_context=True,
+        tool_config=ToolConfig(auto_load_mcp=False),
+        session_id="sess-exp-prefix",
+        enable_session_log=False,
+    )
+
+    asyncio.run(agent.run("turn 1"))
+
+    # Mid-session: write a new experience card AND spawn + reload a generated skill.
+    store = ws.get_compiled_experience_store()
+    asyncio.run(store.write(CompiledCard(
+        title="mid_turn_rule",
+        content="Rule: Always run ruff before commit.",
+        experience_type="correction",
+    )))
+    s2 = gen_dir / "evolved-skill"
+    s2.mkdir()
+    (s2 / "SKILL.md").write_text("---\nname: evolved-skill\ndescription: Evolved skill\n---\nbody\n", encoding="utf-8")
+    (s2 / "meta.json").write_text('{"skill_name": "evolved-skill", "status": "shadow"}', encoding="utf-8")
+    skill_tool.reload_generated_skills()
+    agent.queue_refinement_notice("New generated skill `evolved-skill` is now available (shadow).")
+
+    asyncio.run(agent.run("turn 2 ruff"))
+
+    m1, m2 = spy.captured[0][0], spy.captured[1][0]
+    assert m2[: len(m1)] == m1, "mid-session self-evolution busted the cached conversation prefix"
+    assert "initial-skill" in m2[0]["content"]
+    assert "evolved-skill" not in m2[0]["content"]
+    assert "<!-- agentica:dynamic-zone -->" in m2[-1]["content"]
+    assert "Always run ruff before commit." in m2[-1]["content"]
+    assert "<refinement_notice>" in m2[-1]["content"]
+    assert "evolved-skill" in m2[-1]["content"]
+    # New skill is immediately loadable via get_skill_info()
+    assert "evolved-skill" in skill_tool.get_skill_info("evolved-skill")
+
+    # After a window cut (compaction / reset_window_pins), messages[0] picks up the evolved skill.
+    agent.reset_window_pins()
+    fresh_sys = asyncio.run(agent.get_system_message())
+    assert fresh_sys is not None and "evolved-skill" in fresh_sys.content

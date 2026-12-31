@@ -1537,8 +1537,8 @@ class TestAgentSkillUpgradeLifecycle(unittest.TestCase):
         self.assertIn("preexisting-skill", skill_tool.list_skills())
         self.assertIn("preexisting-skill", "\n".join(agent._session_guidance_prompts))
 
-    def test_spawned_generated_skill_refreshes_agent_session_guidance(self):
-        """Spawned generated skills should appear in next-run session guidance immediately."""
+    def test_spawned_generated_skill_notifies_without_mutating_active_system_prompt(self):
+        """Spawned skills reload into SkillTool and notify via refinement_notice without mutating messages[0]."""
         from agentica.agent import Agent
         from agentica.agent.hooks import ExperienceCaptureHooks
         from agentica.model.openai import OpenAIChat
@@ -1562,6 +1562,7 @@ class TestAgentSkillUpgradeLifecycle(unittest.TestCase):
         )
         agent.run_input = "test input"
         hooks = ExperienceCaptureHooks(config)
+        before_guidance = list(agent._session_guidance_prompts)
 
         async def _spawn_skill(**kwargs):
             self._write_generated_skill(
@@ -1579,6 +1580,15 @@ class TestAgentSkillUpgradeLifecycle(unittest.TestCase):
                     asyncio.run(hooks.on_agent_start(agent))
                     asyncio.run(hooks.on_agent_end(agent, output="Done"))
 
+        # Active window system guidance stays byte-frozen; SkillTool & refinement_notice carry the new skill immediately.
+        self.assertEqual(agent._session_guidance_prompts, before_guidance)
+        self.assertNotIn("spawned-skill", "\n".join(agent._session_guidance_prompts))
+        agent_skill_tool = next(t for t in agent.tools if isinstance(t, SkillTool))
+        self.assertIn("Spawned body", agent_skill_tool.get_skill_info("spawned-skill"))
+        self.assertTrue(any("spawned-skill" in n for n in agent._pending_refinement_notices))
+
+        # Next window cut refreshes session guidance cleanly.
+        agent.reset_window_pins()
         self.assertIn("spawned-skill", "\n".join(agent._session_guidance_prompts))
 
     def test_name_collision_with_project_skill_does_not_record_generated_episode(self):

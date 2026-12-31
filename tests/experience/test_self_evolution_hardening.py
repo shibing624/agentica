@@ -232,7 +232,7 @@ async def test_inject_experiences_ablation_and_refinement_notice_keeps_system_pr
 
 
 @pytest.mark.asyncio
-async def test_freeze_snapshots_respects_session_scope_and_cap_3(tmp_path):
+async def test_experience_dynamic_zone_respects_session_scope_cap_3_and_cross_session_prefix(tmp_path):
     ws = Workspace(path=str(tmp_path / "ws"))
     ws.initialize()
     store = ws.get_compiled_experience_store()
@@ -263,11 +263,28 @@ async def test_freeze_snapshots_respects_session_scope_and_cap_3(tmp_path):
     await store.write(sess_a_card)
     await store.write(sess_a_card)  # higher frequency so it enters sess-A's top-3
 
-    await ws.freeze_snapshots(query="python", experience_limit=3, session_id="sess-A")
-    await ws.freeze_snapshots(query="python", experience_limit=3, session_id="sess-B")
-    snap_a = ws.get_frozen_experiences(session_id="sess-A")
-    snap_b = ws.get_frozen_experiences(session_id="sess-B")
-    assert snap_a is not None and snap_b is not None
-    assert "Session only rule" in snap_a
-    assert "Session only rule" not in snap_b
-    assert snap_b.count("### ") == 3
+    agent_a = Agent(
+        model=_DummyModel(),
+        workspace=ws,
+        session_id="sess-A",
+        enable_experience_capture=True,
+        enable_session_log=False,
+    )
+    agent_b = Agent(
+        model=_DummyModel(),
+        workspace=ws,
+        session_id="sess-B",
+        enable_experience_capture=True,
+        enable_session_log=False,
+    )
+    sys_a, user_a, _ = await agent_a.get_messages_for_run(message="python")
+    sys_b, user_b, _ = await agent_b.get_messages_for_run(message="python")
+
+    # Cross-session messages[0] is byte-identical even with different session experiences!
+    assert sys_a is not None and sys_b is not None
+    assert sys_a.content == sys_b.content
+    assert "## Learned Experiences" not in sys_a.content
+    assert "Session only rule" in user_a[-1].content
+    assert "Session only rule" not in user_b[-1].content
+    assert user_b[-1].content.count("### ") == 3
+    assert user_a[-1].durable_content() == "python"

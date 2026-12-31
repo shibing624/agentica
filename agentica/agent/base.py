@@ -92,12 +92,11 @@ from agentica.middleware.base import Middleware, MiddlewareChain
 # Bound TypeVar so find_hook(SensitiveAlertHook) is typed as Optional[SensitiveAlertHook].
 _HookT = TypeVar("_HookT", bound=AgentHooks)
 
-# Experiences are snapshotted once per session (Workspace.freeze_snapshots) so
-# the system prompt stays byte-identical and cacheable. Say so and name the
-# index, or the model reads a set that predates its own corrections as complete.
-_EXPERIENCE_SNAPSHOT_NOTE = (
-    "Selected when this session started. The full, current index is {path} — "
-    "read it if you need experiences recorded since."
+# Experiences are injected per turn in the user message's dynamic zone (never
+# in messages[0]) so both static prefix cache and mid-session learning stay
+# intact. Name the index path so the model can read_file for other cards.
+_EXPERIENCE_INDEX_NOTE = (
+    "Full experience index: {path} — read it with `read_file` if you need other recorded experiences."
 )
 
 # Import mixin classes — pure method containers, no state, no __init__
@@ -1083,23 +1082,14 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
         return requested, focus
 
     async def get_experience_prompt(self, query: str = "") -> Optional[str]:
-        """Load relevant experiences for system prompt injection.
-
-        Prefers the session-start snapshot (if freeze_snapshots() was called).
-        Experiences are the one prompt section that both changes mid-session
-        and is written by the agent's own hooks, so a live read per turn moved
-        the system prompt under the provider's prompt cache — which matches on
-        a byte-exact prefix — and re-priced the conversation behind it. The
-        snapshot is labelled and carries the index path, so the current set is
-        one file read away. Falls back to a live read when nothing was frozen
-        (no Runner, e.g. a direct get_system_message call).
+        """Load relevant experiences for per-turn user dynamic-zone injection.
 
         Args:
             query: Current user query for relevance scoring.
 
         Returns:
-            Formatted experience string, or None if experience not enabled or
-            prompt injection is disabled via ``ExperienceConfig.inject_experiences``.
+            Formatted experience string with index pointer, or None if disabled
+            or no relevant cards exist.
         """
         if (
             not self.enable_experience_capture
@@ -1107,18 +1097,25 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
             or not self.workspace
         ):
             return None
-        frozen = self.workspace.get_frozen_experiences(session_id=self.session_id)
-        if frozen is not None:
-            if not frozen:
-                return None
-            note = _EXPERIENCE_SNAPSHOT_NOTE.format(path=self.workspace.experience_index_path)
-            return f"{frozen}\n\n{note}"
         experiences = await self.workspace.get_relevant_experiences(
             query=query,
             limit=self.experience_config.max_experiences_in_prompt,
             session_id=self.session_id,
         )
-        return experiences if experiences else None
+        if not experiences:
+            return None
+        note = _EXPERIENCE_INDEX_NOTE.format(path=self.workspace.experience_index_path)
+        return f"{experiences}\n\n{note}"
+
+    async def render_experience_dynamic_block(self, query: str = "") -> Optional[str]:
+        """Render the runtime experience hints block for the user-turn dynamic zone."""
+        experience_prompt = await self.get_experience_prompt(query=query)
+        if not experience_prompt:
+            return None
+        return (
+            "[RUNTIME_EXPERIENCE_HINTS | 仅与本轮问题相关时遵循]\n"
+            f"{experience_prompt}"
+        )
 
     def _load_mcp_tools(self):
         """Auto-load MCP tools from mcp.json (or legacy mcp_config.json/yaml) if available."""
@@ -1253,6 +1250,8 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
         self._pinned_logged_tools = []
         self._agents_md_known_digest = None
         self._last_clock_at = None
+        self._session_guidance_snapshot = None
+        self.refresh_tool_system_prompts()
 
     def _logged_tool_policies(self, logged_keys: List[str]) -> List[str]:
         """The guides the recovered ``system_prompt`` already contains.

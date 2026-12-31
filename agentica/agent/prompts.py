@@ -51,6 +51,14 @@ def _insert_request_only(content: str, blocks: Sequence[str]) -> str:
     return "\n\n".join([*blocks, content])
 
 
+def _wrap_dynamic_zone(blocks: Sequence[str]) -> str:
+    """Wrap per-turn dynamic tail blocks in a bounded dynamic-zone marker."""
+    body = "\n\n".join(b for b in blocks if b)
+    if not body:
+        return ""
+    return f"<!-- agentica:dynamic-zone -->\n{body}\n<!-- /agentica:dynamic-zone -->"
+
+
 class PromptsMixin:
     """Mixin class containing prompt building methods for Agent."""
 
@@ -215,12 +223,26 @@ class PromptsMixin:
 
     def _can_pin_system_prompt(self) -> bool:
         """True when ``messages[0]`` should stay byte-frozen across turns in this window."""
-        pc = self.prompt_config
-        if self._enabled_skills is not None:
-            return False
-        if callable(pc.system_prompt) or callable(self.instructions):
-            return False
         return True
+
+    def _get_enabled_skills_reminder(self) -> Optional[str]:
+        """Surface per-run ``enabled_skills`` whitelist without mutating ``messages[0]``."""
+        if self._enabled_skills is None:
+            return None
+        if self._enabled_skills:
+            listed = ", ".join(f"`{name}`" for name in self._enabled_skills)
+            return (
+                "<system-reminder>\n"
+                f"Per-run skill whitelist active for this turn: only these skills are enabled: {listed}. "
+                "Disregard other skills listed in your instructions for this turn and do not call `get_skill_info` on them.\n"
+                "</system-reminder>"
+            )
+        return (
+            "<system-reminder>\n"
+            "Per-run skill whitelist active for this turn: no skills are enabled. "
+            "Do not call `get_skill_info` on any skill during this turn.\n"
+            "</system-reminder>"
+        )
 
     def _current_runtime_state(self) -> Dict[str, str]:
         """Snapshot of volatile runtime facts that may drift across turns."""
@@ -491,7 +513,7 @@ class PromptsMixin:
         #   │ workspace context (AGENTS.md etc.)               │  ← frozen once
         #   │ model system message, session guidance (skills) │     per session
         #   ├─ VOLATILE ZONE (after VOLATILE_SYSTEM_MARKER) ─┤
-        #   │ workspace memory, experiences (both frozen),    │  ← frozen per
+        #   │ workspace memory (frozen),                      │  ← frozen per
         #   │ session summary, json output prompt             │     window
         #   └────────────────────────────────────────────────┘
         #
@@ -499,9 +521,9 @@ class PromptsMixin:
         # below it costs only the tail. That is a fallback, not a licence: the
         # tail is still in the prefix of every *message* breakpoint, so anything
         # that changes per turn re-prices the conversation history too. Hence
-        # memory / experiences / skills are all session snapshots, and the date
-        # is day-precision — everything here is meant to hold still for a whole
-        # session, wherever it sits.
+        # memory / skills are session snapshots, and runtime experiences /
+        # refinement notices / clock readings ride the user-turn dynamic zone
+        # instead of messages[0].
 
         instructions = self._get_instructions_list()
 
@@ -584,10 +606,10 @@ class PromptsMixin:
             )
             system_message_lines.append("")
 
-        # Cache boundary: everything below (workspace memory / experiences /
-        # session summary / date) is volatile across turns. The marker lets the
+        # Cache boundary: everything below (workspace memory /
+        # session summary / channel) sits below the marker. The marker lets the
         # model layer keep the cache breakpoint on the stable prefix above, so
-        # memory churn never invalidates the cached tools+system prefix.
+        # tail differences never invalidate the cached tools+system prefix.
         system_message_lines.append(VOLATILE_SYSTEM_MARKER)
         system_message_lines.extend(await self._volatile_system_tail())
 
@@ -700,10 +722,10 @@ class PromptsMixin:
                 self._render_xml_cdata_block("session_guidance", session_guidance)
             )
 
-        # Cache boundary: everything below (workspace memory / experiences /
-        # session summary / date) is volatile across turns. The marker lets the
+        # Cache boundary: everything below (workspace memory /
+        # session summary / channel) sits below the marker. The marker lets the
         # model layer keep the cache breakpoint on the stable prefix above, so
-        # memory churn never invalidates the cached tools+system prefix.
+        # tail differences never invalidate the cached tools+system prefix.
         system_message_lines.append(VOLATILE_SYSTEM_MARKER)
         system_message_lines.extend(await self._volatile_system_tail())
 
@@ -713,8 +735,11 @@ class PromptsMixin:
     async def _volatile_system_tail(self) -> List[str]:
         """Sections below ``VOLATILE_SYSTEM_MARKER``, shared by both system-prompt paths.
 
-        Order: workspace memory, learned experiences, session summary, JSON
-        output instructions.
+        Order: workspace memory, session summary, JSON output instructions, IM
+        channel note. Learned experiences are never placed in ``messages[0]``;
+        they are injected per turn at the tail of the user message's dynamic
+        zone so ``messages[0]`` remains shareable and byte-frozen across turns
+        and sessions.
         """
         lines: List[str] = []
         _query = self._get_anchor_query()
@@ -722,13 +747,6 @@ class PromptsMixin:
         if workspace_memory:
             lines.append("\n## Workspace Memory")
             lines.append(self._render_xml_cdata_block("workspace_memory", workspace_memory))
-
-        # Experience injection (self-evolution)
-        experience_prompt = await self.get_experience_prompt(query=_query)
-        if experience_prompt:
-            lines.append("\n## Learned Experiences")
-            lines.append(self._render_xml_cdata_block("experiences", experience_prompt))
-
         if self.working_memory.create_session_summary and self.working_memory.summary is not None:
             lines.append("\n## Summary of Previous Interactions")
             lines.append(self.working_memory.summary.model_dump_json(indent=2))
@@ -1113,14 +1131,6 @@ class PromptsMixin:
                     update={"content": f"{reminder}\n\n{last.content}"}
                 )
 
-        if user_messages and isinstance(user_messages[-1].content, str):
-            refinement_notice = self._take_refinement_notice_reminder()
-            if refinement_notice:
-                last = user_messages[-1]
-                user_messages[-1] = last.model_copy(
-                    update={"content": f"{refinement_notice}\n\n{last.content}"}
-                )
-
         if pending_preamble and user_messages:
             fold_window_preamble(user_messages[0], pending_preamble)
             self.working_memory.drop_pending_window_preamble()
@@ -1130,6 +1140,25 @@ class PromptsMixin:
             sent = durable.model_copy(update={"content": _insert_request_only(durable.content, request_only)})
             sent._request_only_blocks = [*durable._request_only_blocks, *request_only]
             user_messages[-1] = sent
+
+        if user_messages and user_messages[-1].role == "user" and isinstance(user_messages[-1].content, str):
+            exp_query = recall_query or self._get_anchor_query()
+            tail_blocks = [
+                b
+                for b in (
+                    await self.render_experience_dynamic_block(query=exp_query),
+                    self._take_refinement_notice_reminder(),
+                    self._get_enabled_skills_reminder(),
+                )
+                if b
+            ]
+            dz_wrapped = _wrap_dynamic_zone(tail_blocks)
+            if dz_wrapped:
+                cur = user_messages[-1]
+                new_content = f"{cur.content}\n\n{dz_wrapped}" if cur.content else dz_wrapped
+                sent = cur.model_copy(update={"content": new_content})
+                sent._request_only_blocks = [*cur._request_only_blocks, dz_wrapped]
+                user_messages[-1] = sent
         messages_for_model.extend(user_messages)
         self.run_response.messages = messages_for_model
         return system_message, user_messages, messages_for_model

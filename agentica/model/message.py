@@ -186,7 +186,12 @@ class Message(BaseModel):
             return self.content
         content = self.content
         for block in self._request_only_blocks:
-            content = content.replace(f"{block}\n\n", "", 1)
+            if f"{block}\n\n" in content:
+                content = content.replace(f"{block}\n\n", "", 1)
+            elif f"\n\n{block}" in content:
+                content = content.replace(f"\n\n{block}", "", 1)
+            elif block in content:
+                content = content.replace(block, "", 1)
         return content
 
     def get_content(self, use_compressed_content: bool = False) -> Optional[Union[List[Any], str]]:

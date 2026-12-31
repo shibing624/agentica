@@ -1352,10 +1352,6 @@ class LoopMixin:
             agent.run_context = _run_ctx
             agent.run_id = _run_ctx.run_id
             run_state.run_context = _run_ctx
-            _restore_guidance_after_run = False
-            _saved_tool_policy_prompts: List[str] = []
-            _saved_session_guidance_prompts: List[str] = []
-            _saved_session_guidance_snapshot: Optional[str] = None
             middleware_chain = self._resolve_middleware_chain(agent)
             _mw_run_end_called = False
             _mw_event_unsub: Optional[Any] = None
@@ -1483,19 +1479,11 @@ class LoopMixin:
                 agent.run_response.subagent_cost_tracker = None
 
                 # Set query-level tool/skill filtering before prompt assembly.
-                # A per-run enabled_skills whitelist is a semantic contract, so
-                # the advertised skill catalogue must match the execution gate.
-                # Re-render only for that explicit override; ordinary skill usage
-                # ranking remains session-frozen for cache stability.
+                # Per-run enabled_skills is enforced by SkillTool and surfaced via
+                # the user-turn dynamic-zone <system-reminder>, keeping messages[0]
+                # byte-frozen for prefix-cache stability.
                 agent._enabled_tools = enabled_tools
                 agent._enabled_skills = enabled_skills
-                if enabled_skills is not None:
-                    _restore_guidance_after_run = True
-                    _saved_tool_policy_prompts = list(agent._tool_policy_prompts)
-                    _saved_session_guidance_prompts = list(agent._session_guidance_prompts)
-                    _saved_session_guidance_snapshot = agent._session_guidance_snapshot
-                    agent.refresh_tool_system_prompts()
-                    agent._session_guidance_snapshot = None
 
                 # --- Freeze prompt snapshots on first run (prompt cache stability) ---
                 # Hermes-style: freeze everything the system prompt reads from
@@ -1508,17 +1496,10 @@ class LoopMixin:
                     and agent.workspace.exists()
                     and (
                         agent.workspace.get_frozen_context() is None
-                        or agent.workspace.get_frozen_experiences(agent.session_id) is None
+                        or agent.workspace.get_frozen_memory() is None
                     )
                 ):
-                    # Use the run's TaskAnchor as the freeze query so memory
-                    # retrieval is bound to the *original* goal, not whatever
-                    # `message` happens to be on subsequent runs.
-                    await agent.workspace.freeze_snapshots(
-                        query=_anchor.source_query,
-                        experience_limit=agent.experience_config.max_experiences_in_prompt,
-                        session_id=agent.session_id,
-                    )
+                    await agent.workspace.freeze_snapshots()
 
                 # Merge default run hooks (e.g. auto-archive) with user-provided hooks
                 effective_hooks = None
@@ -2663,10 +2644,6 @@ class LoopMixin:
                 run_state.run_messages = None
                 run_state.run_loop = None
                 run_state.run_task = None
-                if _restore_guidance_after_run:
-                    agent._tool_policy_prompts = _saved_tool_policy_prompts
-                    agent._session_guidance_prompts = _saved_session_guidance_prompts
-                    agent._session_guidance_snapshot = _saved_session_guidance_snapshot
                 agent._enabled_tools = None
                 agent._enabled_skills = None
                 agent._run_loop = None

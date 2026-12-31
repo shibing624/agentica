@@ -1288,13 +1288,20 @@ class ExperienceCaptureHooks(RunHooks):
                                 report.skill_state_change = decision
                                 report.upgrade_decision = decision
                                 if decision in ("revise", "promote", "rollback"):
-                                    agent.queue_refinement_notice(
-                                        f"Generated skill `{skill_name}` updated (decision={decision})."
-                                    )
+                                    if decision == "rollback":
+                                        agent.queue_refinement_notice(
+                                            f"Generated skill `{skill_name}` was rolled back and removed; do not call `get_skill_info` on it."
+                                        )
+                                    else:
+                                        agent.queue_refinement_notice(
+                                            f"Generated skill `{skill_name}` updated (decision={decision}); reload with `get_skill_info` if needed."
+                                        )
 
                     if should_reload_generated_skills and skill_tool is not None:
+                        # Reload in-memory SkillTool registry so get_skill_info() sees
+                        # changes immediately, without mutating the active window's
+                        # messages[0] skills catalogue (refreshed on next window cut).
                         skill_tool.reload_generated_skills()
-                        agent.refresh_tool_system_prompts()
             except Exception as e:
                 logger.debug(f"Skill upgrade check failed: {e}")
                 report.mark_error(f"skill_upgrade_failed: {e}")

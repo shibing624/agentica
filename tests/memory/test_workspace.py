@@ -214,7 +214,7 @@ class TestWorkspace:
             memory_type="feedback",
             description="python concise coding style",
         ))
-        asyncio.run(workspace.freeze_snapshots(query="python"))
+        asyncio.run(workspace.freeze_snapshots())
         frozen = workspace.get_frozen_memory() or ""
         assert "Python preference" in frozen
         assert "python concise coding style" in frozen
@@ -409,7 +409,6 @@ class TestWorkspace:
         ws.set_user("bob")
         assert ws.get_frozen_context() is None
         assert ws.get_frozen_memory() is None
-        assert ws.get_frozen_experiences() is None
         asyncio.run(ws.freeze_snapshots())
         assert "ALICE-RULE" not in (ws.get_frozen_context() or "")
         assert "ALICE-MEMORY-LINE" not in (ws.get_frozen_memory() or "")

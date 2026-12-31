@@ -418,7 +418,7 @@ class TestSessionSnapshotsKeepThePromptByteStable:
     how that used to happen with nobody asking for it."""
 
     @pytest.mark.asyncio
-    async def test_experiences_are_frozen_and_name_their_index(self, tmp_path):
+    async def test_experiences_live_in_user_dynamic_zone_and_keep_system_prompt_static(self, tmp_path):
         from agentica.experience.compiler import CompiledCard
         from agentica.workspace import Workspace
 
@@ -427,7 +427,7 @@ class TestSessionSnapshotsKeepThePromptByteStable:
         store = workspace.get_compiled_experience_store()
         await store.write(CompiledCard(
             title="session_start_lesson",
-            content="Verify the path before writing.",
+            content="Rule: Verify the path before writing.",
             experience_type="correction",
         ))
 
@@ -436,24 +436,30 @@ class TestSessionSnapshotsKeepThePromptByteStable:
             model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
             workspace=workspace,
             enable_experience_capture=True,
+            enable_session_log=False,
         )
         await workspace.freeze_snapshots()
-        before = (await agent.get_system_message()).content
+        sys_before, user_1, _ = await agent.get_messages_for_run(message="check file writing")
+        assert sys_before is not None
+        assert "## Learned Experiences" not in sys_before.content
+        assert "session_start_lesson" not in sys_before.content
+        assert "<!-- agentica:dynamic-zone -->" in user_1[-1].content
+        assert "[RUNTIME_EXPERIENCE_HINTS" in user_1[-1].content
+        assert "session_start_lesson" in user_1[-1].content
+        assert str(workspace.experience_index_path) in user_1[-1].content
+        assert user_1[-1].durable_content() == "check file writing"
 
-        # What the capture hooks do mid-session: write a new card.
+        # Mid-session write takes effect in next user turn WITHOUT touching messages[0].
         await store.write(CompiledCard(
             title="mid_session_lesson",
-            content="Learned after the prompt was frozen.",
+            content="Rule: Learned mid-session and active immediately.",
             experience_type="correction",
         ))
-        after = (await agent.get_system_message()).content
-
-        assert before == after, "a new experience card rewrote the cached prompt"
-        assert "session_start_lesson" in before
-        assert "mid_session_lesson" not in after
-        assert str(workspace.experience_index_path) in before, (
-            "the snapshot must name the index so the current set stays reachable"
-        )
+        sys_after, user_2, _ = await agent.get_messages_for_run(message="mid_session_lesson check")
+        assert sys_after is not None
+        assert sys_before.content == sys_after.content, "a new experience card rewrote messages[0]"
+        assert "mid_session_lesson" in user_2[-1].content
+        assert user_2[-1].durable_content() == "mid_session_lesson check"
 
     @pytest.mark.asyncio
     async def test_memory_index_is_frozen_and_names_its_path(self, tmp_path):

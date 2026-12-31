@@ -183,10 +183,6 @@ class Workspace:
         # Frozen snapshots for prompt cache stability (Hermes-style)
         self._context_snapshot: Optional[str] = None
         self._memory_snapshot: Optional[str] = None
-        # Per-session frozen experience snapshots: Gateway shares one Workspace
-        # across sessions, so sharing one string leaked session-scoped cards and
-        # ignored per-session queries.
-        self._experience_snapshots: Dict[Optional[str], str] = {}
         # ``(stamp, digest)`` of the rendered AGENTS.md chain; the stamp is the
         # (path, mtime_ns, size) of every file the chain reads, so an unchanged
         # tree is answered without reading any file.
@@ -222,7 +218,6 @@ class Workspace:
                 # miss and load the new user.
                 self._context_snapshot = None
                 self._memory_snapshot = None
-                self._experience_snapshots.clear()
             self._user_id = new_id
 
     def _get_user_path(self) -> Path:
@@ -422,46 +417,19 @@ class Workspace:
         )
         return f"<!-- AGENTS.md chain -->\n{snapshot_note}\n\n{chain_contents}"
 
-    async def freeze_snapshots(
-        self,
-        query: str = "",
-        experience_limit: int = 3,
-        session_id: Optional[str] = None,
-    ) -> None:
-        """Freeze context + memory + experience snapshots at session start.
+    async def freeze_snapshots(self) -> None:
+        """Freeze context + memory index snapshots at session start.
 
-        Once frozen, get_frozen_context() / get_frozen_memory() /
-        get_frozen_experiences() return the snapshot instead of re-reading from
-        disk every turn. This keeps the system prompt prefix stable across
-        turns, enabling LLM prompt cache hits (Hermes-style
-        _system_prompt_snapshot pattern).
-
-        Experiences are frozen for the same reason and are the one that used to
-        break it: the capture hooks write new cards *during* the session (tool
-        errors, user corrections, the batched judge), so retrieval returned a
-        different set mid-conversation and re-priced every request behind it.
-        The way back to the current set is ``experience_index_path``, which the
-        prompt names — one file read, only when the agent actually wants it.
-
-        Call once at session start. Memory / experience writes update the live
-        files on disk but do NOT mutate the frozen snapshot — the next session
-        will pick up changes. ``query`` is only used for experience recall;
-        the memory snapshot is the MEMORY.md index (hooks), not topic bodies.
+        Once frozen, ``get_frozen_context()`` and ``get_frozen_memory()``
+        return the session-start snapshot instead of re-reading from disk every
+        turn, keeping ``messages[0]`` byte-identical for KV prefix cache hits.
+        Experiences are injected per turn in the user message's dynamic zone
+        rather than ``messages[0]``, so they never need session-start freezing.
         """
         if self._context_snapshot is None:
             self._context_snapshot = await self.get_context_prompt()
         if self._memory_snapshot is None:
             self._memory_snapshot = await self.get_memory_index_prompt()
-        if session_id not in self._experience_snapshots:
-            snap = await self.get_relevant_experiences(
-                query=query,
-                limit=experience_limit,
-                session_id=session_id,
-            )
-            if len(self._experience_snapshots) >= 64:
-                oldest = next(iter(self._experience_snapshots))
-                del self._experience_snapshots[oldest]
-            self._experience_snapshots[session_id] = snap
 
     def get_frozen_context(self) -> Optional[str]:
         """Return frozen context snapshot, or None if not yet frozen."""
@@ -470,14 +438,6 @@ class Workspace:
     def get_frozen_memory(self) -> Optional[str]:
         """Return frozen memory snapshot, or None if not yet frozen."""
         return self._memory_snapshot
-
-    def get_frozen_experiences(self, session_id: Optional[str] = None) -> Optional[str]:
-        """Return frozen experience snapshot, or None if not yet frozen.
-
-        An empty string means "frozen, and there was nothing to inject" — the
-        caller must not read that as "not frozen" and fall back to a live read.
-        """
-        return self._experience_snapshots.get(session_id)
 
     def refresh_context_snapshot(self) -> None:
         """Re-read the AGENTS.md chain into an existing frozen snapshot.

@@ -350,7 +350,7 @@ class TestQueryLevelViaRunConfig:
 
     @pytest.mark.asyncio
     async def test_run_config_enabled_skills_updates_prompt_for_that_run(self, tmp_path, monkeypatch):
-        """A per-run skill whitelist must match the advertised catalogue."""
+        """A per-run skill whitelist keeps messages[0] frozen and notifies via dynamic zone."""
         from agentica import Agent
         from agentica.model.openai import OpenAIChat
         from agentica.skills.skill_registry import reset_skill_registry
@@ -360,11 +360,15 @@ class TestQueryLevelViaRunConfig:
         alpha = _write_test_skill(tmp_path, "alpha-skill", "Alpha enabled skill")
         beta = _write_test_skill(tmp_path, "beta-skill", "Beta ordinary skill")
         seen_system_prompts = []
+        seen_user_prompts = []
 
         async def fake_response(self, messages=None, **_kwargs):
             for msg in messages or []:
                 if msg.role == "system":
                     seen_system_prompts.append(msg.content)
+            for msg in reversed(messages or []):
+                if msg.role == "user":
+                    seen_user_prompts.append(msg.content)
                     break
             resp = MagicMock()
             resp.content = "OK"
@@ -387,7 +391,9 @@ class TestQueryLevelViaRunConfig:
             reset_skill_registry()
 
         assert len(seen_system_prompts) == 2
-        assert "alpha-skill" in seen_system_prompts[0]
-        assert "beta-skill" not in seen_system_prompts[0]
-        assert "alpha-skill" in seen_system_prompts[1]
-        assert "beta-skill" in seen_system_prompts[1]
+        assert seen_system_prompts[0] == seen_system_prompts[1]
+        assert "alpha-skill" in seen_system_prompts[0] and "beta-skill" in seen_system_prompts[0]
+        assert "Per-run skill whitelist active for this turn" in seen_user_prompts[0]
+        assert "`alpha-skill`" in seen_user_prompts[0]
+        assert "`beta-skill`" not in seen_user_prompts[0]
+        assert "Per-run skill whitelist active for this turn" not in seen_user_prompts[1]
