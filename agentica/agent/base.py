@@ -1011,6 +1011,9 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
         for tool in self.tools or []:
             if isinstance(tool, SkillTool) and gen_dir not in tool._custom_skill_dirs:
                 tool._custom_skill_dirs.append(gen_dir)
+                # Detach from any source tool's shared box so this workspace/user
+                # gets an isolated SkillRegistry for its generated skills.
+                tool._registry_box = [None]
 
     def refresh_tool_system_prompts(self) -> None:
         """Rebuild cached tool/session guidance prompts after tool state changes."""
@@ -1437,18 +1440,27 @@ class Agent(PromptsMixin, AsToolMixin, ToolsMixin, GoalMixin):
 
         from agentica.tools.skill_tool import SkillTool
 
-        self._tool_policy_prompts = []
-        self._session_guidance_prompts = []
+        # Per-run ``enabled_skills`` is communicated in the user dynamic zone
+        # rather than ``messages[0]``, so rebuilding tool/session guidance (e.g.
+        # during compaction window reset) must never filter the session-wide
+        # catalogue by a transient per-run whitelist.
+        saved_per_run_skills = self._enabled_skills
+        self._enabled_skills = None
+        try:
+            self._tool_policy_prompts = []
+            self._session_guidance_prompts = []
 
-        for tool in self.tools:
-            if isinstance(tool, Tool) and hasattr(tool, "get_system_prompt"):
-                prompt = tool.get_system_prompt()
-                if not prompt:
-                    continue
-                if isinstance(tool, SkillTool):
-                    self.add_session_guidance(prompt)
-                else:
-                    self.add_tool_policy_prompt(prompt)
+            for tool in self.tools:
+                if isinstance(tool, Tool) and hasattr(tool, "get_system_prompt"):
+                    prompt = tool.get_system_prompt()
+                    if not prompt:
+                        continue
+                    if isinstance(tool, SkillTool):
+                        self.add_session_guidance(prompt)
+                    else:
+                        self.add_tool_policy_prompt(prompt)
+        finally:
+            self._enabled_skills = saved_per_run_skills
 
         logger.debug(
             "Collected %d tool prompts and %d session guidance prompts",

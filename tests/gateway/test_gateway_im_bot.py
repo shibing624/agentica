@@ -1607,7 +1607,10 @@ class TestImBotControllerFlows:
             "turn_budget": 8,
         })
 
-        svc.pending_switches[sid] = {"to_model": "claude-sonnet-4"}
+        svc.pending_switches[sid] = {
+            "from": {"profile": "default", "provider": "openai", "model": "gpt-4o"},
+            "to": {"profile": "sonnet", "provider": "anthropic", "model": "claude-sonnet-4"},
+        }
         now_ms = int(_t.time() * 1000)
         svc.subagent_runs[sid] = [
             {
@@ -1657,7 +1660,7 @@ class TestImBotControllerFlows:
         try:
             await bot.handle(_msg("/status"))
             reply = ch.sent[-1][1]
-            assert "下轮切模→claude-sonnet-4" in reply
+            assert "下轮切模→anthropic/claude-sonnet-4" in reply
             assert "统计：" in reply and "消耗：" in reply
             assert "🎯 目标 [active 2/8 轮]：将首屏响应耗时压到 200ms 以内" in reply
             assert "⚡ 实时执行轨迹：" in reply
@@ -1790,6 +1793,38 @@ class TestImBotControllerFlows:
         assert "跨会话训练监控" in ps_all
         assert f"[会话 {other_sid[:6]}]" in ps_all
         assert sv_other.id in ps_all
+
+        # 4. Entering detail from /ps all and pressing 0 returns to /ps all (not single-session /ps)
+        await bot.handle(_msg("1"))
+        assert "跨会话训练监控" in ch.sent[-1][1]
+        await bot.handle(_msg("0"))
+        assert "全会话" in ch.sent[-1][1]
+
+        # 5. Settled / subagent detail: 1 returns to /ps all, 0 opens main menu
+        await bot.handle(_msg("/ps all"))
+        await bot.handle(_msg("3"))
+        assert "子代理 [sa_abcdef0123456789]" in ch.sent[-1][1]
+        await bot.handle(_msg("1"))
+        assert "全会话" in ch.sent[-1][1]
+        await bot.handle(_msg("3"))
+        await bot.handle(_msg("0"))
+        assert "回复数字选择操作：" in ch.sent[-1][1]
+
+        # 6. Cross-session /ps sa_<id> lookup and bare `sa_` prefix guard
+        svc.subagent_runs[other_sid] = [
+            {
+                "agent_id": "sa_other99998888",
+                "run_id": "r_other",
+                "subagent_type": "explore",
+                "status": "running",
+                "task": "跨会话子代理查找",
+                "started_ms": now_ms - 5_000,
+            }
+        ]
+        await bot.handle(_msg("/ps sa_other9999"))
+        assert "跨会话子代理查找" in ch.sent[-1][1]
+        await bot.handle(_msg("/ps sa_"))
+        assert "未找到子代理" in ch.sent[-1][1]
         live_turn.reset()
 
     def test_agent_service_list_all_background_jobs_and_subagent_runs(self, tmp_path, monkeypatch):

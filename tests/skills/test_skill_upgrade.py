@@ -1534,7 +1534,8 @@ class TestAgentSkillUpgradeLifecycle(unittest.TestCase):
             experience_config=ExperienceConfig(skill_upgrade=SkillUpgradeConfig(mode="shadow")),
         )
 
-        self.assertIn("preexisting-skill", skill_tool.list_skills())
+        agent_skill_tool = next(t for t in agent.tools if isinstance(t, SkillTool))
+        self.assertIn("preexisting-skill", agent_skill_tool.list_skills())
         self.assertIn("preexisting-skill", "\n".join(agent._session_guidance_prompts))
 
     def test_spawned_generated_skill_notifies_without_mutating_active_system_prompt(self):
@@ -1590,6 +1591,57 @@ class TestAgentSkillUpgradeLifecycle(unittest.TestCase):
         # Next window cut refreshes session guidance cleanly.
         agent.reset_window_pins()
         self.assertIn("spawned-skill", "\n".join(agent._session_guidance_prompts))
+
+    def test_multi_tenant_skill_tools_isolate_generated_skills(self):
+        """Reloading generated skills for user A must not delete, collide with, or leak to user B or C."""
+        from agentica.agent import Agent
+        from agentica.model.openai import OpenAIChat
+        from agentica.skills.skill_registry import reset_skill_registry
+        from agentica.tools.skill_tool import SkillTool
+        from agentica.workspace import Workspace
+
+        reset_skill_registry()
+        ws_a = Workspace(self._tmpdir, user_id="alice")
+        ws_a.initialize()
+        ws_b = Workspace(self._tmpdir, user_id="bob")
+        ws_b.initialize()
+
+        self._write_generated_skill(ws_a._get_user_generated_skills_dir() / "alice-skill", status="shadow")
+        self._write_generated_skill(ws_a._get_user_generated_skills_dir() / "shared-name", status="shadow", body="Alice body")
+        self._write_generated_skill(ws_b._get_user_generated_skills_dir() / "bob-skill", status="shadow")
+        self._write_generated_skill(ws_b._get_user_generated_skills_dir() / "shared-name", status="shadow", body="Bob body")
+
+        cfg = ExperienceConfig(skill_upgrade=SkillUpgradeConfig(mode="shadow"))
+        agent_a = Agent(
+            name="a", model=OpenAIChat(id="gpt-4o-mini", api_key="k"),
+            tools=[SkillTool()], workspace=ws_a, enable_experience_capture=True, experience_config=cfg,
+        )
+        agent_b = Agent(
+            name="b", model=OpenAIChat(id="gpt-4o-mini", api_key="k"),
+            tools=[SkillTool()], workspace=ws_b, enable_experience_capture=True, experience_config=cfg,
+        )
+        agent_c = Agent(
+            name="c", model=OpenAIChat(id="gpt-4o-mini", api_key="k"),
+            tools=[SkillTool()],
+        )
+        tool_a = next(t for t in agent_a.tools if isinstance(t, SkillTool))
+        tool_b = next(t for t in agent_b.tools if isinstance(t, SkillTool))
+        tool_c = next(t for t in agent_c.tools if isinstance(t, SkillTool))
+
+        self._write_generated_skill(ws_a._get_user_generated_skills_dir() / "alice-skill-2", status="shadow")
+        tool_a.reload_generated_skills()
+
+        self.assertIn("alice-skill-2", tool_a.list_skills())
+        self.assertNotIn("bob-skill", tool_a.list_skills())
+        self.assertIn("Alice body", tool_a.get_skill_info("shared-name"))
+        self.assertIn("bob-skill", tool_b.list_skills())
+        self.assertIn("Bob body", tool_b.get_skill_info("shared-name"))
+        self.assertNotIn("alice-skill", tool_b.list_skills())
+        self.assertNotIn("alice-skill-2", tool_b.list_skills())
+        self.assertNotIn("alice-skill", tool_c.list_skills())
+        self.assertNotIn("shared-name", tool_c.list_skills())
+        with self.assertRaises(ValueError):
+            tool_c.get_skill_info("shared-name")
 
     def test_name_collision_with_project_skill_does_not_record_generated_episode(self):
         """If a project skill wins name resolution, generated skill should not get scored."""

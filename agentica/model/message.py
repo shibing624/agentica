@@ -182,11 +182,30 @@ class Message(BaseModel):
         The request copy of a user message keeps its blocks until the request
         is sent; history and the session log must not.
         """
-        if not self._request_only_blocks or not isinstance(self.content, str):
+        if not self._request_only_blocks:
+            return self.content
+        if isinstance(self.content, list):
+            blocks = set(self._request_only_blocks)
+            kept = list(self.content)
+            while (
+                kept
+                and isinstance(kept[-1], dict)
+                and kept[-1].get("type") == "text"
+                and kept[-1].get("text") in blocks
+            ):
+                kept.pop()
+            return kept
+        if not isinstance(self.content, str):
             return self.content
         content = self.content
         for block in self._request_only_blocks:
-            if f"{block}\n\n" in content:
+            if content == block:
+                content = ""
+            elif content.endswith(f"\n\n{block}"):
+                content = content[: -len(f"\n\n{block}")]
+            elif content.startswith(f"{block}\n\n"):
+                content = content[len(f"{block}\n\n") :]
+            elif f"{block}\n\n" in content:
                 content = content.replace(f"{block}\n\n", "", 1)
             elif f"\n\n{block}" in content:
                 content = content.replace(f"\n\n{block}", "", 1)

@@ -90,6 +90,7 @@ class SkillTool(Tool):
         """
         super().__init__(name=name)
         self._registry: Optional[SkillRegistry] = None
+        self._registry_box: List[Optional[SkillRegistry]] = [None]
         self._custom_skill_dirs = custom_skill_dirs or []
         self._auto_load = auto_load
         self._initialized = False
@@ -119,7 +120,11 @@ class SkillTool(Tool):
         if self._delegated:
             # Agent construction clones again. Keep this private snapshot.
             new._registry = self._registry
+            new._registry_box = [self._registry]
             new._initialized = new._delegated = True
+        elif self._custom_skill_dirs:
+            # Share the private registry box with clones that keep the same custom dirs.
+            new._registry_box = self._registry_box
         if set(new.functions) != set(self.functions):
             new.functions = OrderedDict(
                 (name, new.functions[name])
@@ -131,6 +136,7 @@ class SkillTool(Tool):
     def clone_for_background(self) -> "SkillTool":
         new = self.clone()
         new._registry = SkillRegistry()
+        new._registry_box = [new._registry]
         for skill in self._get_enabled_skills():
             new._registry.register(skill)
         new._initialized = new._delegated = True
@@ -151,11 +157,20 @@ class SkillTool(Tool):
         with self._init_lock:
             if self._initialized:
                 return
-            if self._auto_load:
-                self._registry = load_skills()
+            base_registry = load_skills() if self._auto_load else get_skill_registry()
+            if self._custom_skill_dirs:
+                if self._registry_box[0] is None:
+                    private = SkillRegistry()
+                    for skill in base_registry.list_all():
+                        if skill.location != "generated":
+                            private.register(skill)
+                    self._registry = private
+                    self._load_custom_skill_dirs()
+                    self._registry_box[0] = private
+                else:
+                    self._registry = self._registry_box[0]
             else:
-                self._registry = get_skill_registry()
-            self._load_custom_skill_dirs()
+                self._registry = base_registry
             self._initialized = True
 
     def _load_custom_skill_dirs(self) -> None:
@@ -175,9 +190,9 @@ class SkillTool(Tool):
                     if loaded and self._registry.register(loaded):
                         logger.info(f"Loaded generated skill: {loaded.name} from {direct_md}")
                 else:
-                    skill = register_skill(skill_dir)
-                    if skill:
-                        logger.info(f"Loaded custom skill: {skill.name} from {skill_dir}")
+                    loaded = loader.load_skill(direct_md, "user")
+                    if loaded and self._registry.register(loaded):
+                        logger.info(f"Loaded custom skill: {loaded.name} from {skill_dir}")
                 continue
 
             if not skill_dir_path.is_dir():
@@ -220,12 +235,14 @@ class SkillTool(Tool):
         Returns:
             Number of visible generated skills after sync.
         """
-        if self._registry is None:
+        if not self._custom_skill_dirs:
             return 0
+        self._ensure_initialized()
 
         with self._init_lock:
             loader = SkillLoader()
             generated_skills = {}
+            roots = [Path(d).resolve() for d in self._custom_skill_dirs]
             for skill_dir in self._custom_skill_dirs:
                 skill_dir_path = Path(skill_dir).resolve()
                 if not skill_dir_path.is_dir():
@@ -235,17 +252,11 @@ class SkillTool(Tool):
                     if loaded is not None:
                         generated_skills[loaded.name] = loaded
 
-            existing_generated_names = {
-                skill.name for skill in self._registry.list_by_location("generated")
-            }
-
-            for skill_name in existing_generated_names:
-                self._registry.remove(skill_name)
-
-            for skill in generated_skills.values():
-                self._registry.register(skill)
-
-            return len(generated_skills)
+            return self._registry.sync_location(
+                "generated",
+                list(generated_skills.values()),
+                roots=roots,
+            )
 
     @property
     def registry(self) -> SkillRegistry:
@@ -253,9 +264,21 @@ class SkillTool(Tool):
         self._ensure_initialized()
         return self._registry
 
+    def _is_generated_skill_in_scope(self, skill: Skill) -> bool:
+        """Scope generated skills to this tool's configured ``_custom_skill_dirs``."""
+        if skill.location != "generated":
+            return True
+        if not self._custom_skill_dirs or skill.path is None:
+            return False
+        sp = skill.path.resolve()
+        return any(
+            sp == Path(d).resolve() or sp.is_relative_to(Path(d).resolve())
+            for d in self._custom_skill_dirs
+        )
+
     def _get_enabled_skills(self) -> list:
         """Get list of enabled skills, respecting agent-level and query-level filtering."""
-        all_skills = self.registry.list_all()
+        all_skills = [s for s in self.registry.list_all() if self._is_generated_skill_in_scope(s)]
         if self._agent is None:
             return all_skills
         return [s for s in all_skills if self._agent._is_skill_enabled(s.name)]
@@ -308,7 +331,7 @@ class SkillTool(Tool):
 
         skill_obj = self.registry.get(skill_name)
 
-        if skill_obj is None:
+        if skill_obj is None or not self._is_generated_skill_in_scope(skill_obj):
             available = [s.name for s in self._get_enabled_skills()]
             raise ValueError(
                 f"Skill '{skill_name}' not found.\n"
@@ -359,6 +382,7 @@ class SkillTool(Tool):
         self._ensure_initialized()
         skill = register_skill(skill_dir)
         if skill:
+            self._registry.register(skill)
             logger.info(f"Added skill: {skill.name} from {skill_dir}")
         return skill
 

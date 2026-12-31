@@ -4,6 +4,8 @@
 @description: Skill Registry - manages loaded skills and provides lookup functionality.
 """
 import re
+import threading
+from pathlib import Path
 from typing import Dict, Optional, List
 
 from agentica.skills.catalog import render_skills_catalog
@@ -32,6 +34,7 @@ class SkillRegistry:
     }
 
     def __init__(self):
+        self._lock = threading.RLock()
         self._skills: Dict[str, Skill] = {}
         self._skills_by_location: Dict[str, List[Skill]] = {
             "project": [],
@@ -55,20 +58,21 @@ class SkillRegistry:
         Returns:
             True if the skill was registered, False if it was skipped
         """
-        existing = self._skills.get(skill.name)
+        with self._lock:
+            existing = self._skills.get(skill.name)
 
-        if existing:
-            existing_priority = self.LOCATION_PRIORITY.get(existing.location, 99)
-            new_priority = self.LOCATION_PRIORITY.get(skill.location, 99)
+            if existing:
+                existing_priority = self.LOCATION_PRIORITY.get(existing.location, 99)
+                new_priority = self.LOCATION_PRIORITY.get(skill.location, 99)
 
-            if new_priority >= existing_priority:
-                # Skip - existing skill has higher or equal priority
-                return False
+                if new_priority >= existing_priority:
+                    # Skip - existing skill has higher or equal priority
+                    return False
 
-        self._skills[skill.name] = skill
-        if skill.location in self._skills_by_location:
-            self._skills_by_location[skill.location].append(skill)
-        return True
+            self._skills[skill.name] = skill
+            if skill.location in self._skills_by_location:
+                self._skills_by_location[skill.location].append(skill)
+            return True
 
     def get(self, name: str) -> Optional[Skill]:
         """
@@ -80,7 +84,8 @@ class SkillRegistry:
         Returns:
             Skill instance or None if not found
         """
-        return self._skills.get(name)
+        with self._lock:
+            return self._skills.get(name)
 
     def exists(self, name: str) -> bool:
         """
@@ -92,7 +97,8 @@ class SkillRegistry:
         Returns:
             True if the skill exists
         """
-        return name in self._skills
+        with self._lock:
+            return name in self._skills
 
     def list_all(self) -> List[Skill]:
         """
@@ -101,7 +107,8 @@ class SkillRegistry:
         Returns:
             List of all skills
         """
-        return list(self._skills.values())
+        with self._lock:
+            return list(self._skills.values())
 
     def list_by_location(self, location: str) -> List[Skill]:
         """
@@ -113,7 +120,8 @@ class SkillRegistry:
         Returns:
             List of skills from that location
         """
-        return self._skills_by_location.get(location, [])
+        with self._lock:
+            return list(self._skills_by_location.get(location, []))
 
     def match_trigger(self, text: str) -> Optional[Skill]:
         """
@@ -131,9 +139,10 @@ class SkillRegistry:
             Matching Skill or None if no match found
         """
         text = text.strip()
-        for skill in self._skills.values():
-            if skill.user_invocable and skill.matches_trigger(text):
-                return skill
+        with self._lock:
+            for skill in self._skills.values():
+                if skill.user_invocable and skill.matches_trigger(text):
+                    return skill
         return None
 
     def get_skill_by_trigger(self, trigger: str) -> Optional[Skill]:
@@ -146,9 +155,10 @@ class SkillRegistry:
         Returns:
             Skill with matching trigger or None
         """
-        for skill in self._skills.values():
-            if skill.trigger == trigger:
-                return skill
+        with self._lock:
+            for skill in self._skills.values():
+                if skill.trigger == trigger:
+                    return skill
         return None
 
     def list_triggers(self) -> Dict[str, str]:
@@ -161,9 +171,10 @@ class SkillRegistry:
             Dict mapping trigger to skill name
         """
         triggers = {}
-        for skill in self._skills.values():
-            if skill.trigger and skill.user_invocable and not skill.is_hidden:
-                triggers[skill.trigger] = skill.name
+        with self._lock:
+            for skill in self._skills.values():
+                if skill.trigger and skill.user_invocable and not skill.is_hidden:
+                    triggers[skill.trigger] = skill.name
         return triggers
 
     def remove(self, name: str) -> bool:
@@ -176,19 +187,52 @@ class SkillRegistry:
         Returns:
             True if removed, False if not found
         """
-        skill = self._skills.pop(name, None)
-        if skill:
-            location_list = self._skills_by_location.get(skill.location, [])
-            if skill in location_list:
-                location_list.remove(skill)
-            return True
-        return False
+        with self._lock:
+            skill = self._skills.pop(name, None)
+            if skill:
+                location_list = self._skills_by_location.get(skill.location, [])
+                if skill in location_list:
+                    location_list.remove(skill)
+                return True
+            return False
+
+    def sync_location(
+        self,
+        location: str,
+        skills: List[Skill],
+        roots: Optional[List[Path]] = None,
+    ) -> int:
+        """Atomically replace skills at ``location`` (optionally scoped to ``roots``) under lock."""
+        resolved_roots = [r.resolve() for r in roots] if roots else None
+
+        def _in_roots(skill: Skill) -> bool:
+            if resolved_roots is None:
+                return True
+            if skill.path is None:
+                return False
+            sp = skill.path.resolve()
+            return any(sp == r or sp.is_relative_to(r) for r in resolved_roots)
+
+        with self._lock:
+            kept: List[Skill] = []
+            for existing in list(self._skills_by_location.get(location, [])):
+                if _in_roots(existing):
+                    if self._skills.get(existing.name) is existing:
+                        del self._skills[existing.name]
+                else:
+                    kept.append(existing)
+            if location in self._skills_by_location:
+                self._skills_by_location[location][:] = kept
+            for skill in skills:
+                self.register(skill)
+            return len(skills)
 
     def clear(self):
         """Clear all registered skills."""
-        self._skills.clear()
-        for location in self._skills_by_location:
-            self._skills_by_location[location].clear()
+        with self._lock:
+            self._skills.clear()
+            for location in self._skills_by_location:
+                self._skills_by_location[location].clear()
 
     def get_skills_summary(self) -> str:
         """Render the skills catalog for session guidance (no SkillTool workflow).
@@ -218,7 +262,9 @@ class SkillRegistry:
             Dict mapping ``/slug`` -> Skill
         """
         cmds: Dict[str, "Skill"] = {}
-        for skill in self._skills.values():
+        with self._lock:
+            skills_snapshot = list(self._skills.values())
+        for skill in skills_snapshot:
             if not skill.user_invocable or skill.is_hidden:
                 continue
             if skill.trigger:
@@ -253,16 +299,20 @@ class SkillRegistry:
         return skill.render_invocation(parts[1] if len(parts) > 1 else "")
 
     def __len__(self) -> int:
-        return len(self._skills)
+        with self._lock:
+            return len(self._skills)
 
     def __contains__(self, name: str) -> bool:
-        return name in self._skills
+        with self._lock:
+            return name in self._skills
 
     def __iter__(self):
-        return iter(self._skills.values())
+        with self._lock:
+            return iter(list(self._skills.values()))
 
     def __repr__(self) -> str:
-        return f"SkillRegistry(skills={list(self._skills.keys())})"
+        with self._lock:
+            return f"SkillRegistry(skills={list(self._skills.keys())})"
 
 
 # Global skill registry instance

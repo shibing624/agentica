@@ -10,11 +10,11 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 from agentica.agent import Agent
 from agentica.agent.config import PromptConfig
 from agentica.model.openai import OpenAIChat
-from agentica.model.response import ModelResponse
 from agentica.tools.base import Tool
 from agentica.tools.skill_tool import SkillTool
 
@@ -562,3 +562,61 @@ async def test_im_channel_note_is_per_run_and_below_cache_marker():
     content = (await agent.get_system_message()).content
     stable, volatile = content.split(VOLATILE_SYSTEM_MARKER, 1)
     assert "`wechat` IM channel" in volatile and "IM channel" not in stable
+
+
+@pytest.mark.asyncio
+async def test_callable_system_prompt_is_not_pinned_across_runs():
+    counter = {"n": 0}
+
+    def dyn_prompt(agent=None):
+        counter["n"] += 1
+        return f"Dynamic #{counter['n']}"
+
+    agent = Agent(
+        name="A",
+        model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+        prompt_config=PromptConfig(system_prompt=dyn_prompt),
+    )
+    agent.working_memory.runs.append(SimpleNamespace())
+    m1 = await agent.get_system_message()
+    agent._bind_system_pin(m1.content)
+    m2 = await agent.get_system_message()
+    assert "Dynamic #1" in m1.content
+    assert "Dynamic #2" in m2.content
+
+    instr_counter = {"n": 0}
+    agent2 = Agent(
+        name="B",
+        model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+        instructions=lambda agent=None: f"Instr #{instr_counter.__setitem__('n', instr_counter['n'] + 1) or instr_counter['n']}",
+    )
+    agent2.working_memory.runs.append(SimpleNamespace())
+    i1 = await agent2.get_system_message()
+    agent2._bind_system_pin(i1.content)
+    i2 = await agent2.get_system_message()
+    assert "Instr #1" in i1.content
+    assert "Instr #2" in i2.content
+
+
+@pytest.mark.asyncio
+async def test_durable_content_strips_tail_dynamic_zone_without_touching_user_pasted_copy(tmp_path):
+    from agentica.experience.compiler import CompiledCard
+    from agentica.workspace import Workspace
+
+    ws = Workspace(str(tmp_path / "ws"))
+    ws.initialize()
+    await ws.get_compiled_experience_store().write(
+        CompiledCard(title="uv_rule", content="Rule: Use uv.", experience_type="correction")
+    )
+    agent = Agent(
+        name="A",
+        model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+        workspace=ws,
+        enable_experience_capture=True,
+    )
+    _, _, sent1 = await agent.get_messages_for_run(message="uv check")
+    dz_block = sent1[-1]._request_only_blocks[-1]
+
+    pasted = f"{dz_block}\n\nwhy did uv fail?"
+    _, _, sent2 = await agent.get_messages_for_run(message=pasted)
+    assert sent2[-1].durable_content() == pasted

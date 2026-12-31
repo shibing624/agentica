@@ -11,10 +11,9 @@ Tests cover:
 6. Priority: query-level > agent-level > default
 """
 import asyncio
-import os
 import tempfile
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -397,3 +396,82 @@ class TestQueryLevelViaRunConfig:
         assert "`alpha-skill`" in seen_user_prompts[0]
         assert "`beta-skill`" not in seen_user_prompts[0]
         assert "Per-run skill whitelist active for this turn" not in seen_user_prompts[1]
+
+    @pytest.mark.asyncio
+    async def test_compaction_during_enabled_skills_does_not_poison_next_run_catalogue(self, tmp_path, monkeypatch):
+        from agentica import Agent
+        from agentica.model.openai import OpenAIChat
+        from agentica.skills.skill_registry import reset_skill_registry
+        from agentica.tools.skill_tool import SkillTool
+
+        reset_skill_registry()
+        alpha = _write_test_skill(tmp_path, "alpha-skill", "Alpha enabled skill")
+        beta = _write_test_skill(tmp_path, "beta-skill", "Beta ordinary skill")
+        seen_system_prompts = []
+
+        async def fake_response(self, messages=None, **_kwargs):
+            for msg in messages or []:
+                if msg.role == "system":
+                    seen_system_prompts.append(msg.content)
+            resp = MagicMock()
+            resp.content = "OK"
+            resp.parsed = None
+            resp.audio = None
+            resp.reasoning_content = None
+            resp.created_at = None
+            return resp
+
+        try:
+            monkeypatch.chdir(tmp_path)
+            agent = Agent(
+                model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+                tools=[SkillTool(custom_skill_dirs=[str(alpha), str(beta)], auto_load=False)],
+            )
+            # Simulate compaction calling reset_window_pins() mid-run while _enabled_skills is active
+            orig_reset = agent.reset_window_pins
+            def _trigger_reset():
+                orig_reset()
+            with patch.object(OpenAIChat, "response", new=fake_response):
+                agent._enabled_skills = ["alpha-skill"]
+                _trigger_reset()
+                agent._enabled_skills = None
+                await agent.run("after compaction")
+        finally:
+            reset_skill_registry()
+
+        assert seen_system_prompts
+        assert "alpha-skill" in seen_system_prompts[0]
+        assert "beta-skill" in seen_system_prompts[0]
+
+    @pytest.mark.asyncio
+    async def test_multimodal_list_message_receives_dynamic_zone_and_strips_on_durable_content(self, tmp_path, monkeypatch):
+        from agentica import Agent
+        from agentica.model.openai import OpenAIChat
+        from agentica.skills.skill_registry import reset_skill_registry
+        from agentica.tools.skill_tool import SkillTool
+
+        reset_skill_registry()
+        alpha = _write_test_skill(tmp_path, "alpha-skill", "Alpha enabled skill")
+        beta = _write_test_skill(tmp_path, "beta-skill", "Beta ordinary skill")
+        try:
+            monkeypatch.chdir(tmp_path)
+            agent = Agent(
+                model=OpenAIChat(id="gpt-4o-mini", api_key="fake_openai_key"),
+                tools=[SkillTool(custom_skill_dirs=[str(alpha), str(beta)], auto_load=False)],
+            )
+            agent._enabled_skills = ["alpha-skill"]
+            parts = [
+                {"type": "text", "text": "describe this"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+            ]
+            _, _, sent = await agent.get_messages_for_run(message=parts)
+        finally:
+            agent._enabled_skills = None
+            reset_skill_registry()
+
+        last_user = sent[-1]
+        assert isinstance(last_user.content, list)
+        assert len(last_user.content) == 3
+        assert "<!-- agentica:dynamic-zone -->" in last_user.content[-1]["text"]
+        assert "`alpha-skill`" in last_user.content[-1]["text"]
+        assert last_user.durable_content() == parts

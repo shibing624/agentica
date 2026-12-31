@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from pathlib import Path
@@ -32,6 +33,7 @@ from agentica.supervision.store import (
 )
 from agentica.tools.background_processes import list_all_job_views
 from agentica.tools.supervise_tool import _fmt_eta
+from agentica.utils.log import logger
 from ...card_page import phone_card_base_url
 from ...channels.base import Message
 from .. import live_turn
@@ -376,7 +378,8 @@ class ImMenusMixin:
                 limit=50,
                 session_id=None if all_sessions else state.session_id,
             )
-        except Exception:
+        except Exception as exc:
+            logger.debug("im_bot list_supervision_tasks failed: %s", exc)
             return []
 
     def _other_session_work_counts(self, state: ImChatState) -> Tuple[int, int, int]:
@@ -403,8 +406,8 @@ class ImMenusMixin:
                 tsid = str(t.session_id or "")
                 if tsid and tsid != cur:
                     other_sv += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("im_bot other-session supervision count failed: %s", exc)
         return other_jobs, other_subagents, other_sv
 
     def _git_summary_line(self, work_dir: str, peer: Optional[PeerInfo], log: SessionLog) -> str:
@@ -564,7 +567,7 @@ class ImMenusMixin:
             "📊 当前会话状态：",
             f"  项目：{_short_dir(state.work_dir)} ({state.work_dir})",
         ]
-        git_line = self._git_summary_line(state.work_dir, peer, log)
+        git_line = await asyncio.to_thread(self._git_summary_line, state.work_dir, peer, log)
         if git_line:
             lines.append(f"  Git：{git_line}")
         lines.append(f"  会话：{title} [{state.session_id}]{src_tag}")
@@ -599,8 +602,8 @@ class ImMenusMixin:
                             f"({format_tokens_short(bd.total)} / {format_tokens_short(bd.window)})"
                             f" · {bd.history_messages} 条上下文消息"
                         )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("im_bot measure_context failed: %s", exc)
             if not ctx_line:
                 cfg = self._agent_service.session_model_config(state.session_id, owner=uid)
                 win = int(cfg.get("context_window") or 0) if isinstance(cfg, dict) else 0
@@ -655,7 +658,8 @@ class ImMenusMixin:
                 mod_at = (analysis.get("file") or {}).get("modifiedAt") or ""
                 mod_tag = f" · 更新 {_short_im_stamp(mod_at).strip()}" if mod_at else ""
                 lines.append(f"  日志：{size_str}{mod_tag}")
-            except Exception:
+            except Exception as exc:
+                logger.debug("im_bot log.analyze failed: %s", exc)
                 lines.append(f"  日志：{size_str}")
 
         from ...routes import settings as settings_routes
@@ -745,8 +749,8 @@ class ImMenusMixin:
                     evs, _total = query_supervision_events(task.id, user_id=uid, limit=1)
                     if evs:
                         ev_hint = f" · 最新:{evs[0].kind} {_clip_im_text(evs[0].summary, 36)}"
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("im_bot query_supervision_events failed: %s", exc)
                 lines.append(
                     f"  • {task.id} [{st_label}] {_clip_im_text(task.name, 40)}"
                     f" (monitors:{len(task.monitors)}){ev_hint}"
@@ -758,6 +762,8 @@ class ImMenusMixin:
             return ""
         uid = self._user_id()
         cfg = self._agent_service.session_model_config(state.session_id, owner=uid)
+        if not isinstance(cfg, dict):
+            return ""
         prof = cfg.get("profile") or "default"
         line = f"模型：{cfg.get('model_provider')}/{cfg.get('model_name')} (profile: {prof})"
         effort = str(cfg.get("reasoning_effort") or "").strip()
@@ -766,12 +772,17 @@ class ImMenusMixin:
         if cfg.get("auxiliary_model_name"):
             line += f"，子代理/辅助：{cfg.get('auxiliary_model_name')}"
         pending_sw = self._agent_service.pending_model_switch(state.session_id, owner=uid)
-        if isinstance(pending_sw, dict) and pending_sw.get("to_model"):
-            line += f" ⏳(下轮切模→{pending_sw['to_model']})"
+        if isinstance(pending_sw, dict):
+            to_ep = pending_sw.get("to")
+            if isinstance(to_ep, dict):
+                prov = str(to_ep.get("provider") or "").strip()
+                mod = str(to_ep.get("model") or "").strip()
+                to_label = f"{prov}/{mod}" if prov and mod else (mod or str(to_ep.get("profile") or "").strip())
+                if to_label:
+                    line += f" ⏳(下轮切模→{to_label})"
         return line
 
     def _collect_workspace_items(self, current_dir: str) -> List[Dict[str, Any]]:
-        uid = self._user_id()
         cur_real = os.path.realpath(os.path.expanduser(current_dir)) if current_dir else ""
         base_raw = str(_pkg().settings.base_dir)
         base_real = os.path.realpath(os.path.expanduser(base_raw)) if base_raw else ""
@@ -1078,8 +1089,15 @@ class ImMenusMixin:
                     scope=pending.scope,
                 )
             if pending.kind == "bg_detail":
+                back_all = pending.scope == "all"
+                is_live_menu = any(
+                    isinstance(opt, tuple) and opt[0] == "refresh"
+                    for opt in pending.options
+                )
                 state.clear_pending()
-                return self._render_bg_jobs(state)
+                if is_live_menu:
+                    return self._render_bg_jobs(state, all_sessions=back_all)
+                return self._render_menu(state)
             state.clear_pending()
             return self._render_menu(state)
 
@@ -1088,30 +1106,39 @@ class ImMenusMixin:
             return self._on_invalid_pending(state, max_n=len(pending.options))
 
         kind = pending.kind
+        pending_scope = pending.scope
         chosen = pending.options[idx]
         state.clear_pending()
 
         if kind == "bg_list":
+            from_all = pending_scope == "all"
             if isinstance(chosen, tuple):
                 item_kind, item_sid, item_id = chosen
                 if item_kind == "sv":
-                    return self._render_supervision_detail(state, str(item_id))
+                    return self._render_supervision_detail(state, str(item_id), all_sessions=from_all)
                 if item_kind == "sa":
-                    return self._render_subagent_detail(state, str(item_id), session_id=str(item_sid))
-                return self._render_bg_job_detail(state, str(item_id), session_id=str(item_sid))
-            return self._render_bg_job_detail(state, str(chosen))
+                    return self._render_subagent_detail(
+                        state, str(item_id), session_id=str(item_sid), all_sessions=from_all,
+                    )
+                return self._render_bg_job_detail(
+                    state, str(item_id), session_id=str(item_sid), all_sessions=from_all,
+                )
+            return self._render_bg_job_detail(state, str(chosen), all_sessions=from_all)
 
         if kind == "bg_detail":
+            from_all = pending_scope == "all"
             action, job_id = chosen
             if isinstance(job_id, tuple):
                 target_sid, target_id = job_id
             else:
                 target_sid, target_id = state.session_id, str(job_id)
             if action == "refresh":
-                return self._render_bg_job_detail(state, target_id, session_id=target_sid)
+                return self._render_bg_job_detail(
+                    state, target_id, session_id=target_sid, all_sessions=from_all,
+                )
             if action == "stop":
                 return await self._stop_bg_command(state, target_id, session_id=target_sid)
-            return self._render_bg_jobs(state)
+            return self._render_bg_jobs(state, all_sessions=from_all)
 
         if kind == "menu":
             fake_msg = Message(
@@ -1376,8 +1403,8 @@ class ImMenusMixin:
                     evs, _total = query_supervision_events(task.id, user_id=uid, limit=1)
                     if evs:
                         ev_hint = f" · 最新:{evs[0].kind} {_clip_im_text(evs[0].summary, 42)}"
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("im_bot query_supervision_events failed: %s", exc)
                 lines.append(
                     f"  {len(options)}. 🛰 {_sid_tag(tsid)}{task.id} [{st_label}] "
                     f"{_clip_im_text(task.name, 42)} (monitors:{len(task.monitors)}){ev_hint}"
@@ -1396,10 +1423,23 @@ class ImMenusMixin:
                 lines.append(f"\n💡 其他会话还有 {'、'.join(other_bits)}运行中，发送 /ps all 查看。")
 
         lines.append("\n回复数字 1..N 查看实时输出日志或停止任务（0 返回主菜单，/stop all 停止全部运行中后台任务）。")
-        state.set_pending(PendingAction(kind="bg_list", options=options))
+        state.set_pending(
+            PendingAction(
+                kind="bg_list",
+                options=options,
+                scope="all" if all_sessions else "recent",
+            )
+        )
         return "\n".join(lines)
 
-    def _render_bg_job_detail(self, state: ImChatState, target: str, *, session_id: Optional[str] = None) -> str:
+    def _render_bg_job_detail(
+        self,
+        state: ImChatState,
+        target: str,
+        *,
+        session_id: Optional[str] = None,
+        all_sessions: bool = False,
+    ) -> str:
         if self._agent_service is None:
             return "服务尚未就绪。"
         uid = self._user_id()
@@ -1430,7 +1470,11 @@ class ImMenusMixin:
 
         st = str(detail.get("status") or "")
         now_ms = int(time.time() * 1000)
-        end_ms = now_ms if st == "running" else int(detail.get("finished_at_ms") or detail.get("started_at_ms") or now_ms)
+        end_ms = (
+            now_ms
+            if st in ("running", "stop_unknown")
+            else int(detail.get("finished_at_ms") or detail.get("started_at_ms") or now_ms)
+        )
         dur = _fmt_elapsed(max(0.0, (end_ms - int(detail.get("started_at_ms") or end_ms)) / 1000.0))
         if st == "running":
             st_badge = f"🔄 运行中（已运行 {dur}）"
@@ -1473,11 +1517,21 @@ class ImMenusMixin:
             ref = (target_sid, jid)
             lines.append("\n回复数字操作：\n  1. 🔄 刷新最新输出\n  2. 🛑 停止该后台任务\n  0. 返回后台任务列表")
             state.set_pending(
-                PendingAction(kind="bg_detail", options=[("refresh", ref), ("stop", ref)])
+                PendingAction(
+                    kind="bg_detail",
+                    options=[("refresh", ref), ("stop", ref)],
+                    scope="all" if all_sessions else "recent",
+                )
             )
         else:
             lines.append("\n回复数字操作：\n  1. 返回后台任务列表\n  0. 打开主菜单")
-            state.set_pending(PendingAction(kind="bg_detail", options=[("back", "")]))
+            state.set_pending(
+                PendingAction(
+                    kind="bg_detail",
+                    options=[("back", "")],
+                    scope="all" if all_sessions else "recent",
+                )
+            )
         return "\n".join(lines)
 
     def _render_subagent_detail(
@@ -1486,14 +1540,23 @@ class ImMenusMixin:
         agent_id: str,
         *,
         session_id: Optional[str] = None,
+        all_sessions: bool = False,
     ) -> str:
+        clean_id = (agent_id or "").strip()
+        if not clean_id or clean_id in ("sa", "sa_"):
+            return f"未找到子代理 `{clean_id}`。发送 /ps 查看列表。"
         target_sid = session_id or state.session_id
-        rows = [
-            r for r in self._session_subagent_rows(target_sid)
-            if str(r.get("agent_id") or "") == agent_id or str(r.get("agent_id") or "").startswith(agent_id)
-        ]
+        def _matches(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return [
+                r for r in candidates
+                if str(r.get("agent_id") or "") == clean_id
+                or (str(r.get("agent_id") or "") and str(r.get("agent_id") or "").startswith(clean_id))
+            ]
+        rows = _matches(self._session_subagent_rows(target_sid))
+        if not rows and session_id is None:
+            rows = _matches(self._session_subagent_rows(target_sid, all_sessions=True))
         if not rows:
-            return f"未找到子代理 `{agent_id}`。发送 /ps 查看列表。"
+            return f"未找到子代理 `{clean_id}`。发送 /ps 查看列表。"
         row = rows[0]
         st = str(row.get("status") or "")
         icon = _subagent_status_icon(st)
@@ -1533,10 +1596,22 @@ class ImMenusMixin:
             lines.append("\n── 最新输出 ──")
             lines.append(_clip_im_text(preview, 600, single_line=False))
         lines.append("\n回复数字操作：\n  1. 返回任务列表\n  0. 打开主菜单")
-        state.set_pending(PendingAction(kind="bg_detail", options=[("back", "")]))
+        state.set_pending(
+            PendingAction(
+                kind="bg_detail",
+                options=[("back", "")],
+                scope="all" if all_sessions else "recent",
+            )
+        )
         return "\n".join(lines)
 
-    def _render_supervision_detail(self, state: ImChatState, task_id: str) -> str:
+    def _render_supervision_detail(
+        self,
+        state: ImChatState,
+        task_id: str,
+        *,
+        all_sessions: bool = False,
+    ) -> str:
         uid = self._user_id()
         task = get_supervision_task(task_id, user_id=uid)
         if task is None:
@@ -1562,7 +1637,13 @@ class ImMenusMixin:
                 stamp = _short_im_stamp(ev.at_ms / 1000.0).strip()
                 lines.append(f"  · [{stamp} {ev.kind}] {_clip_im_text(ev.summary, 90)}")
         lines.append("\n回复数字操作：\n  1. 返回任务列表\n  0. 打开主菜单")
-        state.set_pending(PendingAction(kind="bg_detail", options=[("back", "")]))
+        state.set_pending(
+            PendingAction(
+                kind="bg_detail",
+                options=[("back", "")],
+                scope="all" if all_sessions else "recent",
+            )
+        )
         return "\n".join(lines)
 
     async def _stop_bg_command(

@@ -339,7 +339,7 @@ class LiveTurn:
             "phase": phase,
             "user_message": user_preview,
             "cron_job": dict(self.cron_job) if self.cron_job else None,
-            "tool_calls": tool_calls,
+            "tool_calls": max(tool_calls, tool_calls_completed),
             "tool_calls_completed": tool_calls_completed,
             "tool_calls_errors": tool_calls_errors,
             "open_calls": [
@@ -416,6 +416,7 @@ class LiveTurn:
             cuts = last.setdefault("cuts", [(last["seq"], 0)])
             cuts.append((wrapped["seq"], len(last["data"])))
             last["data"] += wrapped["data"]
+            self._event_ts.pop(int(last.get("seq") or 0), None)
             last["seq"] = wrapped["seq"]
             self._buffer_chars += _event_chars(last)
         else:

@@ -329,3 +329,18 @@ def test_progress_summary_tracks_parallel_tools_recent_steps_and_phase():
     assert [s["is_error"] for s in prog_end["recent_steps"]] == [False, True]
     assert prog_end["last_content"] == "定位到原因了"
     assert prog_end["user_message"] == "修一下报错"
+
+
+def test_coalesced_deltas_prune_old_event_ts_and_trimmed_calls_clamp_totals():
+    turn = live_turn.start("s_trim", owner="default", user_message="stream")
+    turn.publish({"event": "content", "data": "a"})
+    turn.publish({"event": "content", "data": "b"})
+    turn.publish({"event": "content", "data": "c"})
+    assert set(turn._event_ts.keys()) == {turn.seq}
+
+    turn.publish({"event": "tool_call", "data": {"tool_call_id": "tc1", "name": "read_file", "args": {}}})
+    # Force buffer trim past the first tool_call while keeping a later tool_result
+    for i in range(live_turn.MAX_BUFFER_EVENTS + 5):
+        turn.publish({"event": "tool_result", "data": {"tool_call_id": f"x{i}", "name": "grep", "result": "ok"}})
+    prog = turn.progress_summary()
+    assert prog["tool_calls"] >= prog["tool_calls_completed"]

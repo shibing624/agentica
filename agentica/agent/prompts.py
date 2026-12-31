@@ -223,6 +223,9 @@ class PromptsMixin:
 
     def _can_pin_system_prompt(self) -> bool:
         """True when ``messages[0]`` should stay byte-frozen across turns in this window."""
+        pc = self.prompt_config
+        if callable(pc.system_prompt) or callable(self.instructions):
+            return False
         return True
 
     def _get_enabled_skills_reminder(self) -> Optional[str]:
@@ -1141,8 +1144,19 @@ class PromptsMixin:
             sent._request_only_blocks = [*durable._request_only_blocks, *request_only]
             user_messages[-1] = sent
 
-        if user_messages and user_messages[-1].role == "user" and isinstance(user_messages[-1].content, str):
-            exp_query = recall_query or self._get_anchor_query()
+        if user_messages and user_messages[-1].role == "user" and isinstance(user_messages[-1].content, (str, list)):
+            last_content = user_messages[-1].content
+            if recall_query:
+                exp_query = recall_query
+            elif isinstance(last_content, list):
+                text_parts = [
+                    str(part.get("text") or "")
+                    for part in last_content
+                    if isinstance(part, dict) and part.get("type") == "text"
+                ]
+                exp_query = " ".join(p for p in text_parts if p.strip()) or self._get_anchor_query()
+            else:
+                exp_query = self._get_anchor_query()
             tail_blocks = [
                 b
                 for b in (
@@ -1155,7 +1169,10 @@ class PromptsMixin:
             dz_wrapped = _wrap_dynamic_zone(tail_blocks)
             if dz_wrapped:
                 cur = user_messages[-1]
-                new_content = f"{cur.content}\n\n{dz_wrapped}" if cur.content else dz_wrapped
+                if isinstance(cur.content, list):
+                    new_content = [*cur.content, {"type": "text", "text": dz_wrapped}]
+                else:
+                    new_content = f"{cur.content}\n\n{dz_wrapped}" if cur.content else dz_wrapped
                 sent = cur.model_copy(update={"content": new_content})
                 sent._request_only_blocks = [*cur._request_only_blocks, dz_wrapped]
                 user_messages[-1] = sent
