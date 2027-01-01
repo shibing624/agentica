@@ -336,3 +336,92 @@ def test_extensionless_raster_images_serve_sniffed_mime_while_scriptable_stays_o
     assert r_png.status_code == 200 and r_png.headers["content-type"].startswith("image/png")
     r_svg = c.get("/api/workspace/content", params={"root": str(root), "path": "hash_svg"})
     assert r_svg.status_code == 200 and r_svg.headers["content-type"] == "application/octet-stream"
+
+
+def test_put_workspace_content_saves_checks_mtime_and_enforces_containment(client, monkeypatch):
+    import os
+    import stat
+    from agentica_gateway import workspace_files
+
+    c, tmp_path = client
+    root = tmp_path / "proj"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    py_file = root / "app.py"
+    py_file.write_text("print('v1')\n", encoding="utf-8")
+    os.chmod(py_file, 0o755)
+    (root / "notes.md").write_text("# v1\n", encoding="utf-8")
+    (root / "utf16.txt").write_bytes("第一版\n".encode("utf-16"))
+    (root / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (root / "blob.unknown_ext").write_bytes(b"\x7fELF\x02\x01\x01\x00binary")
+    (root / "sub").mkdir()
+    (outside / "secret.txt").write_text("top secret\n", encoding="utf-8")
+    (root / "escape.txt").symlink_to(outside / "secret.txt")
+
+    # 1. GET preview returns mtime_ns as a decimal string (safe for JS IEEE-754 numbers);
+    #    PUT with matching expected_mtime_ns succeeds and preserves mode.
+    prev = c.get("/api/workspace/content", params={"root": str(root), "path": "app.py", "preview": 1})
+    assert prev.status_code == 200
+    mtime1 = prev.json()["mtime_ns"]
+    assert isinstance(mtime1, str) and mtime1.isdigit()
+
+    put1 = c.put(
+        "/api/workspace/content",
+        json={"root": str(root), "path": "app.py", "content": "print('v2')\n", "expected_mtime_ns": mtime1},
+    )
+    assert put1.status_code == 200, put1.text
+    assert py_file.read_text(encoding="utf-8") == "print('v2')\n"
+    assert stat.S_IMODE(py_file.stat().st_mode) == 0o755
+    mtime2 = put1.json()["mtime_ns"]
+    assert isinstance(mtime2, str) and mtime2.isdigit()
+
+    # 2. External modification triggers 409 when expected_mtime_ns is stale; disk is untouched.
+    stale_mtime = str(int(mtime2) - 1_000_000)
+    conflict = c.put(
+        "/api/workspace/content",
+        json={"root": str(root), "path": "app.py", "content": "print('clobber')\n", "expected_mtime_ns": stale_mtime},
+    )
+    assert conflict.status_code == 409
+    assert py_file.read_text(encoding="utf-8") == "print('v2')\n"
+
+    # 3. Force overwrite (omitting expected_mtime_ns) succeeds.
+    force = c.put(
+        "/api/workspace/content",
+        json={"root": str(root), "path": "app.py", "content": "print('v3')\n"},
+    )
+    assert force.status_code == 200
+    assert py_file.read_text(encoding="utf-8") == "print('v3')\n"
+
+    # 4. UTF-16 BOM encoding is preserved on save.
+    utf16_res = c.put(
+        "/api/workspace/content",
+        json={"root": str(root), "path": "utf16.txt", "content": "第二版\n"},
+    )
+    assert utf16_res.status_code == 200
+    raw = (root / "utf16.txt").read_bytes()
+    assert raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+    assert raw.decode("utf-16") == "第二版\n"
+
+    # 5. Session binding mode works and blocks traversal / symlinks / missing / dirs / binary.
+    bound = c.post("/api/workspace/scope", json={"session_id": "edit-session", "root": str(root)}).json()
+    ok_bound = c.put(
+        "/api/workspace/content",
+        json={"session_id": "edit-session", "binding": bound["binding"], "path": "notes.md", "content": "# v2\n"},
+    )
+    assert ok_bound.status_code == 200
+    assert (root / "notes.md").read_text(encoding="utf-8") == "# v2\n"
+
+    assert c.put("/api/workspace/content", json={"root": str(root), "path": "../outside/secret.txt", "content": "x"}).status_code == 400
+    assert c.put("/api/workspace/content", json={"root": str(root), "path": "escape.txt", "content": "x"}).status_code == 400
+    assert c.put("/api/workspace/content", json={"root": str(root), "path": "missing.py", "content": "x"}).status_code == 404
+    assert c.put("/api/workspace/content", json={"root": str(root), "path": "sub", "content": "x"}).status_code == 400
+    assert c.put("/api/workspace/content", json={"root": str(root), "path": "pic.png", "content": "x"}).status_code == 415
+    assert c.put("/api/workspace/content", json={"root": str(root), "path": "blob.unknown_ext", "content": "x"}).status_code == 415
+
+    # 6. Oversized payload rejected with 413 without modifying existing file.
+    monkeypatch.setattr(workspace_files, "MAX_TEXT_WRITE_BYTES", 16)
+    big = c.put("/api/workspace/content", json={"root": str(root), "path": "notes.md", "content": "x" * 64})
+    assert big.status_code == 413
+    assert (root / "notes.md").read_text(encoding="utf-8") == "# v2\n"
+

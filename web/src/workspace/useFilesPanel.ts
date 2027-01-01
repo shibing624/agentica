@@ -235,8 +235,8 @@ export function useFilesPanel(sessionId: string | null, workspace: string): File
   useEffect(() => {
     if (!fullscreen) return;
     const onKey = (e: KeyboardEvent) => {
-      // A full-screen program in a terminal owns Esc.
-      if (e.key !== "Escape" || (e.target as HTMLElement | null)?.closest(".term-screen")) return;
+      // A full-screen program in a terminal or an inner overlay (e.g. find bar) owns Esc.
+      if (e.key !== "Escape" || e.defaultPrevented || (e.target as HTMLElement | null)?.closest(".term-screen")) return;
       setFullscreen(false);
     };
     window.addEventListener("keydown", onKey);

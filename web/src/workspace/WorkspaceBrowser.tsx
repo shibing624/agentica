@@ -17,6 +17,10 @@ import { classifyPreviewTarget, expandHomePath, formatFilePathPosition, joinWork
 import { bustPreviewAssetUrl, GFM_PLUGINS, localMarkdownPath, markdownUrlTransform } from "../lib/markdownPlugins";
 import { hasMathDelimiters, useMathPlugins } from "../lib/markdownMath";
 import { expandWorkspaceAncestors, toggleWorkspaceDirectory } from "../lib/panelTabs";
+import {
+  AUTOSAVE_DEBOUNCE_MS, applyLineEnding, detectLineEnding, isViewEditable, normalizeToLf, shouldSkipBackgroundReload,
+  type LineEnding, type SaveStatus,
+} from "../lib/fileEdit";
 import { previewScrollKey, useRememberScroll } from "../lib/previewScroll";
 import { MarkdownLink } from "../components/ChatMarkdown";
 import { FileContextMenu } from "../components/FileContextMenu";
@@ -45,6 +49,21 @@ type Preview = {
   truncated?: boolean;
   candidates?: string[];
   version: number;
+};
+
+type EditSession = {
+  target: api.WorkspaceTarget;
+  rel: string;
+  key: string;
+  eol: LineEnding;
+  savedRaw: string;
+  savedDraft: string;
+  draft: string;
+  mtimeNs: string | undefined;
+  inFlight: Promise<boolean> | null;
+  inFlightDraft: string | null;
+  queued: boolean;
+  queuedForce: boolean;
 };
 
 function dirOf(filePath: string): string {
@@ -168,10 +187,26 @@ export function FilePreview({
   const [refreshing, setRefreshing] = useState(false);
   // Workbooks fetch their own bytes; a refresh remounts the table to refetch.
   const [refreshKey, setRefreshKey] = useState(0);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [saveError, setSaveError] = useState("");
   const seq = useRef(0);
   const loadedTargetRef = useRef("");
   const loadedRevisionRef = useRef("");
   const previewBodyRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const saveStatusRef = useRef<SaveStatus>("idle");
+  const setStatus = useCallback((next: SaveStatus) => {
+    saveStatusRef.current = next;
+    if (mountedRef.current) setSaveStatus(next);
+  }, []);
+  const activeSessionRef = useRef<EditSession | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+  const savedBadgeTimerRef = useRef<number | null>(null);
+  const saveFailedMsgRef = useRef(S.files.saveFailed);
+  saveFailedMsgRef.current = S.files.saveFailed;
+  const saveConflictMsgRef = useRef(S.files.saveConflict);
+  saveConflictMsgRef.current = S.files.saveConflict;
+
   const parsedPos = splitFilePathPosition(filePath);
   const cleanFilePath = parsedPos.path;
   const targetLine = line ?? parsedPos.line;
@@ -183,14 +218,177 @@ export function FilePreview({
   const lineRef = useRef(targetLine);
   lineRef.current = targetLine;
 
-  /** `keepMode` is a refresh: same file, same view. */
-  const load = useCallback(async (keepMode: boolean) => {
+  const clearSaveTimers = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (savedBadgeTimerRef.current !== null) {
+      window.clearTimeout(savedBadgeTimerRef.current);
+      savedBadgeTimerRef.current = null;
+    }
+  }, []);
+
+  const resetSaveUi = useCallback(() => {
+    clearSaveTimers();
+    setStatus("idle");
+    if (mountedRef.current) setSaveError("");
+  }, [clearSaveTimers, setStatus]);
+
+  const commitSave = useCallback((force = false): Promise<boolean> => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const session = activeSessionRef.current;
+    if (!session) return Promise.resolve(true);
+    if (session.inFlight) {
+      if (force || session.draft !== session.inFlightDraft) {
+        session.queued = true;
+        if (force) session.queuedForce = true;
+      }
+      return session.inFlight;
+    }
+    if (!force && session.draft === session.savedDraft) {
+      if (saveStatusRef.current !== "idle") setStatus("idle");
+      return Promise.resolve(true);
+    }
+
+    // Invalidate any earlier background GET so it cannot overwrite this save.
+    seq.current += 1;
+
+    const run = (async (): Promise<boolean> => {
+      let nextForce = force;
+      try {
+        for (;;) {
+          const draftToWrite = session.draft;
+          const contentToWrite = applyLineEnding(draftToWrite, session.eol);
+          if (!nextForce && draftToWrite === session.savedDraft) {
+            if (activeSessionRef.current === session && saveStatusRef.current !== "idle") setStatus("idle");
+            return true;
+          }
+          session.inFlightDraft = draftToWrite;
+          session.queued = false;
+          session.queuedForce = false;
+          if (activeSessionRef.current === session) {
+            setStatus("saving");
+            if (mountedRef.current) setSaveError("");
+          }
+          const expected = nextForce ? undefined : session.mtimeNs;
+          const res = await api.saveWorkspaceFile(session.target, session.rel, contentToWrite, expected);
+
+          if (res.ok && res.data) {
+            session.savedRaw = contentToWrite;
+            session.savedDraft = draftToWrite;
+            session.mtimeNs = res.data.mtime_ns;
+            if (session.draft !== session.savedDraft || session.queued) {
+              nextForce = session.queuedForce;
+              continue;
+            }
+            if (activeSessionRef.current === session && mountedRef.current) {
+              setStatus("saved");
+              if (savedBadgeTimerRef.current !== null) window.clearTimeout(savedBadgeTimerRef.current);
+              savedBadgeTimerRef.current = window.setTimeout(() => {
+                savedBadgeTimerRef.current = null;
+                if (mountedRef.current && saveStatusRef.current === "saved") setStatus("idle");
+              }, 2000);
+            }
+            return true;
+          }
+
+          session.queued = false;
+          session.queuedForce = false;
+          const detail = (res.data as { detail?: string } | null)?.detail || saveFailedMsgRef.current;
+          const isMtimeConflict = res.status === 409 && expected !== undefined && detail === "file changed on disk";
+          if (activeSessionRef.current === session && mountedRef.current) {
+            if (isMtimeConflict) {
+              setStatus("conflict");
+            } else {
+              setStatus("error");
+              setSaveError(detail);
+              showToast(detail, 3500);
+            }
+          } else {
+            showToast(isMtimeConflict ? saveConflictMsgRef.current : detail, 4000);
+          }
+          return false;
+        }
+      } finally {
+        session.inFlight = null;
+        session.inFlightDraft = null;
+      }
+    })();
+
+    session.inFlight = run;
+    return run;
+  }, [setStatus]);
+
+  const flushSave = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const session = activeSessionRef.current;
+    if (!session || saveStatusRef.current === "conflict") return;
+    if (session.draft !== session.savedDraft) {
+      void commitSave(false);
+    }
+  }, [commitSave]);
+
+  const handleEdit = useCallback((nextLf: string, composing = false) => {
+    const session = activeSessionRef.current;
+    if (!session) return;
+    // Invalidate any in-flight background reload as soon as the user edits.
+    seq.current += 1;
+    session.draft = nextLf;
+    setPreview((prev) => (prev ? { ...prev, content: nextLf } : prev));
+    if (savedBadgeTimerRef.current !== null) {
+      window.clearTimeout(savedBadgeTimerRef.current);
+      savedBadgeTimerRef.current = null;
+    }
+    if (nextLf === session.savedDraft) {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (!session.inFlight && saveStatusRef.current !== "conflict") {
+        setStatus("idle");
+      }
+      return;
+    }
+    if (saveStatusRef.current === "conflict") return;
+    setStatus("dirty");
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (composing) return;
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void commitSave(false);
+    }, AUTOSAVE_DEBOUNCE_MS);
+  }, [commitSave, setStatus]);
+
+  const handleSaveNow = useCallback(() => {
+    if (saveStatusRef.current === "conflict") return;
+    void commitSave(false);
+  }, [commitSave]);
+
+  /** `keepMode` is a refresh: same file, same view. `forceReset` bypasses the unchanged shortcut. */
+  const load = useCallback(async (keepMode: boolean, forceReset = false) => {
     const name = cleanFilePath.includes("/") ? cleanFilePath.slice(cleanFilePath.lastIndexOf("/") + 1) : cleanFilePath;
     const targetKind = classifyPreviewTarget(name);
     const nonce = ++seq.current;
     const present = (p: Preview) => { if (nonce === seq.current) setPreview(p); };
-    if (targetKind === "unsupported") { present({ path: cleanFilePath, name, kind: "unsupported", version: nonce }); return; }
+    if (targetKind === "unsupported") {
+      activeSessionRef.current = null;
+      resetSaveUi();
+      present({ path: cleanFilePath, name, kind: "unsupported", version: nonce });
+      return;
+    }
     if (targetKind === "image" || targetKind === "pdf" || targetKind === "workbook") {
+      activeSessionRef.current = null;
+      resetSaveUi();
       if (!isExternal) {
         const res = await api.resolveWorkspacePath(target, targetRel);
         if (nonce !== seq.current) return;
@@ -224,23 +422,66 @@ export function FilePreview({
           resp = await api.fetchWorkspacePreview(target, activeRel);
           if (nonce !== seq.current) return;
         } else if (resolved.data.candidates.length > 1) {
+          activeSessionRef.current = null;
+          resetSaveUi();
           present({ path: cleanFilePath, name, kind: "ambiguous", candidates: resolved.data.candidates, version: nonce });
           return;
         } else {
+          activeSessionRef.current = null;
+          resetSaveUi();
           present({ path: cleanFilePath, name, kind: "missing", version: nonce });
           return;
         }
       }
     }
     if (!resp.ok || !resp.data) {
+      activeSessionRef.current = null;
+      resetSaveUi();
       present({ path: cleanFilePath, name, kind: resp.status === 404 ? "missing" : "unsupported", version: nonce });
       return;
     }
-    const content = resp.data.content || "";
+    const existing = activeSessionRef.current;
+    if (!forceReset && keepMode && existing?.key === targetKey) {
+      const dirty = existing.draft !== existing.savedDraft;
+      if (shouldSkipBackgroundReload({ dirty, saving: Boolean(existing.inFlight), status: saveStatusRef.current })) {
+        return;
+      }
+    }
+    const rawContent = resp.data.content || "";
+    const truncated = !!resp.data.truncated;
+    const unchangedReload =
+      !forceReset
+      && keepMode
+      && !truncated
+      && existing?.key === targetKey
+      && rawContent === existing.savedRaw;
+    if (unchangedReload) {
+      existing.mtimeNs = resp.data.mtime_ns;
+      return;
+    }
+    resetSaveUi();
+    const eol = detectLineEnding(rawContent);
+    const normalized = normalizeToLf(rawContent);
+    activeSessionRef.current = truncated
+      ? null
+      : {
+          target,
+          rel: activeRel,
+          key: targetKey,
+          eol,
+          savedRaw: rawContent,
+          savedDraft: normalized,
+          draft: normalized,
+          mtimeNs: resp.data.mtime_ns,
+          inFlight: null,
+          inFlightDraft: null,
+          queued: false,
+          queuedForce: false,
+        };
     if (!keepMode) {
       setMode(
         targetKind === "md"
-          ? (lineRef.current || content.length > HIGHLIGHT_LIMIT ? "code" : "markdown")
+          ? (lineRef.current || normalized.length > HIGHLIGHT_LIMIT ? "code" : "markdown")
           : targetKind === "html"
             ? "web"
             : targetKind === "table"
@@ -255,11 +496,33 @@ export function FilePreview({
       resolvedRel: activeRel !== targetRel ? activeRel : undefined,
       name,
       kind: targetKind,
-      content,
-      truncated: !!resp.data.truncated,
+      content: normalized,
+      truncated,
       version: nonce,
     });
-  }, [cleanFilePath, isExternal, target, targetRel]);
+  }, [cleanFilePath, isExternal, target, targetRel, targetKey, resetSaveUi]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const onVisibility = () => {
+      if (document.hidden) flushSave();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      mountedRef.current = false;
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearSaveTimers();
+      flushSave();
+    };
+  }, [clearSaveTimers, flushSave]);
+
+  const prevActiveRef = useRef(active);
+  useEffect(() => {
+    if (prevActiveRef.current && !active) {
+      flushSave();
+    }
+    prevActiveRef.current = active;
+  }, [active, flushSave]);
 
   useEffect(() => {
     if (targetLine && preview?.kind === "md" && mode === "markdown") {
@@ -273,10 +536,20 @@ export function FilePreview({
       { active, targetKey, revision },
     );
     if (action === "skip") return;
+    if (action === "reload") {
+      const session = activeSessionRef.current;
+      const dirty = Boolean(session && session.draft !== session.savedDraft);
+      if (shouldSkipBackgroundReload({ dirty, saving: Boolean(session?.inFlight), status: saveStatusRef.current })) {
+        loadedRevisionRef.current = revision;
+        return;
+      }
+    } else if (loadedTargetRef.current && loadedTargetRef.current !== targetKey) {
+      flushSave();
+    }
     loadedTargetRef.current = targetKey;
     loadedRevisionRef.current = revision;
     void load(action === "reload");
-  }, [active, targetKey, revision, load]);
+  }, [active, targetKey, revision, load, flushSave]);
 
   const resolvedModes: ViewMode[] = !preview ? []
     : preview.kind === "md" ? ["markdown", "code", "text"]
@@ -338,13 +611,37 @@ export function FilePreview({
   const modes = resolvedModes;
   const view = resolvedView;
   const supportsWrap = view === "code" || view === "text";
+  const canEdit = isViewEditable(view, preview.truncated);
+  const saveBadge =
+    saveStatus === "dirty" ? S.files.saveUnsaved
+    : saveStatus === "saving" ? S.files.saveSaving
+    : saveStatus === "saved" ? S.files.saveSaved
+    : null;
+  const handleMode = (nextMode: ViewMode) => {
+    flushSave();
+    setMode(nextMode);
+  };
   const cacheBust = Math.max(refreshKey, refreshGenerations.get(targetKey) ?? 0);
-  const refresh = () => {
+  const reloadFromDisk = () => {
+    clearSaveTimers();
     const next = cacheBust + 1;
     refreshGenerations.set(targetKey, next);
     setRefreshing(true);
     setRefreshKey(next);
-    void load(true).finally(() => setRefreshing(false));
+    void load(true, true).finally(() => setRefreshing(false));
+  };
+  const refresh = () => {
+    const session = activeSessionRef.current;
+    const dirty = Boolean(session && (session.draft !== session.savedDraft || session.inFlight));
+    if (dirty && saveStatusRef.current !== "conflict" && saveStatusRef.current !== "error") {
+      setRefreshing(true);
+      void commitSave(false).then((ok) => {
+        if (ok) reloadFromDisk();
+        else setRefreshing(false);
+      });
+      return;
+    }
+    reloadFromDisk();
   };
   const crumbPath = !isExternal ? effectiveRel : preview.path;
   const fileExists = preview.kind !== "missing" && preview.kind !== "ambiguous";
@@ -370,10 +667,15 @@ export function FilePreview({
             ) : label
           )}
         />
+        {saveBadge && (
+          <span className={`pv-save-status ${saveStatus}`} role="status" aria-live="polite">
+            {saveBadge}
+          </span>
+        )}
         <PreviewActions
           modes={modes}
           mode={view ?? "code"}
-          onMode={setMode}
+          onMode={handleMode}
           wrap={supportsWrap ? wrap : undefined}
           onToggleWrap={supportsWrap ? () => setWrap((v) => !v) : undefined}
           onRefresh={refresh}
@@ -384,6 +686,23 @@ export function FilePreview({
           endAction={endAction}
         />
       </div>
+      {saveStatus === "conflict" && (
+        <div className="pv-save-banner conflict" role="alert">
+          <span>{S.files.saveConflict}</span>
+          <div className="pv-save-banner-actions">
+            <button type="button" className="pv-banner-btn" onClick={reloadFromDisk}>{S.files.reloadFromDisk}</button>
+            <button type="button" className="pv-banner-btn danger" onClick={() => void commitSave(true)}>{S.files.overwriteSave}</button>
+          </div>
+        </div>
+      )}
+      {saveStatus === "error" && (
+        <div className="pv-save-banner error" role="alert">
+          <span>{saveError || S.files.saveFailed}</span>
+          <div className="pv-save-banner-actions">
+            <button type="button" className="pv-banner-btn" onClick={() => void commitSave(false)}>{S.files.retrySave}</button>
+          </div>
+        </div>
+      )}
       <div ref={previewBodyRef} className={"ws-preview-body" + (view === "code" || view === "text" ? " source" : "")
         + (view === "table" || preview.kind === "workbook" ? " sheet" : "")
         + (view === "web" || preview.kind === "pdf" ? " frame" : "")}>
@@ -401,9 +720,14 @@ export function FilePreview({
         )}
         {view === "code" && (
           <LazyCodeViewer
+            key={targetKey}
             code={preview.content || ""}
             filename={preview.name}
             wrap={wrap}
+            editable={canEdit}
+            onChange={canEdit ? handleEdit : undefined}
+            onSave={canEdit ? handleSaveNow : undefined}
+            onBlur={canEdit ? flushSave : undefined}
             revealLine={targetLine}
             revealEndLine={targetEndLine}
             revealNonce={revealNonce}
@@ -413,8 +737,14 @@ export function FilePreview({
         )}
         {view === "text" && (
           <PlainText
+            key={targetKey}
             text={preview.content || ""}
+            label={preview.name}
             wrap={wrap}
+            editable={canEdit}
+            onChange={canEdit ? handleEdit : undefined}
+            onSave={canEdit ? handleSaveNow : undefined}
+            onBlur={canEdit ? flushSave : undefined}
             revealLine={targetLine}
             revealNonce={revealNonce}
             active={active}

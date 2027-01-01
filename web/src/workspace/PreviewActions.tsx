@@ -150,31 +150,39 @@ export function PreviewActions({
 
 /** Plain text in the sidebar preview (dsh `TextBody`: flush on pane background, controllable wrap). */
 export function PlainText({
-  text, wrap = true, revealLine, revealNonce = 0, active = true, scrollKey,
+  text, label, wrap = true, editable = false, onChange, onSave, onBlur, revealLine, revealNonce = 0, active = true, scrollKey,
 }: {
   text: string;
+  label?: string;
   wrap?: boolean;
+  editable?: boolean;
+  onChange?: (next: string, composing?: boolean) => void;
+  onSave?: () => void;
+  onBlur?: () => void;
   revealLine?: number;
   revealNonce?: number;
   active?: boolean;
   scrollKey?: string;
 }) {
   const preRef = useRef<HTMLPreElement>(null);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const scrollElRef = editable && onChange ? taRef : preRef;
   const lastRevealedKey = useRef("");
-  const revealTargetKey = revealLine && revealLine >= 1 ? `${text.length}:${revealLine}:${revealNonce}` : "";
+  const revealTargetKey = revealLine && revealLine >= 1 && text.length > 0 ? `${scrollKey ?? ""}:${revealLine}:${revealNonce}` : "";
   const hasPendingReveal = !!revealTargetKey && lastRevealedKey.current !== revealTargetKey;
 
-  useRememberScroll(preRef, {
+  useRememberScroll(scrollElRef, {
     scrollKey,
     active,
     ready: text.length > 0,
     suspendRestore: hasPendingReveal,
-    contentToken: text.length,
+    contentToken: editable ? (text.length > 0 ? "ready" : "") : text.length,
   });
 
   useLayoutEffect(() => {
-    const el = preRef.current;
-    if (!el || !revealLine || revealLine < 1) return;
+    const el = scrollElRef.current;
+    if (!el || !revealLine || revealLine < 1 || !revealTargetKey) return;
     const scrollToTarget = () => {
       if (!active || el.clientHeight <= 0) return false;
       if (lastRevealedKey.current === revealTargetKey) return true;
@@ -191,11 +199,36 @@ export function PlainText({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [text, revealLine, revealNonce, revealTargetKey, active, scrollKey]);
+  }, [text, revealLine, revealNonce, revealTargetKey, active, scrollKey, scrollElRef]);
   return (
     <div className={"pv-plain" + (wrap ? " wrap" : "")} data-code-wrap={wrap}>
       <CopyIconButton className="pv-plain-copy" text={text} />
-      <pre ref={preRef}>{text}</pre>
+      {editable && onChange ? (
+        <textarea
+          ref={taRef}
+          className="pv-plain-editor"
+          aria-label={label || "Plain text"}
+          value={text}
+          spellCheck={false}
+          wrap={wrap ? "soft" : "off"}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            onChange(e.currentTarget.value, false);
+          }}
+          onChange={(e) => onChange(e.currentTarget.value, composingRef.current)}
+          onBlur={() => onBlur?.()}
+          onKeyDown={(e) => {
+            if (!e.nativeEvent.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+              e.preventDefault();
+              e.stopPropagation();
+              onSave?.();
+            }
+          }}
+        />
+      ) : (
+        <pre ref={preRef}>{text}</pre>
+      )}
     </div>
   );
 }

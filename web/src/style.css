@@ -1862,8 +1862,21 @@ html[data-desktop="mac"] .files-panel.fullscreen .files-panel-head{padding-left:
 .pv-menu-ico svg{width:15px;height:15px}
 .pv-menu-sep{height:1px;margin:4px 6px;background:var(--border)}
 .pv-plain{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;background:transparent}
-.pv-plain pre{flex:1;min-height:0;margin:0;padding:10px 36px 20px 18px;border:none;border-radius:0;background:transparent;font:var(--code-font-size,12px)/1.6 var(--mono);color:var(--fg);overflow:auto;white-space:pre;word-break:normal;overflow-wrap:normal}
-.pv-plain.wrap pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.pv-plain pre,.pv-plain-editor{flex:1;min-height:0;margin:0;padding:10px 36px 20px 18px;border:none;border-radius:0;background:transparent;font:var(--code-font-size,12px)/1.6 var(--mono);color:var(--fg);overflow:auto;white-space:pre;word-break:normal;overflow-wrap:normal}
+.pv-plain-editor{width:100%;box-sizing:border-box;resize:none;outline:none;tab-size:4}
+.pv-plain.wrap pre,.pv-plain.wrap .pv-plain-editor{white-space:pre-wrap;overflow-wrap:anywhere}
+.pv-save-status{flex-shrink:0;font-size:11px;line-height:1;padding:3px 7px;border-radius:999px;white-space:nowrap;color:var(--fg3);background:var(--bg2)}
+.pv-save-status.dirty{color:var(--fg2)}
+.pv-save-status.saving{color:var(--fg3)}
+.pv-save-status.saved{color:#16a34a;background:color-mix(in srgb,#16a34a 12%,transparent)}
+.pv-save-status.conflict,.pv-save-status.error{color:#dc2626;background:color-mix(in srgb,#dc2626 12%,transparent)}
+.pv-save-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;font-size:12px;border-bottom:var(--hair) solid var(--border);background:color-mix(in srgb,#f59e0b 10%,var(--bg));color:var(--fg);flex-shrink:0}
+.pv-save-banner.error{background:color-mix(in srgb,#ef4444 10%,var(--bg))}
+.pv-save-banner-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+.pv-banner-btn{padding:2px 8px;font-size:11px;line-height:1.4;border:var(--hair) solid var(--border);border-radius:5px;background:var(--bg);color:var(--fg);cursor:pointer}
+.pv-banner-btn:hover{background:var(--hover)}
+.pv-banner-btn.danger{border-color:color-mix(in srgb,#dc2626 40%,var(--border));color:#dc2626}
+.pv-banner-btn.danger:hover{background:color-mix(in srgb,#dc2626 12%,var(--bg))}
 .pv-plain-copy{position:absolute;top:8px;right:10px;z-index:2;width:24px;height:24px;border:none;border-radius:6px;background:transparent;color:var(--fg3);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
 .pv-plain-copy:hover{background:var(--hover);color:var(--fg)}
 .pv-plain-copy svg{width:14px;height:14px}

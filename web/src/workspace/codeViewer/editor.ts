@@ -1,11 +1,12 @@
 /**
- * Read-only CodeMirror 6 editor wrapper for the right-sidebar file preview.
+ * CodeMirror 6 editor wrapper for the right-sidebar file preview (editable or read-only).
  * Uses GitHub Light/Dark Default syntax highlight palettes, virtualized line
  * numbers, docked find bar, line/range reveal with 2s fade, and scroll restore.
  */
-import { Compartment, EditorState, type Extension, StateEffect, StateField } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, type Extension, StateEffect, StateField, Transaction } from "@codemirror/state";
 import { Decoration, EditorView, drawSelection, keymap, lineNumbers } from "@codemirror/view";
 import type { DecorationSet } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { closeSearchPanel, openSearchPanel, search, searchPanelOpen } from "@codemirror/search";
 import { tags } from "@lezer/highlight";
@@ -13,6 +14,7 @@ import { grammarForFilename } from "./grammar";
 import { findPanel, findViewerNext, findViewerPrevious } from "./searchPanel";
 
 const MARK_FADE_MS = 2000;
+const externalSync = Annotation.define<boolean>();
 
 interface GithubPalette {
   readonly foreground: string;
@@ -301,21 +303,30 @@ export interface PreviewEditorOptions {
   readonly phrases: Record<string, string>;
   readonly label: string;
   readonly filename?: string;
+  readonly editable?: boolean;
+  readonly onChange?: (text: string, composing: boolean) => void;
+  readonly onSave?: () => void;
+  readonly onBlur?: () => void;
   readonly onHighlightFailure?: () => void;
   readonly onSearchOpenChange?: (open: boolean) => void;
 }
 
 export class PreviewEditor {
   readonly view: EditorView;
+  private readonly editability = new Compartment();
   private readonly wrapping = new Compartment();
   private readonly locale = new Compartment();
   private readonly language = new Compartment();
   private readonly highlighting = new Compartment();
   private readonly onHighlightFailure?: () => void;
+  private onChange?: (text: string, composing: boolean) => void;
+  private onSave?: () => void;
+  private onBlur?: () => void;
   private destroyed = false;
   private dark: boolean;
   private text: string;
   private wrap: boolean;
+  private editable: boolean;
   private phrases: Record<string, string>;
   private label: string;
   private filename: string;
@@ -330,8 +341,12 @@ export class PreviewEditor {
     this.text = initial;
     this.wrap = options.wrap;
     this.dark = options.dark;
+    this.editable = Boolean(options.editable);
     this.phrases = options.phrases;
     this.label = options.label;
+    this.onChange = options.onChange;
+    this.onSave = options.onSave;
+    this.onBlur = options.onBlur;
     this.onHighlightFailure = options.onHighlightFailure;
     this.filename = options.filename ?? "";
     const onSearchOpenChange = options.onSearchOpenChange;
@@ -341,8 +356,6 @@ export class PreviewEditor {
       state: EditorState.create({
         doc: initial,
         extensions: [
-          EditorState.readOnly.of(true),
-          EditorView.editable.of(false),
           EditorState.allowMultipleSelections.of(true),
           EditorState.lineSeparator.of("\n"),
           lineNumbers({
@@ -359,6 +372,8 @@ export class PreviewEditor {
           editorTheme,
           this.highlighting.of(highlightTheme(options.dark)),
           search({ createPanel: findPanel }),
+          // Search keymap sits ahead of editability/defaultKeymap so Escape closes
+          // an open Find panel before falling through to simplifySelection.
           keymap.of([
             { key: "Mod-f", run: (v) => { this.openSearch(); return !!v; } },
             { key: "F3", run: findViewerNext },
@@ -367,12 +382,18 @@ export class PreviewEditor {
             { key: "Mod-Shift-g", run: findViewerPrevious },
             { key: "Escape", run: closeSearchPanel },
           ]),
+          this.editability.of(this.editableExtension(this.editable)),
           EditorView.updateListener.of((update) => {
             const open = searchPanelOpen(update.state);
             if (open !== searchPanelOpen(update.startState)) onSearchOpenChange?.(open);
+            if (update.docChanged && !update.transactions.some((tr) => tr.annotation(externalSync))) {
+              const next = update.state.doc.toString();
+              this.text = next;
+              this.onChange?.(next, update.view.composing);
+            }
           }),
           this.wrapping.of(options.wrap ? EditorView.lineWrapping : []),
-          this.locale.of(this.localized(options.phrases, options.label)),
+          this.locale.of(this.localized(options.phrases, options.label, this.editable)),
           this.language.of([]),
         ],
       }),
@@ -384,13 +405,45 @@ export class PreviewEditor {
     this.loadGrammar(this.filename, options.onHighlightFailure);
   }
 
-  private localized(phrases: Record<string, string>, label: string): Extension {
+  private editableExtension(editable: boolean): Extension {
+    if (!editable) {
+      return [
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+      ];
+    }
+    return [
+      EditorState.readOnly.of(false),
+      EditorView.editable.of(true),
+      history(),
+      keymap.of([
+        { key: "Mod-s", run: () => { this.onSave?.(); return true; } },
+        indentWithTab,
+        ...historyKeymap,
+        ...defaultKeymap,
+      ]),
+      EditorView.domEventHandlers({
+        blur: () => {
+          this.onBlur?.();
+          return false;
+        },
+        compositionend: (_event, view) => {
+          const next = view.state.doc.toString();
+          this.text = next;
+          this.onChange?.(next, false);
+          return false;
+        },
+      }),
+    ];
+  }
+
+  private localized(phrases: Record<string, string>, label: string, editable: boolean): Extension {
     return [
       EditorState.phrases.of(phrases),
       EditorView.contentAttributes.of({
         tabindex: "0",
         role: "textbox",
-        "aria-readonly": "true",
+        "aria-readonly": editable ? "false" : "true",
         "aria-label": label,
       }),
     ];
@@ -414,11 +467,21 @@ export class PreviewEditor {
     );
   }
 
-  update(options: Pick<PreviewEditorOptions, "text" | "wrap" | "phrases" | "label" | "dark" | "filename" | "onHighlightFailure">): void {
+  update(options: Pick<PreviewEditorOptions, "text" | "wrap" | "phrases" | "label" | "dark" | "filename" | "editable" | "onChange" | "onSave" | "onBlur" | "onHighlightFailure">): void {
     const { state } = this.view;
-    const previous = this.text;
+    const currentDoc = state.doc.toString();
     const effects: StateEffect<unknown>[] = [];
 
+    this.onChange = options.onChange;
+    this.onSave = options.onSave;
+    this.onBlur = options.onBlur;
+
+    const nextEditable = Boolean(options.editable);
+    const editableChanged = nextEditable !== this.editable;
+    if (editableChanged) {
+      this.editable = nextEditable;
+      effects.push(this.editability.reconfigure(this.editableExtension(nextEditable)));
+    }
     if (this.wrap !== options.wrap) {
       effects.push(this.wrapping.reconfigure(options.wrap ? EditorView.lineWrapping : []), markLines.of(null));
     }
@@ -427,10 +490,11 @@ export class PreviewEditor {
       effects.push(this.highlighting.reconfigure(highlightTheme(options.dark)));
     }
     const localeChanged =
-      options.label !== this.label
+      editableChanged
+      || options.label !== this.label
       || Object.entries(options.phrases).some(([k, v]) => this.phrases[k] !== v);
     if (localeChanged) {
-      effects.push(this.locale.reconfigure(this.localized(options.phrases, options.label)));
+      effects.push(this.locale.reconfigure(this.localized(options.phrases, options.label, nextEditable)));
     }
     const nextFilename = options.filename ?? "";
     const languageChanged = nextFilename !== this.filename;
@@ -439,14 +503,24 @@ export class PreviewEditor {
     }
 
     const next = normalizeLineEndings(options.text);
-    const appended = !languageChanged && previous.length > 0 && next.startsWith(previous);
-    if (previous !== next || effects.length > 0) {
+    const docDiffers = currentDoc !== next;
+    const appended = !this.editable && !languageChanged && currentDoc.length > 0 && next.startsWith(currentDoc);
+    if (docDiffers) {
+      // An external reload must never enter undo history (or let Undo revert back
+      // to stale pre-reload text and autosave over external edits).
+      const syncEffects = appended ? effects : [...effects, markLines.of(null)];
+      if (this.editable && !editableChanged) {
+        syncEffects.push(this.editability.reconfigure(this.editableExtension(true)));
+      }
       this.view.dispatch({
         changes: appended
-          ? { from: state.doc.length, insert: next.slice(previous.length) }
+          ? { from: state.doc.length, insert: next.slice(currentDoc.length) }
           : { from: 0, to: state.doc.length, insert: next },
-        effects: appended ? effects : [...effects, markLines.of(null)],
+        effects: syncEffects,
+        annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
       });
+    } else if (effects.length > 0) {
+      this.view.dispatch({ effects });
     }
 
     this.text = next;

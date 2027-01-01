@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+#### features
+
+- **Web 右侧边栏文本与源码文件支持直接编辑与自动保存**：
+  - 后端新增 `PUT /api/workspace/content` 与 `write_text_file()`（`gateway/src/agentica_gateway/routes/workspace.py`、`workspace_files.py`），沿用会话绑定与路径越界/符号链接校验，支持原子替换写入（保留文件权限与 UTF-16 BOM）及基于 `expected_mtime_ns` 的乐观并发冲突检测（HTTP 409），`GET /api/workspace/content?preview=1` 同步返回 `mtime_ns`。
+  - 前端 `FilePreview` 在「代码」视图（CodeMirror 6 `PreviewEditor`，含撤销/重做、`Tab` 缩进、`Cmd/Ctrl+S`）与「纯文本」视图（`<textarea>`）中直接开放编辑，Markdown / 网页 / 表格渲染预览与超大截断文件（>256 KiB）继续保持只读；编辑后 600ms 防抖自动保存，失焦、切换视图/标签或关闭时自动刷盘，切回 Markdown 预览即时生效；若文件在外部被 Agent 或其他工具修改，触发 409 冲突提示条供选择「重新加载」或「覆盖保存」。
+
 ## [1.7.1] - 2026-12-28
 
 #### security

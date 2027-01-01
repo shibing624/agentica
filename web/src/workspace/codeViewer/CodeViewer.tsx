@@ -9,6 +9,10 @@ export interface CodeViewerProps {
   code: string;
   filename: string;
   wrap?: boolean;
+  editable?: boolean;
+  onChange?: (text: string, composing?: boolean) => void;
+  onSave?: () => void;
+  onBlur?: () => void;
   revealLine?: number;
   revealEndLine?: number;
   revealNonce?: number;
@@ -39,6 +43,10 @@ export default function CodeViewer({
   code,
   filename,
   wrap = false,
+  editable = false,
+  onChange,
+  onSave,
+  onBlur,
   revealLine,
   revealEndLine,
   revealNonce = 0,
@@ -76,9 +84,9 @@ export default function CodeViewer({
   }), [zh]);
 
   const latestRef = useRef({
-    code, wrap, dark, phrases, filename, onMountError,
+    code, wrap, dark, phrases, filename, editable, onChange, onSave, onBlur, onMountError,
   });
-  latestRef.current = { code, wrap, dark, phrases, filename, onMountError };
+  latestRef.current = { code, wrap, dark, phrases, filename, editable, onChange, onSave, onBlur, onMountError };
 
   const mountRef = useCallback((node: HTMLDivElement | null) => {
     editorRef.current?.destroy();
@@ -93,6 +101,10 @@ export default function CodeViewer({
         phrases: cur.phrases,
         label: cur.filename || "Source code",
         filename: cur.filename,
+        editable: cur.editable,
+        onChange: (next, composing) => latestRef.current.onChange?.(next, composing),
+        onSave: () => latestRef.current.onSave?.(),
+        onBlur: () => latestRef.current.onBlur?.(),
         onSearchOpenChange: setSearchOpen,
       });
     } catch {
@@ -110,8 +122,12 @@ export default function CodeViewer({
       phrases,
       label: filename || "Source code",
       filename,
+      editable,
+      onChange: (next, composing) => latestRef.current.onChange?.(next, composing),
+      onSave: () => latestRef.current.onSave?.(),
+      onBlur: () => latestRef.current.onBlur?.(),
     });
-  }, [code, wrap, dark, phrases, filename]);
+  }, [code, wrap, dark, phrases, filename, editable]);
 
   // Record user scroll positions into previewScroll cache.
   useEffect(() => {
@@ -142,22 +158,32 @@ export default function CodeViewer({
     };
   }, [active, scrollKey, revealLine, filename]);
 
-  // Explicit line/range reveal with 2s fade decoration.
+  // Explicit line/range reveal with 2s fade decoration (once per target, never on edits).
+  const lastRevealedRef = useRef("");
   useEffect(() => {
-    if (!active || !revealLine || revealLine < 1) return;
+    if (!active || !revealLine || revealLine < 1 || !code) return;
+    const key = `${filename}:${revealLine}:${revealEndLine ?? ""}:${revealNonce}`;
+    if (lastRevealedRef.current === key) return;
+    lastRevealedRef.current = key;
     editorRef.current?.revealLine(revealLine, revealEndLine);
-  }, [active, revealLine, revealEndLine, revealNonce, code]);
+  }, [active, filename, revealLine, revealEndLine, revealNonce, code]);
 
-  // Scoped Cmd/Ctrl+F inside this viewer opens CodeMirror's docked find bar.
+  // Scoped Cmd/Ctrl+F opens CodeMirror's find bar; Cmd/Ctrl+S flushes save when editable.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || !activeRef.current) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
-        const root = rootRef.current;
-        if (!root || !root.contains(document.activeElement)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      const root = rootRef.current;
+      if (!root || !root.contains(document.activeElement)) return;
+      const key = e.key.toLowerCase();
+      if (key === "f") {
         e.preventDefault();
         e.stopPropagation();
         editorRef.current?.openSearch();
+      } else if (key === "s" && latestRef.current.editable) {
+        e.preventDefault();
+        e.stopPropagation();
+        latestRef.current.onSave?.();
       }
     };
     window.addEventListener("keydown", onKey, true);

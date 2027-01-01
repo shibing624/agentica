@@ -4,6 +4,7 @@
 @description: Agent-as-Session demo — Agent instance IS the session
 
 Demonstrates:
+
 1. Basic multi-turn — automatic history tracking via WorkingMemory.runs
 2. Session isolation — separate Agent instances = independent sessions
 3. Resume conversation — Agent memory persists across runs

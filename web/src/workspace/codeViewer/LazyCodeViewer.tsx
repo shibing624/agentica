@@ -29,6 +29,10 @@ export function LazyCodeViewer(props: Omit<CodeViewerProps, "onMountError">) {
     <PlainText
       text={props.code}
       wrap={props.wrap ?? false}
+      editable={props.editable}
+      onChange={props.onChange}
+      onSave={props.onSave}
+      onBlur={props.onBlur}
       revealLine={props.revealLine}
       revealNonce={props.revealNonce}
       active={props.active}

@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import codecs
 import os
+import stat
+import tempfile
 from pathlib import Path, PureWindowsPath
 from threading import Event
 from time import monotonic
 
 # 256 KiB preview cap; 50 MiB hard ceiling for a full inline read.
 TEXT_PREVIEW_BYTES = 256 * 1024
+# Hard ceiling for inline text edits saved from the web sidebar.
+MAX_TEXT_WRITE_BYTES = 5 * 1024 * 1024
 # Raw bytes are streamed from disk (and the browser asks for ranges), so this is
 # not a memory limit; it only stops previewing something absurd inline.
 # Text previews never read more than TEXT_PREVIEW_BYTES whatever the file size.
@@ -432,23 +436,120 @@ def search_workspace(root: str, query: str, cancelled: Event) -> dict:
     return {"paths": sorted(matches), "truncated": False}
 
 
-def read_preview_text(path: Path, *, limit: int = TEXT_PREVIEW_BYTES) -> tuple[str, bool]:
-    """First ``limit`` bytes only — do not slurp a multi-megabyte file then slice.
+def read_preview_text_with_meta(
+    path: Path, *, limit: int = TEXT_PREVIEW_BYTES
+) -> tuple[str, bool, str]:
+    """Read up to ``limit`` bytes and return ``(text, truncated, mtime_ns_str)``
+    from the same open file descriptor so content and mtime cannot skew.
 
     Refuses binary files (NUL bytes outside a BOM-marked UTF-16 stream) with
     HTTP 415 so unknown extensions can safely try a plain-text preview without
     dumping decoded binary garbage into the panel.
     """
-    size = path.stat().st_size
-    with path.open("rb") as f:
-        data = f.read(limit)
-    truncated = size > len(data)
+    try:
+        with path.open("rb") as f:
+            st = os.fstat(f.fileno())
+            data = f.read(limit)
+    except FileNotFoundError:
+        raise WorkspacePathError(404, "path not found") from None
+    except PermissionError:
+        raise WorkspacePathError(403, "permission denied") from None
+    except OSError as exc:
+        raise WorkspacePathError(500, f"failed to read file: {exc}") from exc
+    truncated = st.st_size > len(data)
+    mtime_ns = str(st.st_mtime_ns)
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         text = codecs.getincrementaldecoder("utf-16")("replace").decode(data, final=not truncated)
         if "\x00" in text:
             raise WorkspacePathError(415, "not a text file")
-        return text, truncated
+        return text, truncated, mtime_ns
     if b"\x00" in data:
         raise WorkspacePathError(415, "not a text file")
     text = codecs.getincrementaldecoder("utf-8")("replace").decode(data, final=not truncated)
+    return text, truncated, mtime_ns
+
+
+def read_preview_text(path: Path, *, limit: int = TEXT_PREVIEW_BYTES) -> tuple[str, bool]:
+    """First ``limit`` bytes only — do not slurp a multi-megabyte file then slice."""
+    text, truncated, _ = read_preview_text_with_meta(path, limit=limit)
     return text, truncated
+
+
+def write_text_file(
+    root: str,
+    rel: str,
+    content: str,
+    *,
+    expected_mtime_ns: str | None = None,
+) -> dict:
+    """Atomically overwrite an existing text file inside ``root``.
+
+    Preserves file permissions and UTF-16 BOM encoding if present; refuses
+    binary extensions, binary NUL-byte files, oversized payloads, path escapes,
+    and stale mtimes. ``mtime_ns`` is passed and returned as a decimal string so
+    64-bit nanosecond timestamps do not lose precision in JavaScript IEEE-754
+    numbers.
+    """
+    target = resolve_existing(root, rel)
+    if not target.is_file():
+        raise WorkspacePathError(400, "path is not a file")
+    if not is_text_ext(target.name):
+        raise WorkspacePathError(415, "not a text file")
+
+    try:
+        with target.open("rb") as fh:
+            st = os.fstat(fh.fileno())
+            sample = fh.read(8192)
+    except FileNotFoundError:
+        raise WorkspacePathError(404, "path not found") from None
+    except PermissionError:
+        raise WorkspacePathError(403, "permission denied") from None
+    except OSError as exc:
+        raise WorkspacePathError(500, f"failed to inspect file: {exc}") from exc
+
+    if expected_mtime_ns is not None and str(st.st_mtime_ns) != expected_mtime_ns:
+        raise WorkspacePathError(409, "file changed on disk")
+
+    is_utf16_le = sample.startswith(b"\xff\xfe")
+    is_utf16_be = sample.startswith(b"\xfe\xff")
+    if not is_utf16_le and not is_utf16_be and b"\x00" in sample:
+        raise WorkspacePathError(415, "not a text file")
+
+    try:
+        if is_utf16_le:
+            encoded = codecs.BOM_UTF16_LE + content.encode("utf-16-le")
+        elif is_utf16_be:
+            encoded = codecs.BOM_UTF16_BE + content.encode("utf-16-be")
+        else:
+            encoded = content.encode("utf-8")
+    except UnicodeEncodeError:
+        raise WorkspacePathError(400, "invalid text encoding") from None
+
+    if len(encoded) > MAX_TEXT_WRITE_BYTES:
+        raise WorkspacePathError(413, "file too large to save")
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(encoded)
+            tmp.flush()
+        os.chmod(tmp_path, stat.S_IMODE(st.st_mode))
+        os.replace(tmp_path, target)
+        tmp_path = None
+        new_st = target.stat()
+    except PermissionError:
+        raise WorkspacePathError(403, "permission denied") from None
+    except OSError as exc:
+        raise WorkspacePathError(500, f"failed to write file: {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+    return {"size": len(encoded), "mtime_ns": str(new_st.st_mtime_ns)}

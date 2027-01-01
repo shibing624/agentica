@@ -27,7 +27,7 @@ from ..workspace_files import (
     content_type_for,
     is_text_ext,
     list_entries,
-    read_preview_text,
+    read_preview_text_with_meta,
     require_relative_path,
     resolve_existing,
     resolve_path_candidates,
@@ -35,6 +35,7 @@ from ..workspace_files import (
     resolve_write,
     search_workspace,
     stat_existing,
+    write_text_file,
 )
 
 router = APIRouter()
@@ -54,6 +55,15 @@ class StatRequest(BaseModel):
 class WorkspaceDraft(BaseModel):
     session_id: str
     root: str
+
+
+class WriteFileRequest(BaseModel):
+    root: str | None = None
+    session_id: str | None = None
+    binding: str | None = None
+    path: str
+    content: str
+    expected_mtime_ns: str | None = None
 
 
 def _session_id(session_id: str) -> str:
@@ -165,11 +175,17 @@ async def workspace_content(
         if not is_text_ext(name):
             raise HTTPException(status_code=415, detail="not a text file")
         try:
-            text, truncated = read_preview_text(target)
+            text, truncated, mtime_ns = read_preview_text_with_meta(target)
         except WorkspacePathError as e:
             _raise(e)
             return
-        return {"name": name, "content": text, "truncated": truncated, "limit": TEXT_PREVIEW_BYTES}
+        return {
+            "name": name,
+            "content": text,
+            "truncated": truncated,
+            "limit": TEXT_PREVIEW_BYTES,
+            "mtime_ns": mtime_ns,
+        }
     size = target.stat().st_size
     if size > MAX_READ_BYTES and not download:
         raise HTTPException(status_code=413, detail="file too large to preview")
@@ -179,6 +195,24 @@ async def workspace_content(
         filename=name if download else None,
         headers={"Cache-Control": "no-cache"},
     )
+
+
+@router.put("/api/workspace/content")
+async def workspace_write_content(request: Request, body: WriteFileRequest):
+    """Overwrite an existing text file inside the workspace (used by sidebar inline editing)."""
+    try:
+        resolved_root = _root(request, body.root, body.session_id, body.binding, body.path)
+        result = await asyncio.to_thread(
+            write_text_file,
+            resolved_root,
+            body.path,
+            body.content,
+            expected_mtime_ns=body.expected_mtime_ns,
+        )
+    except WorkspacePathError as e:
+        _raise(e)
+        return
+    return {"status": "ok", "path": body.path, "size": result["size"], "mtime_ns": result["mtime_ns"]}
 
 
 @router.get("/api/workspace/resolve")

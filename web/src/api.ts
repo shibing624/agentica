@@ -676,8 +676,36 @@ export const searchWorkspaceFiles = (scope: WorkspaceScope, q: string, signal: A
     `/api/workspace/search?${new URLSearchParams({ ...workspaceParams(scope), q })}`, { signal },
   );
 
+export type WorkspacePreviewData = {
+  name: string;
+  content: string;
+  truncated: boolean;
+  limit: number;
+  mtime_ns?: string;
+};
+
 export const fetchWorkspacePreview = (target: WorkspaceTarget, path: string) =>
-  request(`${workspaceContentUrl(target, path)}&preview=1`, { cache: "no-store" });
+  request<WorkspacePreviewData>(`${workspaceContentUrl(target, path)}&preview=1`, { cache: "no-store" });
+
+export type WorkspaceSaveData = {
+  status: string;
+  path: string;
+  size: number;
+  mtime_ns: string;
+};
+
+export const saveWorkspaceFile = (
+  target: WorkspaceTarget,
+  path: string,
+  content: string,
+  expectedMtimeNs?: string,
+) =>
+  putJson<WorkspaceSaveData>("/api/workspace/content", {
+    ...workspaceParams(target),
+    path,
+    content,
+    ...(expectedMtimeNs !== undefined ? { expected_mtime_ns: expectedMtimeNs } : {}),
+  });
 
 export type TerminalInfo = {
   id: string; session_id: string; cwd: string; shell: string;
